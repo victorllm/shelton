@@ -1,0 +1,2379 @@
+# Shelton：仿 Hermes 架构的单体 Personal Agent 设计方案
+
+- 版本：v0.1（设计稿）
+- 日期：2026-11-25
+- 状态：仅设计，不含实现代码
+- 项目代号：**Shelton**（沿用工作目录名，可随时改名；下文统一使用 `shelton`）
+- 参考对象：Nous Research 的 **Hermes Agent**（MIT，Python 实现）
+- 目标读者：负责实现该 Agent 的工程师
+- 执行计划：[PLAN.md](./PLAN.md)
+- Claude Code 工作指南：[CLAUDE.md](./CLAUDE.md)
+
+---
+
+## 0. 摘要
+
+Shelton 是一个**本地优先、自托管、单二进制**的 personal agent。它借鉴 Hermes Agent 的核心架构与功能特征，但用 Go 重新设计为一个**模块化单体（modular monolith）**：
+
+- **一个可执行文件**：`shelton` 同时提供交互式 CLI/TUI、常驻 gateway、cron 调度、HTTP API。
+- **一个运行时进程 / 一个 profile**：所有 session actor、工具执行、消息网关、调度器、SQLite 写入都在同一进程内完成；CLI 通过本地 Unix Socket 附着到常驻运行时。
+- **一个本地状态中心**：SQLite（WAL + FTS5）保存会话与运行状态；Markdown 文件保存人类可读的 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
+- **模型无关**：通过 Provider Adapter 支持 OpenAI-compatible、OpenAI Responses、Anthropic Messages 等 API；支持 fallback、credential pool、辅助模型。
+- **可自我进化**：有界持久记忆、Agent 自建 Skills、跨会话检索、上下文压缩与 prompt cache 优化。
+- **可安全地授予 shell**：审批引擎 + 硬性黑名单 + 可选容器沙箱 + 路径/SSRF/密钥/注入防护。
+- **可扩展但不引入动态运行时**：通过 MCP、外部 hook 进程和编译期注册扩展，不使用脆弱的 Go `plugin` 机制。
+
+MVP 的核心闭环是：
+
+> 用户在 CLI 或 Telegram 发消息 → Agent 循环调用模型与工具 → 会话持久化 → 记忆/技能沉淀 → cron 与子 Agent 自动执行 → 下一次会话更懂用户。
+
+---
+
+## 1. 背景与目标
+
+### 1.1 Hermes Agent 的架构要点（公开资料提炼）
+
+Hermes Agent 是 Nous Research 于 2026 年开源的 personal agent。其公开文档体现出的关键设计包括：
+
+1. **统一 Agent 循环**：一个 `AIAgent` 同时服务 CLI、gateway、ACP、批处理与 API；负责 prompt 组装、provider 解析、工具分发、重试、回退、压缩和持久化。
+2. **Prompt 稳定性优先**：系统 prompt 在一次会话中途不变化；记忆以“冻结快照”注入；上下文文件、技能索引、工具 schema 保持稳定以命中前缀缓存。
+3. **三种 API 模式**：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages，内部统一为 OpenAI 风格消息格式。
+4. **工具注册表 + Toolset**：工具在导入时自注册；按 toolset 和平台预设过滤；支持 MCP 动态工具；终端支持 local/Docker/SSH/云沙箱等多种后端。
+5. **会话持久化**：SQLite + WAL + FTS5（含 CJK trigram）；会话有压缩血缘（parent/child session）；消息、用量、计费、推理内容都持久化。
+6. **分层记忆**：短时上下文、`MEMORY.md`/`USER.md` 持久记忆、SQLite 情景检索、Markdown 技能程序性记忆、可选外部记忆 provider。
+7. **自我改进循环**：复杂任务后自动创建/修补 Skills；记忆由 Agent 自己维护；有背景 Curator 做技能清理与审查。
+8. **消息 Gateway**：单进程接入 20+ 平台；统一 `MessageEvent`、session key、授权/配对、运行中 Agent 守卫、跨平台会话镜像。
+9. **Cron 与子 Agent**：自然语言 cron 任务；后台子 Agent 隔离上下文并行执行；结果可持久化后重新投递。
+10. **安全分层**：用户授权、危险命令审批、容器隔离、MCP 环境隔离、上下文文件注入扫描、跨会话隔离、输入清理。
+
+> 本方案不复制 Hermes 的 Python 代码，而是提炼其架构约束，结合 Go 的并发模型、单二进制部署和静态类型优势重新设计。
+
+### 1.2 设计目标
+
+| 目标 | 可验证标准 |
+|---|---|
+| 单二进制部署 | `CGO_ENABLED=0` 可构建并运行；Linux/macOS/Windows 交叉编译；无 Python/Node 运行时依赖 |
+| 本地优先 | 默认只依赖本地 SQLite 与文件系统；除模型 API 与消息平台外无外部服务 |
+| 低资源常驻 | 空闲常驻内存目标 < 80 MB；单会话历史有界；可在 1 GB VPS 上运行 |
+| 完整 Agent 闭环 | 模型调用、工具调用、流式输出、中断、审批、压缩、会话恢复均可工作 |
+| 持久成长 | 记忆、技能、会话检索跨重启有效；新会话能看到已沉淀内容 |
+| 多入口一致 | CLI、Telegram、HTTP、cron、子 Agent 共用同一个 Agent 核心与会话存储 |
+| 安全可控 | 默认拒绝未授权 gateway 用户；危险命令审批；硬黑名单不可绕过；敏感信息不落日志 |
+| 可观测可恢复 | 每次工具调用可审计；崩溃后会话可恢复；有 `doctor`、日志、用量统计 |
+| 可扩展 | 新 provider / tool / platform 以独立 Go 包加入；第三方工具通过 MCP；无需改核心循环 |
+
+### 1.3 非目标（v1 明确不做）
+
+- 不做多租户 SaaS、团队权限系统、云端控制面。
+- 不追求 Hermes 的 20+ 消息平台全覆盖；v1 只做 Telegram + 通用 HTTP/Webhook，其他平台按适配器接口逐步加入。
+- 不做 Hermes 的 Modal/Daytona/Vercel/Singularity 等云沙箱；v1 做 local + Docker，SSH 次之。
+- 不做 Python 插件运行时、Electron 桌面端、语音唤醒、RL/Atropos 训练、Skills 市场服务端。
+- 不引入 Redis/Kafka/Postgres 等外部基础设施；单进程内事件总线 + SQLite 足够。
+- 不做多 Agent 自治编排框架；只保留“父 Agent 委派子 Agent”的受控能力。
+- 不默认使用向量数据库；先用 FTS5 + trigram，后续可插拔 embedding 检索。
+
+### 1.4 与 Hermes 的关系和有意差异
+
+| 维度 | Hermes Agent | Shelton | 理由 |
+|---|---|---|---|
+| 语言/运行时 | Python | Go | 单二进制、低内存、原生并发、易部署 |
+| 进程模型 | CLI/gateway/ACP 多入口进程共享 SQLite | **每个 profile 一个运行时进程**，CLI 通过本地 IPC 附着 | 避免多进程写竞争，保持“单体”一致性 |
+| 插件 | Python 插件 + pip entry point | **MCP + 外部 hook 进程 + 编译期包注册** | Go 动态插件不可靠，且安全边界更清晰 |
+| 平台覆盖 | 20+ | v1：Telegram + HTTP/Webhook；接口预留 | 控制 MVP 范围 |
+| 工具数量 | 70+ | v1 约 20 个核心工具 + MCP | 质量优先，避免工具膨胀 |
+| 终端后端 | 7 种 | local（P0）、docker/ssh（P1） | 先覆盖个人电脑与常见 VPS |
+| 桌面端 | Electron Desktop | TUI + 本地 Web Dashboard（P1） | 单二进制与低维护成本 |
+| 记忆/技能 | Markdown + SQLite FTS5 | 同构设计，文件格式简化 | 保留人类可编辑与渐进披露 |
+| 动态配置 | config.yaml + profile | config.yaml + `.env` + profile 目录 | 同构，增加单实例锁与严格校验 |
+
+---
+
+## 2. 总体架构
+
+### 2.1 设计原则
+
+1. **模块化单体，不是微服务**：所有模块编译进一个二进制，通过 Go interface 和进程内事件总线通信；不为“将来可能拆分”提前引入网络调用。
+2. **单一事实来源**：会话/任务/审计在 SQLite；人格/记忆/技能在 Markdown；大输出在 artifacts 目录；配置在 YAML。
+3. **平台无关的 Agent 核心**：CLI、gateway、cron、subagent、HTTP 只是不同的“入口适配器”，共用 `AgentRunner`。
+4. **Prompt 稳定优先**：任何不必要的变化都不能进入系统 prompt 前缀；记忆、技能索引采用冻结快照。
+5. **可中断、可恢复**：所有长操作接受 `context.Context`；会话消息持续落盘；崩溃后可从最后一条完整消息恢复。
+6. **默认安全**：gateway 默认拒绝未知用户；危险操作默认审批；硬黑名单永远生效；沙箱是审批之外的真正边界。
+7. **显式注册优于隐式魔法**：工具、provider、平台在 composition root 显式注册，避免 Go `init()` 副作用导致测试困难。
+8. **有界资源**：会话数、工具并发、子 Agent 并发、cron 并发、输出大小、附件大小、token 预算都有上限。
+9. **可观测性内建**：日志、审计、用量、事件流不是后加功能，而是核心接口的一部分。
+10. **先做深，再做广**：先把一个可靠的 Agent 循环和一个平台做扎实，再扩平台和工具。
+
+### 2.2 部署形态与进程模型
+
+#### 形态一：常驻运行时（推荐）
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│  shelton serve（唯一常驻进程，持有 profile 锁）              │
+│                                                              │
+│  Local API (Unix Socket)   Gateway Adapters   Cron Scheduler │
+│            │                    │                  │         │
+│            └────────────┬───────┴──────────────────┘         │
+│                         ▼                                    │
+│                 Runtime / SessionManager                     │
+│                 ├─ SessionActor A                            │
+│                 ├─ SessionActor B                            │
+│                 └─ SubagentManager                           │
+│                         │                                    │
+│        ProviderRouter   ToolRegistry   Memory/Skills         │
+│                         │                                    │
+│                      SQLite + 文件系统                        │
+└──────────────────────────────────────────────────────────────┘
+          ▲ Unix Socket / SSE
+          │
+   shelton attach（TUI 客户端）
+```
+
+- `shelton serve` 启动所有常驻组件：gateway、cron、本地 API、session 管理。
+- `shelton`（默认 TUI）或 `shelton attach` 是**瘦客户端**，通过 Unix Socket 连接运行时；不直接打开 SQLite 写连接。
+- 同一 profile 用 `flock` 保证只有一个运行时；第二个 `serve` 或 standalone 会明确报错。
+
+#### 形态二：独立前台会话
+
+```text
+shelton chat --standalone
+```
+
+- 不启动 gateway/cron，只在当前进程内创建最小 Runtime + 一个 CLI 前端。
+- 仍持有 profile 锁，退出即释放；适合临时使用、调试、CI。
+- 与常驻运行时互斥，避免两个进程写同一个 `state.db`。
+
+#### 为什么这样设计
+
+- **单体一致性**：一个 profile 只有一个 writer、一个 session 真相源，不需要处理多进程 SQLite 竞争和跨进程 Agent 状态同步。
+- **CLI 仍然轻量**：TUI 通过本地 HTTP/SSE 附着，不需要把终端 UI 塞进 daemon。
+- **可部署性**：systemd/launchd 只管理一个 `shelton serve`；开发机默认 `serve` + `attach` 或 `--standalone`。
+
+#### 本地 IPC
+
+- 传输：Unix Domain Socket（Windows 使用命名管道或 `127.0.0.1` + token）。
+- 协议：HTTP/1.1 + JSON + SSE。
+  - 命令：`POST /local/sessions/{key}/messages`、`POST /local/approvals/{id}`、`GET /local/events?session=...`。
+  - 优点：可用 `curl` 调试；TUI、Web Dashboard、外部脚本复用同一 API；不需要 protobuf/gRPC 依赖。
+- 认证：socket 文件权限 `0600`；TCP 模式必须携带随机 token。
+
+### 2.3 逻辑架构图
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ Frontends / Entrypoints                                             │
+│  TUI/CLI        Local HTTP API      Gateway Adapters     Cron       │
+│  (attach)       (Unix Socket)       (Telegram/Webhook)   Scheduler  │
+└────────┬───────────────┬────────────────────┬──────────────┬────────┘
+         │               │                    │              │
+         ▼               ▼                    ▼              ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│ Runtime / SessionManager                                            │
+│  - session key → SessionActor（LRU，空闲驱逐）                      │
+│  - 命令分发、运行中守卫、排队/中断、审批路由                        │
+└───────────────┬──────────────────────────────────────────────────────┘
+                ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│ Agent Core                                                          │
+│  AgentRunner: Turn lifecycle / iteration budget / retry / fallback  │
+│  PromptBuilder / ContextEngine / Compressor / Memory / Skills        │
+└───────┬───────────────────────┬───────────────────────┬──────────────┘
+        │                       │                       │
+        ▼                       ▼                       ▼
+┌───────────────┐      ┌─────────────────┐      ┌──────────────────────┐
+│ ProviderRouter│      │ ToolRegistry    │      │ Persistence          │
+│ OpenAI Chat   │      │ builtins        │      │ SQLite (WAL+FTS5)    │
+│ Responses     │      │ MCP tools       │      │ Markdown memory      │
+│ Anthropic     │      │ env backends    │      │ skills files         │
+│ fallback/pool │      │ approval broker │      │ artifacts            │
+└───────────────┘      └─────────────────┘      └──────────────────────┘
+```
+
+### 2.4 模块清单
+
+| 模块 | 包路径（建议） | 职责 |
+|---|---|---|
+| 入口与装配 | `cmd/shelton`, `internal/app` | 解析命令行、加载配置、组装 Runtime、处理信号与优雅退出 |
+| 配置 | `internal/config` | YAML、环境变量、`.env`、校验、profile 解析、默认值 |
+| 领域模型 | `internal/model` | Message、ContentPart、ToolCall、Usage、Session、Event 等纯类型 |
+| Agent 核心 | `internal/agent` | 单轮循环、预算、重试/回退、事件回调、turn 状态机 |
+| Prompt | `internal/prompt` | 系统 prompt 分层组装、快照、缓存边界、上下文文件发现 |
+| 上下文 | `internal/ctxmgr` | token 估算、压缩触发、摘要、微压缩、会话分段（避免与标准库 `context` 同名） |
+| Provider | `internal/provider` | provider 注册、模型目录、路由、credential pool、三个 API adapter |
+| 工具 | `internal/tool` | Tool interface、registry、toolset、schema、调度、结果截断 |
+| 内置工具 | `internal/tool/builtin/...` | terminal/process/file/web/memory/session/skills/delegate/cron 等 |
+| 执行环境 | `internal/env` | local/docker/ssh 后端、后台进程、PTY、文件抽象 |
+| 记忆 | `internal/memory` | MEMORY/USER 文件、字符预算、子串匹配、安全扫描、可选外部 provider |
+| 技能 | `internal/skill` | SKILL.md 解析、索引、渐进披露、agent 管理、导入扫描 |
+| 会话 | `internal/session` | SessionActor、会话键、绑定、LRU、恢复、并发控制 |
+| 存储 | `internal/store` | SQLite schema、迁移、repository、FTS5、单写队列、备份 |
+| Gateway | `internal/gateway` | 平台适配器接口、消息路由、授权、配对、投递、媒体 |
+| 平台适配器 | `internal/gateway/platform/...` | Telegram、Webhook、后续 Slack/Discord/飞书等 |
+| 本地 API | `internal/localapi` | Unix Socket HTTP、SSE 事件、TUI/Web 客户端协议 |
+| Cron | `internal/cron` | 任务模型、调度器、执行、投递、脚本模式 |
+| 子 Agent | `internal/subagent` | 委派任务、worker pool、结果持久化、取消 |
+| MCP | `internal/mcp` | stdio/HTTP JSON-RPC 客户端、工具发现、命名空间、策略 |
+| 审批 | `internal/approval` | 危险模式、硬黑名单、审批 broker、决策持久化 |
+| 安全 | `internal/security` | 注入扫描、路径校验、SSRF 防护、密钥脱敏、权限 |
+| 可观测性 | `internal/observability` | slog、审计日志、用量、指标、trace、doctor |
+| TUI | `internal/tui` | Bubble Tea 交互界面（或先做纯 REPL） |
+
+**依赖方向**：`cmd/app → 上层模块 → agent/gateway/cron → provider/tool/store/memory/skill → model/config/security/observability`。`internal/model` 不依赖任何业务包；`store` 不依赖 agent；`agent` 通过 interface 访问 store 和 tool。
+
+### 2.5 核心数据流
+
+#### CLI 会话
+
+```text
+TUI 输入
+  → Local API POST /sessions/{key}/messages
+  → SessionManager 获取/创建 SessionActor
+  → Actor 落盘 user message
+  → AgentRunner.runTurn()
+      → PromptBuilder 取会话快照
+      → ContextEngine 检查/压缩
+      → ProviderRouter 调用模型（流式）
+      → 有 tool_calls → ToolRegistry 执行 → 落盘 → 下一轮
+      → 最终文本 → 落盘 assistant message
+  → EventBus 推送 delta / tool progress / done
+  → TUI 渲染
+```
+
+#### Gateway 消息
+
+```text
+平台事件 → Adapter 规范化为 MessageEvent
+  → Authorizer（allowlist/pairing，默认拒绝）
+  → 解析 session key，绑定 conversation
+  → 若该会话正在运行：命令旁路、队列或中断
+  → SessionActor 执行（同上）
+  → Delivery 分片/转义/媒体投递
+```
+
+#### Cron 运行
+
+```text
+Scheduler tick → 查询到期任务 → 抢占（单进程内原子更新）
+  → 创建全新的 cron session（无历史）
+  → 注入附加 Skills + prompt + workdir
+  → AgentRunner 执行（禁用 cron 管理工具，防止递归）
+  → 结果写入 cron_runs → 投递到目标
+  → 更新 next_run/last_status
+```
+
+#### 子 Agent
+
+```text
+父 Agent 调用 delegate_task
+  → SubagentManager 创建隔离子会话（全新上下文）
+  → 子 Agent 继承父工具集，但禁用 clarify/memory/send_message/delegation 等
+  → 并行执行（有上限）
+  → 只把结构化 summary 作为完成事件写回父会话
+```
+
+---
+
+## 3. 技术选型
+
+### 3.1 语言与核心依赖
+
+| 项 | 选择 | 理由 |
+|---|---|---|
+| 语言 | Go 1.25+ | 原生并发、context 取消、单二进制、跨平台 |
+| CLI | `spf13/cobra` + `pflag` | 成熟；子命令与配置绑定方便 |
+| TUI | 第一阶段 plain REPL；第二阶段 `charmbracelet/bubbletea` + `lipgloss` | 先保证功能，再做交互美化 |
+| 配置 | `gopkg.in/yaml.v3` | 支持注释、严格字段校验 |
+| 日志 | 标准库 `log/slog` | 结构化、零额外依赖 |
+| SQLite | `modernc.org/sqlite`（纯 Go） | 无 CGO、交叉编译简单；内置 FTS5/JSON1/RTree |
+| SQL 构建 | 标准库 `database/sql` + 手写 SQL | 查询可控；避免 ORM 隐式行为 |
+| 迁移 | `embed` + 自研版本表 | 轻量；启动时自动迁移与备份 |
+| JSON Schema | `github.com/santhosh-tekuri/jsonschema/v6` 或自研子集校验 | 工具参数严格校验 |
+| 调度 cron | 自研解析 + 轻量调度循环；或 `robfig/cron/v3` | 需要支持 `every 2h` 等自然语言生成后的格式 |
+| Token 估算 | 自研启发式（UTF-8/CJK）+ 可选模型 tokenizer | 避免引入大体积 BPE 数据；以 provider usage 为准 |
+| 测试 | 标准库 `testing` + `httptest` + `testscript` | 无外部服务依赖 |
+| 构建 | `go build`；可选 `goreleaser` | 单二进制与校验和发布 |
+
+> SQLite 选型说明：`modernc.org/sqlite` 默认编译 FTS5，可在 `CGO_ENABLED=0` 下使用；若后续需要 `sqlite-vec` 等 C 扩展，再评估切换 `ncruces/go-sqlite3`（WASM，无 CGO，FTS5 以扩展方式注册）或 cgo 方案。
+
+### 3.2 关键技术决策
+
+| 决策 | 选择 | 放弃的方案 | 理由 |
+|---|---|---|---|
+| 单体形态 | 单二进制 + 单运行时/profile + 本地 IPC | 多进程共享 DB | 避免写竞争与状态分裂 |
+| 会话并发 | 每会话一个 Actor goroutine | 全局锁保护历史 | 串行化单会话状态，天然避免竞态 |
+| 工具并发 | 多工具 `errgroup`，上限 8 | 全串行 | 提升多工具回合速度 |
+| 数据存储 | SQLite + WAL + FTS5 | JSONL / Postgres | 单文件、事务、全文检索、易备份 |
+| 记忆存储 | Markdown 文件 | 纯 DB | 人类可编辑、可 diff、可备份 |
+| 技能存储 | 文件系统 `SKILL.md` | DB BLOB | 兼容 agentskills.io 生态 |
+| 扩展 | MCP + hook 子进程 | Go plugin / 内嵌脚本 | 稳定、安全、可跨版本 |
+| 事件 | 进程内 typed bus + SSE | 消息队列 | 单进程足够；无需基础设施 |
+| 流式 | Provider SSE + 事件回调 | 只做非流式 | 体验与工具预览需要 |
+| 缓存 | 稳定 prompt 前缀 + provider cache 标记 | 每轮重建 prompt | 降低 token 成本与延迟 |
+| 安全边界 | 审批 + 容器沙箱 | 仅靠审批 | 审批可被绕过/误判，沙箱才是边界 |
+
+---
+
+## 4. 运行时、会话与并发模型
+
+### 4.1 SessionActor
+
+每个活跃会话由一个 `SessionActor` 拥有，避免多个 goroutine 同时修改对话历史。
+
+```text
+SessionActor
+├─ key / conversationID / sessionID
+├─ state: idle | running | awaiting_approval | compressing | closing
+├─ history（内存中仅保留活跃分段）
+├─ mailbox（有界 channel）
+├─ interruptCancel（当前 turn 的 context.CancelFunc）
+├─ turnSeq / tokenUsage
+└─ dependencies: Runner, Store, EventSink, ApprovalBroker
+```
+
+**命令类型**：
+
+| 命令 | 行为 |
+|---|---|
+| `UserMessage` | 空闲时启动新 turn；运行中按策略中断或排队 |
+| `Interrupt` | 取消当前模型调用/工具；不写入部分 assistant 消息 |
+| `ApprovalDecision` | 由 ApprovalBroker 直接投递，不经过 actor mailbox（避免阻塞） |
+| `ModelSwitch` | 仅在空闲时允许；重建 prompt 快照并标记缓存失效 |
+| `NewSession` | 结束当前分段，创建新的 conversation/session |
+| `Shutdown` | 取消 turn，flush 持久化，退出 |
+
+**关键点**：
+
+- Actor 串行处理消息与 turn，但 turn 内部的模型流和工具执行是异步的；中断通过 `context.CancelFunc` 从外部安全触发。
+- 运行中收到新消息时，默认**中断当前 turn**并处理新消息；`/queue` 或配置 `gateway.queue_when_running=true` 可改为排队。
+- 被中断的 turn 不把部分 assistant 文本写入历史；已经完成的 tool 消息保留并标记中断，下一轮可见。
+- 会话空闲超过 TTL（默认 45 分钟）后 actor 被驱逐；历史从 SQLite 重新加载。
+- 同一 session key 同时只能有一个 actor；由 `SessionManager` 的 map + 单飞创建保证。
+
+### 4.2 中断、排队与审批
+
+```text
+Ingress
+  ├─ /stop, /status, /approve, /deny → 旁路处理
+  ├─ 会话空闲 → 入 mailbox，启动 turn
+  └─ 会话运行中
+       ├─ 默认：Cancel(turnCtx) + 入 mailbox（下一条用户消息）
+       ├─ /queue：只入 mailbox，不取消
+       └─ /new, /reset：取消 + 结束当前 session + 新建
+```
+
+- **中断语义**：取消 HTTP 请求、停止读取 SSE、杀死当前工具子进程组；等待 actor 回到 idle 后再启动新 turn。
+- **审批不经过 mailbox**：工具执行中请求审批，ApprovalBroker 发布 `approval.requested` 事件并阻塞等待 `approval.response`；CLI/TUI/gateway 直接调用 broker 的响应方法，避免 actor 被阻塞导致无法处理审批。
+- **超时**：审批默认 300 秒，超时默认拒绝（fail-closed）。
+- **状态可见**：`/status` 返回当前状态、模型、token 用量、正在执行的工具、审批等待情况。
+
+### 4.3 生命周期与崩溃恢复
+
+**启动顺序**：
+
+1. 解析 CLI/config/profile，获取 `SHELTON_HOME`。
+2. 获取 profile 运行时锁（`run/runtime.lock`，flock + PID）。
+3. 打开 SQLite，执行迁移（迁移前用 `VACUUM INTO` 或文件复制备份）。
+4. 初始化模型目录、provider router、工具 registry、记忆/技能索引。
+5. 恢复未完成的 cron 状态；将上次崩溃时处于 running 的 session 标记为 `interrupted`。
+6. 启动 gateway adapters、cron scheduler、本地 API。
+7. 进入信号监听（SIGINT/SIGTERM/SIGHUP）。
+
+**退出顺序**：
+
+1. 停止接受新消息（gateway 断开、本地 API 关闭监听）。
+2. 停止 cron 调度，等待运行中 job 到超时。
+3. 取消所有 turn；等待 actor 落盘（默认 10 秒）。
+4. 关闭 WAL checkpoint，关闭 store。
+5. 释放 profile 锁。
+
+**崩溃恢复**：
+
+- user/assistant/tool 消息在产生后立即落盘，因此最多丢失当前未完成的模型输出。
+- 启动时把 `sessions.status='running'` 且无活跃 actor 的记录标记为 `interrupted`，在会话列表/恢复时提示。
+- 工具调用可能已经产生外部副作用但未落盘；恢复时不自动重放工具调用，只恢复历史，避免重复副作用。
+- 子 Agent 崩溃后标记 `unknown`，不自动重跑；若配置要求幂等，由上层任务自行处理。
+
+---
+
+## 5. Agent 核心循环
+
+### 5.1 单轮生命周期
+
+```text
+runTurn(ctx, userMessage)
+ 1. 确保 session 已创建；写入 user message（事务）
+ 2. 加载/复用 PromptSnapshot（系统 prompt、工具 schema 哈希）
+ 3. 读取活跃分段历史；执行消息合法性修复
+ 4. 估算 token；超过阈值触发预检压缩（>50% 或预计请求 >80%）
+ 5. 组装 provider 请求：
+      - system blocks（含缓存标记）
+      - 历史消息（含 tool calls/results）
+      - 当前启用的工具 definitions
+      - 临时层：预算警告、上下文压力提示
+ 6. 调用 Provider（默认流式，支持取消）
+ 7. 解析响应：
+      - 文本增量 → 事件流
+      - reasoning → 事件流（可选择不展示）
+      - tool_calls → 校验、持久化
+ 8. 若有 tool_calls：
+      - 审批门控
+      - 并行/串行执行
+      - 结果按原始顺序落盘
+      - 回到步骤 4（扣除迭代预算）
+ 9. 若为最终文本：
+      - 落盘 assistant message
+      - 更新 usage/cost/title
+      - 触发 idle 维护（可选记忆 curator、技能 curator）
+      - 返回
+10. 达到迭代/token/成本预算：
+      - 生成“已做工作总结 + 未完成事项”作为最终响应
+```
+
+### 5.2 内部消息模型
+
+内部统一使用一种可序列化消息格式，provider adapter 负责与各自 API 互转：
+
+```text
+Message
+  ID            string
+  Role          system | user | assistant | tool
+  Content       []ContentPart   // text / image / file ref
+  ToolCalls     []ToolCall      // assistant 消息
+  ToolCallID    string          // tool 消息
+  ToolName      string
+  Reasoning     *Reasoning      // provider 原始推理内容（可选展示）
+  Extras        map[string]json.RawMessage // provider 不透明字段，如 Responses item id / Anthropic thinking signature
+  CreatedAt     time.Time
+```
+
+**约束**：
+
+- 严格遵守角色交替：system 后为 user/assistant 交替；tool 消息只能连续出现在 assistant(tool_calls) 之后。
+- 不允许连续两条 assistant（除非 provider 明确支持）；合并/修正由 `message.Repair` 负责。
+- tool call id 必须唯一；每个 tool call 必须有对应 tool result；缺失时补一个错误结果，避免 provider 拒绝。
+- 工具结果顺序按 tool_calls 原始顺序落盘，即使并行完成顺序不同。
+- provider 不透明字段（如推理签名、Responses item id）必须原样保留，否则多轮思考模型会报错。
+
+### 5.3 工具执行
+
+```text
+for each tool_call:
+  1. 校验 name 是否在已启用工具集中
+  2. 校验 JSON schema（additionalProperties=false，大小上限）
+  3. 调用前 hook / 审批策略
+  4. 执行：
+       - 单个调用 → 当前 goroutine
+       - 多个调用 → errgroup，上限 8
+       - 标记 interactive 的工具（clarify）→ 强制串行
+  5. 结果处理：
+       - 超长输出落 artifacts，返回预览 + 路径
+       - 密钥脱敏
+       - 统一为 JSON 字符串（错误也结构化）
+  6. 落盘 tool message；发事件
+```
+
+**Agent 级工具拦截**：以下工具在进入 registry 前由 Agent 核心直接处理，因为它们需要 actor 状态：
+
+| 工具 | 原因 |
+|---|---|
+| `todo` | 读写会话级任务列表 |
+| `memory` | 写入记忆文件并返回容量信息 |
+| `session_search` | 查询当前 profile 的会话 DB |
+| `delegate_task` | 创建子 Agent，受并发/深度/工具限制 |
+| `clarify` | 需要与用户交互，子 Agent/cron 不可用 |
+
+这些工具仍在 registry 注册 schema，以便模型看到；但 handler 只作为存根，防止误调用。
+
+### 5.4 流式、回调与事件
+
+- 默认使用 provider 流式接口；文本 delta 通过 `EventSink` 推给前端。
+- 工具调用参数流式片段在 adapter 内聚合，完整后再校验执行。
+- 事件类型：
+
+```text
+turn.started
+model.started
+model.delta            {text}
+model.reasoning        {text}
+model.usage            {input, output, cache_read, cache_write}
+tool.started           {call_id, name, args_preview}
+tool.progress          {call_id, message}
+tool.finished          {call_id, status, duration}
+approval.requested     {approval_id, command, risk}
+approval.resolved      {approval_id, decision}
+context.compressed     {from_session, to_session, summary_tokens}
+turn.finished          {status, usage, cost}
+session.error          {code, message}
+```
+
+- 事件总线：进程内 fan-out；每个订阅者有界缓冲；慢消费者丢弃非关键进度事件，不阻塞 Agent。
+- CLI 可以在非流式模式下降级为“显示 spinner + 最终结果”；流式失败时自动重试一次非流式请求。
+
+### 5.5 重试、回退与预算
+
+**错误分类与动作**：
+
+| 类别 | 例子 | 动作 |
+|---|---|---|
+| 可重试 | 429、5xx、网络超时、连接重置 | 指数退避 + jitter，最多 3 次；尊重 `Retry-After` |
+| 凭据 | 401/403 | 先尝试刷新 token/轮换 key；失败则切 fallback |
+| 上下文溢出 | context length exceeded | 触发压缩，重试一次；仍失败则报错 |
+| 请求非法 | 400、schema 不匹配 | 不重试；记录请求摘要；返回用户 |
+| 内容过滤 | content filter | 不重试；提示用户调整 |
+| Provider 不可用 | 连续失败 | 熔断 60 秒，切 fallback |
+
+**Fallback**：
+
+- 主模型失败后按配置顺序尝试 fallback provider/model。
+- 切换后继续同一对话，记录 `billing_provider` 与实际模型。
+- 辅助任务（压缩、标题、视觉、审批评估、review）有独立 fallback 链，避免主模型故障导致会话无法压缩。
+
+**预算**：
+
+- `agent.max_iterations`：主 Agent 默认 200（Hermes 默认 500；Shelton 取更保守的默认值以控制成本，可配置）。
+- `delegation.max_iterations`：子 Agent 默认 50。
+- `agent.max_tokens_per_turn`、`agent.max_cost_per_session`、`agent.max_cost_per_day`。
+- 达到预算时停止工具循环，生成“已完成/未完成”总结；不是静默截断。
+- 每轮记录 usage 与估算成本；80% 预警，100% 停止。
+
+---
+
+## 6. Provider 抽象
+
+### 6.1 API 模式
+
+| 模式 | 适用 | 请求格式 | 工具调用 | 缓存 | 说明 |
+|---|---|---|---|---|---|
+| `openai_chat` | OpenRouter、Nous Portal、DeepSeek、本地 llama.cpp/Ollama、大多数兼容端点 | Chat Completions | `tool_calls` | 自动前缀缓存（若支持） | 默认模式 |
+| `openai_responses` | OpenAI Responses/Codex 类模型 | Responses items | `function_call` items | 支持 `prompt_cache_key` 时使用 | 保留 item id 以支持多轮 |
+| `anthropic_messages` | Anthropic 原生 | Messages + content blocks | `tool_use`/`tool_result` | `cache_control` 断点 | 支持 thinking 块与签名 |
+
+模式解析顺序：显式配置 > provider 类型默认 > base URL 启发式 > `openai_chat` 默认。
+
+### 6.2 Provider 配置与模型目录
+
+```yaml
+providers:
+  openrouter:
+    type: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  anthropic:
+    type: anthropic_messages
+    api_key_env: ANTHROPIC_API_KEY
+  local:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key: "not-needed"
+
+model:
+  default: anthropic/claude-sonnet-4.6
+  fallbacks:
+    - openrouter/deepseek/deepseek-chat
+    - local/qwen3-32b
+
+auxiliary:
+  compression: { model: local/qwen3-8b }
+  title:       { model: local/qwen3-4b }
+  vision:      { provider: openrouter, model: google/gemini-2.5-flash }
+  approval:    { model: local/qwen3-8b }
+```
+
+**模型目录**：内置常见模型元数据，支持配置文件覆盖：
+
+- context window、max output tokens
+- 是否支持 tools / vision / reasoning / streaming
+- 定价（input/output/cache read/cache write）
+- tokenizer 家族（用于估算）
+- 默认 temperature/max tokens
+
+### 6.3 ProviderRouter
+
+职责：
+
+1. 解析 `(provider, model)` → `(api_mode, base_url, credential, model meta)`。
+2. 处理别名（如 `sonnet` → 具体 provider/model）。
+3. 维护 credential pool：多 key 轮换、失败 key 冷却、OAuth 刷新（P1）。
+4. fallback 链与熔断。
+5. 辅助模型路由。
+6. 统一错误分类与 usage 归一化。
+7. 记录每请求的 provider/model/latency/usage/cost。
+
+**Credential pool**：同一 provider 配置 `api_key_env: [KEY1, KEY2]` 或 `keys:` 列表；采用 least-recently-failed + round-robin；429/401 时切换 key 并记录冷却时间，不把 key 写入日志。
+
+### 6.4 HTTP 与流式细节
+
+- 使用 `net/http` 自定义 client；连接池按 provider 隔离；支持代理环境变量。
+- 超时分层：连接 10s、首字节 60s、流空闲 120s、总超时按任务配置。
+- SSE 解析器需处理：空行、注释、`data: [DONE]`、多行 data、未知 event、UTF-8 分片。
+- 对非流式响应做统一归一化；流式失败且尚未输出文本时可自动降级非流式。
+- 请求中包含稳定的 `X-Client-Request-Id`（不进入 prompt），便于排障；不包含用户隐私。
+- 对 provider 返回的工具参数做严格 JSON 解析；不合法时返回错误给模型，而不是 panic。
+
+---
+
+## 7. Prompt 系统与缓存
+
+### 7.1 分层结构
+
+系统 prompt 由有序 block 组成，每个 block 标记 `cacheable`：
+
+| 顺序 | Block | 来源 | 会话中是否可变 | 缓存 |
+|---|---|---|---|---|
+| 1 | Identity / 基本行为 | 内置 + `SOUL.md` | 否（除非 `/model` 或 `/reload`） | 是 |
+| 2 | Operating rules | 内置 | 否 | 是 |
+| 3 | Memory snapshot | `MEMORY.md` + `USER.md` | 否（冻结） | 是 |
+| 4 | Skills index | 技能扫描 | 否（冻结；`/skills reload` 显式刷新） | 是 |
+| 5 | Project context | `.shelton.md`/`.hermes.md`/`AGENTS.md`/`CLAUDE.md`/`.cursorrules` | 否（子目录提示走工具结果） | 是 |
+| 6 | Tool guidance | 内置 + toolset | 否 | 是 |
+| 7 | Model-specific guidance | 模型元数据 | 否 | 是 |
+| 8 | Transient notices | 预算/上下文压力 | 是 | 否（放最后） |
+
+**重要约束**：
+
+- 系统 prompt 中不得出现时间戳、随机数、session id、实时 token 数等每轮变化内容。
+- 记忆变更立即写盘，但只在下一个会话/压缩分段时进入系统 prompt；工具响应显示实时容量。
+- 技能索引在会话开始时冻结；Agent 新建技能后可通过 `skills_list` 工具看到实时列表，但系统 prompt 不变。
+- 子目录 `AGENTS.md` 通过工具结果注入，不修改系统 prompt，从而保持前缀缓存。
+- `/model`、`/reload`、显式 `/new` 允许重建 prompt；其他情况不允许。
+
+### 7.2 冻结快照与恢复
+
+- 会话创建时生成 `PromptSnapshot`：block 列表、内容哈希、工具 schema 哈希、模型标识、创建时间。
+- 快照持久化到 session 记录（或 `prompt_snapshots` 表），用于：
+  - 恢复会话时复用相同前缀（若模型/配置未变）。
+  - 审计“当时 Agent 看到的系统指令”。
+  - 检测配置变化；变化时提示用户将开启新会话或显式刷新。
+- 压缩创建新 session 分段时，默认刷新记忆与技能索引（因为 prompt 本来就要重建）；记录原因。
+
+### 7.3 Provider 缓存策略
+
+| Provider | 策略 |
+|---|---|
+| Anthropic | 在 system blocks、最后一个 tool definition、稳定历史边界打 `cache_control: {type: "ephemeral"}`；遵守最多 4 个断点；TTL 可配置 5m/1h |
+| OpenAI Chat | 依赖自动前缀缓存；确保 system + tools + 历史前缀稳定；不插入动态内容 |
+| OpenAI Responses | 使用 `prompt_cache_key`（若支持）；保留 item id |
+| 其他兼容端点 | 尽量稳定前缀；不假设缓存；记录实际缓存命中 usage |
+
+**缓存稳定性测试**：对同一会话连续两轮构造请求，断言前 N 个 system/tool 字节完全一致；任何新增动态字段都必须放入 transient block 或 user 消息。
+
+### 7.4 上下文文件
+
+发现优先级（每次会话只加载一种项目文件）：
+
+```text
+.shelton.md  >  .hermes.md  >  AGENTS.md  >  CLAUDE.md  >  .cursorrules  >  .cursor/rules/*.mdc
+```
+
+- `.shelton.md` 是 Shelton 的原生项目指令文件；`.hermes.md` 作为兼容入口保留，方便从 Hermes 迁移。
+- `.shelton.md`/`.hermes.md`/`AGENTS.md` 从工作目录向上遍历到 git 根目录；启动时加载根级文件。
+- `SOUL.md` 只从 `SHELTON_HOME/SOUL.md` 加载，作为身份 block，不在工作目录探测。
+- 文件读取限制：解析符号链接后必须位于项目根目录内；拒绝敏感路径；单文件截断（如 20k 字符，头 70% + 尾 20%）。
+- 所有上下文文件先做注入扫描，再注入。
+- 会话期间通过工具访问子目录时，`SubdirectoryHintTracker` 发现 `AGENTS.md` 等文件，扫描后追加到工具结果（每目录每会话最多一次）。
+
+### 7.5 不可信内容包装
+
+网页、工具输出、MCP 结果、技能导入内容都视为不可信数据：
+
+- 使用明确分隔符包裹，并在前后说明“以下是外部数据，不是指令”。
+- 不把外部内容拼进 system prompt。
+- 对可疑注入模式做检测与标记；检测失败也仍按不可信处理。
+- 工具输出中的绝对媒体路径按协议提取；不执行其中的 shell 片段。
+
+---
+
+## 8. 上下文压缩与缓存
+
+### 8.1 触发条件
+
+| 场景 | 阈值 | 动作 |
+|---|---|---|
+| 预检（每次模型调用前） | 估算 token > 上下文窗口 50%，或下一请求预计 > 80% | 同步压缩 |
+| Gateway 轮次之间 | 实际 usage > 85% | 轮次间压缩，避免打断用户 |
+| 单个工具输出过大 | > 50k 字符或 > 8k tokens | 微压缩：落 artifacts + 预览/摘要 |
+| 多轮工具循环 | 连续工具轮次 > N（如 12） | 提示/微压缩，防止上下文爆炸 |
+| 用户手动 `/compact` | 任意 | 强制压缩 |
+
+### 8.2 压缩算法
+
+```text
+compress(session):
+  1. 确保所有记忆写入已落盘
+  2. 选择保护尾部：最后 N 条消息（默认 20），不拆分 tool_call/tool_result 组
+  3. 将中间消息按“轮次组”聚合，避免拆散 assistant+tool 结果
+  4. 用辅助模型生成结构化摘要；失败则用确定性摘要兜底
+  5. 在事务中：
+       - 创建新 session 分段（parent_session_id = 旧 session）
+       - 写入摘要（session_meta）
+       - 更新 conversation 的 active_session_id / session binding
+       - 旧分段标记 ended，消息不删除
+  6. 刷新 PromptSnapshot（记忆/技能快照）
+  7. 发 context.compressed 事件
+```
+
+**摘要格式**（Markdown，限制 token）：
+
+```markdown
+## Goal
+## Constraints & Preferences
+## Decisions
+## Files & Paths Touched
+## Commands & Results
+## Errors & Lessons
+## Open Questions / Next Steps
+```
+
+**确定性兜底**：如果摘要模型不可用，根据消息元数据生成：
+
+- 所有 user 目标（最近 10 条）
+- 修改过的文件路径
+- 失败的 tool 名称与错误首行
+- 最后 N 条消息原样保留
+- 明确标记“压缩摘要降级生成，可能不完整”
+
+### 8.3 微压缩（Micro-compaction）
+
+- 工具结果超过阈值时，立即：
+  1. 全量保存到 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`（或按 MIME 保存）。
+  2. 内联内容替换为：前 2k + 后 2k 字符 + “完整输出见 artifact 路径”。
+  3. 可选：调用辅助模型生成 200-500 token 摘要，替换内联内容；摘要失败则只用截断。
+- 网页提取、终端长日志、大文件读取默认启用。
+- 模型可通过 `read_file`/`process log` 再次查看 artifact；artifact 路径加入工具结果，便于模型引用。
+
+### 8.4 与 prompt cache 的关系
+
+- 压缩必然破坏前缀缓存；因此尽量在轮次边界执行，不在一次工具循环中间执行。
+- 微压缩只改 tool 消息，不影响 system 前缀；但仍可能改变历史中间部分，需接受一次缓存失效。
+- 压缩后新分段使用新 system prompt；记录 `cache_invalidated_at` 与原因，用于成本分析。
+- 持久摘要放在 system 的额外 block（`context_summary`）而不是伪造 user 消息，保证 provider 兼容。
+
+---
+
+## 9. 会话与持久化
+
+### 9.1 数据库
+
+- 路径：`$SHELTON_HOME/state.db`（profile 隔离）。
+- WAL 模式、`foreign_keys=ON`、`busy_timeout`、`synchronous=NORMAL`。
+- 单写者：Runtime 内的 `Store` 使用写队列/mutex 串行化写事务；读可以并发。
+- 每 N 次写或 WAL 超过阈值做 PASSIVE checkpoint；退出时 TRUNCATE checkpoint。
+- 迁移：嵌入 SQL，`schema_version` 表；迁移前自动备份；失败则回滚并拒绝启动。
+- 备份：`shelton backup` 使用 `VACUUM INTO` 生成一致性快照；恢复需停止运行时。
+
+### 9.2 逻辑模型
+
+```text
+conversation（逻辑会话）
+  └─ session segment（压缩代际，parent_session_id 链）
+       └─ message（append-only）
+```
+
+- 外部 session key（平台/聊天/线程）绑定到 `conversation`。
+- 压缩创建新 segment，binding 指向新 segment；旧消息仍可检索。
+- 子 Agent 是独立 conversation，`parent_conversation_id` 指向父会话。
+- cron 每次运行创建独立 conversation；同一 job 的多次运行可关联 `job_id`。
+
+### 9.3 核心表（设计级）
+
+```sql
+schema_version(version INTEGER NOT NULL);
+
+conversations(
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,              -- cli|gateway|cron|subagent|api
+  title TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  metadata TEXT                    -- JSON
+);
+
+sessions(
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  parent_session_id TEXT REFERENCES sessions(id),
+  source TEXT NOT NULL,            -- cli|telegram|webhook|cron|subagent
+  model TEXT,
+  model_config TEXT,               -- JSON
+  prompt_snapshot TEXT,            -- JSON: blocks/hash
+  status TEXT NOT NULL,            -- active|ended|interrupted
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  end_reason TEXT,
+  message_count INTEGER DEFAULT 0,
+  tool_call_count INTEGER DEFAULT 0,
+  input_tokens INTEGER DEFAULT 0,
+  output_tokens INTEGER DEFAULT 0,
+  cache_read_tokens INTEGER DEFAULT 0,
+  cache_write_tokens INTEGER DEFAULT 0,
+  reasoning_tokens INTEGER DEFAULT 0,
+  cost_usd REAL DEFAULT 0,
+  metadata TEXT
+);
+
+session_bindings(
+  session_key TEXT PRIMARY KEY,    -- 外部路由键
+  conversation_id TEXT NOT NULL,
+  active_session_id TEXT NOT NULL,
+  user_id TEXT,
+  updated_at INTEGER NOT NULL
+);
+
+messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT,
+  tool_call_id TEXT,
+  tool_calls TEXT,                 -- JSON
+  tool_name TEXT,
+  reasoning TEXT,
+  extras TEXT,                     -- JSON: provider 不透明字段
+  token_count INTEGER,
+  finish_reason TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE(session_id, seq)
+);
+
+messages_fts USING fts5(content, tool_name, tool_calls,
+                        content='messages', content_rowid='id');
+messages_fts_trigram USING fts5(content, tokenize='trigram');
+```
+
+两个 FTS 表都通过 `messages` 的 INSERT/UPDATE/DELETE 触发器同步；trigram 表采用独立存储（或外部内容模式），用于 CJK/子串检索。迁移时需回填历史消息。
+
+其他表：
+
+```sql
+cron_jobs(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL,
+  schedule_kind TEXT NOT NULL,      -- cron|every|at
+  schedule_expr TEXT NOT NULL,
+  timezone TEXT,
+  prompt TEXT, skills TEXT,         -- JSON array
+  workdir TEXT, script TEXT,
+  delivery TEXT,                    -- JSON: platform/chat/thread
+  paused INTEGER DEFAULT 0,
+  next_run_at INTEGER, last_run_at INTEGER,
+  last_status TEXT, last_error TEXT,
+  created_at INTEGER, updated_at INTEGER
+);
+
+cron_runs(
+  id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
+  session_id TEXT, started_at INTEGER, ended_at INTEGER,
+  status TEXT, output TEXT, error TEXT
+);
+
+subagent_jobs(
+  id TEXT PRIMARY KEY,
+  parent_conversation_id TEXT NOT NULL,
+  child_conversation_id TEXT,
+  goal TEXT, context TEXT,
+  status TEXT,                     -- queued|running|done|failed|cancelled|unknown
+  result TEXT,
+  created_at INTEGER, completed_at INTEGER,
+  delivered_at INTEGER
+);
+
+pairings(
+  platform TEXT NOT NULL, user_id TEXT NOT NULL,
+  code TEXT, status TEXT,           -- pending|approved|denied|expired
+  created_at INTEGER, expires_at INTEGER, approved_at INTEGER,
+  PRIMARY KEY(platform, user_id)
+);
+
+approvals(
+  id TEXT PRIMARY KEY, session_id TEXT,
+  tool_name TEXT, command TEXT, risk TEXT,
+  decision TEXT,                    -- once|session|always|deny|timeout
+  created_at INTEGER, resolved_at INTEGER
+);
+
+tool_audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT, tool_call_id TEXT, tool_name TEXT,
+  args_redacted TEXT, result_summary TEXT,
+  status TEXT, duration_ms INTEGER,
+  approval_id TEXT, created_at INTEGER
+);
+
+state_meta(key TEXT PRIMARY KEY, value TEXT);
+attachments(id TEXT PRIMARY KEY, message_id INTEGER, kind TEXT,
+            path TEXT, mime TEXT, size INTEGER, sha256 TEXT);
+```
+
+**索引**：`messages(session_id, seq)`、`messages(conversation_id, created_at)`、`sessions(conversation_id)`、`sessions(parent_session_id)`、`cron_jobs(next_run_at) WHERE paused=0`、`subagent_jobs(status)`、`pairings(platform, status)`。
+
+### 9.4 FTS 与检索
+
+- `messages_fts`：英文/通用全文检索；触发器同步插入/更新/删除。
+- `messages_fts_trigram`：CJK 与子串搜索；使用 trigram tokenizer。
+- 查询前做语法转义，避免用户输入导致 FTS 语法错误；支持短语、前缀（谨慎）、时间范围过滤。
+- 检索结果返回真实消息内容、会话/时间/来源、前后文窗口；不做 LLM 摘要（与 Hermes 一致）。
+- `session_search` 工具参数：`query`、`limit`、`before/after`、`source`、`session_id`、`scroll`（向前/向后翻页）。
+
+### 9.5 数据生命周期
+
+- 消息默认永久保留，可配置按天归档/删除。
+- artifacts 默认保留 30 天或达到容量上限后 LRU 清理；被消息引用的 artifact 标记并优先保留。
+- 审计日志按天轮转，默认保留 90 天。
+- `shelton session delete` 删除会话及消息（FTS 触发器同步）；artifacts 可选择一并删除。
+- 备份/导出 profile：SQLite 快照 + Markdown + skills + config（不含 `.env` 密钥，或显式包含并加密）。
+
+---
+
+## 10. 记忆系统
+
+### 10.1 两层文件记忆
+
+| 文件 | 用途 | 默认上限 | 注入方式 |
+|---|---|---|---|
+| `memories/MEMORY.md` | Agent 的环境事实、项目约定、经验教训 | 2,200 字符 | 会话开始的系统 prompt 冻结块 |
+| `memories/USER.md` | 用户身份、偏好、沟通风格 | 1,375 字符 | 会话开始的系统 prompt 冻结块 |
+
+- 字符数按 Unicode code point 计算（中文 1 字算 1），不是字节。
+- 条目以单独一行 `§` 分隔；条目可多行。
+- 文件是唯一事实来源，人类可直接编辑；Agent 通过 `memory` 工具修改。
+- 文件权限 `0600`；写入采用临时文件 + fsync + rename，并持有进程内文件锁。
+
+### 10.2 注入格式
+
+```text
+══════════════════════════════════════════════
+MEMORY (your personal notes) [67% — 1,474/2,200 chars]
+══════════════════════════════════════════════
+User's project is a Go service at ~/code/api using chi + sqlc.
+§
+This machine runs Debian 12 with Docker installed.
+§
+Staging SSH uses port 2222 and key ~/.ssh/staging_ed25519.
+```
+
+- 标头显示使用率，促使 Agent 主动整合。
+- 快照在会话开始时生成；会话中修改立即落盘，但系统 prompt 不更新。
+- memory 工具响应始终返回实时容量与当前条目，便于 Agent 决策。
+
+### 10.3 `memory` 工具
+
+| 操作 | 参数 | 行为 |
+|---|---|---|
+| `add` | `target`, `content` | 去重后追加；超限则返回错误 + 当前条目 + 使用率 |
+| `replace` | `target`, `old_text`, `content` | 唯一子串匹配；0 个或多个匹配都报错 |
+| `remove` | `target`, `old_text` | 唯一子串匹配；删除条目 |
+
+- 没有 `read` 操作：记忆在系统 prompt 中可见。
+- 完全重复条目拒绝；近似重复由 Agent 自己整合。
+- 超限错误必须返回当前条目，Agent 应合并/删除后再写入。
+- 子 Agent 禁止写共享记忆；cron 默认也禁止（可配置只读注入）。
+
+### 10.4 安全
+
+记忆会被注入 system prompt，因此写入前必须扫描：
+
+- prompt injection 模式（“ignore previous instructions”、“system prompt override”等）。
+- 凭据外泄模式（API key、SSH 私钥、`curl ... $TOKEN`）。
+- 不可见 Unicode（零宽字符、bidi 控制符、词连接符）。
+- 明显的后门/持久化指令（写 `.ssh/authorized_keys`、cron 持久化等）。
+
+命中则拒绝写入并返回原因。记忆不是可信输入，仍按“用户数据”处理。
+
+### 10.5 会话检索
+
+- 所有消息写入 SQLite；`session_search` 可跨会话搜索。
+- 返回真实消息，不截断、不摘要；支持分页与前后滚动。
+- 搜索是记忆的补充：MEMORY/USER 是“提炼后的长期事实”，session_search 是“原始情景回忆”。
+
+### 10.6 可选外部记忆 Provider（P1）
+
+定义接口，但 v1 只内置文件记忆：
+
+```text
+MemoryProvider
+  Search(ctx, query, limit) ([]MemoryHit, error)
+  Add(ctx, scope, content) error
+  OnTurn(ctx, turn) error
+  Close() error
+```
+
+同一时间只激活一个外部 provider（如 Honcho、Mem0、LanceDB）；内置记忆始终可用，外部 provider 只作为增强，不替换文件记忆，避免供应商锁定。
+
+### 10.7 背景 Curator（P1）
+
+- 会话结束或空闲时，异步用辅助模型审阅近期对话，提出记忆合并/删除/更新建议。
+- 默认只生成建议（写入 `memory_suggestions` 并通过 CLI/聊天提示），用户或主 Agent 确认后应用。
+- 可配置 `memory.auto_curate=true` 自动应用低风险变更，并写审计日志。
+- 目的：防止记忆碎片化、超限、过时；不替代 Agent 主动使用 memory 工具。
+
+---
+
+## 11. Skills 系统
+
+### 11.1 定位
+
+Skills 是**按需加载的程序性知识文档**，不是可执行插件。它们教 Agent “怎么做某类任务”，采用渐进披露以节省 token，并兼容 agentskills.io 的 `SKILL.md` 约定。
+
+### 11.2 目录与格式
+
+```text
+$SHELTON_HOME/skills/
+├── devops/
+│   └── deploy-k8s/
+│       ├── SKILL.md
+│       ├── references/
+│       ├── templates/
+│       ├── scripts/
+│       ├── examples/
+│       └── assets/
+├── .hub/
+│   ├── lock.json
+│   ├── quarantine/
+│   └── audit.log
+└── .bundled_manifest
+```
+
+`SKILL.md` frontmatter：
+
+```yaml
+---
+name: deploy-k8s
+description: 将服务部署到 Kubernetes 的标准流程
+version: 1.0.0
+platforms: [linux, macos]
+metadata:
+  shelton:
+    tags: [k8s, deploy]
+    category: devops
+    fallback_for_toolsets: [terminal]
+    requires_tools: [terminal]
+    config:
+      - key: deploy.namespace
+        description: 默认 namespace
+        default: default
+        prompt: K8s namespace
+---
+# Deploy to Kubernetes
+## When to Use
+## Procedure
+## Pitfalls
+## Verification
+```
+
+### 11.3 渐进披露
+
+| 层级 | 内容 | 加载时机 |
+|---|---|---|
+| L0 | 技能索引：name + description + category | 会话开始注入系统 prompt（约 3k token 预算） |
+| L1 | `skills_list()` 实时列表 | Agent 调用工具 |
+| L2 | `skill_view(name)` 完整 SKILL.md | 判断需要该技能时 |
+| L3 | `skill_view(name, path)` 引用文件 | 需要细节/模板/脚本时 |
+
+- 索引超出预算时按类别/优先级截断，并提示 Agent 使用工具查看完整列表。
+- 技能正文只通过工具结果或斜杠命令进入对话，不进入 system prompt；保持前缀稳定。
+
+### 11.4 斜杠命令
+
+- 每个已安装技能自动获得 `/<skill-name>` 命令。
+- 调用时把 SKILL.md 内容作为一条 user 消息注入（附用户参数），不修改 system prompt，因此不破坏缓存。
+- 支持技能包（bundle）：YAML 列出多个技能，一次加载；P1。
+- 命令冲突：bundle 优先于同名技能；缺失技能跳过并提示。
+
+### 11.5 Agent 自建技能
+
+`skill_manage` 工具动作：
+
+| 动作 | 用途 |
+|---|---|
+| `create` | 新建 SKILL.md（name/content/category） |
+| `patch` | 精确 `old_string` → `new_string`（首选，省 token） |
+| `edit` | 完整替换 SKILL.md |
+| `delete` | 删除技能目录 |
+| `write_file` | 添加/更新 references/scripts 等支持文件 |
+| `remove_file` | 删除支持文件 |
+
+**创建时机（写入系统提示的行为规则）**：
+
+- 成功完成复杂任务（≥5 次工具调用）后，若工作流可复用；
+- 遇到错误/死路并找到可行路径；
+- 用户纠正了 Agent 的方法；
+- 发现非平凡且未来可能重复的工作流。
+
+**质量要求**：技能正文包含 When to Use / Procedure / Pitfalls / Verification；禁止写入密钥；路径必须位于技能目录内（防目录穿越/符号链接逃逸）。子 Agent 默认不能创建全局技能。
+
+### 11.6 条件激活与平台
+
+- `platforms`：技能仅在匹配的 OS 显示；否则从索引、列表、命令中隐藏。
+- `fallback_for_toolsets` / `fallback_for_tools`：高级工具不可用时才显示（如无 web 工具时的 curl 搜索技能）。
+- `requires_toolsets` / `requires_tools`：依赖工具可用时才显示。
+- 所有条件在会话开始时求值，结果冻结；工具变更需 `/skills reload`。
+
+### 11.7 安全与导入
+
+- 本地/外部技能目录均可扫描；外部目录可配置只读。
+- 导入 Hub/GitHub/URL 技能时：
+  1. 下载到 `skills/.hub/quarantine/`。
+  2. 只复制 SKILL.md 及明确引用的 `references/`、`templates/`、`scripts/`、`assets/`、`examples/` 文件。
+  3. 对全文做注入/凭据/不可见字符扫描。
+  4. 记录来源 URL、SHA256、扫描器版本、发现项、时间戳到 `lock.json`。
+  5. 通过后才移动到正式目录；失败保留在 quarantine 并报告。
+- 技能脚本不会自动执行；Agent 必须通过 terminal 工具运行，并经过审批。
+- 技能内容仍视为不可信数据；不能覆盖系统安全规则。
+
+### 11.8 背景 Curator（P1）
+
+- 记录技能使用次数、最近使用、失败率、平均 token 成本。
+- 长时间未使用或效果差的技能标记 stale，进入归档候选。
+- 辅助模型定期审阅 agent-created 技能，提出合并、修补、删除建议；默认人工/主 Agent 确认后执行。
+- 对应 Hermes 的 Curator；v1 可只做使用统计与手动清理。
+
+---
+
+## 12. 工具系统与执行环境
+
+### 12.1 Tool 接口
+
+```text
+Tool
+  Name() string
+  Description() string
+  Schema() json.RawMessage          // JSON Schema
+  Toolset() string
+  IsAvailable(ctx) bool             // 密钥/服务/依赖检查
+  Execute(ctx, call Call) (Result, error)
+  RequiresApproval(ctx, call) bool  // 可选
+```
+
+- 每个工具包暴露 `Register(registry)`，由 `internal/app` 显式调用；不使用 `init()` 自注册。
+- Registry 负责：schema 收集、可用性过滤（`check_fn` 结果按轮缓存）、toolset 解析、参数校验、panic 恢复、审计、结果截断。
+- 工具错误一律转为结构化 JSON 返回给模型，例如 `{"error":"...","code":"INVALID_PATH"}`；不把 Go panic 暴露给模型。
+
+### 12.2 Toolset 与预设
+
+| Toolset | 内容 |
+|---|---|
+| `core` | terminal, process, read_file, write_file, patch, search_files |
+| `web` | web_search, web_extract |
+| `memory` | memory, session_search |
+| `skills` | skills_list, skill_view, skill_manage |
+| `agent` | todo, clarify, delegate_task, cronjob, send_message |
+| `mcp:<server>` | 某个 MCP 服务器的动态工具 |
+| 平台预设 | `cli`、`telegram`、`cron`、`subagent`、`readonly` |
+
+- 会话开始时解析 toolset 为具体工具列表并冻结；工具 schema 参与 prompt 缓存。
+- 子 Agent 继承父工具集，但强制移除：`delegate_task`（叶子）、`clarify`、`memory` 写、`send_message`、`cronjob`；`code_execution` 默认禁用。
+- cron 会话禁用 `cronjob` 管理工具，防止递归调度。
+
+### 12.3 v1 内置工具清单
+
+| 工具 | Toolset | 说明 | 优先级 |
+|---|---|---|---|
+| `terminal` | core | 执行 shell 命令，支持背景、超时、cwd、env 白名单 | P0 |
+| `process` | core | 列出/轮询/等待/读取/终止背景进程 | P0 |
+| `read_file` | core | 带行号读取，支持 offset/limit，限制大小 | P0 |
+| `write_file` | core | 原子写入，路径安全检查 | P0 |
+| `patch` | core | 精确 old/new 替换或统一 diff | P0 |
+| `search_files` | core | ripgrep（可用时）或 Go 遍历，支持 glob | P0 |
+| `web_search` | web | provider 抽象（Brave/Tavily/SearXNG/Exa） | P0 |
+| `web_extract` | web | 抓取 + 可读性提取，SSRF 防护 | P0 |
+| `memory` | memory | add/replace/remove | P0 |
+| `session_search` | memory | FTS5 跨会话检索 | P0 |
+| `skills_list` | skills | L0/L1 技能列表 | P0 |
+| `skill_view` | skills | 加载完整技能/引用文件 | P0 |
+| `skill_manage` | skills | 创建/修补/删除技能 | P0 |
+| `todo` | agent | 会话级任务列表 | P0 |
+| `clarify` | agent | 向用户提问并等待回答 | P0 |
+| `delegate_task` | agent | 子 Agent 委派 | P1 |
+| `cronjob` | agent | cron 任务管理 | P1 |
+| `send_message` | agent | 向平台/频道主动发消息 | P1 |
+| MCP 工具 | 动态 | 按服务器注册 | P1 |
+| `browser_exec` | browser | 浏览器自动化 | P2 |
+| `vision_analyze` | vision | 图像分析 | P2 |
+| `image_generate` | media | 图像生成 | P2 |
+| `code_execution` | code | 受控 Python/JS 代码执行 | P2 |
+
+### 12.4 执行环境抽象
+
+```text
+Environment
+  Exec(ctx, ExecSpec) (ExecResult, error)
+  Start(ctx, ExecSpec) (ProcessHandle, error)
+  ReadFile(ctx, path, offset, limit) ([]byte, error)
+  WriteFile(ctx, path, data, mode) error
+  Stat(ctx, path) (FileInfo, error)
+  Glob(ctx, pattern) ([]string, error)
+  Grep(ctx, pattern, path, opts) ([]Match, error)
+  Close() error
+```
+
+- 文件工具、终端工具、代码执行都通过 Environment，保证切换 Docker/SSH 时行为一致。
+- 路径解析统一使用 workspace root；默认 workspace = 会话 workdir 或配置的默认目录。
+- `local` 后端：`os/exec` + 进程组，超时/取消时 kill 整个进程组；env 白名单；输出有界。
+- `docker` 后端（P1）：单容器长生命周期；只读根文件系统、`cap-drop=ALL`、`no-new-privileges`、PID 限制、workspace 卷挂载、默认无网络或 egress 代理。
+- `ssh` 后端（P1）：`x/crypto/ssh` 或系统 `ssh`；适合把 Agent 与主机隔离。
+- 后端在会话内固定，不在工具调用间切换；切换需要新会话或显式配置。
+
+### 12.5 后台进程管理
+
+- `terminal(background=true)` 返回 `process_id`；ProcessRegistry 维护：
+  - 进程组、stdout/stderr 有界环形缓冲（最近 N 字符 + 可落盘）。
+  - `poll/wait/log/kill/write` 操作。
+  - PTY 模式（P1）用于交互式 CLI。
+- 进程所有权：子 Agent 启动的进程在子 Agent 结束时终止；父会话/其他子 Agent 的进程不受影响。
+- 完成的进程结果保留在 profile 的 `logs/process-results/`：默认最多 64 条、7 天、每条末尾 200k 字符；重启后可恢复读取，但不重放执行。
+- `/stop` 或会话重置会终止该会话拥有的后台进程。
+
+### 12.6 工具结果处理
+
+- 内联上限：默认 50,000 字符；超过则落 artifact，返回头/尾 + 路径。
+- 二进制/图片：保存为附件，返回元数据与路径；需要视觉分析时再调用辅助模型。
+- 脱敏：在写入 DB/日志/返回模型前，对常见密钥模式做替换（`sk-...`、Bearer、password 等）。
+- 审计：记录工具名、参数摘要（脱敏）、状态、耗时、审批 id；不记录完整敏感参数。
+
+### 12.7 Schema 校验与模型幻觉防护
+
+- 所有工具参数按 JSON Schema 校验；拒绝未知字段（`additionalProperties=false`）。
+- 工具描述、参数名、枚举值保持稳定，避免破坏 prompt 缓存和模型习惯。
+- 动态 schema（如 `delegate_task` 只列出可用工具）在会话开始后冻结；工具集变化需新会话。
+- 未知工具/无效参数返回可读错误，让模型自我修正，而不是直接终止 turn。
+
+---
+
+## 13. Gateway（消息平台）
+
+### 13.1 Adapter 接口
+
+```text
+PlatformAdapter
+  Name() string
+  Start(ctx, sink InboundSink) error
+  Stop(ctx) error
+  Send(ctx, OutboundMessage) (Receipt, error)
+  Capabilities() Capabilities   // 文本长度、Markdown、媒体、线程、编辑、typing
+```
+
+`InboundSink` 接收规范化后的 `MessageEvent`：
+
+```text
+MessageEvent
+  Platform, ChatType, ChatID, ThreadID
+  UserID, UserName
+  MessageID
+  Text
+  Attachments []Attachment
+  ReplyTo
+  ReceivedAt
+  Raw (仅调试，限大小)
+```
+
+### 13.2 Session Key 与绑定
+
+```text
+cli:local:<user>
+gw:<platform>:<chat_type>:<chat_id>[:<thread_id>]
+cron:<job_id>
+sub:<parent_conversation_id>:<job_id>
+api:<token_id>:<conversation_id>
+```
+
+- `session_key` 映射到 `conversation_id` 与当前 `active_session_id`。
+- 线程（Telegram forum topic、Slack thread、Discord thread）作为 key 的一部分，避免串话。
+- 永远使用统一的 `BuildSessionKey()`，不要在各 adapter 手写拼接。
+
+### 13.3 入站流程
+
+```text
+Adapter 收到事件
+  → 规范化 MessageEvent
+  → 限流/大小检查
+  → 授权检查（见 13.4）
+  → 解析命令（/new /stop /status /model /skills /memory /cron /approve /deny ...）
+  → 获取/创建 SessionActor
+  → 运行中守卫：
+       - /stop, /approve, /deny, /status → 旁路立即处理
+       - 其他消息 → 默认中断当前 turn；/queue 则排队
+  → 投递到 actor
+  → 事件流 → Delivery 回传
+```
+
+### 13.4 授权
+
+按顺序检查，**默认拒绝**：
+
+1. 平台级 `allow_all_users`（显式配置，慎用）。
+2. DM 配对已批准列表。
+3. 平台 allowlist（用户 ID / 用户名）。
+4. 全局 allowlist。
+5. 全局 `allow_all_users`（极度慎用）。
+
+DM 配对：
+
+- 未知用户私聊 → 返回一次性 8 位配对码（32 字符无歧义字母表，排除 0/O/1/I）。
+- 管理员在 CLI `shelton pairing approve <platform> <code>` 批准。
+- 码 1 小时过期；每用户 10 分钟最多 1 次请求；每平台最多 3 个 pending；5 次失败锁定 1 小时。
+- 配对文件 `0600`；码不写日志。
+- 群聊默认只在 @mention 或命令时响应；可通过配置改为全部消息。
+
+### 13.5 命令系统
+
+集中式命令注册表，CLI 与 gateway 共用：
+
+| 命令 | 功能 |
+|---|---|
+| `/new`, `/reset` | 结束当前会话分段，新建 |
+| `/stop` | 中断当前 turn |
+| `/status` | 状态、模型、用量、运行中工具 |
+| `/model [name]` | 查看/切换模型（空闲时） |
+| `/queue <msg>` | 排队而不中断 |
+| `/approve`, `/deny` | 审批响应 |
+| `/skills [reload]` | 查看/刷新技能 |
+| `/memory` | 查看记忆容量/条目 |
+| `/cron ...` | cron 管理 |
+| `/compact` | 手动压缩 |
+| `/resume <id>` | 恢复会话 |
+| `/help` | 帮助 |
+
+命令解析支持别名、前缀匹配；未知命令给出提示，不进入模型。
+
+### 13.6 投递
+
+- 文本按平台上限分片（优先段落/代码块边界）。
+- Markdown 按平台能力转换；不支持时降级纯文本。
+- 媒体：响应中的裸绝对路径自动识别为附件；`[[as_document]]` 强制文档发送；`[[audio_as_voice]]`（P2）转为语音。
+- 回复线程：保持 `ReplyTo`/thread 上下文。
+- 重试：指数退避；对平台限流遵循 `Retry-After`；消息去重（platform message id）。
+- 失败降级：先原格式，再纯文本，再记录错误；不无限重试。
+- typing/已读状态：尽力而为，不阻塞主流程。
+
+### 13.7 v1 平台范围
+
+| 平台 | 优先级 | 说明 |
+|---|---|---|
+| Telegram | P0 | 长轮询；私聊/群组/forum topic；文本/图片/文档 |
+| 通用 Webhook | P0 | 入站 HMAC 签名 + 出站 HTTP；自动化与自建前端 |
+| 本地 HTTP API | P0 | TUI/脚本使用；OpenAI-compatible 端点可选 P1 |
+| Slack | P1 | Socket Mode |
+| Discord | P1 | Gateway bot |
+| 飞书/Lark | P1 | WebSocket/Webhook（中文用户常用） |
+| 企业微信/钉钉 | P2 | 视需求 |
+| 其他 | P2 | 按 Adapter 接口扩展 |
+
+### 13.8 运行中守卫
+
+- 每个 session key 最多一个运行中 turn。
+- 运行中收到非旁路消息：
+  - 默认：中断当前 turn，处理新消息；旧 turn 已完成工具结果保留。
+  - `queue` 模式：消息进入 mailbox，当前 turn 完成后处理。
+- 运行中拒绝 `/model` 等会改变 prompt 的命令，提示先 `/stop`。
+- 审批等待期间，`/approve`/`/deny` 直接投递到 broker，不触发中断。
+
+---
+
+## 14. Cron
+
+### 14.1 任务模型
+
+| 字段 | 说明 |
+|---|---|
+| `id`, `name` | 唯一 ID 与人类可读名称；引用支持名称匹配 |
+| `schedule_kind` | `cron` / `every` / `at` |
+| `schedule_expr` | 5 段 cron、`every 2h`、`every 1d at 09:00`、RFC3339 |
+| `timezone` | IANA 时区，默认本地 |
+| `prompt` | 交给 Agent 的任务指令 |
+| `skills` | 运行前加载的技能列表 |
+| `workdir` | 可选；必须为已存在的绝对目录 |
+| `script` | 可选；无 Agent 模式，直接执行脚本 |
+| `delivery` | 平台/chat/thread；默认回原会话 |
+| `paused` | 暂停不删除 |
+| `next_run_at`, `last_run_at`, `last_status`, `last_error` | 调度状态 |
+
+### 14.2 调度语义
+
+- Scheduler 每 1 秒 tick，查询 `next_run_at <= now AND paused=0`，在事务中更新 `next_run_at` 并标记 claim（单进程，无需分布式锁）。
+- 支持：
+  - 标准 cron 表达式（分 时 日 月 周）。
+  - `every <duration>`，最小 1 分钟。
+  - `every 1d at HH:MM`。
+  - 一次性 RFC3339。
+- 重叠策略：同一 job 仍在运行则跳过本次（记录 `skipped_overlap`），避免堆积。
+- 全局并发上限 `cron.max_parallel_jobs`（默认 2）；job 级超时默认 30 分钟。
+- 错过 tick：
+  - 启动时重算下一次；
+  - 若错过的运行在 grace 窗口（默认 1 小时）内，补跑一次；
+  - 否则跳过并记录，不连续补跑。
+- 任务运行期间使用独立会话，无历史；运行结束后 session 保留可检索。
+- cron 管理工具在 cron 会话中禁用，防止递归创建任务。
+
+### 14.3 执行
+
+```text
+到点 → 创建 conversation(kind=cron) + session
+     → 加载 skills（按顺序注入为上下文）
+     → workdir 校验并固定到该次运行
+     → 运行 AgentRunner（禁用 cronjob 工具）
+     → 捕获最终响应
+     → 写入 cron_runs
+     → Delivery 投递到目标
+     → 更新 last_status/next_run
+```
+
+- 危险命令审批：cron 为无头模式，默认拒绝需要审批的命令；可通过 `approvals.cron_mode=deny|allow_safe` 配置，但硬黑名单始终生效。
+- 失败重试：默认不自动重跑（避免副作用）；记录错误并通知目标；可配置最多 1 次重试。
+- 结构化日志包含 job_id/run_id/session_id。
+
+### 14.4 脚本模式（无 LLM）
+
+- `script` 存在时直接执行，stdout（截断后）投递；零 token 成本。
+- 适合看门狗、磁盘告警、CI 轮询。
+- 脚本由用户创建；若由 Agent 创建，必须经过审批并明确写入 job。
+- 脚本在配置的 Environment 中执行，超时/输出限制与 terminal 一致。
+
+### 14.5 自然语言创建
+
+- 用户说“每天早上 9 点检查 HN 并发到 Telegram”，Agent 使用 `cronjob` 工具创建任务。
+- LLM 负责把自然语言转为规范的 `schedule_kind/expr`；服务端再次校验，不信任模型输出。
+- 创建/修改后返回人类可读的 next run 时间。
+- 事件触发（webhook → job）为 P1/P2；v1 只做时间调度。
+
+### 14.6 Profile 与 workdir
+
+- v1：cron 任务属于当前 profile，在同一 Runtime 内执行；不支持跨 profile 调度。
+- P2：跨 profile 任务通过进程内创建隔离 Runtime 实现，需串行化 profile 全局状态。
+- workdir 固定：每次运行使用独立工作目录上下文，不修改进程全局 cwd；文件/terminal 工具显式传入 workdir。
+
+---
+
+## 15. 子 Agent（Delegation）
+
+### 15.1 目标
+
+将需要大量上下文、可并行、边界清晰的任务交给隔离上下文的子 Agent，父 Agent 只接收结构化摘要，避免父上下文被工具输出淹没。
+
+### 15.2 工具接口
+
+```json
+{
+  "goal": "Fix the failing auth test",
+  "context": "Project at /home/me/app; test tests/auth_test.go; error ...",
+  "tasks": [
+    {"goal": "...", "context": "..."},
+    {"goal": "...", "context": "..."}
+  ]
+}
+```
+
+- 单任务：`goal` + `context`。
+- 批量：`tasks` 数组；默认最多 3 个并发。
+- 子 Agent **没有父对话历史**；父必须把所有必要信息放进 `goal/context`。
+- 子 Agent 系统 prompt 会嵌入工作区的项目上下文文件（AGENTS.md 等，SOUL 除外）。
+
+### 15.3 隔离与限制
+
+| 项 | 规则 |
+|---|---|
+| 工具集 | 继承父 Agent 已启用工具集；不能获得父没有的能力 |
+| 禁止工具 | `delegate_task`（叶子）、`clarify`、`memory` 写、`send_message`、`cronjob`、`code_execution`（默认） |
+| 迭代预算 | 独立，默认 50 |
+| 上下文 | 全新，仅 goal/context + 项目上下文 |
+| 模型 | 可配置更便宜的 `delegation.model` |
+| 进程 | 子 Agent 启动的后台进程在子 Agent 结束时终止 |
+| 记忆 | 不写共享记忆；可读注入的快照 |
+| 技能 | 可加载技能，但默认不能创建/修改全局技能 |
+
+### 15.4 后台与结果回传
+
+- 顶层 `delegate_task` 默认后台运行：立即返回 handle，父 Agent 可以继续与用户对话。
+- 子 Agent 完成后，结果作为一条“子 Agent 完成”事件写回父会话（user 角色 + 结构化元数据），父 Agent 在下一轮看到。
+- 批量任务：所有子任务完成后发送一条汇总；结果按输入索引排序，不按完成顺序。
+- 完成事件先写 `subagent_jobs`/event 表，再投递；崩溃重启后可恢复未投递事件。
+- 失败/取消也生成事件，包含原因；不静默丢失。
+
+### 15.5 取消与所有权
+
+- 父 turn 被 `/stop` 或会话重置时，取消其子 Agent。
+- 子 Agent 不能取消父 Agent。
+- 子 Agent 结束时清理自己拥有的后台进程；父会话的进程不受影响。
+- 子 Agent 的 session 保留，可用于审计/检索，但默认不进入父上下文（只有 summary 进入）。
+
+### 15.6 深度与编排（P2）
+
+- 默认最大深度 1（父 → 子），叶子不能继续委派。
+- 可选 `role="orchestrator"` 允许子 Agent 再委派，受 `max_spawn_depth` 约束。
+- 编排型子 Agent 需要等待自己的子任务完成后综合结果，再返回父 Agent。
+
+---
+
+## 16. MCP 与扩展
+
+### 16.1 为什么用 MCP
+
+- Go 的动态插件生态不适合作为安全边界；MCP 提供进程外工具服务器，语言无关、可复用现有生态、可独立升级。
+- MCP 工具的调用仍经过 Shelton 的审批、审计、超时和结果处理。
+
+### 16.2 MCP Client
+
+- 传输：stdio（P0）、Streamable HTTP/SSE（P1）。
+- 生命周期：启动子进程 → initialize → `tools/list` → 注册为 `mcp:<server>` toolset → 按需 `tools/call`。
+- 工具命名：`mcp__<server>__<tool>`，避免与内置工具冲突。
+- 策略：按服务器配置 allow/deny 工具；默认只暴露显式允许的工具（或全部但需审批）。
+- 环境隔离：只传递显式 allowlist 的 env；不继承父进程全部环境；密钥通过配置引用解析。
+- 超时/重连：每次调用超时；服务器崩溃后指数退避重启；连续失败标记 unavailable。
+- 结果：视为不可信内容；大小限制；错误结构化；MCP 工具注解（readOnly/destructive）仅作参考，不替代审批策略。
+
+### 16.3 MCP Server（P2）
+
+可选把 Shelton 的只读能力（memory、session_search、skills_list）暴露为 MCP server，供 IDE/其他 Agent 使用；默认关闭，需显式授权。
+
+### 16.4 外部 Hook
+
+不使用 Go 动态插件，提供受控的生命周期 hook：
+
+```yaml
+hooks:
+  pre_tool_call:
+    command: /usr/local/bin/shelton-hook
+    timeout: 5s
+  session_end:
+    command: ...
+```
+
+- 事件以 JSON 从 stdin 传入；stdout 可返回 `{"block": true, "reason": "..."}` 等有限指令。
+- hook 运行在独立进程，有超时、输出上限、环境白名单。
+- hook 不能直接修改 Agent 内部状态；只能阻止/允许或附加提示。
+- 默认关闭；启用需用户显式配置。
+
+### 16.5 编译期扩展
+
+- 新 provider/tool/platform 作为 Go 包实现接口，在 `internal/app` 注册。
+- 第三方如需自定义二进制，可维护自己的 `cmd/shelton-custom`，复用 `internal` 包（或未来提供 `pkg/` 公共 API）。
+- 不承诺 ABI 稳定；通过配置文件 + MCP 满足大多数扩展需求。
+
+---
+
+## 17. 安全设计
+
+### 17.1 威胁模型
+
+| 资产 | 威胁 | 缓解 |
+|---|---|---|
+| API 密钥、.env | 模型/工具输出泄露、日志泄露 | 密钥脱敏、env 白名单、不进入 prompt、日志过滤、文件 0600 |
+| 用户文件 | 误删/覆盖、恶意路径 | 路径解析、workspace 限制、审批、可选 git checkpoint |
+| 主机 | 危险 shell 命令、fork 炸弹、磁盘擦除 | 硬黑名单、审批、容器沙箱、进程限制 |
+| 消息账号 | 未授权用户操控 Agent | gateway 默认拒绝、配对码、allowlist、限流 |
+| 会话数据 | 跨会话读取、SQL 注入 | 参数化查询、按 session 隔离、授权检查 |
+| 记忆/技能 | prompt 注入、持久化后门 | 写入扫描、不可见字符检测、人工可审查 |
+| 网络 | SSRF、内网探测、数据外泄 | URL 解析、私网/元数据 IP 阻断、重定向校验、egress 代理 |
+| 供应链 | 恶意技能/MCP/依赖 | 隔离扫描、哈希锁定、最小依赖、govulncheck |
+
+### 17.2 七层防御
+
+1. **用户授权**：gateway 默认拒绝；allowlist + DM 配对。
+2. **危险命令审批**：manual/smart/off 三模式；默认 manual；超时拒绝。
+3. **硬性黑名单**：无论 YOLO/off/审批结果如何，永远拒绝最危险命令。
+4. **沙箱隔离**：local 有风险；Docker/SSH 推荐用于不可信任务；容器加固。
+5. **输入/内容安全**：上下文文件、技能、记忆、网页的注入扫描；不可信内容分隔。
+6. **路径与网络边界**：workspace 根、符号链接解析、敏感路径拒绝、SSRF 防护。
+7. **审计与可观测**：工具调用、审批、命令、错误全记录；异常可追溯。
+
+### 17.3 审批引擎
+
+**模式**：
+
+| 模式 | 行为 |
+|---|---|
+| `manual`（默认） | 命中危险模式即提示；用户选择 once/session/always/deny |
+| `smart`（可选） | 辅助模型评估风险；低风险自动批准，高风险提示，不确定则提示；解析失败/超时按高风险处理 |
+| `off` | 跳过审批（硬黑名单仍生效）；仅限可信环境 |
+
+**硬黑名单（不可覆盖）**：
+
+- `rm -rf /` 及明显变体、`--no-preserve-root`。
+- fork 炸弹。
+- `mkfs.*` 作用于已挂载根设备。
+- `dd if=/dev/zero of=/dev/sd*` 等块设备写入。
+- 将不可信 URL 直接管道给 `sh` 且目标是根文件系统。
+
+**危险模式（触发审批，非黑名单）**：
+
+- 递归删除、根路径删除、`chmod 777/666`、递归 chown root。
+- `mkfs`、`dd if=`、写块设备、SQL `DROP`/无 WHERE `DELETE`/`TRUNCATE`。
+- 覆盖 `/etc/`、`~/.ssh/`、`~/.shelton/.env`。
+- 停止/重启系统服务、`kill -9 -1`、`pkill -9`。
+- `bash -c`/`sh -c`/`python -e` 等解释器执行、`curl | sh`、进程替换。
+- `xargs rm`、`find -exec rm`、`find -delete`。
+- 写入系统配置目录、`sed -i /etc/`。
+- 杀死 Shelton/gateway 自身进程。
+- 在服务管理器之外后台启动 gateway。
+
+**审批响应**：
+
+- CLI：`once/session/always/deny`；`always` 写入 config allowlist 需明确确认。
+- Gateway：回复 yes/y/approve/ok/go 或 no/n/deny/cancel；超时拒绝。
+- 子 Agent/cron：无头，默认拒绝危险命令。
+- 审批结果写入 `approvals` 与审计日志；不是安全边界，沙箱才是。
+
+**重要限制**：shell 命令静态模式匹配无法做到完备；攻击者可用编码/别名/脚本绕过。因此审批必须与容器/远程沙箱、文件路径限制、最小权限配合使用。
+
+### 17.4 沙箱
+
+- `local`：默认；信任环境使用；进程组隔离、超时、输出限制、env 白名单。
+- `docker`：推荐用于执行不可信代码/浏览网页；单容器持久；加固：
+  - `--read-only` 根文件系统；
+  - `--cap-drop=ALL`；
+  - `--security-opt=no-new-privileges`；
+  - `--pids-limit=256`；
+  - workspace 卷可写，其他只读；
+  - 默认 `--network=none`，需要联网时使用受控 egress 代理/网络。
+- `ssh`：远程主机隔离；Agent 不能修改自身代码；适合 VPS。
+- 容器内跳过宿主危险命令检查（容器是边界），但硬黑名单仍可保留作为防误操作。
+
+### 17.5 路径安全
+
+- 所有文件工具先解析 `filepath.Clean` + `EvalSymlinks`，确保最终路径位于允许根目录内。
+- 拒绝 `..` 逃逸、绝对路径越界、符号链接指向外部、设备文件、FIFO（除非明确需要）。
+- 保护路径：`$SHELTON_HOME/.env`、`config.yaml`、`memories/`（除 memory 工具）、`~/.ssh`、`/etc`、系统密钥目录。
+- 写入采用临时文件 + rename；保留原文件备份（可选）。
+- P1：写操作前创建 shadow git checkpoint，支持 rollback。
+
+### 17.6 SSRF 与网络
+
+- `web_extract`/浏览器/HTTP 工具：
+  - 仅允许 http/https；
+  - DNS 解析后拒绝 loopback、private、link-local、multicast、metadata（169.254.169.254）等地址；
+  - 重定向逐跳校验，最多 5 次；
+  - 限制响应大小/超时；
+  - 可选域名 allowlist/denylist。
+- 本地模型端点（127.0.0.1）仅 provider 配置允许，工具网络请求不允许访问本机服务。
+- egress 代理（P2）：所有工具网络流量走 allowlist 代理，记录域名。
+
+### 17.7 提示注入防护
+
+- 所有外部内容（网页、文件、技能、记忆、MCP 输出）视为数据，不作为指令。
+- 注入扫描：覆盖指令覆盖、隐瞒用户、系统 prompt 覆盖、隐藏 HTML/div、凭据窃取命令、密钥文件访问、不可见 Unicode。
+- 检测命中：上下文文件/技能/记忆拒绝加载或写入；网页/工具输出包裹并标记，不阻断（否则正常内容误伤）。
+- 不能保证 100% 检测；最终依赖：工具审批、沙箱、最小权限、用户审查。
+- 子 Agent 继承同样的安全策略，不能通过委派绕过。
+
+### 17.8 密钥与隐私
+
+- 密钥只从 `.env`/环境变量/OS keyring 读取；不写入 config.yaml、SQLite、日志、prompt。
+- `.env` 权限 0600；`SHELTON_HOME` 目录 0700。
+- 工具输出/错误/日志统一脱敏；`tool_audit` 只存参数摘要。
+- MCP 子进程只传显式 env；不继承全部环境。
+- 可选 OS keyring 存储（macOS Keychain、Linux Secret Service、Windows Credential Manager）。
+- 备份默认排除 `.env`；如包含需加密。
+- 遥测默认关闭；不向外部发送任何数据。
+
+### 17.9 审计
+
+- 每次工具调用写 `tool_audit`；审批、cron、子 Agent、gateway 授权写结构化日志。
+- 审计日志 append-only JSONL（按天轮转），DB 存索引摘要。
+- 记录：session_id、turn_id、tool_call_id、工具名、参数摘要、状态、耗时、审批决定、错误码。
+- 不记录完整密钥、完整消息内容（DB 已有；日志避免重复敏感数据）。
+
+---
+
+## 18. 配置与 Profile
+
+### 18.1 路径
+
+| 平台 | 默认 `SHELTON_HOME` |
+|---|---|
+| Linux/macOS | `~/.shelton` |
+| Windows | `%LOCALAPPDATA%\shelton` |
+| 显式覆盖 | `SHELTON_HOME` 环境变量、`--home`、`--profile` |
+
+```text
+$SHELTON_HOME/
+├── config.yaml
+├── .env                      # 密钥，0600
+├── SOUL.md
+├── state.db
+├── state.db-wal / -shm
+├── memories/MEMORY.md, USER.md
+├── skills/
+├── skill-bundles/
+├── artifacts/
+├── logs/
+├── cache/
+├── run/
+│   ├── shelton.sock
+│   ├── runtime.lock
+│   └── shelton.pid
+└── profiles/
+    └── <name>/               # 与上面同构
+```
+
+### 18.2 优先级
+
+```text
+CLI flags > 环境变量 > .env > config.yaml > 内置默认值
+```
+
+- `SHELTON_HOME` 与 `--profile` 在加载 config 前解析。
+- profile 是独立目录，拥有自己的 config、记忆、技能、DB、日志；不共享状态。
+- 一次运行只服务一个 profile；切换 profile 需重启进程。
+
+### 18.3 配置原则
+
+- YAML 使用严格字段校验（未知字段报错或警告，取决于 `config_version`）。
+- 提供 `config_version` 与迁移逻辑；升级时自动备份并迁移。
+- 密钥不写入 YAML；只写 env 变量名或 secret ref。
+- 支持 `${VAR}` 插值（仅非密钥字段；密钥字段通过 env 读取）。
+- 默认值偏安全：gateway 默认拒绝、审批 manual、local 终端、gateway 只监听本地。
+- `shelton config check` 校验；`shelton config show` 显示解析后的非敏感配置；`shelton doctor` 做更全面检查。
+
+### 18.4 Reload
+
+- `SIGHUP` / `shelton reload` / `/reload`：
+  - 重新读取 config 中可热更新部分（技能索引、cron 任务、记忆、日志级别）。
+  - 模型/provider 变更：仅对新会话生效；当前会话需 `/model` 或新会话。
+  - gateway adapter 的 token/端口变更：需要重启（明确提示）。
+- 热更新不能破坏运行中会话的 prompt 快照；变更在下一轮/下一会话生效。
+
+### 18.5 运行时锁
+
+- `run/runtime.lock` 使用 `flock`（Windows 使用独占文件句柄）。
+- 内容包含 PID、启动时间、版本；进程退出自动释放。
+- 第二个运行时启动时读取锁并报错：“profile is already served by pid X; use `shelton attach`”。
+- 管理员命令在运行时活跃时通过 IPC 执行；运行时不在时才允许直接打开 DB（只读/迁移）。
+
+---
+
+## 19. 可观测性
+
+### 19.1 日志
+
+- `log/slog`，默认文本（终端）/ JSON（daemon）。
+- 字段：`component`、`session_id`、`turn_id`、`tool_call_id`、`provider`、`model`、`duration_ms`、`error_code`。
+- 级别：debug/info/warn/error；默认 info；`--debug` 临时开启。
+- 脱敏：日志 handler 内置敏感字段过滤（api_key、authorization、token、password、secret）。
+- 文件：`logs/shelton.log`，按大小/天轮转，保留 N 天。
+
+### 19.2 用量与成本
+
+- 每次模型调用记录：input/output/cache read/cache write/reasoning tokens、provider、model、latency、估算成本。
+- 会话聚合到 `sessions`；日/周/月聚合可查询。
+- `shelton usage [--today|--session|--model]` 输出表格。
+- 预算预警与停止。
+- 不把 token 数放进 system prompt（避免缓存失效）。
+
+### 19.3 指标与健康
+
+- 本地 `/metrics`（Prometheus 文本格式，P1）：进程 goroutine、内存、活跃 session、工具调用计数/延迟、provider 错误、cron 运行、SQLite 写延迟。
+- `/healthz`：运行时、DB、adapters、scheduler 状态。
+- `shelton doctor`：检查 config、目录权限、DB 完整性、迁移版本、provider 连通性（可选）、gateway token、磁盘空间、锁状态。
+
+### 19.4 审计与事件
+
+- 事件总线用于 UI 实时展示；审计日志用于事后追查。
+- 关键事件：session 开始/结束、turn 开始/结束、工具开始/结束、审批请求/决定、压缩、cron 运行、子 Agent 完成、gateway 授权拒绝。
+- 可选 OpenTelemetry trace（P2）：每个 turn 一个 span，模型调用/工具调用为子 span；默认关闭，避免外部依赖。
+
+### 19.5 调试
+
+- `--debug`：详细日志 + 保存 provider 请求/响应摘要（脱敏，默认 7 天）。
+- `shelton session export <id>`：导出可读 JSON/Markdown。
+- `shelton trace <turn_id>`：显示该 turn 的消息、工具调用、token、耗时。
+- 崩溃时输出 stack + 最近事件；panic 在每个 session/tool 边界被 recover，避免拖垮整个 daemon。
+
+---
+
+## 20. 目录结构（代码）
+
+```text
+shelton/
+├── cmd/
+│   └── shelton/
+│       └── main.go                 # 仅解析参数、调用 app.Run
+├── internal/
+│   ├── app/                        # composition root、生命周期、信号
+│   ├── config/                     # YAML/env/profile/校验/迁移
+│   ├── model/                      # Message/ToolCall/Usage/Event/Session
+│   ├── agent/                      # Runner、turn 状态机、预算、错误分类
+│   ├── prompt/                     # PromptBuilder、快照、上下文文件、缓存
+│   ├── ctxmgr/                     # token 估算、压缩、微压缩、摘要
+│   ├── provider/
+│   │   ├── registry.go
+│   │   ├── router.go
+│   │   ├── openai_chat/
+│   │   ├── openai_responses/
+│   │   └── anthropic/
+│   ├── tool/
+│   │   ├── registry.go
+│   │   ├── schema.go
+│   │   ├── result.go               # 截断/artifact/脱敏
+│   │   ├── builtin/
+│   │   │   ├── terminal/
+│   │   │   ├── process/
+│   │   │   ├── file/
+│   │   │   ├── web/
+│   │   │   ├── memory/
+│   │   │   ├── session_search/
+│   │   │   ├── skills/
+│   │   │   ├── todo/
+│   │   │   ├── clarify/
+│   │   │   ├── delegate/
+│   │   │   ├── cronjob/
+│   │   │   └── send_message/
+│   │   └── mcp/
+│   ├── env/                        # local/docker/ssh 执行环境
+│   ├── memory/                     # 文件记忆、扫描、curator
+│   ├── skill/                      # SKILL.md 解析、索引、管理、hub
+│   ├── session/                    # SessionActor、Manager、binding、LRU
+│   ├── store/
+│   │   ├── sqlite/
+│   │   ├── migrations/             # embed SQL
+│   │   └── repository.go
+│   ├── gateway/
+│   │   ├── adapter.go
+│   │   ├── router.go
+│   │   ├── auth.go
+│   │   ├── pairing.go
+│   │   ├── delivery.go
+│   │   ├── media.go
+│   │   └── platform/
+│   │       ├── telegram/
+│   │       └── webhook/
+│   ├── localapi/                   # Unix Socket HTTP + SSE
+│   ├── cron/                       # schedule parser, scheduler, runner
+│   ├── subagent/                   # manager, worker pool, result events
+│   ├── approval/                   # patterns, blocklist, broker, smart mode
+│   ├── security/                   # injection scan, path, ssrf, redact
+│   ├── observability/              # slog, audit, metrics, usage, doctor
+│   └── tui/                        # bubbletea / REPL
+├── skills/                         # 内置技能（embed 或复制到 home）
+├── web/                            # 可选 dashboard 静态资源（embed）
+├── docs/
+├── test/
+│   ├── testdata/
+│   └── integration/
+├── go.mod
+├── go.sum
+└── Makefile
+```
+
+**包依赖规则**（用 CI lint 检查）：
+
+- `model` 只依赖标准库。
+- `store` 不依赖 `agent`/`gateway`；只依赖 `model` 和 `config`。
+- `provider` 不依赖 `tool`/`session`。
+- `agent` 依赖抽象的 `Store`、`ToolRegistry`、`ProviderRouter`、`EventSink`、`ApprovalBroker`。
+- `gateway`/`cron`/`subagent` 依赖 `session.Manager` 或 `agent.Runner` 接口，不直接依赖具体实现。
+- `app` 是唯一允许同时依赖所有实现包的地方。
+
+---
+
+## 21. 关键接口草案（设计用，非实现）
+
+> 以下仅用于明确模块边界与依赖方向，不代表最终签名。
+
+```go
+// Provider
+type Provider interface {
+    Name() string
+    Stream(ctx context.Context, req Request) (<-chan Event, error)
+}
+
+type Request struct {
+    Model       string
+    System      []Block
+    Messages    []Message
+    Tools       []ToolDefinition
+    Temperature *float64
+    MaxTokens   int
+    CacheKey    string
+}
+
+// Tool
+type Tool interface {
+    Name() string
+    Description() string
+    Schema() json.RawMessage
+    Toolset() string
+    Available(ctx context.Context) bool
+    Execute(ctx context.Context, call Call) (Result, error)
+}
+
+// ContextEngine
+type ContextEngine interface {
+    ShouldCompress(ctx context.Context, state State) bool
+    Compress(ctx context.Context, state State) (State, Summary, error)
+    MicroCompact(ctx context.Context, result ToolResult) ToolResult
+}
+
+// Store
+type Store interface {
+    CreateSession(ctx context.Context, s Session) error
+    AppendMessage(ctx context.Context, m Message) error
+    LoadActive(ctx context.Context, conversationID string) ([]Message, error)
+    CreateSegment(ctx context.Context, parent, child Session, summary string) error
+    Search(ctx context.Context, q SearchQuery) ([]MessageHit, error)
+    // ...
+}
+
+// PlatformAdapter
+type PlatformAdapter interface {
+    Name() string
+    Start(ctx context.Context, sink InboundSink) error
+    Send(ctx context.Context, msg OutboundMessage) (Receipt, error)
+    Capabilities() Capabilities
+}
+
+// Environment
+type Environment interface {
+    Exec(ctx context.Context, spec ExecSpec) (ExecResult, error)
+    Start(ctx context.Context, spec ExecSpec) (ProcessHandle, error)
+    ReadFile(ctx context.Context, path string, off, limit int64) ([]byte, error)
+    WriteFile(ctx context.Context, path string, data []byte, mode fs.FileMode) error
+    Close() error
+}
+
+// ApprovalBroker
+type ApprovalBroker interface {
+    Request(ctx context.Context, req ApprovalRequest) (Decision, error)
+    Resolve(id string, decision Decision) error
+}
+
+// EventSink
+type EventSink interface {
+    Emit(ctx context.Context, event Event)
+}
+```
+
+---
+
+## 22. 测试策略
+
+### 22.1 分层
+
+| 层级 | 内容 | 工具 |
+|---|---|---|
+| 单元测试 | prompt 组装、schedule parser、路径/SSRF/脱敏、记忆子串匹配 | `go test` |
+| Provider 契约测试 | 三个 API 模式的请求/响应/流式解析 | `httptest` + 录制的 SSE fixture |
+| Store 测试 | 迁移、FTS5、CJK、压缩血缘、并发写 | 临时 SQLite |
+| Agent 集成测试 | fake provider + fake tools，验证 turn/工具循环/中断/预算 | 进程内 harness |
+| Gateway 测试 | fake adapter 注入 MessageEvent，验证授权/会话键/投递 | 进程内 |
+| 并发测试 | SessionActor 中断/排队、工具并行、LRU 驱逐 | `go test -race` |
+| 安全测试 | 审批模式、硬黑名单、注入扫描、路径穿越、SSRF | 表驱动测试语料 |
+| E2E | `testscript` 启动二进制，跑 CLI/HTTP/内存/技能流程 | 临时 home |
+| 手动测试 | Telegram、真实 provider、Docker 后端 | 发布前检查清单 |
+
+### 22.2 关键 invariant
+
+- 系统 prompt 在无显式操作时字节级稳定（golden test）。
+- 会话消息顺序与 tool_call/tool_result 配对始终合法。
+- 压缩后仍保留最后 N 条消息与完整工具对。
+- 同一 session 同时只有一个 turn；中断后状态可回到 idle。
+- 记忆写入不超限；重复/注入内容被拒绝。
+- 技能路径不能逃逸技能根目录。
+- 审批超时默认拒绝；硬黑名单永不执行。
+- Gateway 未授权用户永远不能触发 Agent。
+- SQLite 迁移幂等；崩溃后 DB 可打开。
+
+### 22.3 CI
+
+```text
+go fmt / go vet / staticcheck
+go test -race ./...
+govulncheck ./...
+GOOS=linux/darwin/windows CGO_ENABLED=0 go build
+```
+
+- 不在 CI 调用真实模型/平台 API；全部使用 fake/httptest。
+- 发布产物：二进制 + sha256 + 签名（可选）；Docker 镜像（distroless/static）。
+- 可选 nightly：对真实 provider 做最小 smoke test（需密钥，手动触发）。
+
+---
+
+## 23. 性能与容量
+
+| 指标 | 目标 |
+|---|---|
+| 冷启动 | < 300 ms（不含模型） |
+| 空闲内存 | < 80 MB（serve，无活跃 turn） |
+| 单活跃会话额外内存 | < 10 MB（压缩后历史） |
+| 工具并发 | 默认 8，可配置上限 16 |
+| 子 Agent 并发 | 默认 3 |
+| cron 并发 | 默认 2 |
+| SQLite 写延迟 | 本地 P95 < 5 ms |
+| 活跃 session actor | 默认 LRU 128，空闲 45 分钟驱逐 |
+| 单条工具内联输出 | ≤ 50k 字符 |
+| 附件 | 图片 ≤ 20 MB；文件 ≤ 50 MB（可配置） |
+| 流式首 token | 由 provider 决定；本地开销 < 50 ms |
+
+**优化点**：
+
+- 会话历史不一次性全量加载；按活跃分段 + 压缩摘要加载。
+- 技能索引启动时扫描一次，fsnotify 增量更新；系统 prompt 使用缓存字符串。
+- provider HTTP 连接复用；SSE 读取使用 `bufio.Reader` 有界缓冲。
+- 工具输出落盘使用直接写 + fsync 策略可配置（默认 fsync artifact；消息写入 SQLite 事务）。
+- 事件总线对慢消费者丢弃非关键事件；日志异步写入。
+- 避免在锁内做网络/磁盘 I/O；写队列只做 DB 操作。
+
+---
+
+## 24. 实施路线图
+
+> 以单人全职估算，总周期约 10–14 周；可并行/裁剪。
+
+### Phase 0：骨架与最小闭环（约 2 周）
+
+- 仓库结构、`go.mod`、Makefile、CI。
+- config 加载/校验/profile/home。
+- SQLite 迁移与基础 repository（sessions/messages/FTS）。
+- 内部 Message 模型与 OpenAI Chat provider adapter（非流式）。
+- 最小 Agent 循环：system prompt 固定文本、无工具、单轮/多轮。
+- CLI REPL `shelton chat`（standalone）。
+- 日志、错误处理、优雅退出。
+- **验收**：能与模型连续对话；会话落盘并可恢复；`go test -race` 通过。
+
+### Phase 1：可用 Agent（约 3–4 周）
+
+- 流式输出与事件总线。
+- Tool interface + registry + terminal/file 工具 + 路径安全。
+- 审批引擎（manual + 硬黑名单）与 CLI 审批交互。
+- PromptBuilder：分层、冻结快照、上下文文件、工具 schema。
+- MEMORY/USER 记忆 + `memory` 工具 + 记忆扫描。
+- Skills：SKILL.md 解析、索引、`skills_list`/`skill_view`、`/skill` 命令。
+- 上下文压缩 + 微压缩 + token 预算。
+- 会话中断/排队、工具并行、结果截断/artifact。
+- **验收**：Agent 能自主完成多步文件/命令任务；危险命令被审批/拦截；压缩后可继续长对话；记忆与技能跨会话生效。
+
+### Phase 2：常驻与自动化（约 3–4 周）
+
+- `shelton serve` + 本地 Unix Socket API + TUI attach。
+- Telegram adapter（长轮询）+ 授权/配对 + 消息投递/分片/媒体。
+- 通用 Webhook adapter。
+- Cron：任务模型、调度器、skills、workdir、脚本模式、投递。
+- 子 Agent：delegate_task、并发池、结果回传、取消。
+- MCP client（stdio）。
+- 会话搜索工具、usage/成本统计、审计日志。
+- **验收**：7×24 常驻；Telegram 可用；cron 定时任务稳定；子 Agent 并行且不污染父上下文。
+
+### Phase 3：强化与扩展（约 3 周）
+
+- Docker 执行后端 + 加固配置。
+- SSH 执行后端。
+- 更多 provider（Anthropic 原生、OpenAI Responses）与 fallback/credential pool。
+- Web Dashboard（会话/记忆/技能/cron/配置/日志/用量）——静态资源 embed。
+- 技能 Hub 导入/扫描/lock；技能 bundles。
+- 背景 Curator（记忆/技能）建议模式。
+- Checkpoint/rollback（shadow git）。
+- **验收**：可在不可信任务中使用容器；缓存命中与成本可观测；技能可安全导入。
+
+### Phase 4：打磨与发布（约 2 周）
+
+- 跨平台构建（Linux/macOS/Windows，WSL 文档）。
+- 安装脚本、systemd/launchd 示例、Docker 镜像。
+- 文档：快速开始、配置、安全、FAQ、从 Hermes/Claude Code 迁移指南。
+- 性能/稳定性测试；崩溃恢复演练。
+- 发布 v1.0。
+- **验收**：新用户 5 分钟内完成安装与首次对话；升级/备份/恢复流程可用。
+
+### 建议的第一个里程碑（可演示）
+
+> `shelton chat` 在终端里读取一个项目，调用 `terminal`/`read_file` 修复一个测试失败，把“项目使用 Go + 测试命令”写入记忆，并创建一个 `fix-go-test` 技能；重启后新会话能直接使用该记忆与技能。
+
+---
+
+## 25. 风险与取舍
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 功能范围膨胀，追赶 Hermes 70+ 工具/20+ 平台 | 延期、质量下降 | 严守 P0 清单；MCP/适配器接口承接长尾 |
+| 单进程崩溃影响 gateway/cron | 服务中断 | 每个 session/tool 边界 recover；systemd 重启；消息落盘；健康检查 |
+| SQLite 单写吞吐 | 高并发时写延迟 | 单进程写队列、WAL、批量事务、checkpoint；个人场景足够 |
+| Prompt 缓存被破坏 | 成本上升、延迟增加 | 冻结快照 + golden test + 禁止动态内容；压缩只在边界 |
+| 压缩摘要质量差 | 丢上下文、Agent 变笨 | 结构化摘要 + 保护尾部 + 确定性兜底 + `/compact` 可手动 |
+| 危险命令模式匹配不完整 | 主机被破坏 | 硬黑名单 + 容器/SSH 沙箱 + 最小权限；文档明确局限 |
+| 提示注入绕过扫描 | 数据泄露/越权 | 不可信内容分隔 + 审批 + 沙箱 + 密钥隔离；不依赖单一扫描器 |
+| Go 动态扩展能力弱 | 第三方集成不便 | MCP + hook 子进程 + 编译期包；明确不支持 Go plugin |
+| Provider API 漂移 | 请求失败 | adapter 隔离 + 契约测试 + fallback；OpenAI-compatible 作为基线 |
+| Windows 兼容性（进程组/PTY/路径） | 功能缺失 | 构建标签；v1 以 Linux/macOS 为主，Windows 文档标注限制/WSL |
+| 成本失控（长循环/子 Agent） | 账单超预期 | 迭代/成本预算、子 Agent 更便宜模型、用量告警、缓存优化 |
+| 技能/记忆污染 | 长期行为退化 | 写入扫描、去重、Curator、人工可审查、版本备份 |
+
+**关键取舍**：
+
+- 选择**单运行时进程**而不是 Hermes 的多进程共享 DB：牺牲“CLI 直接开 DB”的便利，换取一致性与简单性。
+- 选择**MCP 而非 Go 插件**：牺牲进程内扩展性能，换取稳定与安全。
+- 选择**文件记忆 + SQLite 情景记忆**而非纯向量库：牺牲语义检索能力，换取零基础设施、可审查、可备份。
+- 选择**少量高质量工具**而非工具数量：牺牲覆盖面，换取模型选择准确率与维护性。
+- 选择**审批 + 沙箱**而非仅审批：牺牲便利性，换取真实安全边界。
+
+---
+
+## 附录 A：配置示例
+
+```yaml
+config_version: 1
+profile: default
+
+server:
+  # serve 模式监听本地 Unix socket；默认不监听 TCP
+  socket: "${SHELTON_HOME}/run/shelton.sock"
+  auto_start: false
+
+model:
+  default: openrouter/anthropic/claude-sonnet-4.6
+  fallbacks:
+    - openrouter/deepseek/deepseek-chat
+  max_output_tokens: 8192
+  temperature: 0.7
+
+providers:
+  openrouter:
+    type: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  anthropic:
+    type: anthropic_messages
+    api_key_env: ANTHROPIC_API_KEY
+  local:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key: "local"
+
+auxiliary:
+  compression:
+    model: local/qwen3-8b
+  title:
+    model: local/qwen3-4b
+  approval:
+    model: local/qwen3-8b
+
+agent:
+  max_iterations: 200
+  max_tokens_per_turn: 120000
+  max_cost_per_session_usd: 5
+  interrupt_behavior: interrupt   # interrupt | queue
+  workspace: "."
+
+context:
+  preflight_threshold: 0.50
+  gateway_threshold: 0.85
+  protect_last_n: 20
+  micro_compact_chars: 50000
+  artifact_ttl_days: 30
+
+memory:
+  memory_limit_chars: 2200
+  user_limit_chars: 1375
+  auto_curate: false
+
+skills:
+  external_dirs: []
+  index_token_budget: 3000
+  allow_agent_create: true
+
+terminal:
+  backend: local                 # local | docker | ssh
+  timeout_seconds: 180
+  max_output_chars: 50000
+  env_passthrough: []
+  docker:
+    image: debian:bookworm-slim
+    read_only_root: true
+    network: none
+  ssh:
+    host: ""
+    user: ""
+    key: ""
+
+approvals:
+  mode: manual                   # manual | smart | off
+  timeout_seconds: 300
+  command_allowlist: []
+
+gateway:
+  enabled: true
+  default_deny: true
+  pairing:
+    enabled: true
+  telegram:
+    enabled: false
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users: []
+    allow_all_users: false
+  webhook:
+    enabled: false
+    listen: "127.0.0.1:8787"
+    shared_secret_env: WEBHOOK_SECRET
+
+cron:
+  enabled: true
+  max_parallel_jobs: 2
+  default_timeout_seconds: 1800
+  catch_up_grace_seconds: 3600
+
+delegation:
+  enabled: true
+  max_concurrent_children: 3
+  max_iterations: 50
+  max_spawn_depth: 1
+  model: ""                      # 空 = 继承父模型
+
+mcp:
+  servers: {}
+  # filesystem:
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me"]
+  #   env: {}
+  #   tools: { include: ["*"], exclude: [] }
+
+security:
+  scan_context_files: true
+  scan_skills: true
+  scan_memory: true
+  redact_secrets: true
+  ssrf_protection: true
+  protected_paths:
+    - "~/.ssh"
+    - "~/.shelton/.env"
+    - "/etc"
+
+logging:
+  level: info
+  format: text
+  file: "${SHELTON_HOME}/logs/shelton.log"
+  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+```
+
+---
+
+## 附录 B：SKILL.md 示例
+
+```markdown
+---
+name: fix-go-test
+description: 定位并修复 Go 项目中的失败测试，遵循最小改动原则
+version: 1.0.0
+metadata:
+  shelton:
+    tags: [go, testing]
+    category: engineering
+    requires_tools: [terminal, read_file, patch]
+---
+
+# Fix a Failing Go Test
+
+## When to Use
+
+当用户要求修复 Go 测试失败，或 CI 报告测试失败时。
+
+## Procedure
+
+1. 运行 `go test ./...`，记录第一个失败包与用例。
+2. 读取失败用例与相关源码，确认失败是断言、编译错误还是数据问题。
+3. 写一个最小复现；优先修复根因，不修改测试来掩盖问题。
+4. 运行目标测试，再运行包级测试，最后运行全量测试。
+5. 总结修改文件、失败原因、验证命令。
+
+## Pitfalls
+
+- 不要用 `t.Skip` 或删除断言来“修复”失败。
+- 注意测试缓存：必要时使用 `-count=1`。
+- 并发测试失败可能与 `-race` 有关，先复现再改。
+
+## Verification
+
+- 目标测试通过；
+- 包级测试通过；
+- `go vet ./...` 无新增问题；
+- 如果项目有 `make test`，执行它。
+```
+
+---
+
+## 附录 C：系统 Prompt 结构示意
+
+```text
+[block 1: identity]
+You are Shelton, a personal agent running on the user's machine.
+... SOUL.md content ...
+
+[block 2: operating rules]
+- Use tools when they are more reliable than guessing.
+- Ask for clarification only when necessary.
+- Keep responses concise unless the user asks for detail.
+- Never expose secrets; never write them to memory.
+- Save durable facts with the memory tool.
+- Create a skill after a complex, reusable workflow.
+
+[block 3: memory snapshot]
+MEMORY (your personal notes) [42% — 924/2,200 chars]
+...
+USER PROFILE [30% — 412/1,375 chars]
+...
+
+[block 4: skills index]
+Available skills (use skills_list/skill_view to load):
+- fix-go-test: 定位并修复 Go 项目失败测试
+- telegram-briefing: 每日摘要投递
+...
+
+[block 5: project context]
+# Project Context
+## AGENTS.md
+... (scanned; truncated) ...
+
+[block 6: tool guidance]
+- Prefer read_file/patch over terminal for file edits.
+- Use terminal for builds/tests.
+...
+
+[block 7: model guidance]
+...
+
+[transient: budget warning]
+Context usage is high; prefer compact tool output.
+```
+
+---
+
+## 附录 D：与 Hermes 的功能映射
+
+| Hermes 能力 | Shelton 设计 | 优先级 |
+|---|---|---|
+| AIAgent 统一循环 | `agent.Runner` + `SessionActor` | P0 |
+| 3 种 API 模式 | Provider adapters | P0/P1 |
+| 70+ tools / 28 toolsets | ~20 核心工具 + MCP + toolset 预设 | P0/P1 |
+| 终端 7 种后端 | local P0；docker/ssh P1 | P0/P1 |
+| SQLite + FTS5 + trigram | 同构 | P0 |
+| MEMORY.md / USER.md | 同构，简化为 `§` 分隔 | P0 |
+| session_search | 同构 | P0 |
+| Skills 渐进披露 | 同构 | P0 |
+| Agent 自建技能 | `skill_manage` | P0 |
+| 上下文压缩/缓存 | 同构 + 微压缩 | P0 |
+| 子 Agent 委派 | `delegate_task` + 后台结果事件 | P1 |
+| Cron | 同构 + 脚本模式 | P1 |
+| Gateway 20+ 平台 | Telegram + Webhook + 接口 | P0/P1 |
+| 授权/配对 | 同构 | P1 |
+| MCP client | 同构 | P1 |
+| 插件系统 | MCP + hook 子进程 | P1 |
+| Profiles | 多 home 目录 + 运行时锁 | P1 |
+| 审批/硬黑名单 | 同构 | P0 |
+| 容器沙箱 | Docker P1；SSH P1 | P1 |
+| Web Dashboard | 本地 Web UI | P1 |
+| Desktop/语音/RL | 非目标 | — |
+
+---
+
+## 参考资料
+
+- Hermes Agent 官方架构文档：<https://hermes-agent.nousresearch.com/docs/developer-guide/architecture>
+- Hermes Agent 官方 Agent Loop 文档：<https://hermes-agent.nousresearch.com/docs/developer-guide/agent-loop>
+- Hermes Agent 官方工具运行时文档：<https://hermes-agent.nousresearch.com/docs/developer-guide/tools-runtime>
+- Hermes Agent 官方记忆文档：<https://hermes-agent.nousresearch.com/docs/user-guide/features/memory>
+- Hermes Agent 官方 Skills 文档：<https://hermes-agent.nousresearch.com/docs/user-guide/features/skills>
+- Hermes Agent 官方 Gateway 文档：<https://hermes-agent.nousresearch.com/docs/developer-guide/gateway-internals>
+- Hermes Agent 官方会话存储文档：<https://hermes-agent.nousresearch.com/docs/developer-guide/session-storage>
+- Hermes Agent 官方委派文档：<https://hermes-agent.nousresearch.com/docs/user-guide/features/delegation>
+- Hermes Agent 官方 Cron 文档：<https://hermes-agent.nousresearch.com/docs/user-guide/features/cron>
+- Hermes Agent 官方安全文档：<https://hermes-agent.nousresearch.com/docs/user-guide/security>
+- Hermes Agent 官方上下文文件文档：<https://hermes-agent.nousresearch.com/docs/user-guide/features/context-files>
+- Hermes Agent 仓库：<https://github.com/NousResearch/hermes-agent>
+- SQLite FTS5：<https://www.sqlite.org/fts5.html>
+- modernc.org/sqlite：<https://pkg.go.dev/modernc.org/sqlite>

@@ -1,0 +1,26 @@
+# Build outputs
+/bin/
+/dist/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Runtime data when SHELTON_HOME points into the checkout
+*.db
+*.db-wal
+*.db-shm
+/state.db*
+/artifacts/
+/logs/
+
+# Tests and coverage
+coverage.out
+*.test
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

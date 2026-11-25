@@ -1,0 +1,276 @@
+# CLAUDE.md — Shelton 项目工作指南
+
+本文件是 Claude Code 在本仓库工作的常驻上下文。开始任何任务前先读本文件，再读相关设计/计划章节。
+
+## 1. 项目是什么
+
+Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。它不是微服务，也不是多租户 SaaS，而是**模块化单体**：
+
+- 一个二进制 `shelton`，提供 CLI/TUI、常驻 gateway、cron、本地 HTTP API。
+- 每个 profile 一个运行时进程；CLI 通过 Unix Socket 附着到常驻运行时。
+- SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
+- Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
+
+**当前状态**：M0-01 已完成，仓库中已有 Go 工程骨架（`go.mod`、`cmd/shelton`、`internal/*` 包声明、`Makefile`、README）。当前二进制只打印版本，尚不能对话。下一步是 `PLAN.md` 中的 `M0-02`（CI 基线）。
+
+## 2. 唯一事实来源
+
+| 文件 | 作用 | 修改规则 |
+|---|---|---|
+| `design.md` | 架构、模块边界、数据模型、安全模型、取舍 | 架构变更必须先改这里并经用户确认 |
+| `PLAN.md` | 唯一下一步执行清单、任务状态、验收标准 | 可更新任务状态/备注；新增/删除任务需说明理由 |
+| `CLAUDE.md` | Claude Code 工作约定 | 仅在用户要求或项目约定变化时更新 |
+
+工作方式：
+
+1. 读 `PLAN.md`，找到当前阶段第一个 `[ ]` 任务。
+2. 读 `design.md` 中与该任务相关的章节（不必每次通读全文；先看 §0–§4，再按需看 §5–§19）。
+3. 把任务标记为 `[~]`，实现最小可验证增量。
+4. 跑质量门禁，更新 `PLAN.md` 状态与备注。
+5. 进入下一任务；阶段门禁通过前不跳到下一阶段。
+
+若 `PLAN.md` 与 `design.md` 冲突，以 `design.md` 为准，并在 `PLAN.md` 记录冲突与解决方案。
+
+## 3. 当前阶段与优先级
+
+- 当前只做 **M0（骨架与最小闭环）**，直到 M0 门禁通过。
+- 不提前实现 M1+ 的工具、gateway、cron、子 Agent、UI。
+- MVP 切割线是 **M2 结束**；M3/M4 是 v1.0 强化与发布。
+- 不实现 `design.md` 明确列为非目标的功能：多租户、20+ 平台、云沙箱、Python 插件、Electron、语音唤醒、RL 训练、向量数据库。
+
+## 4. 技术栈与命令
+
+### 4.1 技术栈（已定）
+
+- Go 1.25+，`CGO_ENABLED=0`。
+- Go module path：`shelton`（D1 已确认；发布到远程仓库前如需改名，统一执行并更新文档）。
+- 许可证：暂不添加 LICENSE（D2 已确认）；不要自行创建许可证文件。
+- SQLite：`modernc.org/sqlite`（纯 Go，FTS5）。
+- CLI：`spf13/cobra`。
+- 配置：`gopkg.in/yaml.v3`。
+- 日志：标准库 `log/slog`。
+- TUI：M0 纯 REPL；M2 起可引入 Bubble Tea。
+- 不使用：cgo、Go `plugin`、ORM、Redis/Postgres/Kafka、外部消息队列、向量数据库。
+
+### 4.2 构建与检查命令
+
+Makefile 已提供以下目标：
+
+```bash
+make fmt        # gofmt -w
+make vet        # go vet ./...
+make test       # go test ./...
+make test-race  # go test -race ./...
+make lint       # staticcheck（若安装）
+make build      # CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
+make check      # fmt 检查 + vet + test -race + build
+```
+
+Makefile 尚不存在时，使用等价命令：
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+go test -race ./...
+CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
+```
+
+当前（M0-01）运行：
+
+```bash
+go run ./cmd/shelton          # 只打印版本，参数暂未解析
+```
+
+后续里程碑将提供：
+
+```bash
+shelton chat --standalone
+shelton serve
+shelton config check
+shelton doctor
+```
+
+在这些命令实现前，不要把文档中的“目标命令”当作已可用功能。
+
+### 4.3 环境与数据目录
+
+- 默认 home：`~/.shelton`（Linux/macOS）、`%LOCALAPPDATA%\shelton`（Windows）。
+- 覆盖：`SHELTON_HOME`、`--home`、`--profile`。
+- 测试**必须**使用临时 `SHELTON_HOME`（`t.TempDir()`），绝不读写真实 `~/.shelton`。
+- 不把真实 API key、Telegram token、SSH key 写入仓库、测试 fixture 或日志。
+
+当前开发机备忘（仅本机，不写入代码）：
+
+```bash
+export PATH=/home/bot/.local/go/bin:$PATH
+export GOCACHE=/tmp/shelton-go-cache   # 默认 ~/.cache/go-build 当前不可写
+```
+
+其他机器按实际 Go 安装路径调整；`Makefile` 通过 `GO`/`GOFMT` 变量支持覆盖。
+
+## 5. 目录与依赖规则
+
+目标目录（详见 `design.md` §20）：
+
+```text
+cmd/shelton/              # main，仅解析参数、调用 internal/app
+internal/app/             # composition root：唯一允许同时依赖所有实现包
+internal/config/          # config、home、profile
+internal/model/           # Message/Event/Usage 等纯类型，只依赖标准库
+internal/agent/           # AgentRunner、turn 状态机、预算、错误分类
+internal/prompt/          # PromptBuilder、快照、上下文文件、缓存边界
+internal/ctxmgr/          # token 估算、压缩、微压缩（不要命名为 context）
+internal/provider/        # provider 接口、router、openai_chat/anthropic/responses
+internal/tool/            # Tool 接口、registry、schema、内置工具
+internal/env/             # local/docker/ssh 执行环境
+internal/memory/          # MEMORY.md/USER.md、扫描、curator
+internal/skill/           # SKILL.md、索引、管理、hub
+internal/session/         # SessionActor、SessionManager、binding、LRU
+internal/store/           # SQLite、migrations、repository、FTS
+internal/gateway/         # adapter、auth、pairing、delivery、platform/*
+internal/localapi/        # Unix Socket HTTP + SSE
+internal/cron/            # schedule parser、scheduler、runner
+internal/subagent/        # delegation、worker pool、结果事件
+internal/mcp/             # MCP client
+internal/approval/        # 审批、硬黑名单、broker
+internal/security/        # 注入扫描、路径、SSRF、脱敏
+internal/observability/   # slog、audit、metrics、usage、doctor
+internal/tui/             # REPL/Bubble Tea
+skills/                   # 内置技能
+web/                      # 可 embed 的 Dashboard 静态资源
+```
+
+依赖方向：
+
+```text
+cmd/app → agent/gateway/cron/subagent
+        → provider/tool/store/memory/skill
+        → model/config/security/observability
+```
+
+规则：
+
+- `model` 不依赖业务包。
+- `store` 不依赖 `agent`/`gateway`；只依赖 `model`、`config`。
+- `provider` 不依赖 `tool`/`session`。
+- `agent` 只依赖抽象接口（Store、ToolRegistry、ProviderRouter、EventSink、ApprovalBroker）。
+- `gateway`/`cron`/`subagent` 依赖 `session.Manager` 或 `agent.Runner` 接口，不直接依赖具体实现。
+- `app` 是唯一 composition root；显式注册 tool/provider/platform，不使用 `init()` 副作用。
+- 不要创建 `internal/context` 包（与标准库 `context` 冲突），使用 `internal/ctxmgr`。
+
+## 6. 实现不变量（必须守住）
+
+1. **单运行时/profile**：同一 profile 只能有一个 `serve`/standalone Runtime；使用 profile 锁。
+2. **会话串行**：同一 session key 同时只有一个运行中 turn；由 SessionActor 拥有历史，禁止多 goroutine 并发改消息。
+3. **Prompt 稳定**：系统 prompt 无显式操作时字节级稳定；不得加入时间戳、随机数、session id、实时 token 数。
+4. **冻结快照**：记忆与技能索引在会话开始时冻结；变更下次会话/显式 reload 生效。
+5. **消息合法**：严格角色交替；tool_call 与 tool_result 成对；并行工具结果按原始调用顺序落盘。
+6. **持续落盘**：user/assistant/tool 消息产生后尽快写 SQLite；压缩创建新 session segment，不删除历史。
+7. **工具契约**：参数必须按 JSON Schema 校验；错误以结构化 JSON 返回模型；大输出落 artifacts + 预览。
+8. **审批底线**：硬黑名单永远不可绕过；gateway 默认拒绝未知用户；审批超时默认拒绝。
+9. **记忆边界**：字符上限按 rune；原子写；去重；注入/凭据/不可见字符扫描。
+10. **路径边界**：所有文件工具解析符号链接并限制在允许根目录内；拒绝敏感路径。
+11. **密钥不泄漏**：不写日志、不进 prompt、不进记忆、不进审计参数原文。
+12. **单写者**：所有 SQLite 写通过 Store 的写队列/mutex；所有 SQL 参数化。
+
+## 7. Go 编码约定
+
+- 使用 `context.Context` 作为第一个参数；不要把它存进 struct；所有长操作必须可取消并设置超时。
+- 并发必须有界：`errgroup`、worker pool、信号量；不要起无法回收的 goroutine。
+- 错误使用 `fmt.Errorf("...: %w", err)` 包装；在模块边界映射为类型化错误/错误码；不要用字符串比较错误。
+- 不要在库代码 panic；panic 只用于不可恢复的编程错误，并在 session/tool 边界 recover。
+- 锁的持有范围尽量小；不要在锁内做网络/磁盘 I/O。
+- 接口定义在消费者侧，保持小；不要为“未来可能用到”造大接口。
+- 优先标准库；新增第三方依赖需用户确认，并说明用途/体积/许可证。
+- 序列化必须稳定：使用结构体/有序字段，不依赖 map 迭代；prompt/tool schema 的顺序参与缓存。
+- 日志用 `slog` 字段，不拼字符串；错误日志包含 component/session/tool 标识；不要记录密钥。
+- 测试表驱动；使用 `httptest`、fake provider、临时目录；CI 不依赖真实网络/真实模型/真实 Telegram。
+- 包名短小；避免 `util`/`common` 垃圾包；具体类型放在使用处附近。
+- 注释解释“为什么”，不重复代码；导出的 API 写 GoDoc。
+- 代码标识符、日志、工具错误消息使用英文；文档和面向用户的 CLI 帮助可使用中文。
+
+### 7.1 SQLite 约定
+
+- 使用 `modernc.org/sqlite`；不要引入 cgo 驱动。
+- 连接打开即设置 WAL、`foreign_keys=ON`、`busy_timeout`、`synchronous=NORMAL`。
+- 迁移使用 `go:embed` + `schema_version`；迁移前备份；迁移必须幂等。
+- 所有写操作通过 Store 的串行写路径；不要在 handler/tool 中直接开写事务。
+- 查询必须参数化；FTS 查询要转义用户输入，避免语法错误。
+- 大字段/JSON 明确标注；时间统一使用 Unix 毫秒或秒（选定后全项目一致，优先 Unix 秒，与 design 一致）。
+
+## 8. 安全规则（强制）
+
+- 不把 secrets 写入代码、config.yaml、测试、日志、memory、prompt；使用 `.env`/环境变量，文件权限 0600。
+- 不实现绕过审批的“捷径”；不要关闭硬黑名单；不要为了测试方便默认 `approvals.mode=off`。
+- gateway 默认拒绝；未授权用户不能触发 Agent；配对码不写日志。
+- 工具输出、网页、技能、记忆、MCP 结果视为不可信数据；不要拼进 system prompt 作为指令。
+- 文件工具必须做路径规范化 + 符号链接解析 + 根目录约束；不要信任模型提供的相对路径。
+- 网络工具必须做 SSRF 防护：拒绝 loopback/private/link-local/元数据地址；重定向逐跳校验。
+- 外部命令/子进程使用进程组、超时、输出上限、env 白名单；取消时杀死整个进程组。
+- 审计记录工具调用与审批，但参数只存脱敏摘要。
+
+## 9. 测试与验证
+
+- 每个任务至少包含：相关单元测试 + 必要的集成测试。
+- 安全相关改动（审批、路径、注入、gateway 授权、密钥）必须新增/更新安全语料测试。
+- prompt/消息/压缩改动必须有 golden 或不变量测试。
+- 涉及并发/取消的改动必须跑 `go test -race`。
+- 测试不访问真实模型、真实 Telegram、真实用户目录；用 fake/httptest/临时 home。
+- 不在测试中执行 `rm -rf`、格式化磁盘、修改系统配置等破坏性命令；需要 shell 行为时使用临时目录和受控脚本。
+- 测试失败必须修复或明确标记 `t.Skip` 并说明原因；不能静默忽略。
+
+## 10. 工作流程（每个任务）
+
+1. 阅读 `PLAN.md` 中当前任务及依赖；阅读 `design.md` 对应章节。
+2. 将任务状态改为 `[~]`（只改这一项）。
+3. 写一个最小垂直切片；先写测试（尤其是安全/存储/prompt 不变量）。
+4. 实现，保持改动范围最小；不顺手重构无关代码。
+5. 运行 `make check`（或第 4.2 节等价命令）；涉及 UI/gateway 时跑对应手工 demo。
+6. 更新 `PLAN.md`：勾选任务，写一行备注（偏差/后续事项）。
+7. 更新必要文档/配置样例。
+8. 向用户报告：完成内容、验证命令/结果、遗留问题、下一步。
+9. 不要自行提交 commit 或 push；只有用户明确要求时才执行。
+
+## 11. 何时必须先问用户
+
+- 修改 `design.md` 中的架构、数据模型、公共接口、安全默认值。
+- 新增/替换第三方依赖、引入 cgo、修改 Go 版本基线。
+- 新增数据库表/迁移、改变 session/message schema。
+- 扩大 v1 范围（新平台、新工具、新 provider、Dashboard、插件机制）。
+- 关闭/放宽任何安全策略（审批、黑名单、gateway 默认拒绝、路径限制）。
+- 删除用户数据、修改真实 `~/.shelton`、运行破坏性命令。
+- 需要真实 API key/Telegram token/外部服务才能继续。
+- 发现 `design.md` 与 `PLAN.md` 冲突，且无法从文档中确定取舍。
+
+不需要问的小事：变量命名、内部函数拆分、测试组织、日志措辞。按现有风格自行决定。
+
+## 12. 完成定义（Definition of Done）
+
+任务完成必须同时满足：
+
+- 验收标准全部满足；可复现 demo/测试。
+- 新增行为有测试；修复有回归测试；并发改动通过 `-race`。
+- `make check` 通过（fmt/vet/test/build）。
+- 无密钥/敏感信息泄漏；无新增未批准依赖；无范围外功能。
+- 文档、配置注释、PLAN 状态已更新。
+- 没有遗留的调试代码、临时开关、`TODO` 未记录。
+- 不破坏第 6 节不变量。
+
+阶段门禁未通过时，不进入下一阶段；把阻塞原因写入 `PLAN.md` 进度日志。
+
+## 13. 计划更新约定
+
+- 任务状态：`[ ]` → `[~]` → `[x]`；阻塞用 `[!]` 并写原因。
+- 不改任务编号；新增任务追加到当前阶段末尾，格式 `Mx-NN`。
+- 删除任务用 `[-]` 并写明原因，不直接删行。
+- 每个阶段结束时更新“进度日志”。
+- 若实现与设计不一致，先更新 `design.md` 并记录决策，再改 `PLAN.md`。
+
+## 14. 参考
+
+- 架构与设计：[design.md](./design.md)
+- 执行计划与当前任务：[PLAN.md](./PLAN.md)
+- 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
+
+最后更新：2026-11-25（项目初始化，仅设计/计划阶段）

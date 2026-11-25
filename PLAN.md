@@ -1,0 +1,1059 @@
+# Shelton 执行计划（Implementation Plan）
+
+- 依据：[design.md](./design.md) v0.1
+- 计划版本：v0.1
+- 日期：2026-11-25
+- 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
+- 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
+- 状态：M0 进行中（M0-01 已完成，下一步 M0-02）
+
+---
+
+## 0. 使用说明
+
+### 0.1 这份文件是什么
+
+本文件是 Shelton 的**唯一执行清单**。`design.md` 负责“为什么这样设计”，本文件负责“按什么顺序做、做到什么程度算完成”。
+
+执行时遵守：
+
+1. **只做当前阶段**：M0 门禁未通过前，不实现 M1+ 功能。
+2. **任务可追踪**：开始任务时把 `[ ]` 改为 `[~]`，完成改为 `[x]`；阻塞改为 `[!]` 并记录原因。
+3. **验收先于进度**：任务完成必须满足“验收”条目，不能只以“代码能编译”为准。
+4. **设计变更先改文档**：任何偏离 `design.md` 的实现决策，先更新 `design.md` 并在本文件记录，再写代码。
+5. **一个任务一个可验证增量**：优先垂直切片（端到端可演示），避免先堆大量孤立基础设施。
+6. **测试与实现同交**：涉及 prompt 稳定性、消息合法性、安全、存储迁移的改动必须先写测试。
+7. **不做范围外功能**：新增平台、工具、provider、外部依赖、数据库表，必须先在 `PLAN.md` 增加任务并说明理由。
+
+### 0.2 状态图例
+
+| 标记 | 含义 |
+|---|---|
+| `[ ]` | 未开始 |
+| `[~]` | 进行中 |
+| `[x]` | 已完成（验收通过） |
+| `[!]` | 阻塞（写明原因与下一步） |
+| `[-]` | 明确不做/已取消（写明原因） |
+
+### 0.3 任务完成定义（Task DoD）
+
+每个任务完成时至少满足：
+
+- 代码通过 `gofmt`、`go vet`、相关单元测试；涉及并发的包通过 `-race`。
+- 新增行为有测试；修复 bug 有回归测试。
+- 不引入未批准的依赖、cgo、外部服务。
+- 日志无密钥；新增文件权限正确。
+- 相关文档/示例/配置注释已更新。
+- `PLAN.md` 勾选完成并写一行备注（若与原计划不同）。
+- 没有把设计中的 P1/P2 功能顺带实现（除非任务明确要求）。
+
+### 0.4 阶段门禁（Phase Gate）
+
+阶段门禁不是“全部任务做完”，而是“该阶段的可演示能力 + 质量底线”：
+
+- 所有任务 `[x]` 或有明确说明的 `[-]`。
+- 阶段验收 demo 可重复执行。
+- `make check` 通过（fmt/vet/test/race/build）。
+- 无已知 P0 级缺陷；P1 缺陷记录在案。
+- 文档与配置样例可用。
+- 安全相关测试（审批、路径、密钥、gateway 授权）通过。
+- 更新本文件“进度日志”。
+
+---
+
+## 1. 不可变约束（实现时必须遵守）
+
+这些约束来自 `design.md`，除非用户明确同意，不得在实现中改变：
+
+| # | 约束 | 验证方式 |
+|---|---|---|
+| 1 | 单二进制、`CGO_ENABLED=0`、无 Python/Node 运行时依赖 | CI 构建矩阵 |
+| 2 | 每个 profile 一个运行时进程；CLI 通过本地 IPC 附着 | profile 锁测试、并发启动测试 |
+| 3 | 同一会话同一时刻只有一个运行中 turn | SessionActor 并发测试 |
+| 4 | 系统 prompt 无显式操作时字节级稳定 | prompt golden test |
+| 5 | 记忆/技能索引在会话中冻结 | snapshot 测试 |
+| 6 | 消息角色交替合法；tool_call/tool_result 成对且顺序正确 | 消息 invariant 测试 |
+| 7 | 消息持续落盘；压缩创建新 segment，不删除历史 | store/压缩集成测试 |
+| 8 | gateway 默认拒绝未知用户；硬黑名单不可绕过 | 授权/审批安全测试 |
+| 9 | 记忆有字符上限、原子写入、注入扫描 | memory 测试 |
+| 10 | 技能路径不能逃逸技能目录 | 路径穿越测试 |
+| 11 | 工具大输出落 artifacts；密钥脱敏 | 工具结果测试 |
+| 12 | 不使用 Go `plugin`、不引入 Redis/Postgres/消息队列/向量库作为 v1 依赖 | 依赖审查 |
+| 13 | 所有 SQL 参数化；单写者；迁移可回滚/可备份 | store 测试 + 代码审查 |
+| 14 | 所有外部内容视为不可信数据；不直接拼入 system prompt | prompt/security 审查 |
+
+---
+
+## 2. 交付策略
+
+### 2.1 Walking Skeleton（M0 必须交付）
+
+M0 的目标不是“搭完所有框架”，而是打通最小垂直切片：
+
+```text
+CLI 输入 → config → provider（OpenAI-compatible）→ Agent 循环
+        → SQLite 持久化 → 输出 → 重启后 resume
+```
+
+这条链路打通后，后续能力都在这条骨架上增量扩展。
+
+### 2.2 MVP 切割线
+
+**M2 结束 = MVP**，应具备：
+
+- CLI/TUI + 常驻 `serve` + 本地 API。
+- 真实模型对话、流式输出、工具调用、危险命令审批。
+- 终端/文件/网页/记忆/技能/会话检索。
+- 上下文压缩与长对话。
+- Telegram 或等价消息平台。
+- cron 定时任务。
+- 子 Agent 委派。
+- MCP 工具。
+- 7×24 常驻、审计、用量统计、崩溃恢复。
+
+M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
+
+### 2.3 并行工作流
+
+在 M0 门禁通过后，可按以下流并行（单人时按优先级串行）：
+
+| 工作流 | 内容 | 主要阶段 |
+|---|---|---|
+| A. Agent/Prompt | PromptBuilder、压缩、记忆、技能 | M1 |
+| B. Tool/Security | Registry、终端/文件、审批、路径安全 | M1 |
+| C. Provider | OpenAI Chat 流式、Anthropic、Responses、fallback | M0/M1/M3 |
+| D. Runtime/Gateway | serve、本地 API、Telegram、Webhook | M2 |
+| E. Automation | cron、子 Agent、MCP | M2 |
+| F. Hardening | Docker/SSH、Dashboard、Hub、Curator | M3 |
+| G. Release | 跨平台、安装、文档、性能、发布 | M4 |
+
+### 2.4 技术基线（M0 锁定）
+
+| 项 | 默认选择 | 变更条件 |
+|---|---|---|
+| Go | 1.25+ | 用户指定或 CI 不支持 |
+| SQLite | `modernc.org/sqlite`（纯 Go，FTS5） | 需要 C 扩展时重新评估 |
+| CLI | `spf13/cobra` | 无 |
+| 配置 | `gopkg.in/yaml.v3` | 无 |
+| 日志 | `log/slog` | 无 |
+| TUI | M0 纯 REPL；M2 起 Bubble Tea | 用户偏好 |
+| 首个 provider | OpenAI-compatible（`openai_chat`） | 无 |
+| 首个消息平台 | Telegram（design 默认） | 网络/使用场景不适合时改用 Webhook/飞书 |
+| 目标平台 | Linux amd64/arm64、macOS；Windows 尽力/WSL | 用户指定 |
+
+---
+
+## 3. 里程碑总览
+
+| 里程碑 | 对应设计阶段 | 任务估算 | 核心产出 | 门禁 |
+|---|---|---|---|---|
+| M0 | Phase 0 | 约 12 人日 | 可对话、可持久化、可恢复的最小闭环 | 重启后 resume；race 通过 |
+| M1 | Phase 1 | 约 22 人日 | 可用 Agent：工具、审批、记忆、技能、压缩 | 完成真实多步任务；安全测试通过 |
+| M2 | Phase 2 | 约 20 人日 | 常驻运行时 + Telegram + cron + 子 Agent + MCP | 7×24 常驻；MVP demo |
+| M3 | Phase 3 | 约 16 人日 | Docker/SSH、更多 provider、Dashboard、Hub | 不可信任务可隔离；成本可观测 |
+| M4 | Phase 4 | 约 8 人日 | 跨平台、安装、文档、稳定性、v1.0 | 干净机器 5 分钟跑通 |
+| **合计** | | **约 78 人日** | | |
+
+> 上述为按任务自下而上的估算；单人按 5 天/周计约 15–17 周（含 20% 缓冲约 18–20 周）。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
+
+---
+
+## 4. 工作分解
+
+### M0：骨架与最小闭环（Phase 0）
+
+**目标**：`shelton chat --standalone` 能与 OpenAI-compatible 模型连续对话，消息落 SQLite，重启后可恢复；`make check` 通过。
+
+#### M0-01 仓库骨架与工程基线
+
+- [x] 状态：done（2026-11-25）
+- 依赖：无
+- 设计依据：design.md §2.4、§20
+- 内容：
+  - 初始化 `go.mod`，module path 已确认为 `shelton`。
+  - 创建 `cmd/shelton`、`internal/{app,config,model,store,provider,agent,prompt,observability}` 目录及包声明。
+  - 添加 `Makefile`：`fmt`、`fmt-check`、`vet`、`test`、`test-race`、`lint`、`build`、`check`、`run`、`clean`。
+  - `.gitignore`（`bin/`、`dist/`、`.env`、`*.db`、`artifacts/` 等）、`.editorconfig`。
+  - 最小 `main.go` 仅打印版本并退出；`README.md` 骨架。
+  - D2 已确认：暂不添加 LICENSE 文件。
+- 产出：可编译的工程骨架；`make build` 生成 `bin/shelton`。
+- 验收：`go build ./...`、`make check` 通过；`./bin/shelton` 输出版本；目录与 PLAN 的 M0-01 范围一致。
+- 完成备注：Go 1.27.2 下验证通过（`fmt-check`/`vet`/`test-race`/`CGO_ENABLED=0 build`）；当前二进制只打印版本，CLI 在 M0-10 接入。
+- 预估：0.5d
+
+#### M0-02 CI 基线
+
+- [ ] 状态：todo
+- 依赖：M0-01
+- 设计依据：design.md §22.3
+- 内容：
+  - CI：`gofmt -l`、`go vet`、`go test ./...`、`go test -race ./...`、`CGO_ENABLED=0 go build ./...`。
+  - 构建矩阵至少 Linux；macOS/Windows 可先只 build。
+  - 可选：`staticcheck`、`govulncheck`（安装失败不阻塞，记录）。
+- 产出：CI 配置 + 本地等价 `make check`。
+- 验收：干净环境按 README 可复现；CI 在无外部 API 时可绿。
+- 预估：0.5d
+
+#### M0-03 配置、Home 与 Profile
+
+- [ ] 状态：todo
+- 依赖：M0-01
+- 设计依据：design.md §18
+- 内容：
+  - `config.Config` 类型：server/model/providers/agent/context/memory/skills/terminal/approvals/gateway/cron/delegation/mcp/security/logging。
+  - YAML 加载、严格字段校验、默认值、`${VAR}` 插值（非密钥字段）。
+  - `.env` 加载（0600 检查）；`SHELTON_HOME`、`--home`、`--profile` 解析。
+  - 路径工具：`Home()`, `MemoriesDir()`, `SkillsDir()`, `StateDB()`, `RunDir()`。
+  - `config check` 子命令。
+- 产出：`internal/config` 完整包 + 测试 + 配置样例。
+- 验收：缺失/未知字段/非法值有清晰错误；profile 隔离路径正确；不把密钥写入日志。
+- 预估：1.5d
+
+#### M0-04 日志、脱敏与 panic 边界
+
+- [ ] 状态：todo
+- 依赖：M0-01
+- 设计依据：design.md §17.8、§19.1
+- 内容：
+  - `slog` 初始化：text/json、level、文件输出。
+  - 字段化日志辅助：component/session_id/turn_id/tool_call_id。
+  - 脱敏函数：API key、Bearer、password、token 等；日志 handler 过滤。
+  - `observability.Recover`：session/tool 边界 panic 捕获并转为错误。
+- 产出：`internal/observability` 基础包 + 测试。
+- 验收：日志中不出现测试密钥；panic 不导致进程退出（边界测试）。
+- 预估：0.5d
+
+#### M0-05 领域模型与消息不变量
+
+- [ ] 状态：todo
+- 依赖：M0-01
+- 设计依据：design.md §5.2
+- 内容：
+  - `model.Message`、`ContentPart`、`ToolCall`、`ToolResult`、`Usage`、`Event`、`Session`、`Conversation`。
+  - 消息角色交替校验/修复；tool_call/tool_result 配对校验。
+  - 稳定序列化（JSON 字段顺序确定；不依赖 map 迭代）。
+  - 错误类型与错误码（provider/tool/store/security）。
+- 产出：`internal/model` + 表驱动测试。
+- 验收：非法序列被拒绝或可修复；序列化结果可复现。
+- 预估：1d
+
+#### M0-06 SQLite 存储与迁移
+
+- [ ] 状态：todo
+- 依赖：M0-03、M0-05
+- 设计依据：design.md §9
+- 内容：
+  - `modernc.org/sqlite` 打开：WAL、foreign_keys、busy_timeout、synchronous。
+  - schema v1：`conversations`、`sessions`、`session_bindings`、`messages`、`messages_fts`、`state_meta`、`schema_version`。
+  - FTS5 触发器；CJK trigram 表可先建表并留回填逻辑。
+  - 单写者队列/mutex；事务封装；迁移前备份；迁移幂等。
+  - Repositories：创建会话、追加消息、读取活跃分段、绑定 session key、恢复会话。
+  - `shelton session list/show` 最小命令（可选）。
+- 产出：`internal/store/sqlite` + migrations + repository + 测试。
+- 验收：临时 home 中创建/恢复会话；并发读+单写无 `database is locked`；迁移重复执行安全。
+- 预估：2d
+
+#### M0-07 Provider 契约与 OpenAI Chat（非流式）
+
+- [ ] 状态：todo
+- 依赖：M0-05
+- 设计依据：design.md §6
+- 内容：
+  - `Provider`/`Request`/`Event` 接口；模型元数据（context window、max output）。
+  - `openai_chat` adapter：请求构造、工具 schema（暂不执行）、响应解析、usage 归一化、错误分类。
+  - `fake` provider 用于测试；`httptest` 契约测试。
+  - provider registry/router 最小实现（单 provider + 别名）。
+  - 配置文件读取 `base_url/api_key_env/model`。
+- 产出：`internal/provider` + `openai_chat` + fake + 测试。
+- 验收：httptest 覆盖成功/429/5xx/401/超时/畸形 JSON；无密钥泄漏。
+- 预估：1.5d
+
+#### M0-08 最小 Prompt 组装
+
+- [ ] 状态：todo
+- 依赖：M0-03、M0-05
+- 设计依据：design.md §7
+- 内容：
+  - 固定 system prompt（身份 + 基本规则），先不接 SOUL/记忆/技能。
+  - 预留分层 block 与 `cacheable` 标记；`PromptSnapshot` 结构。
+  - token 估算启发式（ASCII/CJK），从模型元数据取 context window。
+  - golden test：同一输入生成完全一致的 prompt。
+- 产出：`internal/prompt` 最小实现 + golden 文件。
+- 验收：无时间戳/随机值；连续调用字节一致。
+- 预估：1d
+
+#### M0-09 最小 Agent 循环
+
+- [ ] 状态：todo
+- 依赖：M0-06、M0-07、M0-08
+- 设计依据：design.md §5.1、§5.5
+- 内容：
+  - `AgentRunner.RunTurn`：追加 user 消息 → 构建请求 → 调 provider → 落盘 assistant。
+  - 迭代上限（默认 200，先不执行工具）；上下文溢出错误分类。
+  - `context.Context` 取消；turn 状态机；panic 边界。
+  - usage 写回 session。
+  - 暂不实现流式/工具/压缩。
+- 产出：`internal/agent` 最小 runner + fake provider 集成测试。
+- 验收：多轮对话历史正确；取消后状态可恢复；达到上限返回总结而非挂死。
+- 预估：1.5d
+
+#### M0-10 CLI `chat`（standalone）
+
+- [ ] 状态：todo
+- 依赖：M0-03、M0-09
+- 设计依据：design.md §2.2、§21
+- 内容：
+  - `shelton chat`：读取 stdin，逐轮调用 Agent；`-q` 单次模式。
+  - `--standalone` 当前即默认；`--resume <session>`。
+  - 初始化 home/DB/config；优雅退出（Ctrl-C）。
+  - 显示 session id、usage、错误。
+  - 斜杠命令先只做 `/exit`、`/new`、`/help`。
+- 产出：可用 CLI + 端到端测试（fake provider）。
+- 验收：真实 OpenAI-compatible 端点可连续对话；重启 `--resume` 历史存在。
+- 预估：1d
+
+#### M0-11 M0 集成、文档与门禁
+
+- [ ] 状态：todo
+- 依赖：M0-01..M0-10
+- 设计依据：design.md §24 Phase 0
+- 内容：
+  - 临时 `SHELTON_HOME` 端到端测试：对话 → 退出 → resume。
+  - README：安装、配置、首次对话、开发命令。
+  - `make check` 全绿；`go test -race ./...`。
+  - 记录 M0 demo 步骤与已知限制。
+- 产出：M0 demo + 文档。
+- 验收：
+  - 新目录下配置一个 OpenAI-compatible 端点，5 分钟内完成首次对话。
+  - 重启后能恢复上下文。
+  - 无密钥进入日志/DB 明文（除消息内容本身）。
+- 预估：1d
+
+**M0 门禁**：以上全部通过；否则不进入 M1。
+
+---
+
+### M1：可用 Agent（Phase 1）
+
+**目标**：Agent 能自主完成多步文件/命令任务；危险命令被审批/拦截；长对话可压缩；记忆与技能跨会话生效。
+
+#### M1-01 事件总线与流式输出
+
+- [ ] 状态：todo
+- 依赖：M0-09
+- 设计依据：design.md §5.4
+- 内容：
+  - typed `Event` + 进程内 fan-out；订阅者有界缓冲；慢消费者丢非关键事件。
+  - CLI 渲染 delta/tool progress/errors；非流式降级。
+  - provider SSE 解析器（OpenAI Chat）；`[DONE]`、多行 data、UTF-8 分片。
+  - turn usage 事件。
+- 产出：`internal/agent/event` + SSE 解析 + CLI 流式显示。
+- 验收：流式断线可降级；事件顺序稳定；无 goroutine 泄漏。
+- 预估：2d
+
+#### M1-02 Tool 接口、Registry 与 Toolset
+
+- [ ] 状态：todo
+- 依赖：M0-05
+- 设计依据：design.md §12.1–§12.2
+- 内容：
+  - `Tool` 接口、`ToolDefinition`、JSON Schema 校验。
+  - Registry：显式注册、toolset 解析、可用性过滤、schema 冻结。
+  - Tool 错误结构化；参数大小限制；未知工具/无效参数回传模型。
+  - 先注册一个 `echo`/`todo` 假工具用于集成测试。
+- 产出：`internal/tool` 核心 + 测试。
+- 验收：schema 校验失败不 panic；toolset 过滤正确；注册顺序不影响结果。
+- 预估：1.5d
+
+#### M1-03 本地执行环境、terminal 与后台进程
+
+- [ ] 状态：todo
+- 依赖：M1-02
+- 设计依据：design.md §12.4–§12.5
+- 内容：
+  - `Environment` 接口 + local 实现：进程组、超时、cwd、env 白名单、输出上限。
+  - `terminal` 工具：命令字符串、timeout、background、cwd；结果截断/artifact 占位。
+  - `process` 工具：list/poll/wait/log/kill（先内存 Registry，重启持久化后续）。
+  - 取消时 kill 进程组。
+- 产出：`internal/env/local`、`terminal`、`process` + 测试。
+- 验收：超时/中断能杀死子进程组；后台进程可轮询；输出不会无限占内存。
+- 预估：2.5d
+
+#### M1-04 文件工具与路径安全
+
+- [ ] 状态：todo
+- 依赖：M1-03
+- 设计依据：design.md §12、§17.5
+- 内容：
+  - `read_file`（行号/offset/limit/大小限制）、`write_file`（原子写）、`patch`（精确替换）、`search_files`（ripgrep 可选，Go 回退）。
+  - 路径解析：clean + EvalSymlinks + workspace 根校验；拒绝敏感路径。
+  - 二进制检测；大文件截断；修改前备份可选。
+- 产出：`internal/tool/builtin/file` + 安全测试语料。
+- 验收：`../`、符号链接逃逸、敏感文件读取均被拒绝；写入原子性测试通过。
+- 预估：2d
+
+#### M1-05 审批引擎（manual + 硬黑名单）
+
+- [ ] 状态：todo
+- 依赖：M1-03
+- 设计依据：design.md §17.3
+- 内容：
+  - 硬黑名单：不可覆盖；命中直接拒绝并返回说明。
+  - 危险模式：递归删除、chmod/chown、dd/mkfs、SQL DROP、写敏感路径、curl|sh 等。
+  - 审批 Broker：request/response、超时默认拒绝、CLI once/session/always/deny。
+  - 审批记录与审计；`always` 写入 allowlist 需确认。
+  - 与 terminal 工具集成；容器后端预留跳过逻辑。
+- 产出：`internal/approval` + terminal 集成 + 安全测试。
+- 验收：硬黑名单在 YOLO/off 下仍拒绝；超时拒绝；session 允许只在当前会话生效。
+- 预估：2d
+
+#### M1-06 完整 PromptBuilder
+
+- [ ] 状态：todo
+- 依赖：M0-08、M1-02
+- 设计依据：design.md §7
+- 内容：
+  - 分层：identity/SOUL、operating rules、memory snapshot（占位）、skills index（占位）、project context、tool guidance、model guidance、transient。
+  - 上下文文件发现：`.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules`；向上遍历。
+  - 文件扫描、截断、符号链接限制。
+  - `PromptSnapshot` 持久化；缓存边界标记；golden test。
+- 产出：`internal/prompt` 完整实现 + 测试。
+- 验收：无显式操作时 prompt 字节稳定；上下文文件优先级正确；恶意内容被拦截。
+- 预估：2d
+
+#### M1-07 记忆系统与 `memory` 工具
+
+- [ ] 状态：todo
+- 依赖：M0-03、M1-06
+- 设计依据：design.md §10
+- 内容：
+  - `MEMORY.md`/`USER.md` 读写、`§` 分隔、字符上限（按 rune）。
+  - add/replace/remove；唯一子串匹配；重复拒绝；超限返回当前条目。
+  - 原子写、文件锁、0600；冻结快照注入 prompt；工具响应显示实时用量。
+  - 注入/凭据/不可见字符扫描。
+- 产出：`internal/memory` + memory 工具 + 测试。
+- 验收：超限/重复/多匹配行为正确；写入不丢条目；恶意内容被拒绝；重启后记忆可见。
+- 预估：2d
+
+#### M1-08 Skills 系统（索引、查看、命令、自建）
+
+- [ ] 状态：todo
+- 依赖：M1-06
+- 设计依据：design.md §11
+- 内容：
+  - `SKILL.md` frontmatter 解析（YAML），目录扫描（本地 + external_dirs）。
+  - 索引 name/description/category；平台/工具条件过滤；token 预算截断。
+  - `skills_list`、`skill_view(name[,path])`。
+  - `/<skill>` 斜杠命令注入 user 消息。
+  - `skill_manage`：create/patch/edit/delete/write_file/remove_file；路径校验。
+  - 写入/导入扫描（先做基础模式）。
+- 产出：`internal/skill` + 工具 + 命令 + 测试。
+- 验收：渐进披露生效；路径逃逸被拒绝；新建技能下一会话出现在索引；斜杠命令不破坏 prompt 缓存。
+- 预估：2.5d
+
+#### M1-09 上下文压缩、微压缩与会话血缘
+
+- [ ] 状态：todo
+- 依赖：M0-06、M1-06
+- 设计依据：design.md §8
+- 内容：
+  - token 估算 + 实际 usage 校准；preflight 50% 触发。
+  - 保护最后 N 条（默认 20），不拆 tool 对；中间轮次摘要。
+  - 摘要走辅助模型（先允许复用主 provider），失败确定性兜底。
+  - 新 session segment + parent_session_id；binding 更新；旧消息保留。
+  - 微压缩：大工具结果落 artifact + 头尾预览。
+  - `/compact` 命令。
+- 产出：`internal/ctxmgr` + 集成测试。
+- 验收：超长对话压缩后可继续；最后 N 条与工具对完整；摘要失败仍可工作；FTS 可检索旧消息。
+- 预估：2.5d
+
+#### M1-10 中断、排队、并行工具与结果处理
+
+- [ ] 状态：todo
+- 依赖：M0-09、M1-02
+- 设计依据：design.md §4.2、§5.3
+- 内容：
+  - SessionActor 状态机；中断取消模型/工具；排队模式。
+  - 多 tool_calls 并行（上限 8），interactive 工具串行；结果按原始顺序落盘。
+  - 结果截断/artifact/脱敏统一封装。
+  - `/stop`、`/queue` 命令。
+- 产出：`internal/session` Actor + runner 集成 + 测试。
+- 验收：中断后无部分 assistant 落盘；并行结果顺序正确；无数据竞争。
+- 预估：1.5d
+
+#### M1-11 CLI 命令系统与斜杠命令
+
+- [ ] 状态：todo
+- 依赖：M1-05、M1-08、M1-09、M1-10
+- 设计依据：design.md §13.5
+- 内容：
+  - 集中命令注册表：`/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/memory`、`/compact`、`/resume`、`/help`。
+  - 运行中守卫；未知命令提示。
+  - 命令解析与 CLI/gateway 复用。
+- 产出：`internal/command` + CLI 集成。
+- 验收：运行中命令行为符合 design；审批响应不阻塞 actor。
+- 预估：1d
+
+#### M1-12 M1 集成、安全回归与门禁
+
+- [ ] 状态：todo
+- 依赖：M1-01..M1-11
+- 设计依据：design.md §24 Phase 1
+- 内容：
+  - 端到端 demo：读取项目 → 运行测试 → 修复 → 写记忆 → 建技能 → 重启后复用。
+  - 安全语料：危险命令、路径穿越、注入文本、超限记忆。
+  - prompt golden、压缩、工具顺序、审批超时测试。
+  - 文档更新：工具/记忆/技能/审批用法。
+- 产出：M1 demo + 测试报告。
+- 验收：
+  - demo 可重复执行。
+  - 危险命令无法绕过硬黑名单。
+  - 压缩后可继续长对话。
+  - 记忆/技能跨会话生效。
+- 预估：1d
+
+**M1 门禁**：以上通过；否则不进入 M2。
+
+---
+
+### M2：常驻与自动化（Phase 2）
+
+**目标**：`shelton serve` 7×24 常驻；Telegram/Webhook 可用；cron 稳定；子 Agent 并行；MCP 工具接入。此阶段结束为 MVP。
+
+#### M2-01 常驻运行时、本地 API 与 attach 客户端
+
+- [ ] 状态：todo
+- 依赖：M1-10、M1-11
+- 设计依据：design.md §2.2、§13
+- 内容：
+  - `shelton serve`：Runtime 装配、Unix Socket HTTP/JSON + SSE。
+  - `shelton attach`：TUI/REPL 客户端；事件订阅、消息发送、审批响应。
+  - `shelton chat --standalone` 保留。
+  - 本地 API 认证：socket 权限；TCP 模式 token。
+  - Windows 命名管道/回环地址的构建标签（可先 Linux/macOS）。
+- 产出：`internal/app` 完整装配 + `internal/localapi` + attach 客户端。
+- 验收：serve + attach 可对话；CLI 不直接写 DB；断开重连不丢会话。
+- 预估：2.5d
+
+#### M2-02 运行时锁、恢复与优雅退出
+
+- [ ] 状态：todo
+- 依赖：M2-01
+- 设计依据：design.md §4.3、§18.5
+- 内容：
+  - `flock` profile 锁；第二个运行时明确报错。
+  - 启动恢复：running session 标记 interrupted；cron 状态恢复；WAL 检查。
+  - 优雅退出：停止入口 → 取消 turn → flush → checkpoint → 释放锁。
+  - 崩溃恢复测试：kill -9 后重启。
+- 产出：锁/恢复/退出实现 + 测试。
+- 验收：并发启动被拒绝；崩溃重启后历史可读；无 WAL 泄露/锁残留。
+- 预估：1.5d
+
+#### M2-03 Telegram Adapter
+
+- [ ] 状态：todo
+- 依赖：M2-01
+- 设计依据：design.md §13
+- 内容：
+  - 长轮询、消息规范化、私聊/群组/topic。
+  - 授权：allowlist、默认拒绝、DM 配对码（生成/批准/过期/限流）。
+  - 命令路由、运行中守卫、排队/中断。
+  - 投递：分片、Markdown 降级、媒体路径识别、重试。
+  - token 来自 `.env`，不写日志。
+- 产出：`internal/gateway/platform/telegram` + auth/pairing + 测试。
+- 验收：未授权用户被拒绝；配对后可用；消息分片/媒体正常；运行中命令符合 design。
+- 预估：3d
+
+#### M2-04 通用 Webhook Adapter
+
+- [ ] 状态：todo
+- 依赖：M2-01
+- 设计依据：design.md §13.7
+- 内容：
+  - 入站 HMAC 签名校验、大小限制、幂等；出站 webhook。
+  - 配置化 route → session key；可用于自动化/自建前端。
+  - 测试用 httptest。
+- 产出：`internal/gateway/platform/webhook` + 测试。
+- 验收：错误签名被拒绝；重放/超大请求被限制；出站重试有界。
+- 预估：1d
+
+#### M2-05 Cron
+
+- [ ] 状态：todo
+- 依赖：M2-01、M1-08
+- 设计依据：design.md §14
+- 内容：
+  - `cron_jobs`/`cron_runs` 表；schedule parser（cron/every/at）。
+  - Scheduler tick、到期抢占、重叠跳过、全局并发、超时、补跑 grace。
+  - 运行：独立会话、skills 注入、workdir、禁用 cron 工具、投递。
+  - 脚本模式（无 LLM）。
+  - `cronjob` 工具 + CLI `shelton cron ...`。
+- 产出：`internal/cron` + 工具 + 测试。
+- 验收：定时任务按预期触发；重启后 next_run 正确；重叠不堆积；脚本模式 stdout 投递。
+- 预估：3d
+
+#### M2-06 子 Agent（Delegation）
+
+- [ ] 状态：todo
+- 依赖：M1-10、M2-01
+- 设计依据：design.md §15
+- 内容：
+  - `delegate_task` 单任务/批量；worker pool；并发上限 3；深度 1。
+  - 子会话隔离；工具继承与禁用清单；迭代上限 50；模型可配置。
+  - 后台完成事件持久化 + 投递父会话；取消传播；进程所有权清理。
+- 产出：`internal/subagent` + delegate 工具 + 测试。
+- 验收：子 Agent 只回 summary；父上下文不被工具输出污染；并发限制生效；取消后无孤儿进程。
+- 预估：2.5d
+
+#### M2-07 MCP Client（stdio）
+
+- [ ] 状态：todo
+- 依赖：M1-02
+- 设计依据：design.md §16
+- 内容：
+  - stdio JSON-RPC：initialize、tools/list、tools/call。
+  - 工具命名空间 `mcp__<server>__<tool>`；toolset；allow/deny；env 白名单。
+  - 超时、重连、结果截断/不可信包装；与审批集成。
+  - Fake MCP server 测试。
+- 产出：`internal/mcp` + 动态工具注册 + 测试。
+- 验收：服务器崩溃可恢复；工具列表过滤正确；env 不泄漏；调用超时有错误。
+- 预估：2d
+
+#### M2-08 `session_search` 与 FTS 查询
+
+- [ ] 状态：todo
+- 依赖：M0-06
+- 设计依据：design.md §9.4、§10.5
+- 内容：
+  - 查询转义；英文 FTS + CJK trigram；时间/来源/会话过滤。
+  - 前后文窗口、分页/scroll；原始消息返回。
+  - `session_search` 工具 + CLI `shelton session search`。
+- 产出：搜索实现 + 工具 + 测试。
+- 验收：CJK 查询可命中；特殊字符不导致 SQL 错误；结果不含其他 profile 数据。
+- 预估：1d
+
+#### M2-09 用量、成本、审计与 doctor
+
+- [ ] 状态：todo
+- 依赖：M0-04、M0-06
+- 设计依据：design.md §19
+- 内容：
+  - usage/cost 聚合；`shelton usage`。
+  - 审计日志（JSONL）+ `tool_audit`/`approvals` 写入。
+  - `shelton doctor`：config、权限、DB、迁移、锁、磁盘、provider 可选连通性。
+  - 健康检查接口（`/healthz`）。
+- 产出：可观测性闭环 + 命令 + 测试。
+- 验收：每个工具调用可追溯；doctor 能发现错误权限/损坏 DB；成本统计与 provider usage 一致。
+- 预估：1.5d
+
+#### M2-10 M2 集成、Soak 与 MVP 门禁
+
+- [ ] 状态：todo
+- 依赖：M2-01..M2-09
+- 设计依据：design.md §24 Phase 2
+- 内容：
+  - 72 小时 soak：serve + Telegram + cron + 定期对话；监控内存/goroutine/DB 大小。
+  - 故障注入：断网、provider 429、Telegram 重试、kill -9、磁盘满。
+  - MVP demo 脚本与文档。
+- 产出：MVP demo + soak 报告 + 已知问题清单。
+- 验收：
+  - 7×24 常驻无崩溃/泄漏。
+  - Telegram 端到端可用。
+  - cron 连续运行稳定。
+  - 子 Agent 并行不污染父上下文。
+  - `make check` 全绿。
+- 预估：1.5d
+
+**M2 门禁 = MVP 达成**。之后进入 M3 强化。
+
+---
+
+### M3：强化与扩展（Phase 3）
+
+**目标**：不可信任务可隔离；成本/缓存可观测；技能可安全导入；提供 Web Dashboard 与 Curator。
+
+#### M3-01 Docker 执行后端
+
+- [ ] 状态：todo
+- 依赖：M1-03
+- 设计依据：design.md §12.4、§17.4
+- 内容：
+  - 单容器持久生命周期；`docker exec` 路由 terminal/file/process。
+  - 加固：read-only root、cap-drop ALL、no-new-privileges、pids limit、workspace 卷、默认无网络。
+  - 容器内跳过宿主审批（容器是边界）；硬黑名单仍保留。
+  - 启动/清理/超时；资源限制。
+- 产出：`internal/env/docker` + 集成测试（CI 无 Docker 时 skip）。
+- 验收：容器内命令/文件工具正常；越权路径不可写；退出清理容器。
+- 预估：2d
+
+#### M3-02 SSH 执行后端
+
+- [ ] 状态：todo
+- 依赖：M1-03
+- 设计依据：design.md §12.4
+- 内容：
+  - SSH 连接/复用；Exec/ReadFile/WriteFile；known_hosts；密钥路径。
+  - 超时/取消；输出限制；错误分类。
+- 产出：`internal/env/ssh` + 测试（可用本地 sshd 或 mock）。
+- 验收：远端命令/文件工具工作；连接失败有清晰错误；不记录私钥内容。
+- 预估：1.5d
+
+#### M3-03 Anthropic Messages Adapter
+
+- [ ] 状态：todo
+- 依赖：M0-07
+- 设计依据：design.md §6.1、§7.3
+- 内容：
+  - Messages API：system blocks、tool_use/tool_result、thinking 块与签名保留。
+  - `cache_control` 断点；usage 缓存字段。
+  - 流式 SSE；错误分类；契约测试 fixture。
+- 产出：`internal/provider/anthropic` + 测试。
+- 验收：多轮工具调用与 thinking 可重放；缓存断点不超限；流式解析正确。
+- 预估：2d
+
+#### M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool
+
+- [ ] 状态：todo
+- 依赖：M0-07
+- 设计依据：design.md §6.2–§6.3
+- 内容：
+  - Responses API：input items、function_call、item id 保留。
+  - fallback 链：429/5xx/auth/超时；熔断；记录实际 provider。
+  - credential pool：多 key 轮换/冷却；不日志泄漏。
+  - 辅助模型路由。
+- 产出：`internal/provider/openai_responses` + router 强化 + 测试。
+- 验收：主 provider 故障自动 fallback；key 轮换生效；usage/账单字段正确。
+- 预估：2d
+
+#### M3-05 Web Dashboard
+
+- [ ] 状态：todo
+- 依赖：M2-01、M2-09
+- 设计依据：design.md §2.2、§19
+- 内容：
+  - 静态资源 embed；仅本地监听/Unix socket + token。
+  - 页面：会话列表/详情、记忆、技能、cron、配置（只读/安全字段）、日志、用量、健康。
+  - SSE 实时事件；操作需确认；CSRF/同源保护。
+- 产出：`web/` + `internal/dashboard` + e2e 测试。
+- 验收：本地可打开；无 token 拒绝；不显示密钥；操作有审计。
+- 预估：3d
+
+#### M3-06 Skills Hub 导入与 Bundles
+
+- [ ] 状态：todo
+- 依赖：M1-08
+- 设计依据：design.md §11.7、§11.4
+- 内容：
+  - 导入：URL/GitHub/官方；quarantine、扫描、哈希、lock.json、审计。
+  - 只复制被引用支持文件；路径校验。
+  - Bundles YAML：多技能加载、缺失跳过、命令冲突规则。
+  - CLI `shelton skills ...`。
+- 产出：`internal/skill/hub` + 测试。
+- 验收：恶意技能被拦截；lock 可复现；bundle 调用不破坏缓存。
+- 预估：2d
+
+#### M3-07 Memory/Skill Curator
+
+- [ ] 状态：todo
+- 依赖：M1-07、M1-08
+- 设计依据：design.md §10.7、§11.8
+- 内容：
+  - 使用统计（技能调用、成功率、token）；staleness 标记。
+  - 空闲/会话结束触发辅助模型审查；生成建议；默认不自动应用。
+  - 审计与回滚；`shelton curator` 命令。
+- 产出：`internal/curator` + 测试。
+- 验收：建议不覆盖用户内容；自动应用需显式开启；审计可追溯。
+- 预估：1.5d
+
+#### M3-08 Checkpoint / Rollback
+
+- [ ] 状态：todo
+- 依赖：M1-04
+- 设计依据：design.md §17.5
+- 内容：
+  - shadow git 仓库记录写文件/终端修改前快照；排除敏感/大文件。
+  - 回滚命令与审计；会话级/文件级。
+  - 与审批结合：高风险写入前自动 checkpoint。
+- 产出：`internal/checkpoint` + 测试。
+- 验收：回滚可恢复文件；不记录 `.env`；大仓库有配额。
+- 预估：1.5d
+
+#### M3-09 M3 集成与门禁
+
+- [ ] 状态：todo
+- 依赖：M3-01..M3-08
+- 设计依据：design.md §24 Phase 3
+- 内容：
+  - 容器内不可信任务 demo；provider fallback 演示；Dashboard 演示；技能导入安全演示。
+  - 性能/成本对比（缓存命中、压缩前后 token）。
+- 产出：M3 demo + 报告。
+- 验收：不可信任务在容器中运行；缓存/成本可观测；导入技能可审计。
+- 预估：1d
+
+---
+
+### M4：打磨与发布（Phase 4）
+
+**目标**：干净机器 5 分钟安装并首次对话；升级/备份/恢复流程可用；发布 v1.0。
+
+#### M4-01 跨平台构建与打包
+
+- [ ] 状态：todo
+- 依赖：M3-09
+- 设计依据：design.md §24 Phase 4
+- 内容：
+  - Linux amd64/arm64、macOS amd64/arm64、Windows（尽力）；CGO off。
+  - 版本注入（git commit/version/date）；`shelton version`。
+  - 构建产物 + SHA256；可选签名；Docker 镜像。
+  - Windows 限制文档（进程组/PTY/WSL）。
+- 产出：release pipeline + 产物。
+- 验收：每个平台二进制可启动并完成最小对话（Windows 至少 WSL 验证）。
+- 预估：1.5d
+
+#### M4-02 安装与常驻部署
+
+- [ ] 状态：todo
+- 依赖：M4-01
+- 设计依据：design.md §2.2
+- 内容：
+  - 安装脚本（curl/下载/校验）；`shelton doctor` 首次检查。
+  - systemd unit、launchd plist、Docker Compose 示例。
+  - 升级/备份/恢复文档与命令。
+- 产出：`scripts/`、`deploy/`、文档。
+- 验收：干净容器/VM 按文档安装成功；systemd 重启自动恢复。
+- 预估：1.5d
+
+#### M4-03 用户与开发者文档
+
+- [ ] 状态：todo
+- 依赖：M3-09
+- 设计依据：design.md §24 Phase 4
+- 内容：
+  - 快速开始、配置参考、provider 配置、工具、记忆、技能、gateway、cron、安全、FAQ。
+  - 从 Hermes/Claude Code 迁移说明（上下文文件、skills、memory）。
+  - 故障排查：锁、DB、provider 429、Telegram、权限。
+- 产出：`docs/` + README 完整版。
+- 验收：新用户按 README 可完成首次对话；常见错误有排查条目。
+- 预估：2d
+
+#### M4-04 性能、稳定性与崩溃恢复演练
+
+- [ ] 状态：todo
+- 依赖：M4-01
+- 设计依据：design.md §23、§4.3
+- 内容：
+  - 基准：启动、空闲内存、100 会话、压缩、搜索、工具并发。
+  - 故障：kill -9、磁盘满、DB 损坏、provider 全挂、gateway 断网。
+  - 修复达到目标的性能问题；记录已知限制。
+- 产出：benchmark + 故障演练报告。
+- 验收：空闲内存 < 80MB；无严重泄漏；恢复流程有效。
+- 预估：2d
+
+#### M4-05 v1.0 发布清单
+
+- [ ] 状态：todo
+- 依赖：M4-01..M4-04
+- 设计依据：design.md §24 Phase 4
+- 内容：
+  - 版本号、CHANGELOG、LICENSE（用户确认）、SECURITY.md。
+  - 检查所有 P0 缺陷关闭；P1 有记录。
+  - 干净环境安装测试；升级测试；备份/恢复测试。
+  - 发布公告与已知限制。
+- 产出：v1.0 release。
+- 验收：发布清单全部勾选；无已知 P0；安装/升级/恢复验证通过。
+- 预估：1d
+
+---
+
+## 5. 关键路径与依赖
+
+### 5.1 关键路径
+
+```text
+M0-01 骨架
+  → M0-03 配置
+  → M0-05 模型
+  → M0-06 存储
+  → M0-07 Provider
+  → M0-09 Agent Loop
+  → M0-10 CLI
+  → M0-11 M0 门禁
+  → M1-01 流式/事件
+  → M1-02 Tool Registry
+  → M1-03 local Env/terminal
+  → M1-05 审批
+  → M1-06 Prompt
+  → M1-09 压缩
+  → M1-10 SessionActor
+  → M1-12 M1 门禁
+  → M2-01 serve/本地 API
+  → M2-03 Telegram
+  → M2-05 Cron
+  → M2-10 MVP 门禁
+  → M4-01 跨平台
+  → M4-05 发布
+```
+
+### 5.2 可并行任务
+
+- M0-03 配置 / M0-04 日志 / M0-05 模型 可部分并行。
+- M1-06 Prompt / M1-07 Memory / M1-08 Skills 可与 M1-03/04/05 工具安全线并行（接口先定）。
+- M2-03 Telegram / M2-04 Webhook / M2-05 Cron / M2-06 Subagent / M2-07 MCP 在 M2-01 完成后可并行。
+- M3-01 Docker / M3-02 SSH 可并行；M3-03/04 provider 可并行；M3-05 Dashboard / M3-06 Hub / M3-07 Curator 可并行。
+
+### 5.3 依赖冻结点（接口先定）
+
+以下接口应在对应任务开始前冻结，避免并行开发返工：
+
+| 接口 | 冻结时间 | 对应任务 |
+|---|---|---|
+| `model.Message`/`Event` | M0-05 完成 | M0-05 |
+| `Provider` | M0-07 开始前 | M0-07 |
+| `Store` | M0-06 开始前 | M0-06 |
+| `Tool`/`Registry` | M1-02 开始前 | M1-02 |
+| `Environment` | M1-03 开始前 | M1-03 |
+| `ApprovalBroker` | M1-05 开始前 | M1-05 |
+| `ContextEngine` | M1-09 开始前 | M1-09 |
+| `PlatformAdapter` | M2-03 开始前 | M2-03 |
+| `SessionActor` 命令 | M1-10 开始前 | M1-10 |
+
+---
+
+## 6. 质量门禁
+
+### 6.1 每个任务的最小检查
+
+```bash
+gofmt -l .              # 应无输出
+go vet ./...
+go test ./...
+go test -race ./...     # 至少涉及的包
+CGO_ENABLED=0 go build ./...
+```
+
+或统一：
+
+```bash
+make check
+```
+
+### 6.2 每个阶段的门禁
+
+| 阶段 | 自动化 | 手工 demo | 安全 | 文档 |
+|---|---|---|---|---|
+| M0 | 单元 + store 集成 + fake provider + race | 对话/重启恢复 | 密钥不落日志 | README/配置 |
+| M1 | prompt golden、工具契约、审批、路径、压缩、race | 多步任务 + 记忆/技能 | 黑名单/路径/注入 | 工具/记忆/技能用法 |
+| M2 | gateway fake、cron 时钟、subagent、MCP fake、soak | Telegram + cron + 子 Agent | 授权/配对/审计 | 常驻部署/配置 |
+| M3 | provider 契约、docker/ssh、dashboard e2e、hub 扫描 | 容器任务/fallback/Dashboard | 容器加固/SSRF/导入 | Dashboard/Hub/安全 |
+| M4 | 跨平台 build、benchmark、故障演练 | 干净安装/升级/恢复 | 发布审计 | 完整用户文档 |
+
+### 6.3 测试矩阵
+
+| 类型 | 覆盖 | 何时做 |
+|---|---|---|
+| 单元测试 | 纯函数、解析器、校验器、脱敏、路径 | 每个任务 |
+| 契约测试 | provider 请求/响应/SSE；MCP JSON-RPC | M0-07、M1-01、M2-07、M3-03/04 |
+| Golden 测试 | system prompt、压缩摘要结构、工具 schema | M0-08、M1-06、M1-09 |
+| 存储集成 | 迁移、FTS、CJK、并发写、血缘 | M0-06、M1-09、M2-08 |
+| 安全语料 | 审批、黑名单、路径穿越、SSRF、注入、密钥 | M1-05、M1-07、M1-12、M3-06 |
+| 并发/竞态 | SessionActor、工具并行、LRU、cron | M1-10、M2-05、M2-10 |
+| E2E | CLI、attach、serve、Telegram fake、Dashboard | M0-11、M1-12、M2-10、M3-05/09 |
+| 故障注入 | 断网、429、kill -9、磁盘满、DB 损坏 | M2-10、M4-04 |
+| 性能 | 启动、内存、100 会话、压缩、搜索 | M4-04 |
+
+---
+
+## 7. 风险与触发条件
+
+| 风险 | 触发信号 | 应对 | 负责阶段 |
+|---|---|---|---|
+| 范围膨胀 | 开始做 v1 范围外的平台/工具 | 回到 PLAN 的 MVP 清单；新任务需用户确认 | 全程 |
+| 先做框架后做闭环 | 两周后仍无端到端对话 | 强制回到 M0 walking skeleton；砍非关键抽象 | M0 |
+| Prompt 缓存回归 | golden test 失败 / 成本突然上升 | 检查动态内容；禁止 system prompt 变更 | M1+ |
+| 消息不变量破坏 | provider 400 / tool 配对错误 | 先修 `model.Repair` 与测试；不绕过 | M0/M1 |
+| SQLite 锁/损坏 | `database is locked`、WAL 异常 | 单写队列、busy_timeout、checkpoint、备份 | M0/M2 |
+| 审批被绕过 | 安全语料失败 | 阻断合并；硬黑名单优先；补测试 | M1/M2 |
+| 注入/SSRF | 外部内容触发异常行为 | 包裹/扫描/限制网络；沙箱 | M1/M3 |
+| Provider 不稳定 | 429/5xx 频繁 | fallback、退避、熔断；契约测试 | M1/M3 |
+| 常驻崩溃/泄漏 | soak 内存上涨、goroutine 增加 | pprof、超时、取消、LRU、重启恢复 | M2/M4 |
+| 子 Agent 失控 | 并发/成本超限、孤儿进程 | 并发/深度/迭代/成本上限；所有权清理 | M2 |
+| 技能/记忆污染 | 行为退化、超限 | 扫描、去重、Curator、人工审查 | M1/M3 |
+| Windows 兼容 | 进程组/PTY 失败 | 构建标签；v1 以 Linux/macOS 为主，WSL 文档 | M4 |
+| 依赖失控 | 引入大框架/cgo/外部服务 | 依赖审查；标准库优先；CGO off | 全程 |
+
+---
+
+## 8. 待确认决策（M0 内完成）
+
+| # | 决策 | 默认值 | 影响 | 截止 |
+|---|---|---|---|---|
+| D1 | Go module path | **已确认：`shelton`**（发布到远程仓库时再评估改名） | import 路径、发布 | M0-01 |
+| D2 | 项目许可证 | **已确认：暂不添加 LICENSE**（发布前再决定） | 发布/贡献 | M0-01 |
+| D3 | 默认 live provider/model | OpenAI-compatible + 用户提供的端点 | M0 验收 | M0-07 |
+| D4 | 首发消息平台 | Telegram（design 默认） | M2 范围 | M2-03 前 |
+| D5 | Windows 原生支持程度 | 尽力构建；功能以 WSL 为准 | M4 范围 | M4-01 |
+| D6 | Web Dashboard 是否纳入 v1.0 | 是（M3-05） | 范围/工期 | M3 开始前 |
+| D7 | TUI 框架 | M0 纯 REPL；M2 Bubble Tea | 体验/依赖 | M2-01 |
+| D8 | 是否支持 `.hermes.md` 兼容 | 是（design 已定） | 迁移体验 | M1-06 |
+| D9 | 外部记忆 provider 是否 v1 支持 | 否（仅接口预留） | 范围 | M3 前 |
+| D10 | 是否提供 OpenAI-compatible API server | P1（M3 之后可评估） | 集成能力 | M3 |
+
+> D1/D2 已于 2026-11-25 确认。后续决策变更需更新本表并同步 `design.md`。
+
+---
+
+## 9. 发布清单（v1.0）
+
+- [ ] M0–M4 所有阶段门禁通过。
+- [ ] `make check`、`go test -race ./...`、`govulncheck ./...` 通过。
+- [ ] Linux/macOS/Windows（或 WSL）构建产物可用。
+- [ ] 干净机器安装 → 配置 → 首次对话 ≤ 5 分钟。
+- [ ] Telegram（或首发平台）端到端验证。
+- [ ] cron、子 Agent、MCP、压缩、记忆、技能演示通过。
+- [ ] 审批/硬黑名单/路径/SSRF/密钥安全测试通过。
+- [ ] 崩溃恢复、升级、备份/恢复演练通过。
+- [ ] 文档完整：快速开始、配置、安全、FAQ、迁移。
+- [ ] CHANGELOG、LICENSE、SECURITY.md、版本信息就绪。
+- [ ] 无已知 P0 缺陷；P1 缺陷记录并评估。
+- [ ] 发布产物含 SHA256；安装脚本校验通过。
+
+---
+
+## 10. 进度日志
+
+> 每次完成任务或阶段门禁后追加一行；不要删除历史。
+
+| 日期 | 阶段 | 任务/门禁 | 状态 | 备注 |
+|---|---|---|---|---|
+| 2026-11-25 | — | 计划创建 | done | 依据 design.md v0.1；尚未开始实现 |
+| 2026-11-25 | — | PLAN.md / CLAUDE.md 完成 | done | 下一步：M0-01 仓库骨架 |
+| 2026-11-25 | M0 | M0-01 仓库骨架与工程基线 | done | D1=`shelton`，D2=暂不添加 LICENSE；`make check` 通过；下一步 M0-02 |
+
+---
+
+## 11. 设计到任务的追踪矩阵
+
+| design.md 章节 | 对应任务 |
+|---|---|
+| §2 总体架构 / §20 目录 | M0-01、M2-01 |
+| §3 技术选型 | M0-01、M0-02 |
+| §4 运行时/并发 | M1-10、M2-01、M2-02 |
+| §5 Agent 循环 | M0-09、M1-01、M1-10、M2-06 |
+| §6 Provider | M0-07、M1-01、M3-03、M3-04 |
+| §7 Prompt/缓存 | M0-08、M1-06 |
+| §8 上下文压缩 | M1-09 |
+| §9 会话/存储 | M0-06、M2-08 |
+| §10 记忆 | M1-07、M3-07 |
+| §11 Skills | M1-08、M3-06、M3-07 |
+| §12 工具/环境 | M1-02、M1-03、M1-04、M2-07、M3-01、M3-02 |
+| §13 Gateway | M2-01、M2-03、M2-04 |
+| §14 Cron | M2-05 |
+| §15 子 Agent | M2-06 |
+| §16 MCP/扩展 | M2-07、M3-06 |
+| §17 安全 | M1-05、M1-07、M3-01、M3-02、M3-08 |
+| §18 配置/Profile | M0-03、M2-02 |
+| §19 可观测性 | M0-04、M2-09、M3-05 |
+| §22 测试 | 所有门禁 |
+| §23 性能 | M4-04 |
+| §24 路线图 | M0–M4 |
+| §25 风险 | 第 7 节 |
