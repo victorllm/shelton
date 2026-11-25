@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-03 已完成，下一步 M0-04）
+- 状态：M0 进行中（M0-04 已完成，下一步 M0-05）
 
 ---
 
@@ -217,16 +217,17 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-04 日志、脱敏与 panic 边界
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-25）
 - 依赖：M0-01
 - 设计依据：design.md §17.8、§19.1
 - 内容：
-  - `slog` 初始化：text/json、level、文件输出。
-  - 字段化日志辅助：component/session_id/turn_id/tool_call_id。
-  - 脱敏函数：API key、Bearer、password、token 等；日志 handler 过滤。
-  - `observability.Recover`：session/tool 边界 panic 捕获并转为错误。
+  - `observability.NewLogger`：slog text/json、debug/info/warn/error 过滤、stderr 或文件输出；文件 0600、目录 0700。
+  - 脱敏：`RedactString` 覆盖 API key、Bearer/Authorization、password/token/secret、私钥块、URL 凭据、常见 token 格式；`RedactingHandler` 对 message、attrs、group、error、`LogValuer`/`Stringer` 做过滤，并按敏感字段名整体脱敏。
+  - 字段 helpers：`Component`、`SessionID`、`TurnID`、`ToolCallID`、`ToolName`、`Err`。
+  - panic 边界：`Recover(value, logger, component)` 将 `recover()` 值转为 `*PanicError` 并记录 redacted stack；`Protect` 提供封装。
 - 产出：`internal/observability` 基础包 + 测试。
-- 验收：日志中不出现测试密钥；panic 不导致进程退出（边界测试）。
+- 验收：日志中不出现测试密钥；panic 不导致进程退出（边界测试）；JSON 日志脱敏后仍合法；文件权限正确。
+- 完成备注：`go test -race ./...`、`make check` 通过；覆盖 text/json、With/WithGroup、error/LogValuer/Stringer、文件日志、panic 恢复与脱敏。日志轮转/审计文件写入留到后续。
 - 预估：0.5d
 
 #### M0-05 领域模型与消息不变量
@@ -1036,6 +1037,7 @@ make check
 | 2026-11-25 | M0 | M0-01 仓库骨架与工程基线 | done | D1=`shelton`，D2=暂不添加 LICENSE；`make check` 通过；下一步 M0-02 |
 | 2026-11-25 | M0 | M0-02 CI 基线 | done | GitHub Actions workflow + 本地 `make check`；本地模拟交叉编译通过；GitHub 远程首次运行待推送后确认；下一步 M0-03 |
 | 2026-11-25 | M0 | M0-03 配置、Home 与 Profile | done | config 包 + 严格 YAML/.env/profile/路径/校验 + `config check` + 样例；`make check` 通过；下一步 M0-04 |
+| 2026-11-25 | M0 | M0-04 日志、脱敏与 panic 边界 | done | slog logger + redacting handler + 字段 helpers + Recover/Protect + 测试；`make check` 通过；下一步 M0-05 |
 
 ---
 

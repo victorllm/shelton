@@ -2,7 +2,7 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：M0-03 配置与 Profile。二进制支持版本输出和 `config check`，尚不能对话。
+> 当前状态：M0-04 日志与安全基础。二进制支持版本输出和 `config check`，尚不能对话。
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
 ## 设计要点
@@ -75,6 +75,14 @@ design.md
 PLAN.md
 CLAUDE.md
 ```
+
+## 日志与脱敏
+
+- `internal/observability` 提供 `slog` 初始化：text/json、级别过滤、stderr 或文件输出。
+- 文件日志权限 `0600`，目录 `0700`；日志轮转与审计文件后续实现。
+- 所有日志 message 和 attrs 经过 redacting handler；API key、Bearer/Authorization、password/token/secret、私钥块、URL 凭据等会被替换为 `[REDACTED]`。
+- session/tool 边界使用 `observability.Recover(value, logger, component)` 或 `observability.Protect`，panic 转为错误，不拖垮进程。
+- 脱敏是纵深防御的一部分，不能替代“不记录密钥”的编码约定。
 
 ## CI
 

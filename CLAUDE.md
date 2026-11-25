@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0-03 已完成，仓库中已有 Go 工程骨架、`Makefile`、GitHub Actions CI、`internal/config`、`config.example.yaml` 和 `shelton config check`。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-04`（日志、脱敏与 panic 边界）。
+**当前状态**：M0-04 已完成，仓库中已有 Go 工程骨架、`Makefile`、GitHub Actions CI、`internal/config`、`internal/observability` 和安全日志/panic 边界。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-05`（领域模型与消息不变量）。
 
 ## 2. 唯一事实来源
 
@@ -76,7 +76,7 @@ go test -race ./...
 CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
 ```
 
-当前（M0-03）可用：
+当前（M0-04）可用：
 
 ```bash
 go run ./cmd/shelton          # 打印版本
@@ -107,6 +107,8 @@ export PATH=/home/bot/.local/go/bin:$PATH
 export GOCACHE=/tmp/shelton-go-cache   # 默认 ~/.cache/go-build 当前不可写
 ```
 
+其他机器按实际 Go 安装路径调整；`Makefile` 通过 `GO`/`GOFMT` 变量支持覆盖。
+
 ### 4.4 配置约定（M0-03 起）
 
 - `internal/config` 是配置唯一入口；不要在业务包里直接读 `config.yaml` 或散落 `os.Getenv`。
@@ -118,7 +120,15 @@ export GOCACHE=/tmp/shelton-go-cache   # 默认 ~/.cache/go-build 当前不可�
 - 测试配置必须使用 `t.TempDir()`；不要触碰真实 `~/.shelton` 或真实 `.env`。
 - `config check` 的警告不失败，错误退出码为 1，参数错误为 2。
 
-其他机器按实际 Go 安装路径调整；`Makefile` 通过 `GO`/`GOFMT` 变量支持覆盖。
+### 4.5 日志与 panic 约定（M0-04 起）
+
+- 统一使用 `observability.NewLogger`；不要在业务包里另建未脱敏的 `slog` handler。
+- 使用 `observability.Component/SessionID/TurnID/ToolCallID/ToolName/Err` 生成标准字段。
+- 日志 message 和 attrs 都经过脱敏 handler；但脱敏只是纵深防御，禁止主动记录密钥、token、私钥。
+- 文件日志权限 `0600`，目录 `0700`；测试使用 `bytes.Buffer` 或 `t.TempDir()`。
+- session/tool 边界必须捕获 panic：优先 `observability.Protect`，或显式 `recover()` 后调用 `observability.Recover(value, logger, component)`。
+- `Recover` 不自己调用 `recover()`；必须在 deferred 函数中把 `recover()` 的返回值传给它。
+- 不要把 panic 静默吞掉；返回 `*PanicError` 并记录 stack。
 
 ## 5. 目录与依赖规则
 
