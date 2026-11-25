@@ -783,6 +783,7 @@ conversations(
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,              -- cli|gateway|cron|subagent|api
   title TEXT,
+  parent_conversation_id TEXT REFERENCES conversations(id),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   metadata TEXT                    -- JSON

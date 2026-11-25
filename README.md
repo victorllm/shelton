@@ -2,7 +2,7 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：M0-04 日志与安全基础。二进制支持版本输出和 `config check`，尚不能对话。
+> 当前状态：M0-05 领域模型。二进制支持版本输出和 `config check`，尚不能对话。
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
 ## 设计要点
@@ -75,6 +75,15 @@ design.md
 PLAN.md
 CLAUDE.md
 ```
+
+## 领域模型
+
+`internal/model` 定义 Agent 核心的纯类型与不变量：
+
+- `Message`、`ContentPart`、`ToolCall`、`ToolResult`、`Reasoning`、`Usage`。
+- `Session`、`Conversation`、`Event`。
+- `ValidateSequence` 校验角色交替与 tool call/result 配对；`Repair` 对损坏历史做确定性修复并报告 `RepairIssue`。
+- `MarshalStable` / `CanonicalJSON` 提供稳定 JSON；`model.Error` 提供 provider/tool/store/security 等错误码。
 
 ## 日志与脱敏
 

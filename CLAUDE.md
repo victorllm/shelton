@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0-04 已完成，仓库中已有 Go 工程骨架、`Makefile`、GitHub Actions CI、`internal/config`、`internal/observability` 和安全日志/panic 边界。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-05`（领域模型与消息不变量）。
+**当前状态**：M0-05 已完成，仓库中已有 Go 工程骨架、CI、配置、安全日志和 `internal/model` 领域模型/消息不变量。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-06`（SQLite 存储与迁移）。
 
 ## 2. 唯一事实来源
 
@@ -129,6 +129,17 @@ export GOCACHE=/tmp/shelton-go-cache   # 默认 ~/.cache/go-build 当前不可�
 - session/tool 边界必须捕获 panic：优先 `observability.Protect`，或显式 `recover()` 后调用 `observability.Recover(value, logger, component)`。
 - `Recover` 不自己调用 `recover()`；必须在 deferred 函数中把 `recover()` 的返回值传给它。
 - 不要把 panic 静默吞掉；返回 `*PanicError` 并记录 stack。
+
+### 4.6 领域模型约定（M0-05 起）
+
+- `internal/model` 只依赖标准库；禁止引入 provider/store/tool/session 等上层包。
+- 所有历史在交给 provider、压缩或存储前，先 `ValidateSequence`；损坏的持久化历史在边界处用 `Repair` 修复并记录 `RepairIssue`。
+- `Repair`/`ValidateSequence` 的输入消息不可被原地修改；新增修复行为必须有表驱动测试和随机性质测试。
+- 消息 JSON / prompt 相关序列化使用 `MarshalStable`；需要规范化 raw JSON（工具参数、provider extras）时使用 `CanonicalJSON`，不要手写 map 迭代生成 JSON。
+- 跨模块错误使用 `model.NewError`/`WrapError`/`WrapErrorf` 和 `ErrorCode`；不要用字符串比较错误。
+- provider 不透明字段放 `Message.Extras` 或 `Reasoning`，不要往 `Message` 顶层添加 provider 专属字段。
+- `ToolCall.Arguments` 必须是合法 JSON；工具调用 ID 在一条 assistant 消息内唯一。
+- 新增消息/状态字段时同步更新校验、修复、稳定序列化测试和 design.md。
 
 ## 5. 目录与依赖规则
 

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-04 已完成，下一步 M0-05）
+- 状态：M0 进行中（M0-05 已完成，下一步 M0-06）
 
 ---
 
@@ -232,16 +232,19 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-05 领域模型与消息不变量
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-25）
 - 依赖：M0-01
-- 设计依据：design.md §5.2
+- 设计依据：design.md §5.2、§9、§19
 - 内容：
-  - `model.Message`、`ContentPart`、`ToolCall`、`ToolResult`、`Usage`、`Event`、`Session`、`Conversation`。
-  - 消息角色交替校验/修复；tool_call/tool_result 配对校验。
-  - 稳定序列化（JSON 字段顺序确定；不依赖 map 迭代）。
-  - 错误类型与错误码（provider/tool/store/security）。
-- 产出：`internal/model` + 表驱动测试。
-- 验收：非法序列被拒绝或可修复；序列化结果可复现。
+  - `Message`、`ContentPart`（text/image/file）、`ToolCall`、`ToolResult`、`Reasoning`、`Usage`、`Event`、`Session`、`Conversation`。
+  - `Message.Validate`：角色、内容、tool 字段、tool call 唯一性、JSON 参数、extras、token count。
+  - `ValidateSequence`：system 位置、user/assistant 交替、tool call/result 顺序与名称匹配；允许历史以 user 或完整 tool block 结尾。
+  - `Repair`：丢弃非法/孤儿消息，合并连续同角色消息，修正 tool 名称，按调用顺序重排/补齐/去重 tool 结果；报告 `RepairIssue`。
+  - `MarshalStable`、`CanonicalJSON`、`ToolCall.CanonicalizeArguments`；依赖 encoding/json 的字段顺序与 map key 排序。
+  - 类型化错误 `model.Error` + 错误码（provider/tool/store/security/…）；`CodeOf`/`IsCode`/`IsRetryable`。
+- 产出：`internal/model` + 表驱动测试 + 随机修复性质测试。
+- 验收：非法序列被拒绝或可修复；序列化结果可复现；修复输出可再次通过 `ValidateSequence` 且幂等。
+- 完成备注：`go test -race ./...`、`make check` 通过；`Repair` 对 2000 组随机序列生成有效且幂等的结果。
 - 预估：1d
 
 #### M0-06 SQLite 存储与迁移
@@ -1038,6 +1041,7 @@ make check
 | 2026-11-25 | M0 | M0-02 CI 基线 | done | GitHub Actions workflow + 本地 `make check`；本地模拟交叉编译通过；GitHub 远程首次运行待推送后确认；下一步 M0-03 |
 | 2026-11-25 | M0 | M0-03 配置、Home 与 Profile | done | config 包 + 严格 YAML/.env/profile/路径/校验 + `config check` + 样例；`make check` 通过；下一步 M0-04 |
 | 2026-11-25 | M0 | M0-04 日志、脱敏与 panic 边界 | done | slog logger + redacting handler + 字段 helpers + Recover/Protect + 测试；`make check` 通过；下一步 M0-05 |
+| 2026-11-25 | M0 | M0-05 领域模型与消息不变量 | done | message/content/tool/usage/session/event 类型 + ValidateSequence + Repair + 稳定 JSON + 错误码；随机修复 2000 组通过；下一步 M0-06 |
 
 ---
 
