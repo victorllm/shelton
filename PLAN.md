@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-02 已完成，下一步 M0-03）
+- 状态：M0 进行中（M0-03 已完成，下一步 M0-04）
 
 ---
 
@@ -198,17 +198,21 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-03 配置、Home 与 Profile
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-25）
 - 依赖：M0-01
 - 设计依据：design.md §18
 - 内容：
-  - `config.Config` 类型：server/model/providers/agent/context/memory/skills/terminal/approvals/gateway/cron/delegation/mcp/security/logging。
-  - YAML 加载、严格字段校验、默认值、`${VAR}` 插值（非密钥字段）。
-  - `.env` 加载（0600 检查）；`SHELTON_HOME`、`--home`、`--profile` 解析。
-  - 路径工具：`Home()`, `MemoriesDir()`, `SkillsDir()`, `StateDB()`, `RunDir()`。
-  - `config check` 子命令。
-- 产出：`internal/config` 完整包 + 测试 + 配置样例。
-- 验收：缺失/未知字段/非法值有清晰错误；profile 隔离路径正确；不把密钥写入日志。
+  - `internal/config` 类型：server/model/providers/auxiliary/agent/context/memory/skills/terminal/approvals/gateway/cron/delegation/mcp/security/logging。
+  - 默认值、严格 YAML（未知字段报错）、`config_version` 校验、`${VAR}` 插值。
+  - `.env` 解析与权限警告；优先级 flags > 进程环境 > `.env` > YAML > 默认值；命名 profile 的 `.env` 覆盖 base `.env`。
+  - `SHELTON_HOME`、`--home`、`--profile`、`--config`；profile 名称校验与 `profiles/<name>/` 隔离。
+  - 路径 helpers：`Home()`、`ConfigFile()`、`EnvFile()`、`StateDB()`、`MemoriesDir()`、`SkillsDir()`、`RunDir()`、`SocketFile()` 等；`EnsureDirs()`。
+  - 语义校验与警告：阈值、并发、日志级别、gateway 凭据、终端后端、MCP 等。
+  - `shelton config check` 子命令（临时 stdlib flag 实现；M0-10 接入完整 CLI）。
+  - `config.example.yaml`、`.env.example`。
+- 产出：`internal/config` + 测试 + 配置样例 + config check。
+- 验收：缺失/未知字段/非法值有清晰错误；profile 隔离路径正确；`.env` 权限过宽有警告；样例配置通过校验；密钥不出现在错误/警告/日志中。
+- 完成备注：`go test -race ./...` 与 `make check` 通过；`config check --config config.example.yaml` 通过且无警告；缺失配置时使用默认值并输出警告。插值在 YAML 解析前进行，环境变量值包含 YAML 特殊字符时应在引用处加引号。
 - 预估：1.5d
 
 #### M0-04 日志、脱敏与 panic 边界
@@ -1031,6 +1035,7 @@ make check
 | 2026-11-25 | — | PLAN.md / CLAUDE.md 完成 | done | 下一步：M0-01 仓库骨架 |
 | 2026-11-25 | M0 | M0-01 仓库骨架与工程基线 | done | D1=`shelton`，D2=暂不添加 LICENSE；`make check` 通过；下一步 M0-02 |
 | 2026-11-25 | M0 | M0-02 CI 基线 | done | GitHub Actions workflow + 本地 `make check`；本地模拟交叉编译通过；GitHub 远程首次运行待推送后确认；下一步 M0-03 |
+| 2026-11-25 | M0 | M0-03 配置、Home 与 Profile | done | config 包 + 严格 YAML/.env/profile/路径/校验 + `config check` + 样例；`make check` 通过；下一步 M0-04 |
 
 ---
 

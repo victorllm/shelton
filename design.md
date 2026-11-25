@@ -1712,15 +1712,16 @@ CLI flags > 环境变量 > .env > config.yaml > 内置默认值
 ```
 
 - `SHELTON_HOME` 与 `--profile` 在加载 config 前解析。
-- profile 是独立目录，拥有自己的 config、记忆、技能、DB、日志；不共享状态。
+- profile 是独立目录，拥有自己的 config、记忆、技能、DB、日志；不共享运行状态。
+- 命名 profile 先加载 base `.env` 作为共享密钥，再由 profile `.env` 覆盖；进程环境变量始终优先。共享的是凭据配置，不是会话/记忆状态。
 - 一次运行只服务一个 profile；切换 profile 需重启进程。
 
 ### 18.3 配置原则
 
-- YAML 使用严格字段校验（未知字段报错或警告，取决于 `config_version`）。
+- YAML 使用严格字段校验；当前 `config_version=1` 对未知字段一律报错，未来版本可引入兼容模式。
 - 提供 `config_version` 与迁移逻辑；升级时自动备份并迁移。
 - 密钥不写入 YAML；只写 env 变量名或 secret ref。
-- 支持 `${VAR}` 插值（仅非密钥字段；密钥字段通过 env 读取）。
+- 支持 `${VAR}` 插值，在 YAML 解析前展开；推荐仅用于路径/URL 等非密钥字段，密钥通过 `api_key_env` 引用。引用值可能包含 YAML 特殊字符时应加引号。
 - 默认值偏安全：gateway 默认拒绝、审批 manual、local 终端、gateway 只监听本地。
 - `shelton config check` 校验；`shelton config show` 显示解析后的非敏感配置；`shelton doctor` 做更全面检查。
 

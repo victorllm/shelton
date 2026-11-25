@@ -1,0 +1,297 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadMissingConfigUsesDefaults(t *testing.T) {
+	home := t.TempDir()
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.ConfigExists {
+		t.Fatal("ConfigExists = true, want false")
+	}
+	if res.Config.Profile != "default" {
+		t.Fatalf("Profile = %q, want default", res.Config.Profile)
+	}
+	if res.Config.Server.Socket != filepath.Join(home, "run", "shelton.sock") {
+		t.Fatalf("Socket = %q", res.Config.Server.Socket)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(strings.Join(res.Warnings, "\n"), "not found") {
+		t.Fatalf("warnings = %#v, want missing-config warning", res.Warnings)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("default config should validate, got: %v", err)
+	}
+}
+
+func TestLoadValidConfigOverridesDefaults(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+server:
+  socket: /tmp/shelton-test.sock
+model:
+  default: test/model
+  max_output_tokens: 4096
+context:
+  preflight_threshold: 0.4
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: TEST_API_KEY
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !res.ConfigExists {
+		t.Fatal("ConfigExists = false, want true")
+	}
+	if res.Config.Server.Socket != "/tmp/shelton-test.sock" {
+		t.Fatalf("Socket = %q", res.Config.Server.Socket)
+	}
+	if res.Config.Model.Default != "test/model" {
+		t.Fatalf("Model.Default = %q", res.Config.Model.Default)
+	}
+	if res.Config.Model.MaxOutputTokens != 4096 {
+		t.Fatalf("MaxOutputTokens = %d", res.Config.Model.MaxOutputTokens)
+	}
+	if res.Config.Context.PreflightThreshold != 0.4 {
+		t.Fatalf("PreflightThreshold = %v", res.Config.Context.PreflightThreshold)
+	}
+	if res.Config.Context.ProtectLastN != 20 {
+		t.Fatalf("ProtectLastN = %d, want default 20", res.Config.Context.ProtectLastN)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestLoadUnknownField(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+unknown_field: true
+`, 0o600)
+
+	_, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err == nil {
+		t.Fatal("Load succeeded, want unknown-field error")
+	}
+	if !strings.Contains(err.Error(), "unknown_field") {
+		t.Fatalf("error = %q, want mention of unknown_field", err)
+	}
+}
+
+func TestLoadUnknownNestedField(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    unexpected: true
+`, 0o600)
+
+	_, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err == nil {
+		t.Fatal("Load succeeded, want unknown nested-field error")
+	}
+	if !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("error = %q, want mention of unexpected", err)
+	}
+}
+
+func TestLoadEnvInterpolationAndDotEnvPrecedence(t *testing.T) {
+	home := t.TempDir()
+	socketPath := filepath.Join(home, "custom.sock")
+	writeTestFile(t, filepath.Join(home, ".env"), "SOCKET_PATH="+socketPath+"\nMODEL_NAME=dotenv-model\n", 0o644)
+	if err := os.Chmod(filepath.Join(home, ".env"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+server:
+  socket: "${SOCKET_PATH}"
+model:
+  default: "${MODEL_NAME}"
+`, 0o600)
+
+	res, err := Load(Options{
+		Home:    home,
+		Environ: map[string]string{"MODEL_NAME": "process-model"},
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.Config.Server.Socket != socketPath {
+		t.Fatalf("Socket = %q, want %q", res.Config.Server.Socket, socketPath)
+	}
+	if res.Config.Model.Default != "process-model" {
+		t.Fatalf("Model.Default = %q, want process-model", res.Config.Model.Default)
+	}
+	if res.Env["MODEL_NAME"] != "process-model" {
+		t.Fatalf("Env[MODEL_NAME] = %q, want process-model", res.Env["MODEL_NAME"])
+	}
+	if res.Env["SOCKET_PATH"] != socketPath {
+		t.Fatalf("Env[SOCKET_PATH] = %q, want %q", res.Env["SOCKET_PATH"], socketPath)
+	}
+	if runtime.GOOS != "windows" {
+		joined := strings.Join(res.Warnings, "\n")
+		if !strings.Contains(joined, "0600") && !strings.Contains(joined, "permissions") {
+			t.Fatalf("warnings = %#v, want .env permission warning", res.Warnings)
+		}
+	}
+}
+
+func TestLoadProfileEnvOverridesBaseEnv(t *testing.T) {
+	base := t.TempDir()
+	writeTestFile(t, filepath.Join(base, ".env"), "MODEL_NAME=base-model\n", 0o600)
+	profileHome := filepath.Join(base, "profiles", "coder")
+	writeTestFile(t, filepath.Join(profileHome, ".env"), "MODEL_NAME=profile-model\n", 0o600)
+	writeTestFile(t, filepath.Join(profileHome, "config.yaml"), `
+config_version: 1
+model:
+  default: "${MODEL_NAME}"
+`, 0o600)
+
+	res, err := Load(Options{
+		Home:    base,
+		Profile: "coder",
+		Environ: map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.Config.Model.Default != "profile-model" {
+		t.Fatalf("Model.Default = %q, want profile-model", res.Config.Model.Default)
+	}
+	if res.Config.Profile != "coder" {
+		t.Fatalf("Profile = %q, want coder", res.Config.Profile)
+	}
+	if res.Env["MODEL_NAME"] != "profile-model" {
+		t.Fatalf("Env[MODEL_NAME] = %q, want profile-model", res.Env["MODEL_NAME"])
+	}
+}
+
+func TestLoadConfigProfileMismatchWarns(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+profile: someone-else
+model:
+  default: test/model
+`, 0o600)
+
+	res, err := Load(Options{
+		Home:       home,
+		Profile:    "coder",
+		ConfigFile: filepath.Join(home, "config.yaml"),
+		Environ:    map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.Config.Profile != "coder" {
+		t.Fatalf("Profile = %q, want active profile coder", res.Config.Profile)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "does not match") {
+		t.Fatalf("warnings = %#v, want profile mismatch warning", res.Warnings)
+	}
+}
+
+func TestLoadExplicitMissingConfigIsError(t *testing.T) {
+	home := t.TempDir()
+	_, err := Load(Options{
+		Home:       home,
+		ConfigFile: filepath.Join(home, "missing.yaml"),
+		Environ:    map[string]string{},
+	})
+	if err == nil {
+		t.Fatal("Load succeeded, want missing explicit config error")
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("error = %q, want not found", err)
+	}
+}
+
+func TestLoadCommentOnlyConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), "# only comments\n", 0o600)
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.Config.Model.MaxOutputTokens != 8192 {
+		t.Fatalf("defaults were not applied: %+v", res.Config.Model)
+	}
+}
+
+func TestLoadMultipleDocumentsIsError(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), "config_version: 1\n---\nconfig_version: 1\n", 0o600)
+	_, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err == nil || !strings.Contains(err.Error(), "multiple YAML documents") {
+		t.Fatalf("Load error = %v, want multiple documents", err)
+	}
+}
+
+func TestLoadAndValidateInvalidValue(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+context:
+  preflight_threshold: 1.5
+`, 0o600)
+	res, err := LoadAndValidate(Options{Home: home, Environ: map[string]string{}})
+	if err == nil {
+		t.Fatal("LoadAndValidate succeeded, want validation error")
+	}
+	if res == nil {
+		t.Fatal("Result is nil, want result alongside validation error")
+	}
+	if !strings.Contains(err.Error(), "context.preflight_threshold") {
+		t.Fatalf("error = %q, want preflight_threshold", err)
+	}
+}
+
+func TestExampleConfigLoadsAndValidates(t *testing.T) {
+	res, err := LoadAndValidate(Options{
+		Home:       t.TempDir(),
+		ConfigFile: filepath.Join("..", "..", "config.example.yaml"),
+		Environ:    map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("LoadAndValidate example: %v", err)
+	}
+	if res == nil || !res.ConfigExists {
+		t.Fatal("example config was not loaded")
+	}
+	if warnings := res.AllWarnings(); len(warnings) != 0 {
+		t.Fatalf("example config warnings = %#v, want none", warnings)
+	}
+}

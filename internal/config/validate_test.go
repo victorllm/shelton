@@ -1,0 +1,156 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func validConfig(t *testing.T) *Config {
+	t.Helper()
+	paths, err := ResolvePaths(PathOptions{Home: t.TempDir(), Environ: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults(paths)
+	cfg.Model.Default = "test/model"
+	return &cfg
+}
+
+func TestValidateDefaults(t *testing.T) {
+	cfg := validConfig(t)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		want string
+		edit func(*Config)
+	}{
+		{"config version", "config_version", func(c *Config) { c.ConfigVersion = 2 }},
+		{"server socket", "server.socket", func(c *Config) { c.Server.Socket = "" }},
+		{"model output", "model.max_output_tokens", func(c *Config) { c.Model.MaxOutputTokens = 0 }},
+		{"model temperature", "model.temperature", func(c *Config) { c.Model.Temperature = 3 }},
+		{"agent iterations", "agent.max_iterations", func(c *Config) { c.Agent.MaxIterations = 0 }},
+		{"agent tokens", "agent.max_tokens_per_turn", func(c *Config) { c.Agent.MaxTokensPerTurn = 0 }},
+		{"agent interrupt", "agent.interrupt_behavior", func(c *Config) { c.Agent.InterruptBehavior = "steer" }},
+		{"agent workspace", "agent.workspace", func(c *Config) { c.Agent.Workspace = "" }},
+		{"preflight", "context.preflight_threshold", func(c *Config) { c.Context.PreflightThreshold = 1 }},
+		{"gateway threshold", "context.gateway_threshold", func(c *Config) { c.Context.GatewayThreshold = 0 }},
+		{"protect last n", "context.protect_last_n", func(c *Config) { c.Context.ProtectLastN = 0 }},
+		{"micro compact", "context.micro_compact_chars", func(c *Config) { c.Context.MicroCompactChars = 0 }},
+		{"memory limit", "memory.memory_limit_chars", func(c *Config) { c.Memory.MemoryLimitChars = 0 }},
+		{"user limit", "memory.user_limit_chars", func(c *Config) { c.Memory.UserLimitChars = 0 }},
+		{"skills budget", "skills.index_token_budget", func(c *Config) { c.Skills.IndexTokenBudget = 0 }},
+		{"terminal backend", "terminal.backend", func(c *Config) { c.Terminal.Backend = "podman" }},
+		{"terminal timeout", "terminal.timeout_seconds", func(c *Config) { c.Terminal.TimeoutSeconds = 0 }},
+		{"terminal output", "terminal.max_output_chars", func(c *Config) { c.Terminal.MaxOutputChars = 0 }},
+		{"docker image", "terminal.docker.image", func(c *Config) {
+			c.Terminal.Backend = "docker"
+			c.Terminal.Docker.Image = ""
+		}},
+		{"ssh host", "terminal.ssh.host", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.User = "user"
+		}},
+		{"approval mode", "approvals.mode", func(c *Config) { c.Approvals.Mode = "yolo" }},
+		{"approval timeout", "approvals.timeout_seconds", func(c *Config) { c.Approvals.TimeoutSeconds = 0 }},
+		{"telegram token", "gateway.telegram.token_env", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Telegram.Enabled = true
+			c.Gateway.Telegram.TokenEnv = ""
+		}},
+		{"webhook secret", "gateway.webhook.shared_secret_env", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.SharedSecretEnv = ""
+		}},
+		{"cron concurrency", "cron.max_parallel_jobs", func(c *Config) { c.Cron.MaxParallelJobs = 0 }},
+		{"delegation concurrency", "delegation.max_concurrent_children", func(c *Config) {
+			c.Delegation.MaxConcurrentChildren = 0
+		}},
+		{"logging level", "logging.level", func(c *Config) { c.Logging.Level = "verbose" }},
+		{"logging format", "logging.format", func(c *Config) { c.Logging.Format = "xml" }},
+		{"provider type", "providers.bad.type", func(c *Config) {
+			c.Providers["bad"] = ProviderConfig{Type: "unknown"}
+		}},
+		{"mcp command", "mcp.servers.local.command", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			tc.edit(cfg)
+			err := cfg.Validate()
+			if err == nil {
+				t.Fatalf("Validate succeeded, want error containing %q", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWarnings(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Model.Default = ""
+	cfg.Approvals.Mode = "off"
+	cfg.Gateway.DefaultDeny = false
+	cfg.Security.ScanMemory = false
+	cfg.Security.RedactSecrets = false
+	cfg.Providers["local"] = ProviderConfig{
+		Type:    "openai_chat",
+		BaseURL: "http://127.0.0.1:8080/v1",
+		APIKey:  "super-secret",
+	}
+
+	joined := strings.Join(cfg.Warnings(), "\n")
+	for _, want := range []string{
+		"model.default is empty",
+		"approvals.mode=off",
+		"gateway.default_deny=false",
+		"security.scan_memory=false",
+		"security.redact_secrets=false",
+		"providers.local.api_key is set",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("warnings missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "super-secret") {
+		t.Fatalf("warnings leaked a secret value:\n%s", joined)
+	}
+}
+
+func TestValidationErrorAggregatesAndDoesNotLeakSecret(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.ConfigVersion = 9
+	cfg.Server.Socket = ""
+	cfg.Providers["bad"] = ProviderConfig{
+		Type:    "unknown",
+		BaseURL: "http://127.0.0.1",
+		APIKey:  "super-secret",
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate succeeded, want error")
+	}
+	ve, ok := err.(*ValidationError)
+	if !ok {
+		t.Fatalf("error type = %T, want *ValidationError", err)
+	}
+	if len(ve.Problems) < 2 {
+		t.Fatalf("problems = %#v, want multiple", ve.Problems)
+	}
+	if strings.Contains(err.Error(), "super-secret") {
+		t.Fatalf("validation error leaked secret: %v", err)
+	}
+	if !strings.Contains(err.Error(), "invalid configuration") {
+		t.Fatalf("error = %q", err)
+	}
+}

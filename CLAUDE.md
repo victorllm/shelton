@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0-02 已完成，仓库中已有 Go 工程骨架、`Makefile`、README 和 GitHub Actions CI（`.github/workflows/ci.yml`）。当前二进制只打印版本，尚不能对话。下一步是 `PLAN.md` 中的 `M0-03`（配置、Home 与 Profile）。
+**当前状态**：M0-03 已完成，仓库中已有 Go 工程骨架、`Makefile`、GitHub Actions CI、`internal/config`、`config.example.yaml` 和 `shelton config check`。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-04`（日志、脱敏与 panic 边界）。
 
 ## 2. 唯一事实来源
 
@@ -63,10 +63,10 @@ make test       # go test ./...
 make test-race  # go test -race ./...
 make lint       # staticcheck（若安装）
 make build      # CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
-make check      # fmt 检查 + vet + test -race + build
+make check      # fmt-check + vet + test + test-race + build
 ```
 
-Makefile 尚不存在时，使用等价命令：
+如需手动执行等价命令：
 
 ```bash
 gofmt -l .
@@ -76,10 +76,11 @@ go test -race ./...
 CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
 ```
 
-当前（M0-01）运行：
+当前（M0-03）可用：
 
 ```bash
-go run ./cmd/shelton          # 只打印版本，参数暂未解析
+go run ./cmd/shelton          # 打印版本
+go run ./cmd/shelton config check --home /tmp/shelton-home --config config.example.yaml
 ```
 
 后续里程碑将提供：
@@ -87,7 +88,6 @@ go run ./cmd/shelton          # 只打印版本，参数暂未解析
 ```bash
 shelton chat --standalone
 shelton serve
-shelton config check
 shelton doctor
 ```
 
@@ -106,6 +106,17 @@ shelton doctor
 export PATH=/home/bot/.local/go/bin:$PATH
 export GOCACHE=/tmp/shelton-go-cache   # 默认 ~/.cache/go-build 当前不可写
 ```
+
+### 4.4 配置约定（M0-03 起）
+
+- `internal/config` 是配置唯一入口；不要在业务包里直接读 `config.yaml` 或散落 `os.Getenv`。
+- 默认 home：`~/.shelton`；命名 profile 使用 `<home>/profiles/<name>/`，`default` 使用根目录。
+- 优先级：CLI flags > 进程环境 > `.env` > `config.yaml` > 内置默认值。命名 profile 先加载 base `.env`，再由 profile `.env` 覆盖（进程环境始终最高）。
+- YAML 使用严格字段校验；新增配置字段必须同时更新 `Config` 类型、默认值、样例、校验和测试。
+- 密钥只放在 `.env`/进程环境；provider 使用 `api_key_env`，不要新增会打印密钥的日志或错误。
+- `${VAR}` 插值在 YAML 解析前进行；引用环境变量时在 YAML 中加引号，避免值含 `#`、`:` 等字符破坏解析。
+- 测试配置必须使用 `t.TempDir()`；不要触碰真实 `~/.shelton` 或真实 `.env`。
+- `config check` 的警告不失败，错误退出码为 1，参数错误为 2。
 
 其他机器按实际 Go 安装路径调整；`Makefile` 通过 `GO`/`GOFMT` 变量支持覆盖。
 
@@ -139,6 +150,8 @@ internal/observability/   # slog、audit、metrics、usage、doctor
 internal/tui/             # REPL/Bubble Tea
 skills/                   # 内置技能
 web/                      # 可 embed 的 Dashboard 静态资源
+config.example.yaml       # 配置样例
+.env.example              # 环境变量样例（无真实密钥）
 ```
 
 依赖方向：

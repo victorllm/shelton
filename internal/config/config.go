@@ -1,0 +1,313 @@
+// Package config loads and validates Shelton configuration, resolves
+// SHELTON_HOME and profiles, and exposes the resulting typed settings.
+package config
+
+import (
+	"path/filepath"
+)
+
+// ConfigVersion is the only configuration schema version understood by this
+// build. Migrations for older versions are added when the schema changes.
+const ConfigVersion = 1
+
+// Config is the effective Shelton configuration after defaults and YAML
+// overrides have been applied.
+type Config struct {
+	ConfigVersion int    `yaml:"config_version"`
+	Profile       string `yaml:"profile,omitempty"`
+
+	Server    ServerConfig              `yaml:"server"`
+	Model     ModelConfig               `yaml:"model"`
+	Providers map[string]ProviderConfig `yaml:"providers,omitempty"`
+	Auxiliary map[string]AuxModelConfig `yaml:"auxiliary,omitempty"`
+
+	Agent      AgentConfig      `yaml:"agent"`
+	Context    ContextConfig    `yaml:"context"`
+	Memory     MemoryConfig     `yaml:"memory"`
+	Skills     SkillsConfig     `yaml:"skills"`
+	Terminal   TerminalConfig   `yaml:"terminal"`
+	Approvals  ApprovalsConfig  `yaml:"approvals"`
+	Gateway    GatewayConfig    `yaml:"gateway"`
+	Cron       CronConfig       `yaml:"cron"`
+	Delegation DelegationConfig `yaml:"delegation"`
+	MCP        MCPConfig        `yaml:"mcp"`
+	Security   SecurityConfig   `yaml:"security"`
+	Logging    LoggingConfig    `yaml:"logging"`
+}
+
+// ServerConfig controls the local runtime endpoint.
+type ServerConfig struct {
+	Socket    string `yaml:"socket"`
+	AutoStart bool   `yaml:"auto_start"`
+}
+
+// ModelConfig selects the primary model and its sampling limits.
+type ModelConfig struct {
+	Default         string   `yaml:"default"`
+	Fallbacks       []string `yaml:"fallbacks,omitempty"`
+	MaxOutputTokens int      `yaml:"max_output_tokens"`
+	Temperature     float64  `yaml:"temperature"`
+}
+
+// ProviderConfig describes one model provider endpoint.
+type ProviderConfig struct {
+	Type      string `yaml:"type"`
+	BaseURL   string `yaml:"base_url"`
+	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+	// APIKey is supported for local endpoints and tests. Prefer APIKeyEnv so
+	// secrets are not stored in config.yaml.
+	APIKey string `yaml:"api_key,omitempty"`
+}
+
+// AuxModelConfig selects a provider/model pair for an auxiliary task such as
+// compression, title generation, vision, approval assessment, or review.
+type AuxModelConfig struct {
+	Provider  string `yaml:"provider,omitempty"`
+	Model     string `yaml:"model,omitempty"`
+	BaseURL   string `yaml:"base_url,omitempty"`
+	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+}
+
+// AgentConfig controls the agent loop and its budgets.
+type AgentConfig struct {
+	MaxIterations        int     `yaml:"max_iterations"`
+	MaxTokensPerTurn     int     `yaml:"max_tokens_per_turn"`
+	MaxCostPerSessionUSD float64 `yaml:"max_cost_per_session_usd"`
+	InterruptBehavior    string  `yaml:"interrupt_behavior"`
+	Workspace            string  `yaml:"workspace"`
+}
+
+// ContextConfig controls context compression and artifact retention.
+type ContextConfig struct {
+	PreflightThreshold float64 `yaml:"preflight_threshold"`
+	GatewayThreshold   float64 `yaml:"gateway_threshold"`
+	ProtectLastN       int     `yaml:"protect_last_n"`
+	MicroCompactChars  int     `yaml:"micro_compact_chars"`
+	ArtifactTTLDays    int     `yaml:"artifact_ttl_days"`
+}
+
+// MemoryConfig controls the bounded MEMORY.md and USER.md files.
+type MemoryConfig struct {
+	MemoryLimitChars int  `yaml:"memory_limit_chars"`
+	UserLimitChars   int  `yaml:"user_limit_chars"`
+	AutoCurate       bool `yaml:"auto_curate"`
+}
+
+// SkillsConfig controls skill discovery and agent-managed skills.
+type SkillsConfig struct {
+	ExternalDirs     []string `yaml:"external_dirs,omitempty"`
+	IndexTokenBudget int      `yaml:"index_token_budget"`
+	AllowAgentCreate bool     `yaml:"allow_agent_create"`
+}
+
+// TerminalConfig controls the command execution backend.
+type TerminalConfig struct {
+	Backend        string       `yaml:"backend"`
+	TimeoutSeconds int          `yaml:"timeout_seconds"`
+	MaxOutputChars int          `yaml:"max_output_chars"`
+	EnvPassthrough []string     `yaml:"env_passthrough,omitempty"`
+	Docker         DockerConfig `yaml:"docker"`
+	SSH            SSHConfig    `yaml:"ssh"`
+}
+
+// DockerConfig configures the Docker terminal backend.
+type DockerConfig struct {
+	Image        string `yaml:"image"`
+	ReadOnlyRoot bool   `yaml:"read_only_root"`
+	Network      string `yaml:"network"`
+}
+
+// SSHConfig configures the SSH terminal backend.
+type SSHConfig struct {
+	Host string `yaml:"host"`
+	User string `yaml:"user"`
+	Key  string `yaml:"key"`
+}
+
+// ApprovalsConfig controls dangerous-command approval.
+type ApprovalsConfig struct {
+	Mode             string   `yaml:"mode"`
+	TimeoutSeconds   int      `yaml:"timeout_seconds"`
+	CommandAllowlist []string `yaml:"command_allowlist,omitempty"`
+}
+
+// GatewayConfig controls messaging platform adapters.
+type GatewayConfig struct {
+	Enabled     bool           `yaml:"enabled"`
+	DefaultDeny bool           `yaml:"default_deny"`
+	Pairing     PairingConfig  `yaml:"pairing"`
+	Telegram    TelegramConfig `yaml:"telegram"`
+	Webhook     WebhookConfig  `yaml:"webhook"`
+}
+
+// PairingConfig controls DM pairing authorization.
+type PairingConfig struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// TelegramConfig configures the Telegram adapter.
+type TelegramConfig struct {
+	Enabled       bool     `yaml:"enabled"`
+	TokenEnv      string   `yaml:"token_env"`
+	AllowedUsers  []string `yaml:"allowed_users,omitempty"`
+	AllowAllUsers bool     `yaml:"allow_all_users"`
+}
+
+// WebhookConfig configures the generic inbound/outbound webhook adapter.
+type WebhookConfig struct {
+	Enabled         bool   `yaml:"enabled"`
+	Listen          string `yaml:"listen"`
+	SharedSecretEnv string `yaml:"shared_secret_env"`
+}
+
+// CronConfig controls the scheduler.
+type CronConfig struct {
+	Enabled               bool `yaml:"enabled"`
+	MaxParallelJobs       int  `yaml:"max_parallel_jobs"`
+	DefaultTimeoutSeconds int  `yaml:"default_timeout_seconds"`
+	CatchUpGraceSeconds   int  `yaml:"catch_up_grace_seconds"`
+}
+
+// DelegationConfig controls child agents.
+type DelegationConfig struct {
+	Enabled               bool   `yaml:"enabled"`
+	MaxConcurrentChildren int    `yaml:"max_concurrent_children"`
+	MaxIterations         int    `yaml:"max_iterations"`
+	MaxSpawnDepth         int    `yaml:"max_spawn_depth"`
+	Model                 string `yaml:"model,omitempty"`
+}
+
+// MCPConfig configures Model Context Protocol servers.
+type MCPConfig struct {
+	Servers map[string]MCPServerConfig `yaml:"servers,omitempty"`
+}
+
+// MCPServerConfig describes one MCP server.
+type MCPServerConfig struct {
+	Enabled bool              `yaml:"enabled"`
+	Command string            `yaml:"command"`
+	Args    []string          `yaml:"args,omitempty"`
+	Env     map[string]string `yaml:"env,omitempty"`
+	Tools   MCPToolFilter     `yaml:"tools"`
+}
+
+// MCPToolFilter restricts the tools imported from one MCP server.
+type MCPToolFilter struct {
+	Include []string `yaml:"include,omitempty"`
+	Exclude []string `yaml:"exclude,omitempty"`
+}
+
+// SecurityConfig controls content, network and secret protections.
+type SecurityConfig struct {
+	ScanContextFiles bool     `yaml:"scan_context_files"`
+	ScanSkills       bool     `yaml:"scan_skills"`
+	ScanMemory       bool     `yaml:"scan_memory"`
+	RedactSecrets    bool     `yaml:"redact_secrets"`
+	SSRFProtection   bool     `yaml:"ssrf_protection"`
+	ProtectedPaths   []string `yaml:"protected_paths,omitempty"`
+}
+
+// LoggingConfig controls structured logs and audit output.
+type LoggingConfig struct {
+	Level     string `yaml:"level"`
+	Format    string `yaml:"format"`
+	File      string `yaml:"file"`
+	AuditFile string `yaml:"audit_file"`
+}
+
+// Defaults returns the built-in configuration for the given profile home.
+// YAML values are decoded on top of these defaults so omitted fields keep
+// their documented defaults.
+func Defaults(paths Paths) Config {
+	return Config{
+		ConfigVersion: ConfigVersion,
+		Server: ServerConfig{
+			Socket: filepath.Join(paths.HomeDir, "run", "shelton.sock"),
+		},
+		Model: ModelConfig{
+			MaxOutputTokens: 8192,
+			Temperature:     0.7,
+		},
+		Providers: map[string]ProviderConfig{},
+		Auxiliary: map[string]AuxModelConfig{},
+		Agent: AgentConfig{
+			MaxIterations:        200,
+			MaxTokensPerTurn:     120000,
+			MaxCostPerSessionUSD: 5,
+			InterruptBehavior:    "interrupt",
+			Workspace:            ".",
+		},
+		Context: ContextConfig{
+			PreflightThreshold: 0.50,
+			GatewayThreshold:   0.85,
+			ProtectLastN:       20,
+			MicroCompactChars:  50000,
+			ArtifactTTLDays:    30,
+		},
+		Memory: MemoryConfig{
+			MemoryLimitChars: 2200,
+			UserLimitChars:   1375,
+		},
+		Skills: SkillsConfig{
+			IndexTokenBudget: 3000,
+			AllowAgentCreate: true,
+		},
+		Terminal: TerminalConfig{
+			Backend:        "local",
+			TimeoutSeconds: 180,
+			MaxOutputChars: 50000,
+			Docker: DockerConfig{
+				Image:        "debian:bookworm-slim",
+				ReadOnlyRoot: true,
+				Network:      "none",
+			},
+		},
+		Approvals: ApprovalsConfig{
+			Mode:           "manual",
+			TimeoutSeconds: 300,
+		},
+		Gateway: GatewayConfig{
+			Enabled:     true,
+			DefaultDeny: true,
+			Pairing:     PairingConfig{Enabled: true},
+			Telegram: TelegramConfig{
+				TokenEnv: "TELEGRAM_BOT_TOKEN",
+			},
+			Webhook: WebhookConfig{
+				Listen:          "127.0.0.1:8787",
+				SharedSecretEnv: "WEBHOOK_SECRET",
+			},
+		},
+		Cron: CronConfig{
+			Enabled:               true,
+			MaxParallelJobs:       2,
+			DefaultTimeoutSeconds: 1800,
+			CatchUpGraceSeconds:   3600,
+		},
+		Delegation: DelegationConfig{
+			Enabled:               true,
+			MaxConcurrentChildren: 3,
+			MaxIterations:         50,
+			MaxSpawnDepth:         1,
+		},
+		MCP: MCPConfig{Servers: map[string]MCPServerConfig{}},
+		Security: SecurityConfig{
+			ScanContextFiles: true,
+			ScanSkills:       true,
+			ScanMemory:       true,
+			RedactSecrets:    true,
+			SSRFProtection:   true,
+			ProtectedPaths: []string{
+				"~/.ssh",
+				filepath.Join(paths.HomeDir, ".env"),
+				"/etc",
+			},
+		},
+		Logging: LoggingConfig{
+			Level:     "info",
+			Format:    "text",
+			File:      filepath.Join(paths.HomeDir, "logs", "shelton.log"),
+			AuditFile: filepath.Join(paths.HomeDir, "logs", "audit.jsonl"),
+		},
+	}
+}

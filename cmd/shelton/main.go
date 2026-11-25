@@ -1,11 +1,12 @@
 // Command shelton is the single binary entry point for the Shelton agent.
 //
-// Milestone M0-01 only provides version output. The CLI, runtime, gateway and
-// scheduler are wired in later milestones.
+// M0-03 provides version output and the config check subcommand. The full CLI,
+// runtime, gateway and scheduler are wired in later milestones.
 package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 )
 
@@ -17,8 +18,42 @@ var (
 )
 
 func main() {
+	if len(os.Args) < 2 {
+		printVersion()
+		return
+	}
+
+	switch os.Args[1] {
+	case "version", "--version", "-v":
+		printVersion()
+	case "config":
+		os.Exit(runConfigCommand(os.Args[2:]))
+	case "help", "--help", "-h":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		printUsage()
+		os.Exit(2)
+	}
+}
+
+func printVersion() {
 	fmt.Printf(
 		"shelton %s (commit %s, built %s, %s/%s)\n",
 		version, commit, date, runtime.GOOS, runtime.GOARCH,
 	)
+}
+
+func printUsage() {
+	fmt.Print(`Usage:
+  shelton                     Print version
+  shelton version             Print version
+  shelton config check        Validate config, home and profile resolution
+  shelton help                Show this help
+
+Config check flags:
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE              Explicit config.yaml path
+`)
 }

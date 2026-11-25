@@ -2,7 +2,7 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：M0-02 CI 基线。二进制只输出版本信息，尚不能对话。
+> 当前状态：M0-03 配置与 Profile。二进制支持版本输出和 `config check`，尚不能对话。
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
 ## 设计要点
@@ -24,12 +24,18 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 ```bash
 make build
 ./bin/shelton
+./bin/shelton config check --home /tmp/shelton-home --config config.example.yaml
 ```
 
 当前预期输出类似：
 
 ```text
 shelton dev (commit none, built unknown, linux/amd64)
+config:  /home/.../config.example.yaml
+status:  found
+home:    /tmp/shelton-home
+profile: default
+configuration ok
 ```
 
 ## 开发命令
@@ -50,7 +56,7 @@ make check      # fmt-check + vet + test + test-race + build
 make GO=/path/to/go GOFMT=/path/to/gofmt check
 ```
 
-## 项目结构（M0-01 骨架）
+## 项目结构（M0-03 骨架）
 
 ```text
 cmd/shelton/          # 单二进制入口
@@ -62,6 +68,8 @@ internal/provider/    # 模型 provider 抽象
 internal/agent/       # Agent 循环
 internal/prompt/      # prompt 组装
 internal/observability/
+config.example.yaml    # 配置样例
+.env.example           # 环境变量样例（不含真实密钥）
 Makefile
 design.md
 PLAN.md
@@ -77,9 +85,38 @@ GitHub Actions 工作流：`.github/workflows/ci.yml`
 - 本地等价检查：`make check`。
 - CI 不访问真实模型、Telegram 或外部业务服务。
 
-## 配置目录
+## 配置与 Profile
 
-规划中的默认目录为 `~/.shelton`，可通过 `SHELTON_HOME`、`--home`、`--profile` 覆盖；M0-03 开始实现。
+默认目录：
+
+- Linux/macOS：`~/.shelton`
+- Windows：`%LOCALAPPDATA%\shelton`
+- 覆盖：`SHELTON_HOME`、`--home`、`--profile`
+
+命名 profile 位于 `<home>/profiles/<name>/`，拥有独立的 config、SQLite、记忆、技能、日志和运行目录；`--profile default` 使用根目录。命名 profile 会加载 base `.env` 作为共享密钥，再由自己的 `.env` 覆盖；进程环境变量优先级最高。
+
+首次配置：
+
+```bash
+mkdir -p ~/.shelton
+cp config.example.yaml ~/.shelton/config.yaml
+cp .env.example ~/.shelton/.env
+chmod 600 ~/.shelton/.env
+# 编辑 ~/.shelton/config.yaml 和 ~/.shelton/.env
+
+./bin/shelton config check
+./bin/shelton config check --profile coder
+```
+
+配置规则：
+
+- 优先级：CLI flags > 环境变量 > `.env` > `config.yaml` > 内置默认值。
+- `config_version: 1`；未知字段导致解析失败（严格校验）。
+- 支持 `${VAR}` 环境变量插值；密钥建议只放在 `.env`，使用 `api_key_env` 引用。
+- `.env` 建议权限 `0600`；权限过宽会在 `config check` 中给出警告。
+- `config check` 退出码：`0` 表示无错误（警告不失败），`1` 表示配置错误，`2` 表示参数错误。
+
+当前最小实现尚未创建目录或数据库；`--home` 只影响路径解析。
 
 ## 许可证
 

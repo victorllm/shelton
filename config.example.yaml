@@ -1,0 +1,128 @@
+# Shelton configuration example.
+#
+# Copy to $SHELTON_HOME/config.yaml (default ~/.shelton/config.yaml) and edit.
+# Secrets belong in $SHELTON_HOME/.env, not in this file.
+# Environment references use ${VAR}; they are expanded before YAML decoding.
+
+config_version: 1
+profile: default
+
+server:
+  socket: "${SHELTON_HOME}/run/shelton.sock"
+  auto_start: false
+
+model:
+  default: openrouter/anthropic/claude-sonnet-4.6
+  fallbacks:
+    - openrouter/deepseek/deepseek-chat
+  max_output_tokens: 8192
+  temperature: 0.7
+
+providers:
+  openrouter:
+    type: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  anthropic:
+    type: anthropic_messages
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+
+auxiliary:
+  compression:
+    provider: openrouter
+    model: openrouter/deepseek/deepseek-chat
+  title:
+    provider: openrouter
+    model: openrouter/deepseek/deepseek-chat
+
+agent:
+  max_iterations: 200
+  max_tokens_per_turn: 120000
+  max_cost_per_session_usd: 5
+  interrupt_behavior: interrupt
+  workspace: "."
+
+context:
+  preflight_threshold: 0.50
+  gateway_threshold: 0.85
+  protect_last_n: 20
+  micro_compact_chars: 50000
+  artifact_ttl_days: 30
+
+memory:
+  memory_limit_chars: 2200
+  user_limit_chars: 1375
+  auto_curate: false
+
+skills:
+  external_dirs: []
+  index_token_budget: 3000
+  allow_agent_create: true
+
+terminal:
+  backend: local
+  timeout_seconds: 180
+  max_output_chars: 50000
+  env_passthrough: []
+  docker:
+    image: debian:bookworm-slim
+    read_only_root: true
+    network: none
+  ssh:
+    host: ""
+    user: ""
+    key: ""
+
+approvals:
+  mode: manual
+  timeout_seconds: 300
+  command_allowlist: []
+
+gateway:
+  enabled: false
+  default_deny: true
+  pairing:
+    enabled: true
+  telegram:
+    enabled: false
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users: []
+    allow_all_users: false
+  webhook:
+    enabled: false
+    listen: 127.0.0.1:8787
+    shared_secret_env: WEBHOOK_SECRET
+
+cron:
+  enabled: true
+  max_parallel_jobs: 2
+  default_timeout_seconds: 1800
+  catch_up_grace_seconds: 3600
+
+delegation:
+  enabled: true
+  max_concurrent_children: 3
+  max_iterations: 50
+  max_spawn_depth: 1
+  model: ""
+
+mcp:
+  servers: {}
+
+security:
+  scan_context_files: true
+  scan_skills: true
+  scan_memory: true
+  redact_secrets: true
+  ssrf_protection: true
+  protected_paths:
+    - "~/.ssh"
+    - "${SHELTON_HOME}/.env"
+    - "/etc"
+
+logging:
+  level: info
+  format: text
+  file: "${SHELTON_HOME}/logs/shelton.log"
+  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
