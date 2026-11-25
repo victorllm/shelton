@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-01 已完成，下一步 M0-02）
+- 状态：M0 进行中（M0-02 已完成，下一步 M0-03）
 
 ---
 
@@ -183,15 +183,17 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-02 CI 基线
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-25）
 - 依赖：M0-01
 - 设计依据：design.md §22.3
 - 内容：
-  - CI：`gofmt -l`、`go vet`、`go test ./...`、`go test -race ./...`、`CGO_ENABLED=0 go build ./...`。
-  - 构建矩阵至少 Linux；macOS/Windows 可先只 build。
-  - 可选：`staticcheck`、`govulncheck`（安装失败不阻塞，记录）。
-- 产出：CI 配置 + 本地等价 `make check`。
-- 验收：干净环境按 README 可复现；CI 在无外部 API 时可绿。
+  - 新增 `.github/workflows/ci.yml`：Linux/amd64 执行 fmt-check、vet、test、test-race、CGO_ENABLED=0 build、版本 smoke test。
+  - `cross-build` 矩阵：Linux amd64/arm64、macOS amd64/arm64、Windows amd64。
+  - `make check` 扩展为 `fmt-check + vet + test + test-race + build`，与 CI 本地等价。
+  - 可选 staticcheck/govulncheck 暂未加入阻塞门禁；`make lint` 在工具缺失时跳过。后续 M4 再评估加入。
+- 产出：CI workflow + 本地等价检查 + README CI 说明。
+- 验收：workflow YAML 可解析；本地 `make check` 通过；交叉编译矩阵本地模拟通过。GitHub Actions 的远程首次运行待仓库推送后确认（当前无 remote）。
+- 完成备注：本机 Go 1.27.2 下 `make check` 通过；本地模拟 5 个 GOOS/GOARCH 目标均构建通过。未执行 `staticcheck`/`govulncheck`。
 - 预估：0.5d
 
 #### M0-03 配置、Home 与 Profile
@@ -1028,6 +1030,7 @@ make check
 | 2026-11-25 | — | 计划创建 | done | 依据 design.md v0.1；尚未开始实现 |
 | 2026-11-25 | — | PLAN.md / CLAUDE.md 完成 | done | 下一步：M0-01 仓库骨架 |
 | 2026-11-25 | M0 | M0-01 仓库骨架与工程基线 | done | D1=`shelton`，D2=暂不添加 LICENSE；`make check` 通过；下一步 M0-02 |
+| 2026-11-25 | M0 | M0-02 CI 基线 | done | GitHub Actions workflow + 本地 `make check`；本地模拟交叉编译通过；GitHub 远程首次运行待推送后确认；下一步 M0-03 |
 
 ---
 

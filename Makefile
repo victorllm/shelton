@@ -49,7 +49,7 @@ build:
 	@mkdir -p bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
 
-check: fmt-check vet test-race build
+check: fmt-check vet test test-race build
 
 run:
 	$(GO) run $(PKG)

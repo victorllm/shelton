@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0-01 已完成，仓库中已有 Go 工程骨架（`go.mod`、`cmd/shelton`、`internal/*` 包声明、`Makefile`、README）。当前二进制只打印版本，尚不能对话。下一步是 `PLAN.md` 中的 `M0-02`（CI 基线）。
+**当前状态**：M0-02 已完成，仓库中已有 Go 工程骨架、`Makefile`、README 和 GitHub Actions CI（`.github/workflows/ci.yml`）。当前二进制只打印版本，尚不能对话。下一步是 `PLAN.md` 中的 `M0-03`（配置、Home 与 Profile）。
 
 ## 2. 唯一事实来源
 
@@ -251,7 +251,8 @@ cmd/app → agent/gateway/cron/subagent
 
 - 验收标准全部满足；可复现 demo/测试。
 - 新增行为有测试；修复有回归测试；并发改动通过 `-race`。
-- `make check` 通过（fmt/vet/test/build）。
+- `make check` 通过（fmt-check/vet/test/test-race/build）。
+- CI workflow 仍可通过（本地无法运行 GitHub Actions 时，至少本地模拟交叉编译）。
 - 无密钥/敏感信息泄漏；无新增未批准依赖；无范围外功能。
 - 文档、配置注释、PLAN 状态已更新。
 - 没有遗留的调试代码、临时开关、`TODO` 未记录。

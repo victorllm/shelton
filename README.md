@@ -2,7 +2,7 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：M0-01 工程骨架。二进制只输出版本信息，尚不能对话。
+> 当前状态：M0-02 CI 基线。二进制只输出版本信息，尚不能对话。
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
 ## 设计要点
@@ -41,7 +41,7 @@ make vet        # go vet ./...
 make test       # go test ./...
 make test-race  # go test -race ./...
 make lint       # staticcheck（若已安装）
-make check      # fmt-check + vet + test-race + build
+make check      # fmt-check + vet + test + test-race + build
 ```
 
 如果 Go 不在 `PATH` 中，可以覆盖变量：
@@ -67,6 +67,15 @@ design.md
 PLAN.md
 CLAUDE.md
 ```
+
+## CI
+
+GitHub Actions 工作流：`.github/workflows/ci.yml`
+
+- `test`：Linux/amd64 上执行 `fmt-check`、`vet`、`test`、`test-race`、`CGO_ENABLED=0` 构建和版本输出 smoke test。
+- `cross-build`：交叉编译 Linux amd64/arm64、macOS amd64/arm64、Windows amd64。
+- 本地等价检查：`make check`。
+- CI 不访问真实模型、Telegram 或外部业务服务。
 
 ## 配置目录
 
