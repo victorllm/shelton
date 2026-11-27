@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-06 已完成，下一步 M0-07）
+- 状态：M0 进行中（M0-07 已完成，下一步 M0-08）
 
 ---
 
@@ -266,7 +266,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-07 Provider 契约与 OpenAI Chat（非流式）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-05
 - 设计依据：design.md §6
 - 内容：
@@ -277,6 +277,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 配置文件读取 `base_url/api_key_env/model`。
 - 产出：`internal/provider` + `openai_chat` + fake + 测试。
 - 验收：httptest 覆盖成功/429/5xx/401/超时/畸形 JSON；无密钥泄漏。
+- 完成备注：`internal/provider` 提供 `Provider`/`Request`/`Event`/`Collect`、内置模型目录（context/max output/能力标记与保守兜底）、router（provider 前缀、裸模型默认 provider、别名链/环检测、配置中未实现类型的 unavailable 占位）。`openai_chat` 非流式 adapter 实现请求构造（system block 合并、文本/图片内容、工具 schema、assistant tool calls、tool results）、响应解析（文本/推理/工具参数严格 JSON 校验与规范化）、usage 归一化、401/403/404/408/429/5xx/超时/畸形 JSON 分类、`X-Client-Request-Id` 与响应大小上限；fake provider 与 config factory 完成。httptest 覆盖成功、各类 HTTP 错误、超时、畸形 JSON、超大响应、非法工具参数；错误消息显式移除 API key 并经脱敏 handler，测试断言无密钥泄漏。`make check`、`go test -race` 与 linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。openai_responses/anthropic adapter 与流式留后续任务。
 - 预估：1.5d
 
 #### M0-08 最小 Prompt 组装
@@ -1044,6 +1045,7 @@ make check
 | 2026-11-25 | M0 | M0-04 日志、脱敏与 panic 边界 | done | slog logger + redacting handler + 字段 helpers + Recover/Protect + 测试；`make check` 通过；下一步 M0-05 |
 | 2026-11-25 | M0 | M0-05 领域模型与消息不变量 | done | message/content/tool/usage/session/event 类型 + ValidateSequence + Repair + 稳定 JSON + 错误码；随机修复 2000 组通过；下一步 M0-06 |
 | 2026-11-28 | M0 | M0-06 SQLite 存储与迁移 | done | schema v1 + FTS5/trigram + 迁移备份/幂等 + 单写并发 + repository；sqlite v1.59.0（Go 1.25 兼容）；`make check`/race/交叉编译通过；下一步 M0-07 |
+| 2026-11-28 | M0 | M0-07 Provider 契约与 OpenAI Chat（非流式） | done | provider 接口/模型目录/router+别名+fake+config factory；openai_chat 请求/响应/usage/错误分类；httptest 成功/401/403/404/408/429/5xx/超时/畸形 JSON/超大响应；无密钥泄漏；`make check`/race/4 平台交叉编译通过；下一步 M0-08 |
 
 ---
 
