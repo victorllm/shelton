@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-05 已完成，下一步 M0-06）
+- 状态：M0 进行中（M0-06 已完成，下一步 M0-07）
 
 ---
 
@@ -249,7 +249,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-06 SQLite 存储与迁移
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-03、M0-05
 - 设计依据：design.md §9
 - 内容：
@@ -261,6 +261,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `shelton session list/show` 最小命令（可选）。
 - 产出：`internal/store/sqlite` + migrations + repository + 测试。
 - 验收：临时 home 中创建/恢复会话；并发读+单写无 `database is locked`；迁移重复执行安全。
+- 完成备注：schema v1 + FTS5/trigram 触发器 + `VACUUM INTO` 迁移前备份 + 单写锁 + repository（会话/分段/消息/绑定/重开恢复）；`modernc.org/sqlite` 固定 v1.59.0 以保持 Go 1.25 基线（v1.60+ 要求 Go 1.26）。`go test -race`、`make check` 与 5 平台交叉编译通过。可选 `shelton session list/show` 延后到 M0-10 与完整 CLI 一起实现。
 - 预估：2d
 
 #### M0-07 Provider 契约与 OpenAI Chat（非流式）
@@ -1042,6 +1043,7 @@ make check
 | 2026-11-25 | M0 | M0-03 配置、Home 与 Profile | done | config 包 + 严格 YAML/.env/profile/路径/校验 + `config check` + 样例；`make check` 通过；下一步 M0-04 |
 | 2026-11-25 | M0 | M0-04 日志、脱敏与 panic 边界 | done | slog logger + redacting handler + 字段 helpers + Recover/Protect + 测试；`make check` 通过；下一步 M0-05 |
 | 2026-11-25 | M0 | M0-05 领域模型与消息不变量 | done | message/content/tool/usage/session/event 类型 + ValidateSequence + Repair + 稳定 JSON + 错误码；随机修复 2000 组通过；下一步 M0-06 |
+| 2026-11-28 | M0 | M0-06 SQLite 存储与迁移 | done | schema v1 + FTS5/trigram + 迁移备份/幂等 + 单写并发 + repository；sqlite v1.59.0（Go 1.25 兼容）；`make check`/race/交叉编译通过；下一步 M0-07 |
 
 ---
 

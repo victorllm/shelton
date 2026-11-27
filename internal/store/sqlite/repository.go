@@ -1,0 +1,558 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"shelton/internal/model"
+)
+
+// Binding links an external routing key (platform chat, CLI session name) to a
+// conversation and its current session segment.
+type Binding struct {
+	SessionKey      string
+	ConversationID  string
+	ActiveSessionID string
+	UserID          string
+	UpdatedAt       time.Time
+}
+
+// CreateConversation inserts a conversation. Zero timestamps default to now.
+func (s *Store) CreateConversation(ctx context.Context, conversation model.Conversation) error {
+	if err := conversation.Validate(); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	created := normalizeTime(conversation.CreatedAt, now)
+	updated := normalizeTime(conversation.UpdatedAt, now)
+	if updated.Before(created) {
+		updated = created
+	}
+	metadata, err := marshalStringMap(conversation.Metadata)
+	if err != nil {
+		return err
+	}
+
+	return s.withWriteTx(ctx, "store.create_conversation", func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO conversations
+				(id, kind, title, parent_conversation_id, created_at, updated_at, metadata)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			conversation.ID,
+			string(conversation.Kind),
+			nullString(conversation.Title),
+			nullString(conversation.ParentConversationID),
+			created.Unix(),
+			updated.Unix(),
+			metadata,
+		)
+		return classifyError("store.create_conversation", err)
+	})
+}
+
+// GetConversation loads a conversation by id.
+func (s *Store) GetConversation(ctx context.Context, id string) (model.Conversation, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, kind, title, parent_conversation_id, created_at, updated_at, metadata
+		FROM conversations WHERE id = ?`, id)
+
+	var (
+		conversation model.Conversation
+		kind         string
+		title        sql.NullString
+		parentID     sql.NullString
+		createdAt    int64
+		updatedAt    int64
+		metadata     sql.NullString
+	)
+	if err := row.Scan(&conversation.ID, &kind, &title, &parentID, &createdAt, &updatedAt, &metadata); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Conversation{}, notFound("store.get_conversation", "conversation", id)
+		}
+		return model.Conversation{}, classifyError("store.get_conversation", err)
+	}
+	conversation.Kind = model.ConversationKind(kind)
+	conversation.Title = title.String
+	conversation.ParentConversationID = parentID.String
+	conversation.CreatedAt = timeFromUnix(createdAt)
+	conversation.UpdatedAt = timeFromUnix(updatedAt)
+	decodedMetadata, err := unmarshalStringMap(metadata)
+	if err != nil {
+		return model.Conversation{}, err
+	}
+	conversation.Metadata = decodedMetadata
+	return conversation, nil
+}
+
+// CreateSession inserts a session segment. Zero timestamps default to now.
+func (s *Store) CreateSession(ctx context.Context, session model.Session) error {
+	if err := session.Validate(); err != nil {
+		return err
+	}
+	started := normalizeTime(session.StartedAt, time.Now().UTC())
+	var endedAt any
+	if session.EndedAt != nil {
+		endedAt = normalizeTime(*session.EndedAt, started).Unix()
+	}
+	metadata, err := marshalStringMap(session.Metadata)
+	if err != nil {
+		return err
+	}
+
+	return s.withWriteTx(ctx, "store.create_session", func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO sessions (
+				id, conversation_id, parent_session_id, source, model, model_config,
+				prompt_snapshot, status, started_at, ended_at, end_reason,
+				message_count, tool_call_count, input_tokens, output_tokens,
+				cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, metadata
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			session.ID,
+			session.ConversationID,
+			nullString(session.ParentSessionID),
+			string(session.Source),
+			nullString(session.Model),
+			nullBytes(session.ModelConfig),
+			nullBytes(session.PromptSnapshot),
+			string(session.Status),
+			started.Unix(),
+			endedAt,
+			nullString(session.EndReason),
+			session.MessageCount,
+			session.ToolCallCount,
+			session.Usage.InputTokens,
+			session.Usage.OutputTokens,
+			session.Usage.CacheReadTokens,
+			session.Usage.CacheWriteTokens,
+			session.Usage.ReasoningTokens,
+			session.Usage.CostUSD,
+			metadata,
+		)
+		return classifyError("store.create_session", err)
+	})
+}
+
+// GetSession loads a session segment by id.
+func (s *Store) GetSession(ctx context.Context, id string) (model.Session, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, conversation_id, parent_session_id, source, model, model_config,
+		       prompt_snapshot, status, started_at, ended_at, end_reason,
+		       message_count, tool_call_count, input_tokens, output_tokens,
+		       cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, metadata
+		FROM sessions WHERE id = ?`, id)
+
+	session, err := scanSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Session{}, notFound("store.get_session", "session", id)
+	}
+	if err != nil {
+		return model.Session{}, classifyError("store.get_session", err)
+	}
+	return session, nil
+}
+
+// ActiveSession returns the most recent active segment of a conversation.
+func (s *Store) ActiveSession(ctx context.Context, conversationID string) (model.Session, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, conversation_id, parent_session_id, source, model, model_config,
+		       prompt_snapshot, status, started_at, ended_at, end_reason,
+		       message_count, tool_call_count, input_tokens, output_tokens,
+		       cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, metadata
+		FROM sessions
+		WHERE conversation_id = ? AND status = ?
+		ORDER BY started_at DESC, id DESC
+		LIMIT 1`, conversationID, string(model.SessionActive))
+
+	session, err := scanSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Session{}, notFound("store.active_session", "active session for conversation", conversationID)
+	}
+	if err != nil {
+		return model.Session{}, classifyError("store.active_session", err)
+	}
+	return session, nil
+}
+
+func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
+	var (
+		session     model.Session
+		parentID    sql.NullString
+		source      string
+		modelName   sql.NullString
+		modelConfig sql.NullString
+		prompt      sql.NullString
+		status      string
+		startedAt   int64
+		endedAt     sql.NullInt64
+		endReason   sql.NullString
+		metadata    sql.NullString
+	)
+	err := row.Scan(
+		&session.ID,
+		&session.ConversationID,
+		&parentID,
+		&source,
+		&modelName,
+		&modelConfig,
+		&prompt,
+		&status,
+		&startedAt,
+		&endedAt,
+		&endReason,
+		&session.MessageCount,
+		&session.ToolCallCount,
+		&session.Usage.InputTokens,
+		&session.Usage.OutputTokens,
+		&session.Usage.CacheReadTokens,
+		&session.Usage.CacheWriteTokens,
+		&session.Usage.ReasoningTokens,
+		&session.Usage.CostUSD,
+		&metadata,
+	)
+	if err != nil {
+		return model.Session{}, err
+	}
+	session.ParentSessionID = parentID.String
+	session.Source = model.Source(source)
+	session.Model = modelName.String
+	session.ModelConfig = rawOrNil(modelConfig)
+	session.PromptSnapshot = rawOrNil(prompt)
+	session.Status = model.SessionStatus(status)
+	session.StartedAt = timeFromUnix(startedAt)
+	if endedAt.Valid {
+		ended := timeFromUnix(endedAt.Int64)
+		session.EndedAt = &ended
+	}
+	session.EndReason = endReason.String
+	session.Metadata, err = unmarshalStringMap(metadata)
+	if err != nil {
+		return model.Session{}, err
+	}
+	if err := session.Validate(); err != nil {
+		return model.Session{}, model.WrapError(model.CodeStore, "store.scan_session", err)
+	}
+	return session, nil
+}
+
+// AppendMessage appends a message to a session, assigning its sequence number
+// and database id, and updates session counters. CreatedAt defaults to now and
+// is stored with second precision.
+func (s *Store) AppendMessage(ctx context.Context, sessionID string, message model.Message) (model.Message, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.Message{}, model.NewError(model.CodeInvalidInput, "store.append_message", "session id is empty")
+	}
+	if err := message.Validate(); err != nil {
+		return model.Message{}, err
+	}
+	message.CreatedAt = normalizeTime(message.CreatedAt, time.Now().UTC())
+
+	content, err := marshalRaw(message.Content)
+	if err != nil {
+		return model.Message{}, err
+	}
+	toolCalls, err := marshalRaw(message.ToolCalls)
+	if err != nil {
+		return model.Message{}, err
+	}
+	var reasoning any
+	if message.Reasoning != nil {
+		raw, err := model.MarshalStable(message.Reasoning)
+		if err != nil {
+			return model.Message{}, model.WrapError(model.CodeInvalidInput, "store.append_message", err)
+		}
+		reasoning = string(raw)
+	}
+	var extras any
+	if len(message.Extras) > 0 {
+		raw, err := model.MarshalStable(message.Extras)
+		if err != nil {
+			return model.Message{}, model.WrapError(model.CodeInvalidInput, "store.append_message", err)
+		}
+		extras = string(raw)
+	}
+
+	var stored model.Message
+	err = s.withWriteTx(ctx, "store.append_message", func(ctx context.Context, tx *sql.Tx) error {
+		var conversationID string
+		err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM sessions WHERE id = ?`, sessionID).Scan(&conversationID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound("store.append_message", "session", sessionID)
+		}
+		if err != nil {
+			return classifyError("store.append_message", err)
+		}
+
+		var seq int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?`, sessionID,
+		).Scan(&seq); err != nil {
+			return classifyError("store.append_message", err)
+		}
+
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO messages (
+				conversation_id, session_id, seq, role, content, tool_call_id,
+				tool_calls, tool_name, reasoning, extras, token_count,
+				finish_reason, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			conversationID,
+			sessionID,
+			seq,
+			string(message.Role),
+			content,
+			nullString(message.ToolCallID),
+			toolCalls,
+			nullString(message.ToolName),
+			reasoning,
+			extras,
+			message.TokenCount,
+			nullString(message.FinishReason),
+			message.CreatedAt.Unix(),
+		)
+		if err != nil {
+			return classifyError("store.append_message", err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return classifyError("store.append_message", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions
+			SET message_count = message_count + 1, tool_call_count = tool_call_count + ?
+			WHERE id = ?`, len(message.ToolCalls), sessionID); err != nil {
+			return classifyError("store.append_message", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?`,
+			message.CreatedAt.Unix(), conversationID); err != nil {
+			return classifyError("store.append_message", err)
+		}
+
+		stored = message
+		stored.ID = strconv.FormatInt(id, 10)
+		return nil
+	})
+	if err != nil {
+		return model.Message{}, err
+	}
+	return stored, nil
+}
+
+// Messages loads a session's messages in append order.
+func (s *Store) Messages(ctx context.Context, sessionID string) ([]model.Message, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, role, content, tool_call_id, tool_calls, tool_name,
+		       reasoning, extras, token_count, finish_reason, created_at
+		FROM messages WHERE session_id = ? ORDER BY seq ASC`, sessionID)
+	if err != nil {
+		return nil, classifyError("store.messages", err)
+	}
+	defer rows.Close()
+
+	messages := make([]model.Message, 0, 16)
+	for rows.Next() {
+		message, err := scanMessage(rows)
+		if err != nil {
+			return nil, classifyError("store.messages", err)
+		}
+		messages = append(messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.messages", err)
+	}
+	return messages, nil
+}
+
+func scanMessage(rows *sql.Rows) (model.Message, error) {
+	var (
+		message      model.Message
+		id           int64
+		role         string
+		content      sql.NullString
+		toolCallID   sql.NullString
+		toolCalls    sql.NullString
+		toolName     sql.NullString
+		reasoning    sql.NullString
+		extras       sql.NullString
+		tokenCount   sql.NullInt64
+		finishReason sql.NullString
+		createdAt    int64
+	)
+	if err := rows.Scan(
+		&id, &role, &content, &toolCallID, &toolCalls, &toolName,
+		&reasoning, &extras, &tokenCount, &finishReason, &createdAt,
+	); err != nil {
+		return model.Message{}, err
+	}
+	message.ID = strconv.FormatInt(id, 10)
+	message.Role = model.Role(role)
+	message.ToolCallID = toolCallID.String
+	message.ToolName = toolName.String
+	message.FinishReason = finishReason.String
+	message.TokenCount = int(tokenCount.Int64)
+	message.CreatedAt = timeFromUnix(createdAt)
+
+	if content.Valid && content.String != "" {
+		if err := json.Unmarshal([]byte(content.String), &message.Content); err != nil {
+			return model.Message{}, fmt.Errorf("decode content for message %d: %w", id, err)
+		}
+	}
+	if toolCalls.Valid && toolCalls.String != "" {
+		if err := json.Unmarshal([]byte(toolCalls.String), &message.ToolCalls); err != nil {
+			return model.Message{}, fmt.Errorf("decode tool calls for message %d: %w", id, err)
+		}
+	}
+	if reasoning.Valid && reasoning.String != "" {
+		var decoded model.Reasoning
+		if err := json.Unmarshal([]byte(reasoning.String), &decoded); err != nil {
+			return model.Message{}, fmt.Errorf("decode reasoning for message %d: %w", id, err)
+		}
+		message.Reasoning = &decoded
+	}
+	if extras.Valid && extras.String != "" {
+		if err := json.Unmarshal([]byte(extras.String), &message.Extras); err != nil {
+			return model.Message{}, fmt.Errorf("decode extras for message %d: %w", id, err)
+		}
+	}
+	return message, nil
+}
+
+// BindSession upserts the binding for an external session key.
+func (s *Store) BindSession(ctx context.Context, binding Binding) error {
+	if strings.TrimSpace(binding.SessionKey) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.bind_session", "session key is empty")
+	}
+	if strings.TrimSpace(binding.ConversationID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.bind_session", "conversation id is empty")
+	}
+	if strings.TrimSpace(binding.ActiveSessionID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.bind_session", "active session id is empty")
+	}
+	updatedAt := normalizeTime(binding.UpdatedAt, time.Now().UTC())
+
+	return s.withWriteTx(ctx, "store.bind_session", func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO session_bindings
+				(session_key, conversation_id, active_session_id, user_id, updated_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(session_key) DO UPDATE SET
+				conversation_id = excluded.conversation_id,
+				active_session_id = excluded.active_session_id,
+				user_id = excluded.user_id,
+				updated_at = excluded.updated_at`,
+			binding.SessionKey,
+			binding.ConversationID,
+			binding.ActiveSessionID,
+			nullString(binding.UserID),
+			updatedAt.Unix(),
+		)
+		return classifyError("store.bind_session", err)
+	})
+}
+
+// Binding loads the binding for an external session key.
+func (s *Store) Binding(ctx context.Context, sessionKey string) (Binding, error) {
+	var (
+		binding   Binding
+		userID    sql.NullString
+		updatedAt int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT session_key, conversation_id, active_session_id, user_id, updated_at
+		FROM session_bindings WHERE session_key = ?`, sessionKey).
+		Scan(&binding.SessionKey, &binding.ConversationID, &binding.ActiveSessionID, &userID, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Binding{}, notFound("store.binding", "binding", sessionKey)
+	}
+	if err != nil {
+		return Binding{}, classifyError("store.binding", err)
+	}
+	binding.UserID = userID.String
+	binding.UpdatedAt = timeFromUnix(updatedAt)
+	return binding, nil
+}
+
+func normalizeTime(t time.Time, fallback time.Time) time.Time {
+	if t.IsZero() {
+		t = fallback
+	}
+	return t.UTC().Truncate(time.Second)
+}
+
+func timeFromUnix(seconds int64) time.Time {
+	return time.Unix(seconds, 0).UTC()
+}
+
+func nullString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func nullBytes(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
+}
+
+func rawOrNil(value sql.NullString) json.RawMessage {
+	if !value.Valid || value.String == "" {
+		return nil
+	}
+	return json.RawMessage(value.String)
+}
+
+func marshalRaw(value any) (any, error) {
+	switch v := value.(type) {
+	case []model.ContentPart:
+		if len(v) == 0 {
+			return nil, nil
+		}
+	case []model.ToolCall:
+		if len(v) == 0 {
+			return nil, nil
+		}
+	}
+	raw, err := model.MarshalStable(value)
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "store.marshal", err)
+	}
+	return string(raw), nil
+}
+
+func marshalStringMap(value map[string]string) (any, error) {
+	if len(value) == 0 {
+		return nil, nil
+	}
+	raw, err := model.MarshalStable(value)
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "store.marshal", err)
+	}
+	return string(raw), nil
+}
+
+func unmarshalStringMap(value sql.NullString) (map[string]string, error) {
+	if !value.Valid || value.String == "" {
+		return nil, nil
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal([]byte(value.String), &decoded); err != nil {
+		return nil, model.WrapError(model.CodeStore, "store.unmarshal", err)
+	}
+	if len(decoded) == 0 {
+		return nil, nil
+	}
+	return decoded, nil
+}
+
+func notFound(op, kind, id string) error {
+	return model.NewError(model.CodeNotFound, op, fmt.Sprintf("%s %q not found", kind, id))
+}
