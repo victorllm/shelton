@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-07 已完成，下一步 M0-08）
+- 状态：M0 进行中（M0-08 已完成，下一步 M0-09）
 
 ---
 
@@ -282,8 +282,8 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-08 最小 Prompt 组装
 
-- [ ] 状态：todo
-- 依赖：M0-03、M0-05
+- [x] 状态：done（2026-11-28）
+- 依赖：M0-03、M0-05、M0-07
 - 设计依据：design.md §7
 - 内容：
   - 固定 system prompt（身份 + 基本规则），先不接 SOUL/记忆/技能。
@@ -292,6 +292,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - golden test：同一输入生成完全一致的 prompt。
 - 产出：`internal/prompt` 最小实现 + golden 文件。
 - 验收：无时间戳/随机值；连续调用字节一致。
+- 完成备注：`internal/prompt` 提供固定身份/操作规则 block、预留 §7.1 全部层级常量与 `cacheable` 标记、可选工具指导 block、确定性渲染；`Snapshot` 记录 block 列表、内容哈希、工具 schema 哈希（参数规范化）、模型标识/上下文窗口/最大输出、prompt+工具 schema 估算 token 与创建时间；`Snapshot.Validate` 校验哈希与不变量。token 启发式按 design §2.4 归属放入新增的 `internal/ctxmgr`（ASCII 4 字符/token、非 ASCII 1 rune/token），prompt 用其做预检；输入预算按 context window − max output 计算。golden `testdata/system_prompt.golden` 加连续调用字节一致、时钟无关、工具哈希规范化与预算错误测试。M1-09 将在 `ctxmgr` 扩展预算阈值、usage 校准与压缩。`make check`、`go test -race` 与 4 平台交叉编译通过。依赖补充 M0-07（复用 `provider.ModelInfo`/`ToolDefinition`）。
 - 预估：1d
 
 #### M0-09 最小 Agent 循环
@@ -1046,6 +1047,7 @@ make check
 | 2026-11-25 | M0 | M0-05 领域模型与消息不变量 | done | message/content/tool/usage/session/event 类型 + ValidateSequence + Repair + 稳定 JSON + 错误码；随机修复 2000 组通过；下一步 M0-06 |
 | 2026-11-28 | M0 | M0-06 SQLite 存储与迁移 | done | schema v1 + FTS5/trigram + 迁移备份/幂等 + 单写并发 + repository；sqlite v1.59.0（Go 1.25 兼容）；`make check`/race/交叉编译通过；下一步 M0-07 |
 | 2026-11-28 | M0 | M0-07 Provider 契约与 OpenAI Chat（非流式） | done | provider 接口/模型目录/router+别名+fake+config factory；openai_chat 请求/响应/usage/错误分类；httptest 成功/401/403/404/408/429/5xx/超时/畸形 JSON/超大响应；无密钥泄漏；`make check`/race/4 平台交叉编译通过；下一步 M0-08 |
+| 2026-11-28 | M0 | M0-08 最小 Prompt 组装 | done | 固定身份/规则 block + 预留分层/cacheable + 工具指导；PromptSnapshot（内容/工具 schema 哈希、模型限制、token 估算、创建时间）；`internal/ctxmgr` ASCII/CJK 启发式 + 输入预算；golden + 字节稳定/时钟无关测试；`make check`/race/4 平台交叉编译通过；下一步 M0-09 |
 
 ---
 
