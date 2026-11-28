@@ -15,6 +15,7 @@ import (
 
 	"shelton/internal/env"
 	"shelton/internal/model"
+	"shelton/internal/security"
 )
 
 // DefaultMaxOutputBytes bounds each captured stream per process.
@@ -24,21 +25,30 @@ const waitDelay = 2 * time.Second
 
 // Options configures a local environment. Zero values select defaults.
 type Options struct {
-	// WorkspaceRoot resolves relative working directories. Defaults to the
-	// current process working directory.
+	// WorkspaceRoot resolves relative working directories and file paths.
+	// Defaults to the current process working directory.
 	WorkspaceRoot string
 	// EnvWhitelist names host variables passed to commands. A nil slice uses
 	// the safe default list; an empty slice passes only PWD.
 	EnvWhitelist []string
 	// MaxOutputBytes bounds stdout and stderr independently per command.
 	MaxOutputBytes int
+	// ProtectedPaths lists files and directories file tools must not touch.
+	// Relative entries resolve against WorkspaceRoot. A nil slice uses
+	// security.DefaultProtectedPaths; an empty slice disables the list.
+	ProtectedPaths []string
+	// MaxFileBytes bounds one ReadFile call. Search applies the same ceiling
+	// per file unless GrepOptions.MaxFileBytes is smaller.
+	MaxFileBytes int64
 }
 
-// Local executes commands on the host.
+// Local executes commands and file operations on the host.
 type Local struct {
 	workspaceRoot string
 	envWhitelist  []string
 	maxOutput     int
+	maxFileBytes  int64
+	guard         *security.PathGuard
 	shell         string
 	shellArgs     []string
 }
@@ -53,13 +63,20 @@ func New(options Options) (*Local, error) {
 		}
 		root = workingDirectory
 	}
-	absolute, err := filepath.Abs(root)
+	guard, err := security.NewPathGuard(root, options.ProtectedPaths)
 	if err != nil {
-		return nil, fmt.Errorf("resolve workspace root %q: %w", root, err)
+		return nil, err
 	}
 	maxOutput := options.MaxOutputBytes
 	if maxOutput <= 0 {
 		maxOutput = DefaultMaxOutputBytes
+	}
+	maxFileBytes := options.MaxFileBytes
+	if maxFileBytes <= 0 {
+		maxFileBytes = env.DefaultMaxFileBytes
+	}
+	if maxFileBytes > env.DefaultMaxFileBytes {
+		maxFileBytes = env.DefaultMaxFileBytes
 	}
 	whitelist := options.EnvWhitelist
 	if whitelist == nil {
@@ -67,9 +84,11 @@ func New(options Options) (*Local, error) {
 	}
 	shell, shellArgs := platformShell()
 	return &Local{
-		workspaceRoot: filepath.Clean(absolute),
+		workspaceRoot: guard.Root(),
 		envWhitelist:  append([]string(nil), whitelist...),
 		maxOutput:     maxOutput,
+		maxFileBytes:  maxFileBytes,
+		guard:         guard,
 		shell:         shell,
 		shellArgs:     shellArgs,
 	}, nil

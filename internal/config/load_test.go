@@ -41,6 +41,31 @@ func TestLoadMissingConfigUsesDefaults(t *testing.T) {
 	}
 }
 
+func TestDefaultsProtectSensitivePaths(t *testing.T) {
+	base := t.TempDir()
+	profile := filepath.Join(base, "profiles", "work")
+	cfg := Defaults(Paths{BaseHome: base, HomeDir: profile, Profile: "work"})
+	required := map[string]bool{
+		filepath.Join(profile, ".env"):        false,
+		filepath.Join(profile, "config.yaml"): false,
+		filepath.Join(profile, "memories"):    false,
+		filepath.Join(base, ".env"):           false,
+		filepath.Join(base, "config.yaml"):    false,
+		"~/.ssh":                              false,
+		"/etc":                                false,
+	}
+	for _, protected := range cfg.Security.ProtectedPaths {
+		if _, ok := required[protected]; ok {
+			required[protected] = true
+		}
+	}
+	for protected, found := range required {
+		if !found {
+			t.Errorf("protected path %q missing from %v", protected, cfg.Security.ProtectedPaths)
+		}
+	}
+}
+
 func TestLoadValidConfigOverridesDefaults(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-03 已完成（2026-11-28；下一步 M1-04）
+- 状态：M1-04 已完成（2026-11-28；下一步 M1-05）
 
 ---
 
@@ -400,7 +400,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-04 文件工具与路径安全
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-03
 - 设计依据：design.md §12、§17.5
 - 内容：
@@ -409,6 +409,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 二进制检测；大文件截断；修改前备份可选。
 - 产出：`internal/tool/builtin/file` + 安全测试语料。
 - 验收：`../`、符号链接逃逸、敏感文件读取均被拒绝；写入原子性测试通过。
+- 完成备注：新增 `internal/security.PathGuard`：canonical root（`EvalSymlinks`）、相对/绝对路径解析、`ReadPath`/`WritePath`/`DirPath`/`StatPath` 模式、containment + 受保护路径检查；缺失路径先解析最近存在的祖先再校验，确保 `../`、绝对越界、经符号链接目录的缺失路径都返回安全错误而不是 `FILE_NOT_FOUND`；拒绝悬空/循环符号链接、非普通文件（目录/FIFO/设备）和受保护目标；默认保护 `~/.shelton`、`~/.ssh`、`$SHELTON_HOME`、`/etc`，支持 `~`、相对 workspace 与尚不存在的受保护路径。扩展 `env.Environment` 文件契约并在 local 后端实现：有界读取（默认 8 MiB）、同目录临时文件 + chmod + sync + rename 原子写（rename 前检查 ctx、失败清理临时文件）、Stat、Glob、Grep（Go 回退、跳过符号链接/受保护路径/排除目录/二进制或非 UTF-8 文件、单文件 1 MiB、结果与行文本有界）。新增 `internal/tool/builtin/file`：`read_file`（1-based 行号、offset/limit、2 MiB 上限、行长与 40k 字符输出预算、`has_more`/`next_offset`）、`write_file`（保留原权限，缺失默认 0644）、`patch`（唯一匹配或 `replace_all`，冲突 `PATCH_CONFLICT`）、`search_files`（Go regexp + glob、结果上限、路径安全）；结构化错误新增 `INVALID_PATH`/`FILE_NOT_FOUND`/`FILE_TOO_LARGE`/`BINARY_FILE`/`PATCH_CONFLICT`。配置默认受保护路径补充 `config.yaml`、`memories/` 及命名 profile 的 base `.env`/`config.yaml`。测试覆盖 `../`、绝对越界、经符号链接目录的新增/缺失路径、悬空/循环链接、受保护文件/目录/缺失子路径、FIFO、权限保留、并发读者原子性、二进制/非 UTF-8、输出预算与搜索 glob/排序/上限。验证：`make check`、未缓存 `go test ./...` 与 `-race`、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译全部通过。限制：`search_files` 仅使用 Go 回退（未接 ripgrep，避免绕过 Environment/路径安全抽象）；超过 2 MiB 的文件直接返回 `FILE_TOO_LARGE`，尚不支持只读大文件片段；修改前备份未实现（PLAN 可选）；工具结果尚未写入 artifacts；工具仍未接入 Agent 循环，且只有 local 后端（docker/ssh 为 P1）。
 - 预估：2d
 
 #### M1-05 审批引擎（manual + 硬黑名单）
@@ -1061,6 +1062,7 @@ make check
 | 2026-11-28 | M1 | M1-01 事件总线与流式输出 | done | 事件总线/CLI 流式渲染/OpenAI Chat SSE（含 tool-call 聚合、大小上限、非流式降级）/usage 事件；E2E 使用真实 SSE；`make check`/未缓存 race/交叉编译通过；下一步 M1-02 |
 | 2026-11-28 | M1 | M1-02 Tool 接口、Registry 与 Toolset | done | Tool/ApprovalPolicy、严格 schema 子集与注册时冻结、toolset/预设解析、每快照可用性检查、结构化工具错误、panic 恢复、参数/输出上限与脱敏；`tooltest.Echo` 集成测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-03 |
 | 2026-11-28 | M1 | M1-03 本地执行环境、terminal 与后台进程 | done | `internal/env` + local（进程组、超时/取消 kill 组、env 白名单、cwd、16 KiB/流有界捕获）；`terminal` 与 `process` 工具（list/poll/wait/log/kill）、内存 Manager（64 条、淘汰、关闭语义）；真实 local 端到端测试覆盖孙进程清理与轮询；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-04 |
+| 2026-11-28 | M1 | M1-04 文件工具与路径安全 | done | `internal/security.PathGuard`（canonical root、缺失路径祖先解析、containment、受保护路径、符号链接/悬空/FIFO 拒绝）；`env.Environment` 文件契约 + local 有界读/原子写/Stat/Glob/Grep；`read_file`/`write_file`/`patch`/`search_files` 与结构化错误；配置默认保护 `config.yaml`/`memories/`/profile 文件；安全语料、原子性与 race 测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-05 |
 
 ---
 

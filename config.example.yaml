@@ -119,9 +119,13 @@ security:
   scan_memory: true
   redact_secrets: true
   ssrf_protection: true
+  # File tools refuse to read or write these paths. Relative entries resolve
+  # against the workspace; ~ and ${VAR} are expanded.
   protected_paths:
-    - "~/.ssh"
     - "${SHELTON_HOME}/.env"
+    - "${SHELTON_HOME}/config.yaml"
+    - "${SHELTON_HOME}/memories"
+    - "~/.ssh"
     - "/etc"
 
 logging:

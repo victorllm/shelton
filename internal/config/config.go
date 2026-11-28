@@ -219,6 +219,19 @@ type LoggingConfig struct {
 // YAML values are decoded on top of these defaults so omitted fields keep
 // their documented defaults.
 func Defaults(paths Paths) Config {
+	protectedPaths := []string{
+		filepath.Join(paths.HomeDir, ".env"),
+		filepath.Join(paths.HomeDir, "config.yaml"),
+		filepath.Join(paths.HomeDir, "memories"),
+		"~/.ssh",
+		"/etc",
+	}
+	if paths.BaseHome != paths.HomeDir {
+		protectedPaths = append(protectedPaths,
+			filepath.Join(paths.BaseHome, ".env"),
+			filepath.Join(paths.BaseHome, "config.yaml"),
+		)
+	}
 	return Config{
 		ConfigVersion: ConfigVersion,
 		Server: ServerConfig{
@@ -297,11 +310,7 @@ func Defaults(paths Paths) Config {
 			ScanMemory:       true,
 			RedactSecrets:    true,
 			SSRFProtection:   true,
-			ProtectedPaths: []string{
-				"~/.ssh",
-				filepath.Join(paths.HomeDir, ".env"),
-				"/etc",
-			},
+			ProtectedPaths:   protectedPaths,
 		},
 		Logging: LoggingConfig{
 			Level:     "info",
