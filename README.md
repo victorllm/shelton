@@ -2,11 +2,11 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-03 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal` 与后台 `process` 工具已在包内实现，但尚未接入 Agent 循环；常驻 gateway、记忆与技能尚未实现。
+> 当前状态：**M0 与 M1-04 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal`/`process` 与 `read_file`/`write_file`/`patch`/`search_files` 已在包内实现，路径安全与写入原子性有测试覆盖，但工具尚未接入 Agent 循环；常驻 gateway、记忆与技能尚未实现。
 >
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 当前能做什么（M0–M1-03）
+## 当前能做什么（M0–M1-04）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
@@ -15,7 +15,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 交互命令：`/help`、`/new`、`/exit`；Ctrl-C 取消当前 turn 并以退出码 130 退出。
 - `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
 - 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
-- 内部工具基础设施（尚未接入 Agent 循环）：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出。
+- 内部工具基础设施（尚未接入 Agent 循环）：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出；`read_file`/`write_file`/`patch`/`search_files` 通过 workspace 路径守卫限制越界、符号链接逃逸与敏感路径，写入使用临时文件 + rename。
 
 目前只实现 `openai_chat`（OpenAI Chat Completions 兼容）adapter，支持 SSE 流式与 JSON 降级。`openai_responses`、`anthropic_messages` 可以被配置解析，但 adapter 属于后续里程碑。
 
@@ -112,7 +112,7 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 
 `-q` 模式下 assistant 文本写到 stdout，session id 和 usage 提示写到 stderr，方便脚本使用。
 
-## 演示与验收（M0–M1-03）
+## 演示与验收（M0–M1-04）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -120,11 +120,13 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 ```
 
-M1-03 的执行环境、`terminal` 与 `process` 由包内测试覆盖（使用真实本地 shell 与临时 workspace，不访问真实模型或用户目录）：
+M1-03/M1-04 的执行环境、文件工具与路径安全由包内测试覆盖（使用真实本地 shell 与临时 workspace，不访问真实模型或用户目录）：
 
 ```bash
-go test ./internal/env/... ./internal/tool/builtin/... -v
+go test ./internal/security ./internal/env/... ./internal/tool/builtin/... -v
 ```
+
+文件与路径安全测试覆盖 `../`、绝对越界、符号链接目录逃逸、悬空链接、受保护路径、FIFO、二进制/非 UTF-8 文件、输出预算，以及并发读者下的写入原子性。
 
 `cmd/shelton` 的端到端测试会：
 
@@ -151,12 +153,14 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-03）
+## 已知限制（M0–M1-04）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- Agent 尚未接入工具调用；`terminal`/`process` 及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 使用。没有文件工具、记忆、技能、上下文压缩。
+- Agent 尚未接入工具调用；`terminal`/`process`/文件工具及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 使用。没有记忆、技能、上下文压缩。
+- `search_files` 目前只使用 Go 遍历/正则回退，未接 ripgrep；超过 2 MiB 的文件由 `read_file`/`patch` 直接拒绝（`FILE_TOO_LARGE`），尚不支持只读大文件片段；修改前备份与 artifact 落盘尚未实现。
 - 工具大输出目前只做有界截断并标记 `truncated`，尚未写入 artifact；后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
+- 文件工具只有 local 后端；docker/ssh 后端与跨后端一致行为属于 P1。Windows 上符号链接相关测试可能跳过，v1 以 Linux/macOS 为主。
 - 进程 Registry 尚未按会话/子 Agent 划分所有权，审批引擎也尚未接入；在接入 Agent 循环前不能作为安全边界。
 - Windows 上 `terminal`/`process` 只能终止直接子进程，尚不能清理整个进程树（后续使用 job object）；v1 以 Linux/macOS 为主。
 - 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。

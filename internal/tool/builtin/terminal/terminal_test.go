@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +38,30 @@ func (h *fakeHandle) Kill() error {
 	return nil
 }
 
+type unsupportedFiles struct{}
+
+func (unsupportedFiles) ReadFile(context.Context, string, int64, int64) ([]byte, error) {
+	return nil, errors.New("file operations are not implemented")
+}
+
+func (unsupportedFiles) WriteFile(context.Context, string, []byte, fs.FileMode) error {
+	return errors.New("file operations are not implemented")
+}
+
+func (unsupportedFiles) Stat(context.Context, string) (env.FileInfo, error) {
+	return env.FileInfo{}, errors.New("file operations are not implemented")
+}
+
+func (unsupportedFiles) Glob(context.Context, string) ([]string, error) {
+	return nil, errors.New("file operations are not implemented")
+}
+
+func (unsupportedFiles) Grep(context.Context, string, string, env.GrepOptions) ([]env.Match, error) {
+	return nil, errors.New("file operations are not implemented")
+}
+
 type fakeEnvironment struct {
+	unsupportedFiles
 	mu         sync.Mutex
 	execResult env.ExecResult
 	execErr    error
