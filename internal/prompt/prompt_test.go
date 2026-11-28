@@ -381,6 +381,7 @@ func TestBuildLayeredOrder(t *testing.T) {
 		Workspace:      workspace,
 		MemorySnapshot: "The user prefers Go and SQLite.",
 		SkillsIndex:    "fix-go-test: diagnose failing Go tests",
+		ContextSummary: "## Goal\nFinish the migration.",
 		Transient:      "Context usage is high; prefer compact tool output.",
 	}
 	snapshot, err := fixedBuilder().Build(options)
@@ -393,7 +394,7 @@ func TestBuildLayeredOrder(t *testing.T) {
 
 	wantKinds := []BlockKind{
 		BlockIdentity, BlockOperatingRules, BlockMemory, BlockSkills,
-		BlockProjectContext, BlockModelGuidance, BlockTransient,
+		BlockContextSummary, BlockProjectContext, BlockModelGuidance, BlockTransient,
 	}
 	if len(snapshot.Blocks) != len(wantKinds) {
 		t.Fatalf("len(Blocks) = %d, want %d (blocks: %v)",
@@ -413,6 +414,10 @@ func TestBuildLayeredOrder(t *testing.T) {
 		"The user prefers Go and SQLite.",
 		"## Skills index",
 		"fix-go-test",
+		"## Context summary",
+		"<context_summary>",
+		"Finish the migration.",
+		"</context_summary>",
 		"# Project Context",
 		"AGENTS.md",
 		"Run go test before committing.",
@@ -507,7 +512,7 @@ func TestSnapshotEncodeDecode(t *testing.T) {
 func TestBlockKind(t *testing.T) {
 	kinds := []BlockKind{
 		BlockIdentity, BlockOperatingRules, BlockMemory, BlockSkills,
-		BlockProjectContext, BlockToolGuidance, BlockModelGuidance, BlockTransient,
+		BlockContextSummary, BlockProjectContext, BlockToolGuidance, BlockModelGuidance, BlockTransient,
 	}
 	for _, kind := range kinds {
 		if !kind.Valid() {
