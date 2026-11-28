@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-11 已完成（2026-11-28；下一步 M1-12）
+- 状态：M1-12 已完成，M1 门禁通过（2026-11-28；下一步 M2-01）
 
 ---
 
@@ -523,7 +523,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-12 M1 集成、安全回归与门禁
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-01..M1-11
 - 设计依据：design.md §24 Phase 1
 - 内容：
@@ -537,9 +537,10 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 危险命令无法绕过硬黑名单。
   - 压缩后可继续长对话。
   - 记忆/技能跨会话生效。
+- 完成备注：新增 `internal/app/m1_demo_test.go`。`TestM1DemoProjectWorkflowAndRestartReuse` 用脚本化 fake OpenAI endpoint 驱动真实 `app.Chat`：临时 workspace 中 `read_file answer.txt(41)` → `terminal ./check.sh` 失败 → `patch` 改为 42 → 重新检查通过 → `memory add` → `skill_manage create fix-answer`；随后在同一临时 home 启动新会话，断言 system prompt 同时含新记忆与技能索引、session id 已切换。安全回归覆盖：`rm --no-preserve-root` 在 manual 与 `approvals.mode=off` 下均 `COMMAND_BLOCKED`（探针无删除目标，分类器回归也不会造成破坏）；`chmod 600 keep/keep.txt` 在无审批前端时 `APPROVAL_REQUIRED` 且权限保持 `0644`；`../outside.txt` 返回 `INVALID_PATH`；恶意 `MEMORY.md` 在 provider 调用前被拒绝且不回显原文、请求数为 0；超限 `memory add` 返回 `MEMORY_LIMIT_EXCEEDED` 且不落盘；1 秒审批超时返回 `APPROVAL_TIMEOUT`、渲染 `timeout`，`chmod` 未执行且文件权限不变。prompt golden、压缩后继续、工具顺序/interactive 串行、硬黑名单与审批超时由既有包内测试复核。新增 `docs/m1-demo.md`（demo 步骤断言、安全语料、测试报告、门禁表、工具/记忆/技能/审批用法），README 状态与演示命令同步。验证：`make check` exit 0、未缓存 `-race` M1 场景、门禁证据测试、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。M1 门禁通过，下一步 M2-01。
 - 预估：1d
 
-**M1 门禁**：以上通过；否则不进入 M2。
+**M1 门禁**：已通过（2026-11-28），可以进入 M2。
 
 ---
 
@@ -1077,6 +1078,7 @@ make check
 | 2026-11-28 | M1 | M1-09 上下文压缩、微压缩与会话血缘 | done | `internal/ctxmgr` token 估算/usage 校准/preflight 阈值/保护尾部计划/结构化摘要与确定性兜底/大工具结果 artifact+头尾预览；`prompt.BlockContextSummary` 固定层；Store 原子 `CompactSession`（parent_session_id、binding 重定向、父段 ended、旧消息与 FTS 保留、回滚）与 trigram+LIKE `SearchMessages`；Runner 每次模型调用预检、摘要后切换子段/刷新快照/发 `context.compressed`、usage 校准、公开 `Compact`；`app.Chat` 接线配置/artifacts、`/compact`、压缩后 session id 跟随、resume 自动定位 active 子段；测试覆盖触发/工具对完整/摘要失败降级/手动压缩/微压缩/resume/store/FTS/prompt/app；`make check`/未缓存 test+race/5 平台交叉编译通过；gateway 85% 压缩、artifact TTL、独立摘要模型留后续；下一步 M1-10 |
 | 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
 | 2026-11-28 | M1 | M1-11 CLI 命令系统与斜杠命令 | done | `internal/command` 集中注册表（规范名/别名/唯一前缀/歧义与未知错误/RawArgs/bypass·interrupt·idle-only 策略）；CLI 接入 `/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/skills reload`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`；未知斜杠先尝试技能展开后提示且不进模型；运行中 idle-only 拒绝、`/new` 取消并重建 Actor、`/model` 重建 Runner、`/skills reload` 经 `Runner.ReloadPrompt` 重建持久化快照；交互式 CLI 注入审批 Broker，审批事件渲染，`/approve`/`/deny` 直连 Broker 不阻塞 Actor；测试覆盖解析/前缀/歧义、审批期间 `/status` 与 idle-only、approve/deny 执行语义、模型切换、skills reload prompt、resume 继续历史与 race；`make check`/未缓存 test+race/5 平台交叉编译通过；`/cron` 随 cron 里程碑、gateway 命令适配器随 M2、`/reload` 与审批持久化留后续；下一步 M1-12 |
+| 2026-11-28 | M1 | M1-12 M1 集成、安全回归与门禁 | done | `internal/app/m1_demo_test.go`：脚本化 fake provider 的完整 demo（读取→运行检查→patch→复检→写记忆→建技能→新会话复用）+ 安全回归（硬黑名单 manual/off、危险命令 fail-closed、路径穿越、注入记忆、超限记忆、审批超时）+ `-race`；`docs/m1-demo.md` 记录 demo/测试报告/门禁表/用法；README/PLAN 同步；`make check` exit 0、证据测试与五平台交叉编译通过；**M1 门禁通过，下一步 M2-01** |
 
 ---
 
