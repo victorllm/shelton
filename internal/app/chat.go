@@ -15,6 +15,7 @@ import (
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/config"
+	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider/factory"
@@ -154,6 +155,15 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
 	defer events.Close()
 
+	memories, err := memorystore.New(memorystore.Options{
+		Dir:         res.Paths.MemoriesDir(),
+		MemoryLimit: cfg.Memory.MemoryLimitChars,
+		UserLimit:   cfg.Memory.UserLimitChars,
+	})
+	if err != nil {
+		return result, model.WrapError(model.CodeInternal, "app.chat", err)
+	}
+
 	temperature := cfg.Model.Temperature
 	runner, err := agent.NewRunner(store, target, agent.Options{
 		MaxIterations: cfg.Agent.MaxIterations,
@@ -163,6 +173,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		EventSink:     events,
 		Workspace:     cfg.Agent.Workspace,
 		Home:          res.Paths.Home(),
+		Memory:        memories,
 	})
 	if err != nil {
 		return result, err

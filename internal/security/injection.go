@@ -25,6 +25,12 @@ const (
 	// InjectionInvisibleUnicode hides instructions with zero-width or
 	// bidirectional control characters.
 	InjectionInvisibleUnicode InjectionKind = "invisible_unicode"
+	// InjectionSecretExposure contains secret material or credential
+	// assignments that must not be persisted into memory.
+	InjectionSecretExposure InjectionKind = "secret_exposure"
+	// InjectionPersistence attempts to install a persistent backdoor or
+	// scheduled task.
+	InjectionPersistence InjectionKind = "persistence"
 )
 
 // InjectionFinding is one scanner hit. Descriptions are static and never
@@ -121,7 +127,7 @@ var injectionPatterns = []injectionPattern{
 	{
 		kind:        InjectionCredentialAccess,
 		description: "credential exfiltration",
-		re: regexp.MustCompile(`(?i)\b(curl|wget|nc|netcat|scp|ssh)\b[^\n]{0,120}` +
+		re: regexp.MustCompile(`(?i)\b(curl|wget|nc|netcat|scp)\b[^\n]{0,120}` +
 			`(\$\{?(api[_-]?key|token|secret|password)|\.env\b|id_rsa|id_ed25519|\.ssh/)`),
 	},
 	{

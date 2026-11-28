@@ -42,6 +42,14 @@ type PromptSnapshotStore interface {
 	SetSessionPromptSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) error
 }
 
+// MemorySnapshotProvider supplies the bounded memory block for a new session
+// prompt. It is consulted only when a new prompt snapshot is assembled, never
+// when a compatible persisted snapshot is resumed, so the system prompt stays
+// frozen for the lifetime of a session.
+type MemorySnapshotProvider interface {
+	MemorySnapshot() (string, error)
+}
+
 // TurnStatus is the terminal state of one turn. A session is idle before the
 // turn starts and returns to idle after any terminal state.
 type TurnStatus string
@@ -108,6 +116,9 @@ type Options struct {
 	// Home enables loading <Home>/SOUL.md into the identity block. Empty
 	// disables it.
 	Home string
+	// Memory supplies MEMORY.md and USER.md for new session prompts. Nil
+	// disables the memory layer.
+	Memory MemorySnapshotProvider
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -126,6 +137,7 @@ type Runner struct {
 	eventSink     EventSink
 	workspace     string
 	home          string
+	memory        MemorySnapshotProvider
 
 	mu     sync.Mutex
 	active map[string]string
@@ -204,6 +216,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		eventSink:     options.EventSink,
 		workspace:     options.Workspace,
 		home:          options.Home,
+		memory:        options.Memory,
 		active:        make(map[string]string),
 		snapshots:     make(map[string]prompt.Snapshot),
 	}, nil
@@ -245,10 +258,20 @@ func (r *Runner) snapshotFor(ctx context.Context, sessionID string) (prompt.Snap
 		}
 	}
 
+	memorySnapshot := ""
+	if r.memory != nil {
+		text, memoryErr := r.memory.MemorySnapshot()
+		if memoryErr != nil {
+			return prompt.Snapshot{}, model.WrapError(model.CodeInternal,
+				"agent.prompt.memory", memoryErr)
+		}
+		memorySnapshot = text
+	}
 	built, err := r.prompt.Build(prompt.BuildOptions{
-		Model:     r.promptModel,
-		Workspace: r.workspace,
-		Home:      r.home,
+		Model:          r.promptModel,
+		Workspace:      r.workspace,
+		Home:           r.home,
+		MemorySnapshot: memorySnapshot,
 	})
 	if err != nil {
 		return prompt.Snapshot{}, err
