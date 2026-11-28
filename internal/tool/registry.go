@@ -28,9 +28,13 @@ var (
 type Options struct {
 	// MaxArgumentBytes bounds one call's encoded JSON arguments.
 	MaxArgumentBytes int
-	// MaxResultRunes bounds tool output returned to the model.
+	// MaxResultRunes bounds tool output returned to the model inline. Larger
+	// output is written to ArtifactsDir when configured.
 	MaxResultRunes int
-	Logger         *slog.Logger
+	// ArtifactsDir is the root for oversized tool output. Empty disables
+	// artifact spilling and falls back to head/tail truncation.
+	ArtifactsDir string
+	Logger       *slog.Logger
 }
 
 func (o Options) withDefaults() Options {
@@ -65,6 +69,7 @@ type registeredTool struct {
 type frozenTool struct {
 	tool       Tool
 	definition ToolDefinition
+	toolset    string
 	schema     any
 }
 
@@ -228,7 +233,7 @@ func (r *Registry) Freeze(ctx context.Context, specs ...string) (*Set, error) {
 			Description: item.description,
 			Parameters:  bytes.Clone(item.schemaJSON),
 		}
-		frozen = append(frozen, &frozenTool{tool: item.tool, definition: definition, schema: item.schema})
+		frozen = append(frozen, &frozenTool{tool: item.tool, definition: definition, toolset: item.toolset, schema: item.schema})
 		definitions = append(definitions, definition)
 	}
 	if len(frozen) == 0 {
@@ -261,6 +266,25 @@ func (s *Set) Definitions() []ToolDefinition {
 		definitions[i].Parameters = bytes.Clone(s.definitions[i].Parameters)
 	}
 	return definitions
+}
+
+// Toolsets returns the sorted toolsets represented in the snapshot.
+func (s *Set) Toolsets() []string {
+	seen := make(map[string]bool, len(s.tools))
+	for _, item := range s.tools {
+		seen[item.toolset] = true
+	}
+	return sortedKeys(seen)
+}
+
+// Interactive reports whether a call must run serially. Unknown tools are
+// treated as interactive; they fail anyway, and serializing them is safe.
+func (s *Set) Interactive(name string) bool {
+	item := s.find(name)
+	if item == nil {
+		return true
+	}
+	return IsInteractive(item.tool)
 }
 
 // Execute runs a call against this frozen snapshot. Calls naming tools outside
@@ -348,17 +372,7 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 		)
 		return newErrorResult(call, code, message, retryable), nil
 	}
-	return r.finalize(call, result), nil
-}
-
-func (r *Registry) finalize(call Call, result Result) Result {
-	result.CallID = call.ID
-	result.Name = call.Name
-	result.Content = truncateRunes(observability.RedactString(result.Content), r.options.MaxResultRunes)
-	if result.IsError && strings.TrimSpace(result.Content) == "" {
-		result.Content = errorContent(CodeToolError, "tool failed", false)
-	}
-	return result
+	return finalizeResult(ctx, r.options, call, result), nil
 }
 
 func (r *Registry) snapshot() []*registeredTool {

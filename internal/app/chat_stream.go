@@ -114,6 +114,13 @@ func (r *streamRenderer) finish() {
 	r.finishLine()
 }
 
+// reset clears per-turn state before the next asynchronous turn.
+func (r *streamRenderer) reset() {
+	r.wroteText = false
+	r.lastByte = 0
+	r.lineEnded = false
+}
+
 func toolLabel(event model.Event) string {
 	if event.ToolName != "" {
 		return event.ToolName

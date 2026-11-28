@@ -29,8 +29,9 @@ const (
 const (
 	// DefaultMaxArgumentBytes bounds one tool call's JSON arguments.
 	DefaultMaxArgumentBytes = 64 << 10
-	// DefaultMaxResultRunes bounds tool output returned to the model. Larger
-	// output will move to artifacts in a later milestone.
+	// DefaultMaxResultRunes bounds tool output returned inline to the model.
+	// Larger output is written to artifacts when the registry has an artifact
+	// directory, otherwise it is head/tail truncated.
 	DefaultMaxResultRunes = 50_000
 	// DefaultMaxSchemaBytes bounds one tool's JSON Schema.
 	DefaultMaxSchemaBytes = 256 << 10

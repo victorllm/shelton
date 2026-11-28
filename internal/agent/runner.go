@@ -13,23 +13,33 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
+	"shelton/internal/approval"
 	"shelton/internal/ctxmgr"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/prompt"
 	"shelton/internal/provider"
+	"shelton/internal/tool"
 )
 
 const (
 	// DefaultMaxIterations is the default number of model calls allowed in one
-	// turn. M0 has no tools, so a normal turn completes in one call.
+	// turn.
 	DefaultMaxIterations = 200
+
+	// DefaultToolParallelism caps concurrent tool calls in one batch. The
+	// design limit is 8; interactive tools force the whole batch serial.
+	DefaultToolParallelism = 8
 
 	interruptedTurnNotice = "The previous turn was interrupted before it completed."
 
 	compactionReasonPreflight = "preflight"
 	compactionReasonManual    = "manual"
+
+	toolArgsPreviewRunes     = 256
+	toolResultPersistTimeout = 10 * time.Second
 )
 
 // Store is the persistence subset used by the agent loop. It is declared here
@@ -151,9 +161,16 @@ type Options struct {
 	// ctxmgr.DefaultMicroCompactChars. Micro-compaction also requires
 	// ArtifactsDir.
 	MicroCompactChars int
-	// ArtifactsDir is the root directory for micro-compacted tool output. Empty
-	// disables micro-compaction.
+	// ArtifactsDir is the root directory for micro-compacted tool output and
+	// oversized direct tool results. Empty disables both artifact paths.
 	ArtifactsDir string
+	// Tools is the frozen tool snapshot advertised to the model. Nil disables
+	// tool execution; providers that still return tool calls get structured
+	// unavailable results.
+	Tools *tool.Set
+	// ToolParallelism caps concurrent tool calls in one batch. Zero means
+	// DefaultToolParallelism, which is also the maximum accepted value.
+	ToolParallelism int
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -179,6 +196,10 @@ type Runner struct {
 	preflightThreshold float64
 	micro              *ctxmgr.MicroCompactor
 	calibrator         *ctxmgr.Calibrator
+
+	tools           *tool.Set
+	toolDefinitions []provider.ToolDefinition
+	toolParallelism int
 
 	mu     sync.Mutex
 	active map[string]string
@@ -274,6 +295,24 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		}
 		micro = compactor
 	}
+	toolParallelism := options.ToolParallelism
+	if toolParallelism == 0 {
+		toolParallelism = DefaultToolParallelism
+	}
+	if toolParallelism < 1 || toolParallelism > DefaultToolParallelism {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			fmt.Sprintf("tool parallelism must be between 1 and %d", DefaultToolParallelism))
+	}
+	var toolDefinitions []provider.ToolDefinition
+	if options.Tools != nil {
+		for _, definition := range options.Tools.Definitions() {
+			toolDefinitions = append(toolDefinitions, provider.ToolDefinition{
+				Name:        definition.Name,
+				Description: definition.Description,
+				Parameters:  definition.Parameters,
+			})
+		}
+	}
 
 	promptModel := target.Info
 	promptModel.MaxOutputTokens = maxTokens
@@ -296,6 +335,9 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		preflightThreshold: preflight,
 		micro:              micro,
 		calibrator:         &ctxmgr.Calibrator{},
+		tools:              options.Tools,
+		toolDefinitions:    toolDefinitions,
+		toolParallelism:    toolParallelism,
 		active:             make(map[string]string),
 		snapshots:          make(map[string]prompt.Snapshot),
 	}, nil
@@ -383,6 +425,7 @@ func (r *Runner) buildSnapshot(ctx context.Context, summary, persistID string, p
 	}
 	built, err := r.prompt.Build(prompt.BuildOptions{
 		Model:          r.promptModel,
+		Tools:          r.toolDefinitions,
 		Workspace:      r.workspace,
 		Home:           r.home,
 		MemorySnapshot: memorySnapshot,
@@ -826,6 +869,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			Model:       r.target.Model,
 			System:      snapshot.ProviderBlocks(),
 			Messages:    requestHistory,
+			Tools:       r.toolDefinitions,
 			Temperature: cloneTemperature(r.temperature),
 			MaxTokens:   r.maxTokens,
 			CacheKey:    snapshot.ContentHash,
@@ -883,17 +927,33 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			return result, nil
 		}
 
-		// M0 never executes tools. A non-compliant provider may still return
-		// tool calls; persist the call and structured unavailable results as one
-		// atomic block so the stored history remains valid.
-		batch := make([]model.Message, 0, 1+len(response.Message.ToolCalls))
-		batch = append(batch, response.Message)
-		batch = append(batch, unavailableToolResults(response.Message.ToolCalls)...)
-		storedBatch, err := r.store.AppendMessages(ctx, sessionID, batch)
+		// Persist the complete assistant tool-call message before executing so
+		// a crash leaves a recoverable (repairable) history rather than losing
+		// the model's request.
+		storedAssistant, err := r.store.AppendMessage(ctx, sessionID, response.Message)
 		if err != nil {
 			return turnFailure(result, err)
 		}
-		history = append(history, storedBatch...)
+		history = append(history, storedAssistant)
+
+		toolResults, toolCancelErr := r.executeToolCalls(ctx, session, turnID, response.Message.ToolCalls)
+		toolMessages := make([]model.Message, 0, len(toolResults))
+		for _, toolResult := range toolResults {
+			toolMessages = append(toolMessages, toolResult.Message())
+		}
+		// Interrupted turns keep completed tool results and mark unfinished
+		// calls interrupted. Persist with a fresh bounded context so a canceled
+		// turn context cannot prevent that final write.
+		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), toolResultPersistTimeout)
+		storedTools, persistErr := r.store.AppendMessages(persistCtx, sessionID, toolMessages)
+		cancelPersist()
+		if persistErr != nil {
+			return turnFailure(result, persistErr)
+		}
+		history = append(history, storedTools...)
+		if toolCancelErr != nil {
+			return turnFailure(result, model.WrapError(model.CodeCanceled, "agent.tools", toolCancelErr))
+		}
 
 		if iterations >= r.maxIterations {
 			summary := model.AssistantMessage(budgetSummary(iterations))
@@ -1059,6 +1119,201 @@ func turnFailure(result TurnResult, err error) (TurnResult, error) {
 		result.Status = TurnStatusFailed
 	}
 	return result, err
+}
+
+// executeToolCalls runs one batch of tool calls. Calls run concurrently up to
+// toolParallelism unless any call names an interactive tool, in which case the
+// whole batch runs serially. Results are returned in the original call order
+// even when calls finish out of order. A non-nil error reports cancellation;
+// the returned results then contain completed outputs plus interrupted markers
+// for unfinished calls so the persisted history stays valid.
+func (r *Runner) executeToolCalls(ctx context.Context, session model.Session, turnID string, calls []model.ToolCall) ([]model.ToolResult, error) {
+	if len(calls) == 0 {
+		return nil, nil
+	}
+	if r.tools == nil {
+		return resultsFromMessages(unavailableToolResults(calls)), nil
+	}
+
+	serial := r.toolParallelism <= 1
+	for _, call := range calls {
+		if r.tools.Interactive(call.Name) {
+			serial = true
+			break
+		}
+	}
+
+	results := make([]model.ToolResult, len(calls))
+	execute := func(index int) {
+		results[index] = r.executeToolCall(ctx, session, turnID, calls[index])
+	}
+	if serial {
+		for index := range calls {
+			execute(index)
+		}
+	} else {
+		sem := make(chan struct{}, r.toolParallelism)
+		var wait sync.WaitGroup
+		for index := range calls {
+			index := index
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				execute(index)
+			}()
+		}
+		wait.Wait()
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return results, ctxErr
+	}
+	return results, nil
+}
+
+func (r *Runner) executeToolCall(ctx context.Context, session model.Session, turnID string, call model.ToolCall) model.ToolResult {
+	startedAt := time.Now()
+	r.emitToolEvent(ctx, model.EventToolStarted, session, turnID, call, "", "", map[string]string{
+		"args_preview": toolArgumentsPreview(call.Arguments),
+	})
+
+	var result model.ToolResult
+	switch {
+	case ctx.Err() != nil:
+		result = interruptedToolResult(call)
+	case r.tools == nil:
+		result = model.ToolResult{
+			CallID:  call.ID,
+			Name:    call.Name,
+			Content: `{"error":"tool execution is not available in this build","code":"tool_unavailable"}`,
+			IsError: true,
+		}
+	default:
+		toolCtx := approval.WithSession(ctx, session.ID)
+		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
+		executed, err := r.tools.Execute(toolCtx, call)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			result = interruptedToolResult(call)
+		case err != nil:
+			r.logger.Warn("tool execution failed",
+				observability.Component("agent"),
+				observability.SessionID(session.ID),
+				observability.TurnID(turnID),
+				observability.ToolName(call.Name),
+				observability.ToolCallID(call.ID),
+				observability.Err(err))
+			result = toolErrorResult(call, "tool execution failed")
+		default:
+			result = executed
+		}
+	}
+
+	status := "ok"
+	switch {
+	case ctx.Err() != nil:
+		status = "canceled"
+	case result.IsError:
+		status = "error"
+	}
+	duration := time.Since(startedAt)
+	r.logger.Debug("tool call finished",
+		observability.Component("agent"),
+		observability.SessionID(session.ID),
+		observability.TurnID(turnID),
+		observability.ToolName(call.Name),
+		observability.ToolCallID(call.ID),
+		slog.String("status", status),
+		slog.Int64("duration_ms", duration.Milliseconds()))
+	r.emitToolEvent(ctx, model.EventToolFinished, session, turnID, call, "", status, struct {
+		DurationMS int64    `json:"duration_ms"`
+		Artifacts  []string `json:"artifacts,omitempty"`
+	}{
+		DurationMS: duration.Milliseconds(),
+		Artifacts:  result.Artifacts,
+	})
+	return result
+}
+
+func (r *Runner) emitToolEvent(ctx context.Context, eventType model.EventType, session model.Session, turnID string, call model.ToolCall, text, status string, data any) {
+	event := model.Event{
+		Type:           eventType,
+		At:             time.Now().UTC(),
+		SessionID:      session.ID,
+		ConversationID: session.ConversationID,
+		TurnID:         turnID,
+		ToolCallID:     call.ID,
+		ToolName:       call.Name,
+		Text:           text,
+		Status:         status,
+	}
+	if data != nil {
+		if raw, err := model.MarshalStable(data); err == nil {
+			event.Data = raw
+		}
+	}
+	r.emitEvent(ctx, event)
+}
+
+func toolArgumentsPreview(raw json.RawMessage) string {
+	preview := strings.TrimSpace(observability.RedactString(string(raw)))
+	if utf8.RuneCountInString(preview) <= toolArgsPreviewRunes {
+		return preview
+	}
+	runes := []rune(preview)
+	return string(runes[:toolArgsPreviewRunes]) + "..."
+}
+
+func interruptedToolResult(call model.ToolCall) model.ToolResult {
+	content, err := model.MarshalStable(struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{
+		Error: "tool call interrupted",
+		Code:  "CANCELED",
+	})
+	if err != nil {
+		content = []byte(`{"error":"tool call interrupted","code":"CANCELED"}`)
+	}
+	return model.ToolResult{
+		CallID:  call.ID,
+		Name:    call.Name,
+		Content: string(content),
+		IsError: true,
+	}
+}
+
+func toolErrorResult(call model.ToolCall, message string) model.ToolResult {
+	content, err := model.MarshalStable(struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{
+		Error: observability.RedactString(message),
+		Code:  "TOOL_ERROR",
+	})
+	if err != nil {
+		content = []byte(`{"error":"tool execution failed","code":"TOOL_ERROR"}`)
+	}
+	return model.ToolResult{
+		CallID:  call.ID,
+		Name:    call.Name,
+		Content: string(content),
+		IsError: true,
+	}
+}
+
+func resultsFromMessages(messages []model.Message) []model.ToolResult {
+	results := make([]model.ToolResult, 0, len(messages))
+	for _, message := range messages {
+		results = append(results, model.ToolResult{
+			CallID:  message.ToolCallID,
+			Name:    message.ToolName,
+			Content: message.Text(),
+			IsError: true,
+		})
+	}
+	return results
 }
 
 func unavailableToolResults(calls []model.ToolCall) []model.Message {

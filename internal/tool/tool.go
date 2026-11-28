@@ -37,6 +37,32 @@ type ApprovalPolicy interface {
 	RequiresApproval(ctx context.Context, call Call) bool
 }
 
+// InteractiveTool is implemented by tools that need exclusive interaction with
+// the user, such as clarify. When a batch contains one interactive call, the
+// whole batch runs serially so prompts cannot interleave.
+type InteractiveTool interface {
+	Interactive() bool
+}
+
+// IsInteractive reports whether t requires serial execution. Tools without an
+// InteractiveTool implementation are not interactive; a panicking or nil tool
+// is treated as interactive so it cannot run concurrently by accident.
+func IsInteractive(t Tool) (interactive bool) {
+	if t == nil {
+		return true
+	}
+	marker, ok := t.(InteractiveTool)
+	if !ok {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			interactive = true
+		}
+	}()
+	return marker.Interactive()
+}
+
 // RequiresApproval reports whether a call needs approval. Tools without an
 // ApprovalPolicy never require it. A panicking policy fails closed.
 func RequiresApproval(ctx context.Context, t Tool, call Call) (required bool) {
