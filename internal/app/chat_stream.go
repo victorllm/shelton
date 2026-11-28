@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
 
 	"shelton/internal/agent"
 	"shelton/internal/model"
@@ -56,6 +59,7 @@ type streamRenderer struct {
 	wroteText bool
 	lastByte  byte
 	lineEnded bool
+	running   map[string]string
 }
 
 func (r *streamRenderer) handle(event model.Event) {
@@ -68,6 +72,7 @@ func (r *streamRenderer) handle(event model.Event) {
 		r.wroteText = true
 		r.lastByte = event.Text[len(event.Text)-1]
 	case model.EventToolStarted:
+		r.trackTool(event, true)
 		fmt.Fprintf(r.errOut, "tool: %s started\n", toolLabel(event))
 	case model.EventToolProgress:
 		if event.Text == "" {
@@ -76,11 +81,16 @@ func (r *streamRenderer) handle(event model.Event) {
 		}
 		fmt.Fprintf(r.errOut, "tool: %s %s\n", toolLabel(event), event.Text)
 	case model.EventToolFinished:
+		r.trackTool(event, false)
 		status := event.Status
 		if status == "" {
 			status = "finished"
 		}
 		fmt.Fprintf(r.errOut, "tool: %s %s\n", toolLabel(event), status)
+	case model.EventApprovalRequested:
+		r.renderApprovalRequested(event)
+	case model.EventApprovalResolved:
+		r.renderApprovalResolved(event)
 	case model.EventContextCompressed:
 		label := event.Text
 		if label == "" {
@@ -100,6 +110,82 @@ func (r *streamRenderer) handle(event model.Event) {
 	}
 }
 
+type approvalRequestedData struct {
+	ApprovalID string   `json:"approval_id"`
+	Command    string   `json:"command"`
+	Risk       string   `json:"risk"`
+	Reasons    []string `json:"reasons,omitempty"`
+}
+
+type approvalResolvedData struct {
+	ApprovalID string `json:"approval_id"`
+	Decision   string `json:"decision"`
+}
+
+func (r *streamRenderer) renderApprovalRequested(event model.Event) {
+	var payload approvalRequestedData
+	if err := json.Unmarshal(event.Data, &payload); err != nil || payload.ApprovalID == "" {
+		fmt.Fprintln(r.errOut, "approval required (details unavailable)")
+		return
+	}
+	header := fmt.Sprintf("approval required: %s", payload.ApprovalID)
+	if payload.Risk != "" {
+		header += " (" + payload.Risk
+		if len(payload.Reasons) > 0 {
+			header += ": " + strings.Join(payload.Reasons, ", ")
+		}
+		header += ")"
+	}
+	fmt.Fprintln(r.errOut, header)
+	fmt.Fprintf(r.errOut, "command: %s\n", strings.ReplaceAll(payload.Command, "\n", "\n  "))
+	fmt.Fprintf(r.errOut, "reply /approve %s or /deny %s\n", payload.ApprovalID, payload.ApprovalID)
+}
+
+func (r *streamRenderer) renderApprovalResolved(event model.Event) {
+	var payload approvalResolvedData
+	if err := json.Unmarshal(event.Data, &payload); err != nil || payload.ApprovalID == "" {
+		fmt.Fprintln(r.errOut, "approval resolved")
+		return
+	}
+	decision := payload.Decision
+	if decision == "" {
+		decision = "resolved"
+	}
+	fmt.Fprintf(r.errOut, "approval %s: %s\n", payload.ApprovalID, decision)
+}
+
+func (r *streamRenderer) trackTool(event model.Event, started bool) {
+	key := event.ToolCallID
+	if key == "" {
+		key = event.ToolName
+	}
+	if key == "" {
+		return
+	}
+	if started {
+		if r.running == nil {
+			r.running = make(map[string]string)
+		}
+		r.running[key] = toolLabel(event)
+		return
+	}
+	delete(r.running, key)
+}
+
+// activeTools returns the sorted display names of tools whose start event was
+// seen without a matching finish event. It is used by /status.
+func (r *streamRenderer) activeTools() []string {
+	if r == nil || len(r.running) == 0 {
+		return nil
+	}
+	tools := make([]string, 0, len(r.running))
+	for _, name := range r.running {
+		tools = append(tools, name)
+	}
+	sort.Strings(tools)
+	return tools
+}
+
 // finishLine terminates a streamed answer with exactly one newline unless the
 // provider already ended the text with one.
 func (r *streamRenderer) finishLine() {
@@ -112,6 +198,7 @@ func (r *streamRenderer) finishLine() {
 
 func (r *streamRenderer) finish() {
 	r.finishLine()
+	r.running = nil
 }
 
 // reset clears per-turn state before the next asynchronous turn.
@@ -119,6 +206,7 @@ func (r *streamRenderer) reset() {
 	r.wroteText = false
 	r.lastByte = 0
 	r.lineEnded = false
+	r.running = nil
 }
 
 func toolLabel(event model.Event) string {

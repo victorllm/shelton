@@ -523,6 +523,49 @@ func (r *Runner) Compact(ctx context.Context, sessionID string) (CompactResult, 
 	return result, nil
 }
 
+// ReloadPrompt rebuilds and persists the session's frozen prompt snapshot
+// from the current memory and skills providers. It takes the same per-session
+// turn guard as RunTurn, so a frontend must ensure the session is idle before
+// calling it. The next turn observes the new snapshot; already-persisted
+// messages are unchanged.
+func (r *Runner) ReloadPrompt(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "agent.reload_prompt", "context is nil")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return model.NewError(model.CodeInvalidInput, "agent.reload_prompt", "session id is empty")
+	}
+	if err := ctx.Err(); err != nil {
+		return model.WrapError(model.CodeCanceled, "agent.reload_prompt", err)
+	}
+	_, release, err := r.beginTurn(sessionID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if session.Status != model.SessionActive {
+		return model.NewError(model.CodeConflict, "agent.reload_prompt",
+			fmt.Sprintf("session %q is not active", sessionID))
+	}
+	summary := ""
+	if session.Metadata != nil {
+		summary = session.Metadata[model.SessionMetadataContextSummary]
+	}
+	_, canPersist := r.store.(PromptSnapshotStore)
+	built, err := r.buildSnapshot(ctx, summary, sessionID, canPersist)
+	if err != nil {
+		return err
+	}
+	r.cacheSnapshot(sessionID, built)
+	return nil
+}
+
 type compactionOutcome struct {
 	compacted  bool
 	session    model.Session
