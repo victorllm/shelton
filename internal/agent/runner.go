@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -70,6 +71,12 @@ type TurnResult struct {
 	Iterations int
 }
 
+// EventSink receives normalized agent events. Implementations must not block
+// the turn; a bounded fan-out such as event.Bus is the production choice.
+type EventSink interface {
+	Emit(ctx context.Context, event model.Event)
+}
+
 // Options configures a Runner. Zero values select defaults from the target
 // model metadata.
 type Options struct {
@@ -83,6 +90,8 @@ type Options struct {
 	Temperature *float64
 	// Logger receives turn lifecycle logs. Defaults to slog.Default.
 	Logger *slog.Logger
+	// EventSink receives turn, model and streaming events. Nil disables events.
+	EventSink EventSink
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -98,6 +107,7 @@ type Runner struct {
 	maxTokens     int
 	temperature   *float64
 	logger        *slog.Logger
+	eventSink     EventSink
 
 	mu     sync.Mutex
 	active map[string]string
@@ -170,6 +180,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		maxTokens:     maxTokens,
 		temperature:   temperature,
 		logger:        logger,
+		eventSink:     options.EventSink,
 		active:        make(map[string]string),
 	}, nil
 }
@@ -200,6 +211,14 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		SessionID: sessionID,
 		Status:    TurnStatusFailed,
 	}
+	newEvent := func(eventType model.EventType) model.Event {
+		return model.Event{
+			Type:      eventType,
+			At:        time.Now().UTC(),
+			SessionID: sessionID,
+			TurnID:    turnID,
+		}
+	}
 	defer func() {
 		if value := recover(); value != nil {
 			panicErr := observability.Recover(value, r.logger, "agent")
@@ -210,9 +229,19 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			}
 			err = model.WrapError(model.CodeInternal, "agent.turn", panicErr)
 		}
-		release()
 		r.logTurn(result, err)
+		// Emit while the per-session turn guard is still held so a following
+		// turn cannot publish turn.started before this turn.finished.
+		usage := result.Usage
+		finished := newEvent(model.EventTurnFinished)
+		finished.Status = string(result.Status)
+		finished.Usage = &usage
+		finished.Error = eventError(err)
+		r.emitEvent(ctx, finished)
+		release()
 	}()
+
+	r.emitEvent(ctx, newEvent(model.EventTurnStarted))
 
 	history, err := r.prepareHistory(ctx, sessionID, turnID)
 	if err != nil {
@@ -251,11 +280,37 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			MaxTokens:   r.maxTokens,
 			CacheKey:    snapshot.ContentHash,
 		}
+		r.emitEvent(ctx, newEvent(model.EventModelStarted))
 		events, err := r.target.Provider.Stream(ctx, request)
 		if err != nil {
 			return turnFailure(result, err)
 		}
-		response, err := provider.Collect(ctx, events)
+		response, err := provider.CollectWithHandler(ctx, events, func(event provider.Event) {
+			switch event.Type {
+			case provider.EventTextDelta:
+				if event.Text == "" {
+					return
+				}
+				delta := newEvent(model.EventModelDelta)
+				delta.Text = event.Text
+				r.emitEvent(ctx, delta)
+			case provider.EventReasoningDelta:
+				if event.Text == "" {
+					return
+				}
+				delta := newEvent(model.EventModelReasoning)
+				delta.Text = event.Text
+				r.emitEvent(ctx, delta)
+			case provider.EventUsage:
+				if event.Usage == nil {
+					return
+				}
+				usage := *event.Usage
+				usageEvent := newEvent(model.EventModelUsage)
+				usageEvent.Usage = &usage
+				r.emitEvent(ctx, usageEvent)
+			}
+		})
 		if err != nil {
 			return turnFailure(result, err)
 		}
@@ -382,6 +437,39 @@ func (r *Runner) beginTurn(sessionID string) (string, func(), error) {
 		}
 	}
 	return turnID, release, nil
+}
+
+func (r *Runner) emitEvent(ctx context.Context, event model.Event) {
+	if r.eventSink == nil {
+		return
+	}
+	if event.At.IsZero() {
+		event.At = time.Now().UTC()
+	}
+	r.eventSink.Emit(ctx, event)
+}
+
+// eventError copies only the safe, structured fields of a turn error. The
+// wrapped error text is intentionally omitted from events; callers already
+// receive the typed error from RunTurn and logs apply their own handling.
+func eventError(err error) *model.Error {
+	if err == nil {
+		return nil
+	}
+	var typed *model.Error
+	if errors.As(err, &typed) {
+		return &model.Error{
+			Code:      typed.Code,
+			Op:        typed.Op,
+			Message:   typed.Message,
+			Retryable: typed.Retryable,
+		}
+	}
+	return &model.Error{
+		Code:    model.CodeInternal,
+		Op:      "agent.turn",
+		Message: "turn failed",
+	}
 }
 
 func (r *Runner) logTurn(result TurnResult, err error) {

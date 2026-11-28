@@ -190,6 +190,40 @@ func TestCollectSuccess(t *testing.T) {
 	}
 }
 
+func TestCollectWithHandlerSeesEventsInOrder(t *testing.T) {
+	message := model.AssistantMessage("done")
+	usage := model.Usage{InputTokens: 3, OutputTokens: 2}
+	events := make(chan Event, 5)
+	events <- Event{Type: EventStarted}
+	events <- Event{Type: EventTextDelta, Text: "do"}
+	events <- Event{Type: EventUsage, Usage: &usage}
+	events <- Event{Type: EventToolCall, ToolCall: &model.ToolCall{
+		ID: "call-1", Name: "read_file", Arguments: json.RawMessage(`{}`),
+	}}
+	events <- Event{Type: EventCompleted, Message: &message}
+	close(events)
+
+	var got []EventType
+	response, err := CollectWithHandler(context.Background(), events, func(event Event) {
+		got = append(got, event.Type)
+	})
+	if err != nil {
+		t.Fatalf("CollectWithHandler() error = %v", err)
+	}
+	if response.Message.Text() != "done" {
+		t.Errorf("message text = %q", response.Message.Text())
+	}
+	want := []EventType{EventStarted, EventTextDelta, EventUsage, EventToolCall, EventCompleted}
+	if len(got) != len(want) {
+		t.Fatalf("handler events = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("handler event %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestCollectUnknownEventIsIgnored(t *testing.T) {
 	message := model.AssistantMessage("ok")
 	events := make(chan Event, 2)

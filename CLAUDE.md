@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；工具、流式、常驻 runtime 属于后续里程碑。下一步是 `PLAN.md` 中的 `M1-01`（事件总线与流式输出），开始前先确认 M0 门禁记录。
+**当前状态**：M1-01 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；工具、常驻 runtime 属于后续里程碑。下一步是 `PLAN.md` 中的 `M1-02`（Tool 接口、Registry 与 Toolset）。
 
 ## 2. 唯一事实来源
 
@@ -76,7 +76,7 @@ go test -race ./...
 CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
 ```
 
-当前（M0-11）可用：
+当前（M1-01）可用：
 
 ```bash
 go run ./cmd/shelton          # 打印版本
@@ -85,6 +85,8 @@ go run ./cmd/shelton chat     # standalone REPL（需要可用的模型配置与
 go run ./cmd/shelton chat -q  # 从 stdin 单轮对话
 go run ./cmd/shelton chat --resume <session-id>
 ```
+
+`chat` 默认请求 SSE 流式响应：文本增量写 stdout，工具进度/错误写 stderr；端点返回普通 JSON 时按非流式处理，流在可见输出前失败时自动重试一次非流式请求。
 
 后续里程碑将提供：
 
@@ -310,4 +312,4 @@ cmd/app → agent/gateway/cron/subagent
 - 执行计划与当前任务：[PLAN.md](./PLAN.md)
 - 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
 
-最后更新：2026-11-28（M0 完成，chat standalone 可用）
+最后更新：2026-11-28（M1-01 完成，chat 支持流式输出）

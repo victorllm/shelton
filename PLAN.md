@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 已完成（2026-11-28，门禁通过；下一步 M1-01）
+- 状态：M1-01 已完成（2026-11-28；下一步 M1-02）
 
 ---
 
@@ -355,9 +355,9 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-01 事件总线与流式输出
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-09
-- 设计依据：design.md §5.4
+- 设计依据：design.md §5.4、§6.4
 - 内容：
   - typed `Event` + 进程内 fan-out；订阅者有界缓冲；慢消费者丢非关键事件。
   - CLI 渲染 delta/tool progress/errors；非流式降级。
@@ -365,6 +365,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - turn usage 事件。
 - 产出：`internal/agent/event` + SSE 解析 + CLI 流式显示。
 - 验收：流式断线可降级；事件顺序稳定；无 goroutine 泄漏。
+- 完成备注：新增 `internal/agent/event`（无 goroutine 的非阻塞 fan-out；每订阅者有界缓冲，满时丢弃 reasoning/tool.progress，关键事件驱逐最旧事件）；Runner 按 session 顺序发 `turn.started`/`model.started`/delta/reasoning/usage/`turn.finished`，provider 新增 `CollectWithHandler`。`openai_chat` 增加 SSE 解析（`[DONE]`、注释、多行 data、CRLF、未知字段/event、UTF-8 分片、单行与总响应上限）、tool-call 分片聚合与 usage 事件；非 SSE 响应走 JSON；可见输出前流失败自动重试一次非流式。CLI 每 turn 订阅事件流，delta 写 stdout、tool/error 写 stderr，最终消息不重复输出；E2E 改为真实 SSE。验证：`make check`、未缓存 `-race`、4 平台交叉编译通过；取消后事件通道关闭测试覆盖无 goroutine 泄漏。限制：流空闲超时仍由单一 120s 请求超时覆盖，design §6.4 的分层超时留待网络加固。
 - 预估：2d
 
 #### M1-02 Tool 接口、Registry 与 Toolset
@@ -1055,6 +1056,7 @@ make check
 | 2026-11-28 | M0 | M0-10 CLI chat（standalone） | done | `internal/app.Chat` composition root + profile 锁（Unix flock/Windows 独占句柄）+ `shelton chat` 交互/`-q`/`--resume`/斜杠命令/Ctrl-C；session/usage/错误展示；fake OpenAI 端到端、锁冲突与取消测试；顺带修复 `provider.Collect` 取消/流关闭竞争；`make check`/race/4 平台交叉编译通过；真实外部端点待有密钥时手动验证；下一步 M0-11 |
 | 2026-11-28 | M0 | M0-11 M0 集成、文档与门禁 | done | 真实 CLI 子进程 + 临时 `SHELTON_HOME` + fake OpenAI endpoint 的 chat→exit→resume E2E；密钥不进日志/DB/输出；README 快速开始/demo/限制；`make check`/未缓存 race/4 平台交叉编译通过；下一步 M1-01 |
 | 2026-11-28 | M0 | M0 门禁 | passed | 全部 M0 任务完成；demo 可重复；安全与文档检查通过；进入 M1 |
+| 2026-11-28 | M1 | M1-01 事件总线与流式输出 | done | 事件总线/CLI 流式渲染/OpenAI Chat SSE（含 tool-call 聚合、大小上限、非流式降级）/usage 事件；E2E 使用真实 SSE；`make check`/未缓存 race/交叉编译通过；下一步 M1-02 |
 
 ---
 
