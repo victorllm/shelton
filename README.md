@@ -2,11 +2,11 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-01 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具、常驻 gateway、记忆与技能尚未实现。
+> 当前状态：**M0 与 M1-02 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验与 Registry/Toolset 冻结已完成，但尚未接入 Agent 循环；常驻 gateway、记忆与技能尚未实现。
 >
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 当前能做什么（M0–M1-01）
+## 当前能做什么（M0–M1-02）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
@@ -111,7 +111,7 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 
 `-q` 模式下 assistant 文本写到 stdout，session id 和 usage 提示写到 stderr，方便脚本使用。
 
-## 演示与验收（M0–M1-01）
+## 演示与验收（M0–M1-02）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -144,11 +144,11 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-01）
+## 已知限制（M0–M1-02）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- 没有工具调用、文件/终端访问、记忆、技能、上下文压缩。
+- Agent 尚未接入工具调用（`internal/tool` 基础设施已就绪）；没有文件/终端访问、记忆、技能、上下文压缩。
 - 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
 - 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
 - 退出或 `/new` 不写入 session 结束标记；session 状态至今始终为 `active`。

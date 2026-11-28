@@ -1,0 +1,396 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"shelton/internal/model"
+	"shelton/internal/observability"
+)
+
+var (
+	toolNamePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	toolsetPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*)?$`)
+	componentName    = "tool.registry"
+	operationExecute = "tool.execute"
+)
+
+// Options configures a Registry. Zero values select the package defaults.
+type Options struct {
+	// MaxArgumentBytes bounds one call's encoded JSON arguments.
+	MaxArgumentBytes int
+	// MaxResultRunes bounds tool output returned to the model.
+	MaxResultRunes int
+	Logger         *slog.Logger
+}
+
+func (o Options) withDefaults() Options {
+	if o.MaxArgumentBytes <= 0 {
+		o.MaxArgumentBytes = DefaultMaxArgumentBytes
+	}
+	if o.MaxResultRunes <= 0 {
+		o.MaxResultRunes = DefaultMaxResultRunes
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return o
+}
+
+// ToolDefinition is the provider-facing description of one frozen tool.
+type ToolDefinition struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+type registeredTool struct {
+	tool        Tool
+	name        string
+	description string
+	toolset     string
+	schema      any
+	schemaJSON  json.RawMessage
+}
+
+type frozenTool struct {
+	tool       Tool
+	definition ToolDefinition
+	schema     any
+}
+
+// Registry owns explicitly registered tools. Schemas and descriptions are
+// captured at registration so later mutation of a Tool cannot change a frozen
+// snapshot.
+type Registry struct {
+	mu      sync.RWMutex
+	tools   map[string]*registeredTool
+	options Options
+}
+
+// NewRegistry creates an empty registry.
+func NewRegistry(options Options) *Registry {
+	return &Registry{
+		tools:   make(map[string]*registeredTool),
+		options: options.withDefaults(),
+	}
+}
+
+// Register validates and adds a tool. Registration order never affects the
+// definitions returned by a frozen Set.
+func (r *Registry) Register(t Tool) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			_ = observability.Recover(value, r.options.Logger, componentName)
+			err = fmt.Errorf("tool registration panicked")
+		}
+	}()
+
+	if t == nil {
+		return fmt.Errorf("tool is nil")
+	}
+	name := strings.TrimSpace(t.Name())
+	if !toolNamePattern.MatchString(name) {
+		return fmt.Errorf("tool name %q is invalid", name)
+	}
+	description := strings.TrimSpace(t.Description())
+	if description == "" {
+		return fmt.Errorf("tool %q has an empty description", name)
+	}
+	if utf8.RuneCountInString(description) > maxDescriptionRunes {
+		return fmt.Errorf("tool %q description exceeds %d runes", name, maxDescriptionRunes)
+	}
+	toolset := strings.TrimSpace(t.Toolset())
+	if !toolsetPattern.MatchString(toolset) {
+		return fmt.Errorf("tool %q has invalid toolset %q", name, toolset)
+	}
+	schema, canonical, err := compileSchema(t.Schema())
+	if err != nil {
+		return fmt.Errorf("tool %q schema is invalid: %w", name, err)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.tools[name]; exists {
+		return fmt.Errorf("tool %q is already registered", name)
+	}
+	r.tools[name] = &registeredTool{
+		tool:        t,
+		name:        name,
+		description: description,
+		toolset:     toolset,
+		schema:      schema,
+		schemaJSON:  canonical,
+	}
+	return nil
+}
+
+// Len reports the number of registered tools.
+func (r *Registry) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.tools)
+}
+
+// Preset names select broad tool collections. A preset name takes precedence
+// over a toolset of the same name.
+var presets = map[string]map[string]bool{
+	"cli":      {},
+	"telegram": {},
+	"cron": {
+		"cronjob": true,
+	},
+	"subagent": {
+		"cronjob":        true,
+		"delegate_task":  true,
+		"code_execution": true,
+	},
+	"readonly": {
+		"terminal":     true,
+		"process":      true,
+		"write_file":   true,
+		"patch":        true,
+		"skill_manage": true,
+	},
+}
+
+// Freeze resolves toolset names and presets into an immutable snapshot. Tool
+// availability is checked once per tool per snapshot; unavailable or panicking
+// tools are excluded. Names and definitions are sorted so registration order
+// cannot change provider-visible schemas.
+func (r *Registry) Freeze(ctx context.Context, specs ...string) (*Set, error) {
+	if ctx == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", "context is nil")
+	}
+	if len(specs) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", "at least one toolset or preset is required")
+	}
+
+	snapshot := r.snapshot()
+	byName := make(map[string]*registeredTool, len(snapshot))
+	for _, item := range snapshot {
+		byName[item.name] = item
+	}
+
+	selected := make(map[string]bool, len(snapshot))
+	for _, raw := range specs {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", "empty toolset specification")
+		}
+		if excluded, ok := presets[spec]; ok {
+			for _, item := range snapshot {
+				if !excluded[item.name] {
+					selected[item.name] = true
+				}
+			}
+			continue
+		}
+		matched := false
+		for _, item := range snapshot {
+			if item.toolset == spec {
+				selected[item.name] = true
+				matched = true
+			}
+		}
+		if !matched {
+			return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", fmt.Sprintf("unknown toolset or preset %q", spec))
+		}
+	}
+
+	names := sortedKeys(selected)
+	frozen := make([]*frozenTool, 0, len(names))
+	definitions := make([]ToolDefinition, 0, len(names))
+	for _, name := range names {
+		item := byName[name]
+		if !r.isAvailable(ctx, item) {
+			r.options.Logger.Debug("tool is unavailable", observability.Component(componentName), observability.ToolName(name))
+			continue
+		}
+		definition := ToolDefinition{
+			Name:        item.name,
+			Description: item.description,
+			Parameters:  bytes.Clone(item.schemaJSON),
+		}
+		frozen = append(frozen, &frozenTool{tool: item.tool, definition: definition, schema: item.schema})
+		definitions = append(definitions, definition)
+	}
+	if len(frozen) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", "no available tools match the requested toolsets")
+	}
+	return &Set{registry: r, tools: frozen, definitions: definitions}, nil
+}
+
+// Set is an immutable snapshot of resolved, available tools.
+type Set struct {
+	registry    *Registry
+	tools       []*frozenTool
+	definitions []ToolDefinition
+}
+
+// Names returns the frozen tool names in sorted order.
+func (s *Set) Names() []string {
+	names := make([]string, len(s.tools))
+	for i, item := range s.tools {
+		names[i] = item.definition.Name
+	}
+	return names
+}
+
+// Definitions returns a deep copy of the provider-facing definitions.
+func (s *Set) Definitions() []ToolDefinition {
+	definitions := make([]ToolDefinition, len(s.definitions))
+	copy(definitions, s.definitions)
+	for i := range definitions {
+		definitions[i].Parameters = bytes.Clone(s.definitions[i].Parameters)
+	}
+	return definitions
+}
+
+// Execute runs a call against this frozen snapshot. Calls naming tools outside
+// the snapshot are rejected with a structured UNKNOWN_TOOL result.
+func (s *Set) Execute(ctx context.Context, call Call) (Result, error) {
+	if err := validateCallIdentity(ctx, call); err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, toolContextError(operationExecute, err)
+	}
+	item := s.find(call.Name)
+	if item == nil {
+		return newErrorResult(call, CodeUnknownTool,
+			fmt.Sprintf("tool %q is not available in this toolset", call.Name), false), nil
+	}
+	return s.registry.execute(ctx, item, call)
+}
+
+func (s *Set) find(name string) *frozenTool {
+	for _, item := range s.tools {
+		if item.definition.Name == name {
+			return item
+		}
+	}
+	return nil
+}
+
+// Execute runs a call against any registered tool. Agent code should normally
+// use a frozen Set instead.
+func (r *Registry) Execute(ctx context.Context, call Call) (Result, error) {
+	if err := validateCallIdentity(ctx, call); err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, toolContextError(operationExecute, err)
+	}
+
+	r.mu.RLock()
+	item, ok := r.tools[call.Name]
+	r.mu.RUnlock()
+	if !ok {
+		return newErrorResult(call, CodeUnknownTool,
+			fmt.Sprintf("tool %q is not registered", call.Name), false), nil
+	}
+	if !r.isAvailable(ctx, item) {
+		return newErrorResult(call, CodeUnknownTool,
+			fmt.Sprintf("tool %q is not available", call.Name), false), nil
+	}
+	frozen := &frozenTool{tool: item.tool, schema: item.schema}
+	return r.execute(ctx, frozen, call)
+}
+
+func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (result Result, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			_ = observability.Recover(value, r.options.Logger, componentName)
+			result = newErrorResult(call, CodeToolPanic, "tool panicked", false)
+			err = nil
+		}
+	}()
+
+	if len(call.Arguments) > r.options.MaxArgumentBytes {
+		return newErrorResult(call, CodeArgumentsTooLarge,
+			fmt.Sprintf("arguments exceed %d bytes", r.options.MaxArgumentBytes), false), nil
+	}
+	if validationErr := validateArguments(item.schema, call.Arguments); validationErr != nil {
+		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
+	}
+
+	result, err = item.tool.Execute(ctx, call)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Result{}, toolContextError(operationExecute, ctxErr)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return Result{}, toolContextError(operationExecute, err)
+		}
+		code, message, retryable := toolErrorDetails(err)
+		r.options.Logger.Warn("tool call failed",
+			observability.Component(componentName),
+			observability.ToolName(call.Name),
+			observability.ToolCallID(call.ID),
+			slog.String("code", string(code)),
+		)
+		return newErrorResult(call, code, message, retryable), nil
+	}
+	return r.finalize(call, result), nil
+}
+
+func (r *Registry) finalize(call Call, result Result) Result {
+	result.CallID = call.ID
+	result.Name = call.Name
+	result.Content = truncateRunes(observability.RedactString(result.Content), r.options.MaxResultRunes)
+	if result.IsError && strings.TrimSpace(result.Content) == "" {
+		result.Content = errorContent(CodeToolError, "tool failed", false)
+	}
+	return result
+}
+
+func (r *Registry) snapshot() []*registeredTool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	items := make([]*registeredTool, 0, len(r.tools))
+	for _, item := range r.tools {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+	return items
+}
+
+func (r *Registry) isAvailable(ctx context.Context, item *registeredTool) (available bool) {
+	defer func() {
+		if value := recover(); value != nil {
+			_ = observability.Recover(value, r.options.Logger, componentName)
+			available = false
+		}
+	}()
+	return item.tool.IsAvailable(ctx)
+}
+
+func validateCallIdentity(ctx context.Context, call Call) error {
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, operationExecute, "context is nil")
+	}
+	if strings.TrimSpace(call.ID) == "" {
+		return model.NewError(model.CodeInvalidInput, operationExecute, "tool call id is empty")
+	}
+	if strings.TrimSpace(call.Name) == "" {
+		return model.NewError(model.CodeInvalidInput, operationExecute, "tool call name is empty")
+	}
+	return nil
+}
+
+func toolContextError(operation string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return model.WrapErrorf(model.CodeTimeout, operation, err, "tool call timed out")
+	}
+	return model.WrapErrorf(model.CodeCanceled, operation, err, "tool call was canceled")
+}
