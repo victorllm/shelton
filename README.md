@@ -2,11 +2,11 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-02 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验与 Registry/Toolset 冻结已完成，但尚未接入 Agent 循环；常驻 gateway、记忆与技能尚未实现。
+> 当前状态：**M0 与 M1-03 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal` 与后台 `process` 工具已在包内实现，但尚未接入 Agent 循环；常驻 gateway、记忆与技能尚未实现。
 >
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 当前能做什么（M0–M1-02）
+## 当前能做什么（M0–M1-03）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
@@ -15,6 +15,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 交互命令：`/help`、`/new`、`/exit`；Ctrl-C 取消当前 turn 并以退出码 130 退出。
 - `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
 - 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
+- 内部工具基础设施（尚未接入 Agent 循环）：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出。
 
 目前只实现 `openai_chat`（OpenAI Chat Completions 兼容）adapter，支持 SSE 流式与 JSON 降级。`openai_responses`、`anthropic_messages` 可以被配置解析，但 adapter 属于后续里程碑。
 
@@ -111,7 +112,7 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 
 `-q` 模式下 assistant 文本写到 stdout，session id 和 usage 提示写到 stderr，方便脚本使用。
 
-## 演示与验收（M0–M1-02）
+## 演示与验收（M0–M1-03）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -119,7 +120,13 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 ```
 
-该测试会：
+M1-03 的执行环境、`terminal` 与 `process` 由包内测试覆盖（使用真实本地 shell 与临时 workspace，不访问真实模型或用户目录）：
+
+```bash
+go test ./internal/env/... ./internal/tool/builtin/... -v
+```
+
+`cmd/shelton` 的端到端测试会：
 
 1. 在 `t.TempDir()` 中创建全新的 `SHELTON_HOME`、`config.yaml` 和 `.env`。
 2. 构建真实 CLI 二进制，并启动一个本地 OpenAI-compatible fake endpoint（SSE 流式响应）。
@@ -144,11 +151,14 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-02）
+## 已知限制（M0–M1-03）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- Agent 尚未接入工具调用（`internal/tool` 基础设施已就绪）；没有文件/终端访问、记忆、技能、上下文压缩。
+- Agent 尚未接入工具调用；`terminal`/`process` 及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 使用。没有文件工具、记忆、技能、上下文压缩。
+- 工具大输出目前只做有界截断并标记 `truncated`，尚未写入 artifact；后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
+- 进程 Registry 尚未按会话/子 Agent 划分所有权，审批引擎也尚未接入；在接入 Agent 循环前不能作为安全边界。
+- Windows 上 `terminal`/`process` 只能终止直接子进程，尚不能清理整个进程树（后续使用 job object）；v1 以 Linux/macOS 为主。
 - 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
 - 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
 - 退出或 `/new` 不写入 session 结束标记；session 状态至今始终为 `active`。
@@ -185,6 +195,7 @@ internal/agent/       # 最小 turn 循环、事件发射与持久化
 internal/agent/event/ # 进程内事件总线（有界 fan-out）
 internal/config/      # 配置、home、profile、.env
 internal/ctxmgr/      # token 估算
+internal/env/         # 执行环境契约；local 实现进程组/超时/env 白名单/有界输出
 internal/model/       # Message/Session/Usage/Event 等纯类型与不变量
 internal/observability/ # slog、脱敏、panic 边界
 internal/prompt/      # 固定 system prompt 与快照
@@ -192,6 +203,9 @@ internal/provider/    # provider 接口、router、fake
 internal/provider/openai_chat/ # OpenAI Chat Completions adapter（SSE/JSON）
 internal/provider/factory/     # 从配置构建 router
 internal/store/sqlite/         # SQLite、迁移、repository
+internal/tool/                 # Tool 接口、schema 校验、Registry/Toolset
+internal/tool/builtin/terminal # terminal 工具
+internal/tool/builtin/process  # process 工具与内存进程 Registry
 config.example.yaml   # 配置样例
 .env.example          # 环境变量样例（不含真实密钥）
 Makefile

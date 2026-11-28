@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-02 已完成（2026-11-28；下一步 M1-03）
+- 状态：M1-03 已完成（2026-11-28；下一步 M1-04）
 
 ---
 
@@ -385,7 +385,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-03 本地执行环境、terminal 与后台进程
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-02
 - 设计依据：design.md §12.4–§12.5
 - 内容：
@@ -395,6 +395,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 取消时 kill 进程组。
 - 产出：`internal/env/local`、`terminal`、`process` + 测试。
 - 验收：超时/中断能杀死子进程组；后台进程可轮询；输出不会无限占内存。
+- 完成备注：新增 `internal/env` 契约（`Exec`/`Start`/`Close`、`ExecSpec`、`ProcessHandle`）与 `internal/env/local`：Unix 使用 `Setpgid` + 负 PID `SIGKILL` 杀整个进程组，超时和 ctx 取消共用该路径；`WaitDelay` 防止孙进程占住管道；cwd 相对 workspace 解析并校验；env 默认白名单（空列表只传 `PWD`）；stdout/stderr 各自 16 KiB 头尾有界捕获，中间以 `truncated` 标记。新增 `terminal` 工具（command/timeout/background/cwd；默认 120s、上限 600s；后台与 timeout 互斥；超时结果标记 `IsError` 但保留 exit code/输出）与 `process` 工具（list/poll/wait/log/kill；默认等待 30s、上限 300s）。`process.Manager` 为并发安全的内存 Registry：最多 64 条、优先淘汰最早完成项、关闭后拒绝新进程且会回收启动竞态中的进程；后台输出同样有界。验证：新增包单测覆盖超时/取消/`Kill` 杀死孙进程、输出上限、env 隔离、cwd、等待超时、容量淘汰、关闭竞态与 Registry 端到端；`make check`、未缓存 test/race、4 平台交叉编译通过。限制：大输出仅 `truncated` 标记、artifact 落盘留给后续；进程结果重启恢复与 `write`/PTY 留给后续；Windows 暂不杀进程树（job object 后续）；工具尚未接入 Agent 循环；进程所有权/会话隔离与工具审批分别在 session 集成和 M1-05 接入。
 - 预估：2.5d
 
 #### M1-04 文件工具与路径安全
@@ -1059,6 +1060,7 @@ make check
 | 2026-11-28 | M0 | M0 门禁 | passed | 全部 M0 任务完成；demo 可重复；安全与文档检查通过；进入 M1 |
 | 2026-11-28 | M1 | M1-01 事件总线与流式输出 | done | 事件总线/CLI 流式渲染/OpenAI Chat SSE（含 tool-call 聚合、大小上限、非流式降级）/usage 事件；E2E 使用真实 SSE；`make check`/未缓存 race/交叉编译通过；下一步 M1-02 |
 | 2026-11-28 | M1 | M1-02 Tool 接口、Registry 与 Toolset | done | Tool/ApprovalPolicy、严格 schema 子集与注册时冻结、toolset/预设解析、每快照可用性检查、结构化工具错误、panic 恢复、参数/输出上限与脱敏；`tooltest.Echo` 集成测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-03 |
+| 2026-11-28 | M1 | M1-03 本地执行环境、terminal 与后台进程 | done | `internal/env` + local（进程组、超时/取消 kill 组、env 白名单、cwd、16 KiB/流有界捕获）；`terminal` 与 `process` 工具（list/poll/wait/log/kill）、内存 Manager（64 条、淘汰、关闭语义）；真实 local 端到端测试覆盖孙进程清理与轮询；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-04 |
 
 ---
 
