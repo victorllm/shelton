@@ -25,6 +25,7 @@ import (
 	"shelton/internal/session"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
+	"shelton/internal/subagent"
 )
 
 const (
@@ -214,6 +215,21 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err := composed.RegisterSkills(skills); err != nil {
 		return result, err
 	}
+	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
+		logger, composed.registry)
+	if err != nil {
+		return result, err
+	}
+	if subagents != nil {
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), subagentToolCleanupTimeout)
+			defer cancel()
+			if closeErr := subagents.Close(closeCtx); closeErr != nil {
+				logger.Warn("close subagent manager",
+					observability.Component("app.chat"), observability.Err(closeErr))
+			}
+		}()
+	}
 	availableTools, err := composed.Freeze(ctx)
 	if err != nil {
 		return result, err
@@ -235,6 +251,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			Home:          res.Paths.Home(),
 			Memory:        memories,
 			Skills:        skills,
+			Notices:       subagents,
 
 			ProtectLastN:       cfg.Context.ProtectLastN,
 			PreflightThreshold: cfg.Context.PreflightThreshold,
@@ -259,6 +276,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		events:    events,
 		skills:    skills,
 		memories:  memories,
+		subagents: subagents,
 		broker:    approvals,
 		commands:  command.Default(),
 		newRunner: buildRunner,
@@ -286,6 +304,7 @@ type chatRuntime struct {
 	events    *agentevent.Bus
 	skills    *skillstore.Manager
 	memories  *memorystore.Manager
+	subagents *subagent.Manager
 	broker    *approval.Broker
 	commands  *command.Registry
 	newRunner func(modelSpec string) (*agent.Runner, error)
@@ -355,7 +374,8 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult, error) {
 	result := ChatResult{SessionID: c.sessionID}
 	lines := readLines(ctx, c.in)
-	switchSession := func(_ context.Context, sessionID string) error {
+	switchSession := func(sessionCtx context.Context, sessionID string) error {
+		c.cancelSubagents(sessionCtx, c.sessionID)
 		c.clearApprovalSession(c.sessionID)
 		c.clearApprovalSession(sessionID)
 		c.sessionID = sessionID
@@ -447,6 +467,7 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 	defer func() { _ = closeActive() }()
 
 	switchSession := func(sessionCtx context.Context, sessionID string) error {
+		c.cancelSubagents(sessionCtx, c.sessionID)
 		if err := closeActive(); err != nil {
 			return err
 		}

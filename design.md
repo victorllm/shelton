@@ -871,6 +871,8 @@ cron_runs(
 subagent_jobs(
   id TEXT PRIMARY KEY,
   parent_conversation_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,           -- 同一次 delegate_task 调用共享
+  task_index INTEGER NOT NULL DEFAULT 0, -- 批量汇总按输入顺序排序
   child_conversation_id TEXT,
   goal TEXT, context TEXT,
   status TEXT,                     -- queued|running|done|failed|cancelled|unknown
@@ -906,7 +908,7 @@ attachments(id TEXT PRIMARY KEY, message_id INTEGER, kind TEXT,
             path TEXT, mime TEXT, size INTEGER, sha256 TEXT);
 ```
 
-**索引**：`messages(session_id, seq)`、`messages(conversation_id, created_at)`、`sessions(conversation_id)`、`sessions(parent_session_id)`、`cron_jobs(next_run_at) WHERE paused=0`、`subagent_jobs(status)`、`pairings(platform, status)`。
+**索引**：`messages(session_id, seq)`、`messages(conversation_id, created_at)`、`sessions(conversation_id)`、`sessions(parent_session_id)`、`cron_jobs(next_run_at) WHERE paused=0`、`subagent_jobs(status)`、`subagent_jobs(parent_conversation_id, delivered_at)`、`subagent_jobs(batch_id, task_index)`、`pairings(platform, status)`。
 
 ### 9.4 FTS 与检索
 
@@ -1486,8 +1488,8 @@ DM 配对：
 
 - 顶层 `delegate_task` 默认后台运行：立即返回 handle，父 Agent 可以继续与用户对话。
 - 子 Agent 完成后，结果作为一条“子 Agent 完成”事件写回父会话（user 角色 + 结构化元数据），父 Agent 在下一轮看到。
-- 批量任务：所有子任务完成后发送一条汇总；结果按输入索引排序，不按完成顺序。
-- 完成事件先写 `subagent_jobs`/event 表，再投递；崩溃重启后可恢复未投递事件。
+- 批量任务：所有子任务完成后发送一条汇总；结果按输入索引排序，不按完成顺序（`batch_id` 标识同一次调用，`task_index` 保留输入顺序）。
+- 完成事件先写 `subagent_jobs`/event 表，再投递；`delivered_at` 标记已进入父会话，崩溃重启后可恢复未投递事件。
 - 失败/取消也生成事件，包含原因；不静默丢失。
 
 ### 15.5 取消与所有权

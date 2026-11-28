@@ -25,6 +25,7 @@ import (
 	"shelton/internal/session"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
+	"shelton/internal/subagent"
 	"shelton/internal/tool"
 )
 
@@ -68,6 +69,7 @@ type Runtime struct {
 	// used by command tools inside cron runs.
 	cronService   *cron.Service
 	cronApprovals *approval.Broker
+	subagents     *subagent.Manager
 	lock          *profileLock
 	logClose      io.Closer
 	version       string
@@ -234,6 +236,19 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if err := composed.RegisterSkills(skills); err != nil {
 		return nil, err
 	}
+	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
+		logger, composed.registry)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if ok || subagents == nil {
+			return
+		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), subagentToolCleanupTimeout)
+		defer cancel()
+		_ = subagents.Close(closeCtx)
+	}()
 	availableTools, err := composed.Freeze(ctx)
 	if err != nil {
 		return nil, err
@@ -252,6 +267,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		tools:          composed,
 		cronService:    cronService,
 		cronApprovals:  cronApprovals,
+		subagents:      subagents,
 		lock:           lock,
 		logClose:       logClose,
 		version:        options.Version,
@@ -290,6 +306,11 @@ func (r *Runtime) Close() error {
 		defer cancel()
 		for _, managed := range sessions {
 			if err := managed.close(ctx); err != nil && closeErr == nil {
+				closeErr = err
+			}
+		}
+		if r.subagents != nil {
+			if err := r.subagents.Close(ctx); err != nil && closeErr == nil {
 				closeErr = err
 			}
 		}
@@ -463,7 +484,11 @@ func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return managed.actor.Interrupt(), nil
+	interrupted := managed.actor.Interrupt()
+	if interrupted && r.subagents != nil {
+		r.subagents.CancelParent(managed.conversationID)
+	}
+	return interrupted, nil
 }
 
 // NewSession implements localapi.Runtime. Any running turn for the key is
@@ -487,6 +512,9 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	r.mu.Unlock()
 	if old != nil {
 		old.beginClose()
+		if r.subagents != nil {
+			r.subagents.CancelParent(old.conversationID)
+		}
 	}
 
 	now := time.Now().UTC()
@@ -807,6 +835,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		Home:          r.paths.Home(),
 		Memory:        r.memories,
 		Skills:        r.skills,
+		Notices:       r.subagents,
 
 		ProtectLastN:       r.cfg.Context.ProtectLastN,
 		PreflightThreshold: r.cfg.Context.PreflightThreshold,

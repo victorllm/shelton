@@ -26,6 +26,9 @@ type Recovery struct {
 	// They are marked interrupted; the cron engine recomputes next_run_at when
 	// it starts.
 	InterruptedCronRuns []string
+	// InterruptedSubagentJobs lists delegated jobs left queued or running. They
+	// become unknown and remain deliverable as a failed batch to the parent.
+	InterruptedSubagentJobs []string
 }
 
 // Checkpoint folds the WAL into the main database file. It is called at
@@ -102,7 +105,40 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 
 	var interrupted []string
 	var interruptedCron []string
+	var interruptedSubagents []string
 	err := s.withWriteTx(ctx, "store.recover", func(ctx context.Context, tx *sql.Tx) error {
+		subagentRows, err := tx.QueryContext(ctx, `
+			SELECT id FROM subagent_jobs
+			WHERE status IN ('queued', 'running')
+			ORDER BY id`)
+		if err != nil {
+			return classifyError("store.recover", err)
+		}
+		for subagentRows.Next() {
+			var id string
+			if err := subagentRows.Scan(&id); err != nil {
+				_ = subagentRows.Close()
+				return classifyError("store.recover", err)
+			}
+			interruptedSubagents = append(interruptedSubagents, id)
+		}
+		if err := subagentRows.Err(); err != nil {
+			_ = subagentRows.Close()
+			return classifyError("store.recover", err)
+		}
+		_ = subagentRows.Close()
+		if len(interruptedSubagents) > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE subagent_jobs
+				SET status = ?, completed_at = ?,
+				    result = COALESCE(result, ?)
+				WHERE status IN ('queued', 'running')`,
+				string(model.SubagentUnknown), now.UTC().Unix(),
+				"job interrupted by an unclean shutdown"); err != nil {
+				return classifyError("store.recover", err)
+			}
+		}
+
 		cronRows, err := tx.QueryContext(ctx,
 			`SELECT id FROM cron_runs WHERE status = ? ORDER BY id`,
 			string(model.CronRunRunning))
@@ -222,6 +258,7 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 	sort.Strings(interrupted)
 	recovery.InterruptedSessions = dedupeStrings(interrupted)
 	recovery.InterruptedCronRuns = dedupeStrings(interruptedCron)
+	recovery.InterruptedSubagentJobs = dedupeStrings(interruptedSubagents)
 	return recovery, nil
 }
 

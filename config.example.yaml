@@ -143,10 +143,12 @@ cron:
 
 delegation:
   enabled: true
-  max_concurrent_children: 3
-  max_iterations: 50
-  max_spawn_depth: 1
-  model: ""
+  max_concurrent_children: 3   # process-wide child worker pool
+  max_iterations: 50           # per-child turn budget
+  max_spawn_depth: 1           # depth 1 only until orchestrator children (P2)
+  model: ""                    # empty inherits the parent session model
+  # Child commands without a safe/allowlisted classification are denied by
+  # approvals.cron_mode; the hard blacklist cannot be bypassed.
 
 mcp:
   servers: {}

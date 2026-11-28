@@ -146,6 +146,36 @@ func (r *Registry) Len() int {
 	return len(r.tools)
 }
 
+// subagentExcludedTools is the canonical set removed from a child agent's
+// inherited tools. The "subagent" preset and app's child executor both use it,
+// so the two cannot drift.
+var subagentExcludedTools = []string{
+	"clarify",
+	"code_execution",
+	"cronjob",
+	"delegate_task",
+	// Subagents must not write shared memory or create global skills
+	// (design.md §10.3, §15.3).
+	"memory",
+	"send_message",
+	"skill_manage",
+}
+
+// SubagentExcludedTools returns a copy of the tools child sessions must not
+// inherit. Callers building a child snapshot filter their parent's tool names
+// through this list; the "subagent" preset already applies it.
+func SubagentExcludedTools() []string {
+	return append([]string(nil), subagentExcludedTools...)
+}
+
+func exclusionSet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
+}
+
 // Preset names select broad tool collections. A preset name takes precedence
 // over a toolset of the same name.
 var presets = map[string]map[string]bool{
@@ -154,17 +184,10 @@ var presets = map[string]map[string]bool{
 	"cron": {
 		"cronjob": true,
 		// Cron jobs must not write shared memory (design.md §10.3).
-		"memory": true,
+		"memory":        true,
+		"delegate_task": true,
 	},
-	"subagent": {
-		"cronjob":        true,
-		"delegate_task":  true,
-		"code_execution": true,
-		// Subagents must not write shared memory or create global skills
-		// (design.md §10.3, §15.3).
-		"memory":       true,
-		"skill_manage": true,
-	},
+	"subagent": exclusionSet(subagentExcludedTools...),
 	"readonly": {
 		"terminal":     true,
 		"process":      true,
@@ -238,6 +261,59 @@ func (r *Registry) Freeze(ctx context.Context, specs ...string) (*Set, error) {
 	}
 	if len(frozen) == 0 {
 		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze", "no available tools match the requested toolsets")
+	}
+	return &Set{registry: r, tools: frozen, definitions: definitions}, nil
+}
+
+// FreezeNames resolves an explicit list of tool names into an immutable
+// snapshot. Unknown names and unavailable tools are skipped, so a child can
+// inherit a parent's names even when its per-session registry only implements
+// a subset. The returned Set may be empty.
+func (r *Registry) FreezeNames(ctx context.Context, names []string) (*Set, error) {
+	if ctx == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze_names", "context is nil")
+	}
+	if len(names) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "tool.freeze_names", "tool names are empty")
+	}
+	snapshot := r.snapshot()
+	byName := make(map[string]*registeredTool, len(snapshot))
+	for _, item := range snapshot {
+		byName[item.name] = item
+	}
+	selected := make(map[string]bool, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, model.NewError(model.CodeInvalidInput, "tool.freeze_names", "tool name is empty")
+		}
+		selected[name] = true
+	}
+	frozen := make([]*frozenTool, 0, len(selected))
+	definitions := make([]ToolDefinition, 0, len(selected))
+	for _, name := range sortedKeys(selected) {
+		item, ok := byName[name]
+		if !ok {
+			r.options.Logger.Debug("inherited tool is not registered",
+				observability.Component(componentName), slog.String("tool", name))
+			continue
+		}
+		if !r.isAvailable(ctx, item) {
+			r.options.Logger.Debug("inherited tool is unavailable",
+				observability.Component(componentName), observability.ToolName(name))
+			continue
+		}
+		frozen = append(frozen, &frozenTool{
+			tool:       item.tool,
+			definition: ToolDefinition{Name: item.name, Description: item.description, Parameters: bytes.Clone(item.schemaJSON)},
+			toolset:    item.toolset,
+			schema:     item.schema,
+		})
+		definitions = append(definitions, ToolDefinition{
+			Name:        item.name,
+			Description: item.description,
+			Parameters:  bytes.Clone(item.schemaJSON),
+		})
 	}
 	return &Set{registry: r, tools: frozen, definitions: definitions}, nil
 }

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-05 已完成（2026-11-28；下一步 M2-06）
+- 状态：M2-06 已完成（2026-11-29；下一步 M2-07）
 
 ---
 
@@ -626,7 +626,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-06 子 Agent（Delegation）
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-10、M2-01
 - 设计依据：design.md §15
 - 内容：
@@ -636,6 +636,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/subagent` + delegate 工具 + 测试。
 - 验收：子 Agent 只回 summary；父上下文不被工具输出污染；并发限制生效；取消后无孤儿进程。
 - 预估：2.5d
+- 完成备注：新增 `internal/subagent.Manager`：有界任务队列 + 固定 worker pool（默认 3）、单批最多 10 个任务、`goal` 4000 rune / `context` 20000 rune 上限；`subagent_jobs` 增 `batch_id`/`task_index` 列（迁移 0003）与索引，`CreateSubagentJobs` 原子建批、`StartSubagentJob`/`FinishSubagentJob` 条件更新、`CancelQueuedSubagentJobs`、`PendingSubagentBatch`（整批终态且未投递的最老批次）、`DeliverSubagentBatch`（追加通知+合成 assistant 确认并写 `delivered_at`，同事务校验归属/状态）、启动恢复遗留 queued/running 为 unknown。`delegate_task` 支持 `goal/context` 或 `tasks` 二选一，返回 batch/job handle 与固定提示，错误映射 `DELEGATION_INVALID_REQUEST`/`DELEGATION_BUSY`/`DELEGATION_UNAVAILABLE`。app executor 为每个子 Agent 新建 `conversation(kind=subagent)` + `session(source=subagent,parent_session_id)`，无父历史；继承父当轮冻结工具并扣除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，只重建本地 terminal/process/文件/技能工具；独立 local environment 与 process manager，结束时关闭；项目上下文注入、SOUL 不加载、记忆快照只读；迭代预算 `delegation.max_iterations`（默认 50），模型优先级 `delegation.model` → 请求模型 → 父 session → 默认；无交互前端，审批统一使用 cron 的无头策略（默认 deny、`allow_safe` 放行 allowlist、硬黑名单优先）。Runner 新增 `NoticeProvider`，每个父 turn 在构建 prompt 前投递最多一个已完成批次并重载历史；`/stop`、`/new`、`/resume`、Runtime `Interrupt`/`NewSession`/`Close` 均取消对应父 conversation 的子批次。新增 `docs/m2-subagent.md`、README/config 样例与 PLAN/CLAUDE 状态。测试覆盖 manager 并发峰值/批量顺序/通知排序截断/取消/关闭，store 生命周期/恢复/原子投递，delegate 工具 schema 与错误映射，app 真实 Chat 的隔离/摘要投递/禁用工具/子会话，以及 `/stop` 后 job 在退出前 cancelled 且真实 `sleep` 进程消失；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：固定深度 1（`max_spawn_depth` 预留 P2）；MCP 工具继承随 M2-07；通知仅在父会话下一轮开始时投递；无子 Agent 列表 UI/CLI；子会话保持 active 供审计。下一步 M2-07。
 
 #### M2-07 MCP Client（stdio）
 
@@ -1088,6 +1089,7 @@ make check
 | 2026-11-28 | M2 | M2-03 Telegram Adapter | done | `internal/gateway`：`PlatformAdapter`/规范化事件/`Router`/`Authorizer`/`Delivery`/媒体路径与去重；`internal/gateway/pairing`：8 位码、1h TTL、10min 限流、3 pending、5 次锁定 1h、`0600` 跨进程状态；`internal/gateway/platform/telegram`：`getMe`+long polling、私聊/群组/topic/caption/附件规范化、mention/`@otherbot` 过滤、multipart 发送/图片降级文档/下载限制、token 脱敏；`app.startGateway` 装配与 `.shelton/gateway-inbox`（`0700`/`0600`、符号链接逃逸拒绝）；`Runtime.MessagesForSession`；`shelton pairing list|approve|revoke`；命令 `/new`/`/stop`/`/status`/`/queue [msg]`/`/approve`/`/deny`/`/help`/`/<skill>`，运行中默认中断、queue 排队、审批旁路、idle-only 拒绝；分片/Markdown 降级/429 Retry-After/媒体/敏感文件名阻断；授权顺序与默认拒绝、`default_deny=false` opt-out；`docs/m2-telegram-gateway.md`；`make check`/未缓存 test+race/五平台交叉编译通过；Webhook 留 M2-04，gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-04 |
 | 2026-11-28 | M2 | M2-04 通用 Webhook Adapter | done | `internal/gateway/platform/webhook`：`POST application/json` HMAC-SHA256（`timestamp\nrequest-uri\nbody`，±5 分钟、常量时间比较）、64 KiB 上限（Content-Length+流式）、严格 JSON、route+message_id 10 分钟幂等、route→`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`、启动时校验路径/标识/回调与重复；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件、2xx 可选 `message_id` 回执），429/408/5xx/网络错误映射 `RetryableError` 并由 `Delivery` 有界重试（3 次、尊重 Retry-After），4xx 不重试；`app.startGateway` 拆 telegram/webhook 并用 `gatewayRunner.routers` 统一启停与失败清理，webhook `AllowAllUsers`（HMAC 即凭证）且无 inbox/media roots；密钥仅 `.env`（≥16 字节、错误只报变量名）；`config.validate` route 校验与受信任集成警告；`docs/m2-webhook-gateway.md`；测试覆盖固定签名向量、错误/篡改/时间窗、两种超限、重放/跨 route、严格 JSON、回调签名/重定向/重试上界、config 与 app 装配；`make check`/未缓存 test+race/五平台交叉编译通过；gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-05 |
 | 2026-11-28 | M2 | M2-05 Cron | done | `internal/cron`：五段 cron（列表/范围/步长/名称、周 7→0、Vixie DOM/DOW OR）、`every`（1m–365d）、`every Nd at`、RFC3339 `at` 与 IANA 时区；新增 `cron_jobs`/`cron_runs` 迁移与 Store CRUD/due/原子 `ClaimCronRun`（旧 next、暂停、一次性置空）/`FinishCronRun`/`SetCronJobResult`，`Store.Recover` 把遗留 running 标 interrupted；Engine 1s tick、重叠 `skipped_overlap`、全局并发、超时、grace 内补跑一次/超 grace `missed`、无效 schedule 清理、取消与有界停止；Service 校验并管理任务；executor 独立 `conversation(kind=cron)`+`session(source=cron)`、技能正文注入、固定 workdir、cron 工具排除 `cronjob`/`memory`、脚本模式、gateway 投递；无头审批 `deny|allow_safe`；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete`；启动恢复不重跑被抢占的一次性任务；`docs/m2-cron.md`；测试覆盖 parser/engine/service/store/恢复/headless/工具/executor/投递/CLI；`make check`/未缓存 test+race/五平台交叉编译通过；默认回原会话投递/失败重试/跨 profile/事件触发留后续；下一步 M2-06 |
+| 2026-11-29 | M2 | M2-06 子 Agent（Delegation） | done | `subagent_jobs` 增 `batch_id`/`task_index` 与索引（迁移 0003），Store 原子建批/条件抢占与完成/排队取消/整批选择/原子投递/恢复 unknown；`internal/subagent.Manager` 有界队列 + 固定 worker（默认 3）、批量 ≤10、rune 上限、按 `task_index` 汇总结算；`delegate_task` 单任务/批量、结构化错误；app executor 新建 subagent conversation/session（无父历史、SOUL 不加载、项目上下文/记忆快照/技能可用），继承父冻结工具并排除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，独立环境与进程管理器、无头审批、`delegation.model`；Runner `NoticeProvider` 下一轮投递摘要并重载历史；`/stop`/`/new`/`/resume`/Runtime 中断与关闭取消子批次；`docs/m2-subagent.md`；测试覆盖 manager/store/工具/app 隔离投递与 `/stop` 无孤儿进程；`make check`/未缓存 test+race/五平台交叉编译通过；深度 1/MCP/列表 UI 留后续；下一步 M2-07 |
 
 ---
 

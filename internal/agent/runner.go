@@ -77,6 +77,13 @@ type SkillsIndexProvider interface {
 	SkillsIndex() (string, error)
 }
 
+// NoticeProvider delivers background results (such as subagent summaries)
+// into a session before its next turn. DeliverPending appends the notice to
+// the store atomically and returns true when history changed.
+type NoticeProvider interface {
+	DeliverPending(ctx context.Context, sessionID string) (bool, error)
+}
+
 // TurnStatus is the terminal state of one turn. A session is idle before the
 // turn starts and returns to idle after any terminal state.
 type TurnStatus string
@@ -149,6 +156,9 @@ type Options struct {
 	// Skills supplies the budgeted skills index for new session prompts. Nil
 	// disables the skills layer.
 	Skills SkillsIndexProvider
+	// Notices delivers background completion notices before each turn. Nil
+	// disables notice delivery.
+	Notices NoticeProvider
 	// ProtectLastN is the number of recent messages kept verbatim when the
 	// conversation is compacted. Zero means ctxmgr.DefaultProtectLastN.
 	ProtectLastN int
@@ -191,6 +201,7 @@ type Runner struct {
 	home          string
 	memory        MemorySnapshotProvider
 	skills        SkillsIndexProvider
+	notices       NoticeProvider
 
 	protectLastN       int
 	preflightThreshold float64
@@ -199,6 +210,7 @@ type Runner struct {
 
 	tools           *tool.Set
 	toolDefinitions []provider.ToolDefinition
+	toolNames       []string
 	toolParallelism int
 
 	mu     sync.Mutex
@@ -304,6 +316,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 			fmt.Sprintf("tool parallelism must be between 1 and %d", DefaultToolParallelism))
 	}
 	var toolDefinitions []provider.ToolDefinition
+	var toolNames []string
 	if options.Tools != nil {
 		for _, definition := range options.Tools.Definitions() {
 			toolDefinitions = append(toolDefinitions, provider.ToolDefinition{
@@ -312,6 +325,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 				Parameters:  definition.Parameters,
 			})
 		}
+		toolNames = options.Tools.Names()
 	}
 
 	promptModel := target.Info
@@ -331,12 +345,14 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		home:               options.Home,
 		memory:             options.Memory,
 		skills:             options.Skills,
+		notices:            options.Notices,
 		protectLastN:       protectLastN,
 		preflightThreshold: preflight,
 		micro:              micro,
 		calibrator:         &ctxmgr.Calibrator{},
 		tools:              options.Tools,
 		toolDefinitions:    toolDefinitions,
+		toolNames:          toolNames,
 		toolParallelism:    toolParallelism,
 		active:             make(map[string]string),
 		snapshots:          make(map[string]prompt.Snapshot),
@@ -858,6 +874,26 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 	if err != nil {
 		return turnFailure(result, err)
 	}
+	if r.notices != nil {
+		delivered, noticeErr := r.notices.DeliverPending(ctx, sessionID)
+		switch {
+		case noticeErr != nil && (ctx.Err() != nil || model.IsCode(noticeErr, model.CodeCanceled)):
+			return turnFailure(result, noticeErr)
+		case noticeErr != nil:
+			// A background notice is best-effort; the turn still runs and the
+			// undelivered batch is retried at the next turn.
+			r.logger.Warn("background notice delivery failed",
+				observability.Component("agent"),
+				observability.SessionID(sessionID),
+				observability.TurnID(turnID),
+				observability.Err(noticeErr))
+		case delivered:
+			history, err = r.store.Messages(ctx, sessionID)
+			if err != nil {
+				return turnFailure(result, err)
+			}
+		}
+	}
 	snapshot, err := r.snapshotFor(ctx, sessionID)
 	if err != nil {
 		return turnFailure(result, err)
@@ -1235,6 +1271,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 	default:
 		toolCtx := approval.WithSession(ctx, session.ID)
 		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
+		toolCtx = tool.WithAvailableTools(toolCtx, r.toolNames)
 		executed, err := r.tools.Execute(toolCtx, call)
 		switch {
 		case err != nil && ctx.Err() != nil:

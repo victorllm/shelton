@@ -15,6 +15,7 @@ import (
 	"shelton/internal/config"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
+	"shelton/internal/observability"
 	"shelton/internal/session"
 )
 
@@ -124,7 +125,7 @@ func (c *chatRuntime) handleSlashCommand(
 	case command.NameHelp:
 		writeHelp(c.out)
 	case command.NameStop:
-		c.commandStop(actor)
+		c.commandStop(ctx, actor)
 	case command.NameQueue:
 		return c.commandQueue(ctx, invocation, actor)
 	case command.NameStatus:
@@ -165,16 +166,37 @@ func (c *chatRuntime) writeUsage(invocation command.Invocation) {
 	fmt.Fprintf(c.out, "usage: %s\n", invocation.Spec.Usage)
 }
 
-func (c *chatRuntime) commandStop(actor *session.Actor) {
+func (c *chatRuntime) commandStop(ctx context.Context, actor *session.Actor) {
 	if actor == nil {
 		fmt.Fprintln(c.out, "nothing is running")
 		return
 	}
 	if actor.Interrupt() {
+		c.cancelSubagents(ctx, c.sessionID)
 		fmt.Fprintln(c.out, "stopping the current turn...")
 		return
 	}
 	fmt.Fprintln(c.out, "nothing is running")
+}
+
+// cancelSubagents stops every child batch owned by the conversation that
+// contains sessionID. Queue-only children are marked cancelled synchronously;
+// running children observe the cancellation through their turn context.
+func (c *chatRuntime) cancelSubagents(ctx context.Context, sessionID string) {
+	if c.subagents == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	stored, err := c.store.GetSession(ctx, sessionID)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.logger.Warn("resolve conversation for subagent cancellation",
+				observability.Component("app.chat"),
+				observability.SessionID(sessionID),
+				observability.Err(err))
+		}
+		return
+	}
+	c.subagents.CancelParent(stored.ConversationID)
 }
 
 func (c *chatRuntime) commandQueue(ctx context.Context, invocation command.Invocation, actor *session.Actor) (commandResult, error) {
