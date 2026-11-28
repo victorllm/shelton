@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/prompt"
 	"shelton/internal/provider"
 	"shelton/internal/provider/fake"
 	"shelton/internal/store/sqlite"
@@ -93,6 +95,124 @@ func newTestRunner(t *testing.T, store *sqlite.Store, p provider.Provider, optio
 		t.Fatalf("new runner: %v", err)
 	}
 	return runner
+}
+
+func TestRunnerFreezesAndPersistsPromptSnapshot(t *testing.T) {
+	workspace := t.TempDir()
+	home := t.TempDir()
+	writeAgentTestFile(t, filepath.Join(workspace, ".git", "keep"), "")
+	writeAgentTestFile(t, filepath.Join(workspace, "AGENTS.md"), "project context version one")
+	writeAgentTestFile(t, filepath.Join(home, "SOUL.md"), "soul identity version one")
+
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	options := agent.Options{Workspace: workspace, Home: home}
+	runner := newTestRunner(t, store, firstProvider, options)
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	session, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if len(session.PromptSnapshot) == 0 {
+		t.Fatal("prompt snapshot was not persisted")
+	}
+	frozen, err := prompt.DecodeSnapshot(session.PromptSnapshot)
+	if err != nil {
+		t.Fatalf("decode persisted snapshot: %v", err)
+	}
+	if !strings.Contains(frozen.SystemText(), "project context version one") ||
+		!strings.Contains(frozen.SystemText(), "soul identity version one") {
+		t.Fatalf("snapshot is missing context layers: %q", frozen.SystemText())
+	}
+
+	writeAgentTestFile(t, filepath.Join(workspace, "AGENTS.md"), "project context version two")
+	writeAgentTestFile(t, filepath.Join(home, "SOUL.md"), "soul identity version two")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Error("system prompt changed within the same runner")
+	}
+
+	// A new runner in the same process must reuse the persisted snapshot even
+	// after the files changed, preserving the session's frozen prefix.
+	resumedProvider := fake.New("fake", provider.Response{Message: model.AssistantMessage("three")})
+	resumed := newTestRunner(t, store, resumedProvider, options)
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	resumedRequests := resumedProvider.Requests()
+	if len(resumedRequests) != 1 {
+		t.Fatalf("resumed provider requests = %d, want 1", len(resumedRequests))
+	}
+	if !reflect.DeepEqual(resumedRequests[0].System, requests[0].System) {
+		t.Error("resumed runner did not reuse the frozen prompt snapshot")
+	}
+	loaded, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session after resume: %v", err)
+	}
+	if string(loaded.PromptSnapshot) != string(session.PromptSnapshot) {
+		t.Error("resume rewrote the frozen prompt snapshot")
+	}
+
+	// Changing the model at a session boundary rebuilds and persists a new
+	// snapshot instead of reusing an incompatible one.
+	otherInfo := testModelInfo()
+	otherInfo.ID = "other-model"
+	otherProvider := fake.New("fake", provider.Response{Message: model.AssistantMessage("four")})
+	other, err := agent.NewRunner(store, provider.Target{
+		Provider:     otherProvider,
+		ProviderName: "test",
+		Model:        "other-model",
+		Info:         otherInfo,
+	}, agent.Options{
+		Logger:    discardLogger(),
+		Workspace: workspace,
+		Home:      home,
+	})
+	if err != nil {
+		t.Fatalf("new runner for other model: %v", err)
+	}
+	if _, err := other.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "fourth"}); err != nil {
+		t.Fatalf("other model turn: %v", err)
+	}
+	otherRequests := otherProvider.Requests()
+	if len(otherRequests) != 1 || !strings.Contains(otherRequests[0].System[len(otherRequests[0].System)-1].Text, "other-model") {
+		t.Fatalf("other model prompt does not mention the new model: %+v", otherRequests)
+	}
+	rebuilt, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session after model change: %v", err)
+	}
+	rebuiltSnapshot, err := prompt.DecodeSnapshot(rebuilt.PromptSnapshot)
+	if err != nil {
+		t.Fatalf("decode rebuilt snapshot: %v", err)
+	}
+	if rebuiltSnapshot.Model != "other-model" {
+		t.Errorf("rebuilt snapshot model = %q, want other-model", rebuiltSnapshot.Model)
+	}
+}
+
+func writeAgentTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }
 
 func TestNewRunnerValidation(t *testing.T) {

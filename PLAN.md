@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-05 已完成（2026-11-28；下一步 M1-06）
+- 状态：M1-06 已完成（2026-11-28；下一步 M1-07）
 
 ---
 
@@ -430,7 +430,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-06 完整 PromptBuilder
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-08、M1-02
 - 设计依据：design.md §7
 - 内容：
@@ -440,6 +440,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `PromptSnapshot` 持久化；缓存边界标记；golden test。
 - 产出：`internal/prompt` 完整实现 + 测试。
 - 验收：无显式操作时 prompt 字节稳定；上下文文件优先级正确；恶意内容被拦截。
+- 完成备注：`internal/prompt` 按固定顺序组装 8 层，空层省略、非空层严格排序（Snapshot 校验拒绝乱序/重复）；SOUL.md 仅从 profile home 加载并并入 identity block。项目上下文从 workspace 向上定位最近 `.git` 根，只加载根级最高优先级文件（`.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules` > 排序后的 `.cursor/rules/*.mdc`）；子目录文件按 design §7.4 留给后续工具结果提示。所有文件经 `security.PathGuard` 解析符号链接并限制在根目录内、拒绝敏感路径与非普通文件；2 MiB 读取上限、UTF-8/BOM/CRLF 规范化、20k rune 截断（头 14k + 尾 4k，中间标记省略数）。新增 `internal/security` 注入扫描（指令覆盖、系统 prompt 泄漏、隐藏/隐瞒、凭据访问/外传、隐藏 HTML、不可见/双向 Unicode），SOUL/项目文件/memory/skills 命中即拒绝且错误不泄漏原文；仓库自身 CLAUDE.md 通过扫描。Snapshot 新增 `Encode`/`DecodeSnapshot`/`CacheBoundary`，通过现有 `sessions.prompt_snapshot` 列持久化（无迁移）；Runner 每会话冻结 prompt，resume 时模型元数据兼容则复用，不兼容/损坏则重建并覆盖，新增可选 `PromptSnapshotStore` 接口保持测试 store 兼容。golden 覆盖基础与完整分层 prompt，另测优先级、截断、符号链接逃逸、恶意内容、快照编解码与 runner 冻结/恢复。限制：memory/skills 仍是调用方占位输入（M1-07/M1-08 接入真实快照）；Anthropic 显式 cache_control 断点未接；子目录 `AGENTS.md` 工具结果提示（`SubdirectoryHintTracker`）待工具循环接入。验证：`make check`、未缓存 test+race、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。
 - 预估：2d
 
 #### M1-07 记忆系统与 `memory` 工具
@@ -1065,6 +1066,7 @@ make check
 | 2026-11-28 | M1 | M1-03 本地执行环境、terminal 与后台进程 | done | `internal/env` + local（进程组、超时/取消 kill 组、env 白名单、cwd、16 KiB/流有界捕获）；`terminal` 与 `process` 工具（list/poll/wait/log/kill）、内存 Manager（64 条、淘汰、关闭语义）；真实 local 端到端测试覆盖孙进程清理与轮询；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-04 |
 | 2026-11-28 | M1 | M1-04 文件工具与路径安全 | done | `internal/security.PathGuard`（canonical root、缺失路径祖先解析、containment、受保护路径、符号链接/悬空/FIFO 拒绝）；`env.Environment` 文件契约 + local 有界读/原子写/Stat/Glob/Grep；`read_file`/`write_file`/`patch`/`search_files` 与结构化错误；配置默认保护 `config.yaml`/`memories/`/profile 文件；安全语料、原子性与 race 测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-05 |
 | 2026-11-28 | M1 | M1-05 审批引擎（manual + 硬黑名单） | done | `internal/approval` 分类器 + Broker（off/smart 回退、超时/取消拒绝、once/session/always/deny、session 隔离、always 两步确认、事件/审计边界）；terminal 执行前授权与容器预留；安全语料、race、终端集成测试；CLI/gateway 前端与 DB/JSONL 审计留 M1-11/M2-01/M2-09；下一步 M1-06 |
+| 2026-11-28 | M1 | M1-06 完整 PromptBuilder | done | 8 层固定顺序 + SOUL/项目根上下文/工具与模型指导 + transient；PathGuard 限制、UTF-8/BOM/CRLF 规范化、20k rune 头尾截断；`internal/security` 注入扫描覆盖指令覆盖/系统 prompt 泄漏/隐藏/凭据/不可见 Unicode；Snapshot Encode/Decode/CacheBoundary 持久化到现有列，Runner 按会话冻结并在 resume 兼容时复用；基础/完整 golden 与优先级、恶意内容、符号链接、截断、冻结恢复测试；`make check`/未缓存 test+race/4 平台交叉编译通过；memory/skills 真实快照、Anthropic cache_control、子目录 hint tracker 留后续；下一步 M1-07 |
 
 ---
 

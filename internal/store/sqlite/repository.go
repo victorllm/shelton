@@ -157,6 +157,59 @@ func (s *Store) GetSession(ctx context.Context, id string) (model.Session, error
 	return session, nil
 }
 
+// SessionPromptSnapshot returns the frozen system prompt stored for a session.
+// A session without a snapshot returns nil, nil.
+func (s *Store) SessionPromptSnapshot(ctx context.Context, sessionID string) (json.RawMessage, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.session_prompt", "session id is empty")
+	}
+	var snapshot sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT prompt_snapshot FROM sessions WHERE id = ?`, sessionID).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound("store.session_prompt", "session", sessionID)
+	}
+	if err != nil {
+		return nil, classifyError("store.session_prompt", err)
+	}
+	if !snapshot.Valid || snapshot.String == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(snapshot.String)) {
+		return nil, model.NewError(model.CodeStore, "store.session_prompt",
+			fmt.Sprintf("session %q prompt snapshot is invalid JSON", sessionID))
+	}
+	return json.RawMessage(snapshot.String), nil
+}
+
+// SetSessionPromptSnapshot writes the frozen system prompt for a session. It
+// overwrites an existing snapshot so a model/config change can rebuild at a
+// session boundary; callers must not change it mid-session.
+func (s *Store) SetSessionPromptSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_prompt", "session id is empty")
+	}
+	if len(snapshot) == 0 || !json.Valid(snapshot) {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_prompt",
+			"prompt snapshot must be valid JSON")
+	}
+	return s.withWriteTx(ctx, "store.set_session_prompt", func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET prompt_snapshot = ? WHERE id = ?`, string(snapshot), sessionID)
+		if err != nil {
+			return classifyError("store.set_session_prompt", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return classifyError("store.set_session_prompt", err)
+		}
+		if affected == 0 {
+			return notFound("store.set_session_prompt", "session", sessionID)
+		}
+		return nil
+	})
+}
+
 // ActiveSession returns the most recent active segment of a conversation.
 func (s *Store) ActiveSession(ctx context.Context, conversationID string) (model.Session, error) {
 	row := s.db.QueryRowContext(ctx, `

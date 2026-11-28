@@ -60,6 +60,67 @@ func testSession() model.Session {
 	}
 }
 
+func TestSessionPromptSnapshot(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateConversation(t, store, testConversation())
+	session := testSession()
+	session.PromptSnapshot = nil
+	mustCreateSession(t, store, session)
+
+	raw, err := store.SessionPromptSnapshot(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionPromptSnapshot() error = %v", err)
+	}
+	if raw != nil {
+		t.Fatalf("SessionPromptSnapshot() = %s, want nil", raw)
+	}
+
+	first := json.RawMessage(`{"content_hash":"first"}`)
+	if err := store.SetSessionPromptSnapshot(ctx, session.ID, first); err != nil {
+		t.Fatalf("SetSessionPromptSnapshot() error = %v", err)
+	}
+	raw, err = store.SessionPromptSnapshot(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionPromptSnapshot() error = %v", err)
+	}
+	if string(raw) != string(first) {
+		t.Fatalf("snapshot = %s, want %s", raw, first)
+	}
+	loaded, err := store.GetSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if string(loaded.PromptSnapshot) != string(first) {
+		t.Errorf("GetSession snapshot = %s, want %s", loaded.PromptSnapshot, first)
+	}
+
+	second := json.RawMessage(`{"content_hash":"second"}`)
+	if err := store.SetSessionPromptSnapshot(ctx, session.ID, second); err != nil {
+		t.Fatalf("overwrite snapshot: %v", err)
+	}
+	raw, err = store.SessionPromptSnapshot(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionPromptSnapshot() after overwrite error = %v", err)
+	}
+	if string(raw) != string(second) {
+		t.Fatalf("snapshot = %s, want %s", raw, second)
+	}
+
+	if _, err := store.SessionPromptSnapshot(ctx, "missing"); !model.IsCode(err, model.CodeNotFound) {
+		t.Errorf("missing session load = %v, want not found", err)
+	}
+	if err := store.SetSessionPromptSnapshot(ctx, "missing", first); !model.IsCode(err, model.CodeNotFound) {
+		t.Errorf("missing session save = %v, want not found", err)
+	}
+	if err := store.SetSessionPromptSnapshot(ctx, session.ID, json.RawMessage(`not-json`)); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("invalid snapshot = %v, want invalid input", err)
+	}
+	if _, err := store.SessionPromptSnapshot(ctx, " "); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty session id = %v, want invalid input", err)
+	}
+}
+
 func TestConversationRoundTrip(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

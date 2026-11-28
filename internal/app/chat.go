@@ -161,6 +161,8 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		Temperature:   &temperature,
 		Logger:        logger,
 		EventSink:     events,
+		Workspace:     cfg.Agent.Workspace,
+		Home:          res.Paths.Home(),
 	})
 	if err != nil {
 		return result, err

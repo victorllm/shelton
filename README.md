@@ -2,11 +2,11 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-05 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal`/`process` 与 `read_file`/`write_file`/`patch`/`search_files`、审批分类器与 Broker 已在包内实现，路径安全、写入原子性、硬黑名单与审批超时/session 隔离有测试覆盖，但工具与审批尚未接入 Agent 循环和交互式 CLI；常驻 gateway、记忆与技能尚未实现。
+> 当前状态：**M0 与 M1-06 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、注入扫描、截断与快照持久化。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal`/`process` 与 `read_file`/`write_file`/`patch`/`search_files`、审批分类器与 Broker 已在包内实现，路径安全、写入原子性、硬黑名单与审批超时/session 隔离有测试覆盖，但工具与审批尚未接入 Agent 循环和交互式 CLI；常驻 gateway、真实记忆与技能尚未实现。
 >
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 当前能做什么（M0–M1-05）
+## 当前能做什么（M0–M1-06）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
@@ -17,6 +17,8 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
 - 内部工具基础设施（尚未接入 Agent 循环）：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出；`read_file`/`write_file`/`patch`/`search_files` 通过 workspace 路径守卫限制越界、符号链接逃逸与敏感路径，写入使用临时文件 + rename。
 - 包内审批引擎（尚未接入交互式 CLI）：硬黑名单在 `off` 模式、allowlist 和容器后端下仍拒绝；危险命令经 Broker 请求 `once`/`session`/`always`/`deny`，超时或取消默认拒绝；`session` 授权只在当前会话、当前命令+cwd 生效；`always` 需要第二次显式确认；`terminal` 在启动前台或后台进程前执行授权。
+- 分层系统 prompt：identity/SOUL、operating rules、memory 占位、skills 占位、project context、tool guidance、model guidance、transient，按固定顺序渲染；profile 的 `SOUL.md` 只在 home 内加载；项目上下文从 workspace 向上定位 git 根，按 `.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules` > `.cursor/rules/*.mdc` 只加载根级文件。
+- Prompt 安全与稳定性：上下文文件经路径守卫限制在项目根内并拒绝敏感路径/非普通文件；2 MiB 上限、UTF-8/BOM/CRLF 规范化、20k 字符截断（头 70% + 尾 20%）；注入扫描命中即拒绝；`PromptSnapshot` 记录 block 顺序、内容哈希、工具 schema 哈希与模型元数据，每会话冻结并持久化到现有 `sessions.prompt_snapshot` 列，`--resume` 在模型兼容时复用。
 
 目前只实现 `openai_chat`（OpenAI Chat Completions 兼容）adapter，支持 SSE 流式与 JSON 降级。`openai_responses`、`anthropic_messages` 可以被配置解析，但 adapter 属于后续里程碑。
 
@@ -113,7 +115,7 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 
 `-q` 模式下 assistant 文本写到 stdout，session id 和 usage 提示写到 stderr，方便脚本使用。
 
-## 演示与验收（M0–M1-05）
+## 演示与验收（M0–M1-06）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -121,11 +123,13 @@ printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
 go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 ```
 
-M1-03/M1-04/M1-05 的执行环境、文件工具、路径安全与审批引擎由包内测试覆盖（使用真实本地 shell 与临时 workspace，不访问真实模型或用户目录）：
+M1-03/M1-04/M1-05/M1-06 的执行环境、文件工具、路径安全、审批引擎与 prompt 组装由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
 
 ```bash
-go test ./internal/security ./internal/env/... ./internal/tool/builtin/... ./internal/approval -v
+go test ./internal/prompt ./internal/security ./internal/env/... ./internal/tool/builtin/... ./internal/approval -v
 ```
+
+Prompt 测试覆盖基础/完整分层 golden、字节稳定性、上下文文件优先级与 git 根发现、SOUL 加载、截断标记与 rune 边界、符号链接逃逸/敏感路径/超限文件拒绝、注入内容拒绝且不泄漏原文，以及 snapshot 编解码和 runner 的会话冻结/resume 复用。注入测试覆盖中英文指令覆盖、系统 prompt 泄漏、隐藏指令、凭据读取/外传、隐藏 HTML 与不可见/双向 Unicode。
 
 文件与路径安全测试覆盖 `../`、绝对越界、符号链接目录逃逸、悬空链接、受保护路径、FIFO、二进制/非 UTF-8 文件、输出预算，以及并发读者下的写入原子性。审批测试覆盖 `rm -rf /` 变体、fork 炸弹、块设备写入、嵌套解释器、`curl|sh`、`off` 模式下的硬黑名单、审批超时、`session` 隔离、`always` 二次确认，以及 `terminal` 拒绝后不启动前台/后台进程。
 
@@ -154,11 +158,14 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-05）
+## 已知限制（M0–M1-06）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- Agent 尚未接入工具调用；`terminal`/`process`/文件工具及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 使用。没有记忆、技能、上下文压缩。
+- Agent 尚未接入工具调用；`terminal`/`process`/文件工具及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 使用。没有真实记忆、技能与上下文压缩。
+- 系统 prompt 的 memory/skills 层目前只有调用方占位输入，M1-07/M1-08 才接入 `MEMORY.md`/`USER.md` 与技能索引；Anthropic 显式 `cache_control` 断点尚未接入（OpenAI-compatible 依赖自动前缀缓存）。
+- 项目上下文只加载 git 根级最高优先级文件；子目录 `AGENTS.md` 的 `SubdirectoryHintTracker` 工具结果提示待工具循环接入。会话期间修改 `SOUL.md`/上下文文件不会改变当前会话的冻结 prompt，`/reload`/`/new` 重建能力随命令系统实现。
+- Prompt 快照会写入 `sessions.prompt_snapshot`（SQLite 明文），用于恢复与审计；其中可能包含项目指令原文，不要在其中写入密钥。
 - `search_files` 目前只使用 Go 遍历/正则回退，未接 ripgrep；超过 2 MiB 的文件由 `read_file`/`patch` 直接拒绝（`FILE_TOO_LARGE`），尚不支持只读大文件片段；修改前备份与 artifact 落盘尚未实现。
 - 工具大输出目前只做有界截断并标记 `truncated`，尚未写入 artifact；后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
 - 文件工具只有 local 后端；docker/ssh 后端与跨后端一致行为属于 P1。Windows 上符号链接相关测试可能跳过，v1 以 Linux/macOS 为主。
@@ -205,15 +212,16 @@ internal/ctxmgr/      # token 估算
 internal/env/         # 执行环境契约；local 实现进程组/超时/env 白名单/有界输出
 internal/model/       # Message/Session/Usage/Event 等纯类型与不变量
 internal/observability/ # slog、脱敏、panic 边界
-internal/prompt/      # 固定 system prompt 与快照
+internal/prompt/      # 分层 system prompt、上下文文件、截断与快照
 internal/provider/    # provider 接口、router、fake
 internal/provider/openai_chat/ # OpenAI Chat Completions adapter（SSE/JSON）
 internal/provider/factory/     # 从配置构建 router
-internal/security/             # 路径守卫与受保护路径
+internal/security/             # 路径守卫、受保护路径、注入扫描
 internal/store/sqlite/         # SQLite、迁移、repository
 internal/tool/                 # Tool 接口、schema 校验、Registry/Toolset
 internal/tool/builtin/terminal # terminal 工具
 internal/tool/builtin/process  # process 工具与内存进程 Registry
+internal/tool/builtin/file     # read_file/write_file/patch/search_files
 config.example.yaml   # 配置样例
 .env.example          # 环境变量样例（不含真实密钥）
 Makefile
@@ -247,8 +255,8 @@ CLAUDE.md
 - 会话、消息、usage 保存在 `$SHELTON_HOME/state.db`（SQLite，WAL + FTS5）。
 - 日志写在 `logging.file` 指定的文件，文件权限 `0600`，目录 `0700`；所有日志 message/attrs 经过脱敏 handler。
 - API key 通过 `api_key_env` 从 `.env` 或进程环境读取，不写入数据库；`config check` 会警告直接写在 `config.yaml` 中的密钥。
-- 工具输出、网页、技能、记忆在 M1 起接入；接入后一律视为不可信数据，不拼进 system prompt 作为指令。
-- M0 没有 gateway，因此不存在未授权用户触发 Agent 的路径；gateway 默认拒绝策略在 M2 实现时生效。
+- 工具输出、网页、技能与记忆一律视为不可信数据；当前 SOUL/项目上下文在注入 system prompt 前经过路径约束与注入扫描，工具输出接入后按不可信数据包装，不拼进 system prompt 作为指令。
+- 当前没有 gateway，因此不存在未授权用户触发 Agent 的路径；gateway 默认拒绝策略在 M2 实现时生效。
 
 ## CI
 
