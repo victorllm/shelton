@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M1-10 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/stop`、`/queue`、`/queue <msg>`、`/compact`、`/<skill> [args]`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现；`internal/approval` 提供硬黑名单分类器与审批 Broker，`terminal` 在执行前通过 Broker 授权（`off` 仍拒绝硬黑名单、超时拒绝、session 授权隔离、`always` 二次确认）；`internal/prompt` 已按 8 层固定顺序组装系统 prompt，支持 profile `SOUL.md`、项目根上下文文件（含 `.cursor/rules`）、20k rune 头尾截断与缓存边界，`PromptSnapshot` 可编码并持久化到 session，Runner 每会话冻结并在 resume 兼容时复用；`internal/security` 提供上下文注入扫描，并新增 `ScanMemory` 叠加凭据/持久化检测；`internal/memory` 已实现 `MEMORY.md`/`USER.md` 的 rune 上限、独立行 `§` 条目、add/replace/remove、唯一子串匹配、重复/超限返回当前状态、原子写 `0600` 与跨 Manager 的目录级进程锁，`MemorySnapshot` 生成设计规定的标题/百分比格式；Runner 仅在新 prompt 快照构建时读取记忆并在会话内冻结，`app.Chat` 已接入；`memory` 工具（toolset `memory`）返回实时 entries/usage，cron/subagent/readonly 预设排除该工具；`internal/skill` 已实现 `SKILL.md` YAML frontmatter 校验、本地与只读 external 目录发现（深度 4、隐藏/符号链接目录跳过、本地同名优先）、平台/工具条件过滤、按类别+名称稳定排序的 token 预算 L0 索引、L2 正文与受支持目录 L3 文件读取（每技能 PathGuard、符号链接逃逸/二进制/恶意内容拒绝）、六种 `skill_manage` 动作（外部只读、patch 唯一匹配、原子 `0600` 写入、目录逐级防符号链接）；`security.ScanSkill` 复用凭据模式与通用注入扫描但允许系统管理技能讨论 cron/systemd；`skills_list`、`skill_view`、`skill_manage` 工具（toolset `skills`）返回结构化错误；Runner 仅在新 prompt 快照构建时读取技能索引并冻结，resume 复用；`app.Chat` 接入技能索引，并在交互与 `-q` 模式把 `/<skill> [args]` 展开为带 `<skill>` 块的 user 消息，system prompt 字节不变；subagent 预设排除 `skill_manage`，readonly 预设保持排除。M1-09 新增 `internal/ctxmgr`：确定性 token 估算（含 tool call/reasoning）、usage 校准（只上调不低估）、preflight 50%/输入+输出 80% 触发、保护最后 N 条且不拆 tool 对的压缩计划、结构化摘要（复用主 provider）与确定性兜底、大工具结果 artifact+头尾预览；prompt 在 skills 后新增 cacheable `BlockContextSummary`；Store 新增原子 `CompactSession`（`parent_session_id`、binding 重定向、父段 `ended/compressed`、旧消息与 FTS 保留、失败回滚）与 `SearchMessages`（trigram FTS + 短查询 LIKE）；Runner 每次模型调用前预检、压缩后切换子 session/刷新快照/发 `context.compressed`、按实际 usage 校准，并提供公开 `Compact`；`app.Chat` 接入 `context.*` 配置与 artifacts 目录，`--resume` 已结束压缩段时自动跟随 active 子段。`internal/session` 新增 `Actor` 状态机（idle/running/compressing/closing）、有界 mailbox 与 turn 串行：非 queue 模式下新消息取消当前 turn 后排队，`SubmitQueued` 显式排队，`Interrupt`/`Compact`（仅 idle）/`Close`，outcome 经内部转发不阻塞 turn 循环；Runner 已接入冻结工具快照，每轮下发工具定义并执行 assistant `tool_calls` 后继续模型循环，同批调用并行上限 8、interactive 工具整批串行、结果按原始调用顺序落盘，取消时先持久化 assistant tool-call 与 `CANCELED` 结果且不产生部分 assistant；`internal/tool` 统一脱敏、超限结果 artifact（0600/路径净化/containment）、头尾预览与写失败截断；`internal/app/tools.go` 组合本地环境、进程管理器与 artifacts 并注册 terminal/process/文件/memory/skills 工具，技能可用性来自 probe-freeze，非 local 后端拒绝，无审批前端时危险命令 fail-closed；TTY chat 改为 Actor 异步 REPL，新增 `/stop`、`/queue` 开关与 `/queue <msg>`，`/new` 取消并重建，管道输入保持顺序。交互式 `/approve`/`/deny` 与集中命令注册表留 M1-11；docker/ssh、gateway 会话 Actor、排队持久化留后续。下一步是 `PLAN.md` 中的 `M1-11`（CLI 命令系统与斜杠命令）。
+**当前状态**：M1-11 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/stop`、`/queue`、`/queue <msg>`、`/compact`、`/<skill> [args]`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现；`internal/approval` 提供硬黑名单分类器与审批 Broker，`terminal` 在执行前通过 Broker 授权（`off` 仍拒绝硬黑名单、超时拒绝、session 授权隔离、`always` 二次确认）；`internal/prompt` 已按 8 层固定顺序组装系统 prompt，支持 profile `SOUL.md`、项目根上下文文件（含 `.cursor/rules`）、20k rune 头尾截断与缓存边界，`PromptSnapshot` 可编码并持久化到 session，Runner 每会话冻结并在 resume 兼容时复用；`internal/security` 提供上下文注入扫描，并新增 `ScanMemory` 叠加凭据/持久化检测；`internal/memory` 已实现 `MEMORY.md`/`USER.md` 的 rune 上限、独立行 `§` 条目、add/replace/remove、唯一子串匹配、重复/超限返回当前状态、原子写 `0600` 与跨 Manager 的目录级进程锁，`MemorySnapshot` 生成设计规定的标题/百分比格式；Runner 仅在新 prompt 快照构建时读取记忆并在会话内冻结，`app.Chat` 已接入；`memory` 工具（toolset `memory`）返回实时 entries/usage，cron/subagent/readonly 预设排除该工具；`internal/skill` 已实现 `SKILL.md` YAML frontmatter 校验、本地与只读 external 目录发现（深度 4、隐藏/符号链接目录跳过、本地同名优先）、平台/工具条件过滤、按类别+名称稳定排序的 token 预算 L0 索引、L2 正文与受支持目录 L3 文件读取（每技能 PathGuard、符号链接逃逸/二进制/恶意内容拒绝）、六种 `skill_manage` 动作（外部只读、patch 唯一匹配、原子 `0600` 写入、目录逐级防符号链接）；`security.ScanSkill` 复用凭据模式与通用注入扫描但允许系统管理技能讨论 cron/systemd；`skills_list`、`skill_view`、`skill_manage` 工具（toolset `skills`）返回结构化错误；Runner 仅在新 prompt 快照构建时读取技能索引并冻结，resume 复用；`app.Chat` 接入技能索引，并在交互与 `-q` 模式把 `/<skill> [args]` 展开为带 `<skill>` 块的 user 消息，system prompt 字节不变；subagent 预设排除 `skill_manage`，readonly 预设保持排除。M1-09 新增 `internal/ctxmgr`：确定性 token 估算（含 tool call/reasoning）、usage 校准（只上调不低估）、preflight 50%/输入+输出 80% 触发、保护最后 N 条且不拆 tool 对的压缩计划、结构化摘要（复用主 provider）与确定性兜底、大工具结果 artifact+头尾预览；prompt 在 skills 后新增 cacheable `BlockContextSummary`；Store 新增原子 `CompactSession`（`parent_session_id`、binding 重定向、父段 `ended/compressed`、旧消息与 FTS 保留、失败回滚）与 `SearchMessages`（trigram FTS + 短查询 LIKE）；Runner 每次模型调用前预检、压缩后切换子 session/刷新快照/发 `context.compressed`、按实际 usage 校准，并提供公开 `Compact`；`app.Chat` 接入 `context.*` 配置与 artifacts 目录，`--resume` 已结束压缩段时自动跟随 active 子段。`internal/session` 新增 `Actor` 状态机（idle/running/compressing/closing）、有界 mailbox 与 turn 串行：非 queue 模式下新消息取消当前 turn 后排队，`SubmitQueued` 显式排队，`Interrupt`/`Compact`（仅 idle）/`Close`，outcome 经内部转发不阻塞 turn 循环；Runner 已接入冻结工具快照，每轮下发工具定义并执行 assistant `tool_calls` 后继续模型循环，同批调用并行上限 8、interactive 工具整批串行、结果按原始调用顺序落盘，取消时先持久化 assistant tool-call 与 `CANCELED` 结果且不产生部分 assistant；`internal/tool` 统一脱敏、超限结果 artifact（0600/路径净化/containment）、头尾预览与写失败截断；`internal/app/tools.go` 组合本地环境、进程管理器与 artifacts 并注册 terminal/process/文件/memory/skills 工具，技能可用性来自 probe-freeze，非 local 后端拒绝，无审批前端时危险命令 fail-closed；TTY chat 改为 Actor 异步 REPL，新增 `/stop`、`/queue` 开关与 `/queue <msg>`，`/new` 取消并重建，管道输入保持顺序。M1-11 新增 `internal/command` 集中命令注册表（规范名/别名、大小写不敏感精确匹配、唯一前缀、歧义/未知类型化错误、原始参数保留、`bypass`/`interrupt`/`idle-only` 运行策略），默认注册 `/new`（`/reset`）、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`（`/quit`）；CLI 用统一 `handleSlashCommand` 执行，未知斜杠先尝试 `/<skill>` 展开再提示且不进模型，运行中 idle-only 命令拒绝、`/new` 关闭并重建 Actor、`/model` 重建 Runner 并重启空闲 Actor、`/skills reload` 经新增 `agent.Runner.ReloadPrompt` 重建并持久化 prompt 快照、`/resume` 切换 session 并清理审批 grant、`/compact` 经 Actor/Runner 压缩并跟随子段；交互式非 one-shot CLI 注入审批 Broker 并渲染 `approval.requested`/`approval.resolved`，`/approve`/`/deny` 由 REPL 直接调用 Broker（不经 Actor），`/status` 在审批阻塞期间仍可查看状态、待审批与运行中工具；管道/one-shot manual 模式无审批前端时保持 fail-closed。docker/ssh、gateway 会话 Actor 与命令适配器、`/cron`、`/reload`、排队持久化留后续。下一步是 `PLAN.md` 中的 `M1-12`（M1 集成、安全回归与门禁）。
 
 ## 2. 唯一事实来源
 
@@ -33,7 +33,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 
 ## 3. 当前阶段与优先级
 
-- 当前处于 **M1（可用 Agent）**，按 `PLAN.md` 顺序推进；M0 门禁已通过（2026-11-28），M1-10 已完成，下一步为 M1-11（CLI 命令系统与斜杠命令）。
+- 当前处于 **M1（可用 Agent）**，按 `PLAN.md` 顺序推进；M0 门禁已通过（2026-11-28），M1-11 已完成，下一步为 M1-12（M1 集成、安全回归与门禁）。
 - 不提前实现后续里程碑的 gateway、cron、子 Agent、UI；只做 `PLAN.md` 当前任务及必要依赖。
 - MVP 切割线是 **M2 结束**；M3/M4 是 v1.0 强化与发布。
 - 不实现 `design.md` 明确列为非目标的功能：多租户、20+ 平台、云沙箱、Python 插件、Electron、语音唤醒、RL 训练、向量数据库。
@@ -76,7 +76,7 @@ go test -race ./...
 CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
 ```
 
-当前（M1-04）可用：
+当前（M1-11）可用：
 
 ```bash
 go run ./cmd/shelton          # 打印版本
@@ -86,7 +86,9 @@ go run ./cmd/shelton chat -q  # 从 stdin 单轮对话
 go run ./cmd/shelton chat --resume <session-id>
 ```
 
-`chat` 默认请求 SSE 流式响应：文本增量写 stdout，工具进度/错误写 stderr；端点返回普通 JSON 时按非流式处理，流在可见输出前失败时自动重试一次非流式请求。
+交互命令：`/help`、`/new`（`/reset`）、`/stop`、`/status`、`/model [name]`、`/queue [msg]`、`/approve`、`/deny`、`/skills [reload]`、`/memory`、`/compact`、`/resume <id>`、`/exit`、`/<skill> [args]`。
+
+`chat` 默认请求 SSE 流式响应：文本增量写 stdout，工具进度/错误写 stderr；端点返回普通 JSON 时按非流式处理，流在可见输出前失败时自动重试一次非流式请求。交互式非 one-shot TTY 会显示审批请求并接受 `/approve`/`/deny`；管道/`-q` 模式无审批前端，需要审批的命令 fail-closed。
 
 后续里程碑将提供：
 
@@ -163,6 +165,7 @@ internal/env/             # local/docker/ssh 执行环境
 internal/memory/          # MEMORY.md/USER.md、扫描、curator
 internal/skill/           # SKILL.md、索引、管理、hub
 internal/session/         # SessionActor、SessionManager、binding、LRU
+internal/command/         # 斜杠命令注册表、别名/前缀解析、运行策略
 internal/store/           # SQLite、migrations、repository、FTS
 internal/gateway/         # adapter、auth、pairing、delivery、platform/*
 internal/localapi/        # Unix Socket HTTP + SSE
@@ -312,4 +315,4 @@ cmd/app → agent/gateway/cron/subagent
 - 执行计划与当前任务：[PLAN.md](./PLAN.md)
 - 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
 
-最后更新：2026-11-28（M1-10 完成，新增 SessionActor 中断/排队、工具循环与并行执行、顺序化结果落盘、统一脱敏/artifact 结果处理、`/stop` 与 `/queue`）
+最后更新：2026-11-28（M1-11 完成，新增集中命令注册表、全部 CLI 斜杠命令、交互式审批前端、`/status` 运行中守卫、模型切换与 skills reload）

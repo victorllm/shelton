@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/env/local"
 	memorystore "shelton/internal/memory"
@@ -32,9 +33,9 @@ type chatTools struct {
 }
 
 // newChatTools builds the local execution environment and registers every
-// built-in tool except the skills tools. Dangerous terminal commands fail
-// closed because M1 does not yet provide an interactive approval frontend.
-func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager, logger *slog.Logger) (*chatTools, error) {
+// built-in tool except the skills tools. Dangerous terminal commands use the
+// optional interactive approval broker; without one they fail closed.
+func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager, approvals *approval.Broker, logger *slog.Logger) (*chatTools, error) {
 	backend := strings.TrimSpace(cfg.Terminal.Backend)
 	if backend != "" && backend != "local" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.tools",
@@ -64,6 +65,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		Environment:    environment,
 		Processes:      processes,
 		DefaultTimeout: timeout,
+		Approvals:      approvals,
 	}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}

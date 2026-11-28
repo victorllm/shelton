@@ -1824,6 +1824,7 @@ shelton/
 │   ├── memory/                     # 文件记忆、扫描、curator
 │   ├── skill/                      # SKILL.md 解析、索引、管理、hub
 │   ├── session/                    # SessionActor、Manager、binding、LRU
+│   ├── command/                    # 斜杠命令注册表、别名/前缀解析、运行策略
 │   ├── store/
 │   │   ├── sqlite/
 │   │   ├── migrations/             # embed SQL

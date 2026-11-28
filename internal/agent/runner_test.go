@@ -940,6 +940,54 @@ func TestRunnerFreezesMemorySnapshotPerSession(t *testing.T) {
 	}
 }
 
+func TestRunnerReloadPromptRebuildsFrozenSnapshot(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	p := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	memory := &memoryProviderStub{snapshot: "reload version one"}
+	runner := newTestRunner(t, store, p, agent.Options{Memory: memory})
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	before, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+
+	memory.setSnapshot("reload version two")
+	if err := runner.ReloadPrompt(ctx, testSessionID); err != nil {
+		t.Fatalf("ReloadPrompt: %v", err)
+	}
+	if memory.callCount() != 2 {
+		t.Fatalf("memory calls = %d, want 2", memory.callCount())
+	}
+	after, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("reload session: %v", err)
+	}
+	if string(before.PromptSnapshot) == string(after.PromptSnapshot) {
+		t.Fatal("ReloadPrompt did not persist a new snapshot")
+	}
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	if !systemContains(requests[1], "reload version two") {
+		t.Fatal("reloaded snapshot was not used by the next turn")
+	}
+	if systemContains(requests[1], "reload version one") {
+		t.Fatal("reloaded snapshot still contains stale memory")
+	}
+}
+
 func TestRunnerMemorySnapshotFailureDoesNotPersistTurn(t *testing.T) {
 	store := newTestStore(t)
 	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("never")})

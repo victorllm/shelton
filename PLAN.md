@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-10 已完成（2026-11-28；下一步 M1-11）
+- 状态：M1-11 已完成（2026-11-28；下一步 M1-12）
 
 ---
 
@@ -509,7 +509,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-11 CLI 命令系统与斜杠命令
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-05、M1-08、M1-09、M1-10
 - 设计依据：design.md §13.5
 - 内容：
@@ -518,6 +518,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 命令解析与 CLI/gateway 复用。
 - 产出：`internal/command` + CLI 集成。
 - 验收：运行中命令行为符合 design；审批响应不阻塞 actor。
+- 完成备注：新增 `internal/command`（无 I/O、无执行，后续 gateway 可直接复用）：规范名/别名、大小写不敏感精确匹配、唯一前缀匹配、歧义/未知命令类型化错误、`RawArgs` 保留原始空格，以及 `bypass`/`interrupt`/`idle-only` 运行策略；默认注册 `/new`（别名 `/reset`、interrupt）、`/stop`、`/status`、`/model`（idle-only）、`/queue`、`/approve`、`/deny`、`/skills`、`/memory`、`/compact`（idle-only）、`/resume`（idle-only）、`/help`、`/exit`（别名 `/quit`）。`app` 接入统一 `handleSlashCommand`：未知斜杠先尝试 `/<skill>` 展开，再提示 `unknown command ...; use /help`，不进入模型；运行中 `idle-only` 命令返回提示且不打断 turn；`/new`/`/reset` 关闭并重建 Actor（取消运行中 turn），`/resume` 校验并切换 session、清空两端审批 session grant，`/model` 重建 Runner 并重启 idle Actor（失败回滚），`/skills reload` 通过新增 `Runner.ReloadPrompt` 重建并持久化 prompt 快照，`/compact` 经 Actor（空闲）或 Runner 压缩并跟随子段。交互式非 one-shot CLI 注入审批 Broker（`off` 仍可配置；管道/one-shot manual 保持 fail-closed），terminal 审批请求以 `approval.requested` 事件渲染到 stderr，`/approve`/`/deny` 由 REPL 直接调用 Broker（不经 Actor）；`/status` 可同时展示运行状态、队列、当前模型、session 用量、待审批及运行中工具。测试覆盖命令解析/别名/前缀/歧义/错误、审批阻塞期间 `/status` 与 idle-only 拒绝、`/approve` 后命令执行、`/deny` 不执行、异步 `/new` 取消运行中 turn 并切换 session、`/model` 切换后的 provider 请求模型、`/skills reload` 前后 system prompt 变化、`/resume` 历史继续、顺序 REPL 的 status/memory/skills 输出，以及 race。限制：`/cron` 随 cron 里程碑接入（M3）；gateway 命令适配器在 M2 接入，当前仅共享解析层；`/reload`（SOUL/项目上下文）未提供，技能通过 `/skills reload` 刷新；审批审计持久化仍留 M2-09。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：1d
 
 #### M1-12 M1 集成、安全回归与门禁
@@ -1075,6 +1076,7 @@ make check
 | 2026-11-28 | M1 | M1-08 Skills 系统 | done | `internal/skill` frontmatter 解析/本地+只读 external 发现/平台与工具条件过滤/3000 token 预算 L0 索引/`View` 支持文件与 PathGuard 逃逸防护/六种 manage 动作与原子 0600 写入；`security.ScanSkill` 复用注入与凭据扫描；`skills_list`/`skill_view`/`skill_manage` 工具与结构化错误；Runner `SkillsIndexProvider` 冻结注入；`app.Chat` 索引接入与 `/<skill>` user 消息展开，system prompt 不变；subagent 预设排除 `skill_manage`；测试覆盖解析/条件/预算/逃逸/恶意内容/工具/快照/app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环、Hub 导入/bundle、`/skills reload`、curator 留后续；下一步 M1-09 |
 | 2026-11-28 | M1 | M1-09 上下文压缩、微压缩与会话血缘 | done | `internal/ctxmgr` token 估算/usage 校准/preflight 阈值/保护尾部计划/结构化摘要与确定性兜底/大工具结果 artifact+头尾预览；`prompt.BlockContextSummary` 固定层；Store 原子 `CompactSession`（parent_session_id、binding 重定向、父段 ended、旧消息与 FTS 保留、回滚）与 trigram+LIKE `SearchMessages`；Runner 每次模型调用预检、摘要后切换子段/刷新快照/发 `context.compressed`、usage 校准、公开 `Compact`；`app.Chat` 接线配置/artifacts、`/compact`、压缩后 session id 跟随、resume 自动定位 active 子段；测试覆盖触发/工具对完整/摘要失败降级/手动压缩/微压缩/resume/store/FTS/prompt/app；`make check`/未缓存 test+race/5 平台交叉编译通过；gateway 85% 压缩、artifact TTL、独立摘要模型留后续；下一步 M1-10 |
 | 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
+| 2026-11-28 | M1 | M1-11 CLI 命令系统与斜杠命令 | done | `internal/command` 集中注册表（规范名/别名/唯一前缀/歧义与未知错误/RawArgs/bypass·interrupt·idle-only 策略）；CLI 接入 `/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/skills reload`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`；未知斜杠先尝试技能展开后提示且不进模型；运行中 idle-only 拒绝、`/new` 取消并重建 Actor、`/model` 重建 Runner、`/skills reload` 经 `Runner.ReloadPrompt` 重建持久化快照；交互式 CLI 注入审批 Broker，审批事件渲染，`/approve`/`/deny` 直连 Broker 不阻塞 Actor；测试覆盖解析/前缀/歧义、审批期间 `/status` 与 idle-only、approve/deny 执行语义、模型切换、skills reload prompt、resume 继续历史与 race；`make check`/未缓存 test+race/5 平台交叉编译通过；`/cron` 随 cron 里程碑、gateway 命令适配器随 M2、`/reload` 与审批持久化留后续；下一步 M1-12 |
 
 ---
 

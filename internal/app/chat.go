@@ -15,6 +15,8 @@ import (
 
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/approval"
+	"shelton/internal/command"
 	"shelton/internal/config"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
@@ -100,6 +102,8 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		errOut = os.Stderr
 	}
 
+	interactive := opts.forceTTY || isTerminalInput(in)
+
 	res, err := config.LoadAndValidate(config.Options{
 		Home:       opts.Home,
 		Profile:    opts.Profile,
@@ -155,13 +159,13 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err != nil {
 		return result, err
 	}
-	target, err := router.Resolve(cfg.Model.Default)
+	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
+	defer events.Close()
+
+	approvals, err := newChatApprovalBroker(cfg, events, logger, interactive && !opts.OneShot)
 	if err != nil {
 		return result, err
 	}
-
-	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
-	defer events.Close()
 
 	memories, err := memorystore.New(memorystore.Options{
 		Dir:         res.Paths.MemoriesDir(),
@@ -172,7 +176,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, logger)
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, logger)
 	if err != nil {
 		return result, err
 	}
@@ -196,24 +200,31 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
-	temperature := cfg.Model.Temperature
-	runner, err := agent.NewRunner(store, target, agent.Options{
-		MaxIterations: cfg.Agent.MaxIterations,
-		MaxTokens:     cfg.Model.MaxOutputTokens,
-		Temperature:   &temperature,
-		Logger:        logger,
-		EventSink:     events,
-		Workspace:     cfg.Agent.Workspace,
-		Home:          res.Paths.Home(),
-		Memory:        memories,
-		Skills:        skills,
+	buildRunner := func(modelSpec string) (*agent.Runner, error) {
+		target, err := router.Resolve(modelSpec)
+		if err != nil {
+			return nil, err
+		}
+		temperature := cfg.Model.Temperature
+		return agent.NewRunner(store, target, agent.Options{
+			MaxIterations: cfg.Agent.MaxIterations,
+			MaxTokens:     cfg.Model.MaxOutputTokens,
+			Temperature:   &temperature,
+			Logger:        logger,
+			EventSink:     events,
+			Workspace:     cfg.Agent.Workspace,
+			Home:          res.Paths.Home(),
+			Memory:        memories,
+			Skills:        skills,
 
-		ProtectLastN:       cfg.Context.ProtectLastN,
-		PreflightThreshold: cfg.Context.PreflightThreshold,
-		MicroCompactChars:  cfg.Context.MicroCompactChars,
-		ArtifactsDir:       res.Paths.ArtifactsDir(),
-		Tools:              availableTools,
-	})
+			ProtectLastN:       cfg.Context.ProtectLastN,
+			PreflightThreshold: cfg.Context.PreflightThreshold,
+			MicroCompactChars:  cfg.Context.MicroCompactChars,
+			ArtifactsDir:       res.Paths.ArtifactsDir(),
+			Tools:              availableTools,
+		})
+	}
+	runner, err := buildRunner(cfg.Model.Default)
 	if err != nil {
 		return result, err
 	}
@@ -228,6 +239,10 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		store:     store,
 		events:    events,
 		skills:    skills,
+		memories:  memories,
+		broker:    approvals,
+		commands:  command.Default(),
+		newRunner: buildRunner,
 		logger:    logger,
 		sessionID: sessionID,
 		modelSpec: cfg.Model.Default,
@@ -251,6 +266,10 @@ type chatRuntime struct {
 	store     chatStore
 	events    *agentevent.Bus
 	skills    *skillstore.Manager
+	memories  *memorystore.Manager
+	broker    *approval.Broker
+	commands  *command.Registry
+	newRunner func(modelSpec string) (*agent.Runner, error)
 	logger    *slog.Logger
 	sessionID string
 	modelSpec string
@@ -317,6 +336,14 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult, error) {
 	result := ChatResult{SessionID: c.sessionID}
 	lines := readLines(ctx, c.in)
+	switchSession := func(_ context.Context, sessionID string) error {
+		c.clearApprovalSession(c.sessionID)
+		c.clearApprovalSession(sessionID)
+		c.sessionID = sessionID
+		result.SessionID = sessionID
+		return nil
+	}
+	restartActor := func(context.Context) error { return nil }
 
 	for {
 		select {
@@ -334,79 +361,21 @@ func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult,
 				continue
 			}
 
-			if line == "/queue" {
-				fmt.Fprintln(c.out, "usage: /queue <message>")
-				continue
+			commandOutcome, err := c.handleSlashCommand(ctx, line, nil, nil, switchSession, restartActor)
+			if err != nil {
+				return result, err
 			}
-			if strings.HasPrefix(line, "/queue ") {
-				line = strings.TrimSpace(strings.TrimPrefix(line, "/queue "))
-				if line == "" {
-					fmt.Fprintln(c.out, "usage: /queue <message>")
-					continue
-				}
-			}
-
-			switch line {
-			case "/exit":
+			switch commandOutcome.action {
+			case commandExit:
 				return result, nil
-			case "/help":
-				writeHelp(c.out)
+			case commandHandled:
+				result.SessionID = c.sessionID
 				continue
-			case "/stop":
-				fmt.Fprintln(c.out, "nothing is running")
-				continue
-			case "/new":
-				sessionID, err := newChatSession(ctx, c.store, c.modelSpec)
-				if err != nil {
-					if ctx.Err() != nil {
-						return result, canceledChatError(ctx, err)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", err)
-					continue
-				}
-				c.sessionID = sessionID
-				result.SessionID = sessionID
-				fmt.Fprintf(c.out, "session: %s\n", sessionID)
-				continue
-			case "/compact":
-				compacted, err := c.runner.Compact(ctx, c.sessionID)
-				if err != nil {
-					if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
-						return result, canceledChatError(ctx, err)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", err)
-					continue
-				}
-				if compacted.SessionID != "" {
-					c.sessionID = compacted.SessionID
-					result.SessionID = c.sessionID
-				}
-				if !compacted.Compressed {
-					fmt.Fprintln(c.out, "nothing to compact")
-					continue
-				}
-				fmt.Fprintf(c.out, "compacted: session %s (summarized %d messages)\n",
-					c.sessionID, compacted.MessagesSummarized)
-				if compacted.SummaryFallback {
-					fmt.Fprintln(c.errOut, "note: summary model unavailable; used deterministic fallback")
-				}
-				continue
+			case commandSubmit:
+				line = commandOutcome.text
+			case commandNotCommand:
 			}
-			if strings.HasPrefix(line, "/") {
-				expanded, found, err := c.expandSkillCommand(ctx, line)
-				if err != nil {
-					if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
-						return result, canceledChatError(ctx, err)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", err)
-					continue
-				}
-				if !found {
-					fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", line)
-					continue
-				}
-				line = expanded
-			}
+			result.SessionID = c.sessionID
 
 			turn, streamed, err := c.runTurn(ctx, line)
 			result.SessionID = c.sessionID
@@ -458,6 +427,38 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 	}
 	defer func() { _ = closeActive() }()
 
+	switchSession := func(sessionCtx context.Context, sessionID string) error {
+		if err := closeActive(); err != nil {
+			return err
+		}
+		previous := c.sessionID
+		c.clearApprovalSession(previous)
+		c.clearApprovalSession(sessionID)
+		newActor, newErr := c.actorFor(sessionID)
+		if newErr != nil {
+			return newErr
+		}
+		actor = newActor
+		outcomes = actor.Outcomes()
+		activeClosed = false
+		c.sessionID = sessionID
+		result.SessionID = sessionID
+		return nil
+	}
+	restartActor := func(context.Context) error {
+		if err := closeActive(); err != nil {
+			return err
+		}
+		newActor, newErr := c.actorFor(c.sessionID)
+		if newErr != nil {
+			return newErr
+		}
+		actor = newActor
+		outcomes = actor.Outcomes()
+		activeClosed = false
+		return nil
+	}
+
 	renderer := &streamRenderer{out: c.out, errOut: c.errOut}
 	var eventsCh <-chan model.Event
 	if c.events != nil {
@@ -505,140 +506,26 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 				continue
 			}
 
-			if line == "/queue" {
-				enabled := !actor.QueueMode()
-				actor.SetQueueMode(enabled)
-				if enabled {
-					fmt.Fprintln(c.out, "queue mode on: new messages wait for the current turn")
-				} else {
-					fmt.Fprintln(c.out, "queue mode off: new messages interrupt the current turn")
-				}
-				c.printPromptIfIdle(actor)
-				continue
+			commandOutcome, commandErr := c.handleSlashCommand(ctx, line, actor, renderer, switchSession, restartActor)
+			if commandErr != nil {
+				_ = closeActive()
+				return result, commandErr
 			}
-			if strings.HasPrefix(line, "/queue ") {
-				text := strings.TrimSpace(strings.TrimPrefix(line, "/queue "))
-				if text == "" {
-					fmt.Fprintln(c.out, "usage: /queue <message>")
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				expanded, found, expandErr := c.expandSkillCommand(ctx, text)
-				if expandErr != nil {
-					if ctx.Err() != nil || model.IsCode(expandErr, model.CodeCanceled) {
-						_ = closeActive()
-						return result, canceledChatError(ctx, expandErr)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", expandErr)
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				if !found {
-					expanded = text
-				}
-				if submitErr := actor.SubmitQueued(ctx, expanded); submitErr != nil {
-					fmt.Fprintf(c.errOut, "error: %v\n", submitErr)
-				} else {
-					fmt.Fprintf(c.out, "queued (%d pending)\n", actor.Pending())
-				}
-				c.printPromptIfIdle(actor)
-				continue
-			}
-
-			switch line {
-			case "/exit":
+			switch commandOutcome.action {
+			case commandExit:
 				if err := closeActive(); err != nil {
 					return result, err
 				}
 				return result, nil
-			case "/help":
-				writeHelp(c.out)
+			case commandHandled:
+				result.SessionID = c.sessionID
 				c.printPromptIfIdle(actor)
 				continue
-			case "/stop":
-				if actor.Interrupt() {
-					fmt.Fprintln(c.out, "stopping the current turn...")
-				} else {
-					fmt.Fprintln(c.out, "nothing is running")
-					c.printPromptIfIdle(actor)
-				}
-				continue
-			case "/new":
-				if err := closeActive(); err != nil {
-					return result, err
-				}
-				sessionID, newErr := newChatSession(ctx, c.store, c.modelSpec)
-				if newErr != nil {
-					if ctx.Err() != nil {
-						return result, canceledChatError(ctx, newErr)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", newErr)
-					return result, newErr
-				}
-				newActor, newErr := c.actorFor(sessionID)
-				if newErr != nil {
-					return result, newErr
-				}
-				actor = newActor
-				outcomes = actor.Outcomes()
-				activeClosed = false
-				c.sessionID = sessionID
-				result.SessionID = sessionID
-				fmt.Fprintf(c.out, "session: %s\n", sessionID)
-				c.printPromptIfIdle(actor)
-				continue
-			case "/compact":
-				if actor.State() != session.StateIdle || actor.Pending() > 0 {
-					fmt.Fprintln(c.errOut, "error: cannot compact while a turn is running or queued; use /stop first")
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				compacted, compactErr := actor.Compact(ctx)
-				if compactErr != nil {
-					if ctx.Err() != nil || model.IsCode(compactErr, model.CodeCanceled) {
-						_ = closeActive()
-						return result, canceledChatError(ctx, compactErr)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", compactErr)
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				if compacted.SessionID != "" {
-					c.sessionID = compacted.SessionID
-					result.SessionID = c.sessionID
-				}
-				if !compacted.Compressed {
-					fmt.Fprintln(c.out, "nothing to compact")
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				fmt.Fprintf(c.out, "compacted: session %s (summarized %d messages)\n",
-					c.sessionID, compacted.MessagesSummarized)
-				if compacted.SummaryFallback {
-					fmt.Fprintln(c.errOut, "note: summary model unavailable; used deterministic fallback")
-				}
-				c.printPromptIfIdle(actor)
-				continue
+			case commandSubmit:
+				line = commandOutcome.text
+			case commandNotCommand:
 			}
-
-			if strings.HasPrefix(line, "/") {
-				expanded, found, expandErr := c.expandSkillCommand(ctx, line)
-				if expandErr != nil {
-					if ctx.Err() != nil || model.IsCode(expandErr, model.CodeCanceled) {
-						_ = closeActive()
-						return result, canceledChatError(ctx, expandErr)
-					}
-					fmt.Fprintf(c.errOut, "error: %v\n", expandErr)
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				if !found {
-					fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", line)
-					c.printPromptIfIdle(actor)
-					continue
-				}
-				line = expanded
-			}
+			result.SessionID = c.sessionID
 
 			if submitErr := actor.Submit(ctx, line); submitErr != nil {
 				if ctx.Err() != nil || model.IsCode(submitErr, model.CodeCanceled) {
@@ -949,21 +836,6 @@ func writeBanner(w io.Writer, version, profile, home, modelSpec, sessionID strin
 		fmt.Fprintf(w, "session: %s\n", sessionID)
 	}
 	fmt.Fprintln(w, "Type /help for commands, /exit to quit.")
-}
-
-func writeHelp(w io.Writer) {
-	fmt.Fprint(w, `Commands:
-  /help            Show this help
-  /stop            Cancel the turn that is currently running
-  /queue           Toggle queue mode (on: new messages wait; off: they interrupt)
-  /queue <message> Queue a message without interrupting the running turn
-  /new             Start a new conversation session (cancels a running turn)
-  /compact         Summarize earlier history into a new session segment
-  /<skill> [args]  Apply an installed skill to this request
-  /exit            Quit
-
-Anything else is sent to the agent.
-`)
 }
 
 func writeAssistant(w io.Writer, message model.Message) {
