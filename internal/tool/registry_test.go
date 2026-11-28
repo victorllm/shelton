@@ -202,7 +202,7 @@ func TestFreezeResolvesToolsetsAndPresets(t *testing.T) {
 			"read_file", "skill_manage", "terminal", "web_search", "write_file",
 		}},
 		{"subagent", []string{
-			"echo", "mcp_fs", "read_file", "skill_manage",
+			"echo", "mcp_fs", "read_file",
 			"terminal", "web_search", "write_file",
 		}},
 		{"readonly", []string{

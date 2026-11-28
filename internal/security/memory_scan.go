@@ -2,10 +2,9 @@ package security
 
 import "regexp"
 
-// memoryPatterns cover the additional risks of durable memory: it is copied
-// into the system prompt at the start of later sessions, so stored secrets and
-// persistence instructions are more dangerous than in ephemeral tool output.
-var memoryPatterns = []injectionPattern{
+// secretPatterns detect credential material that must not be persisted into
+// durable files. They are shared by memory and skills.
+var secretPatterns = []injectionPattern{
 	{
 		kind:        InjectionSecretExposure,
 		description: "private key material",
@@ -29,6 +28,12 @@ var memoryPatterns = []injectionPattern{
 		description: "credential assignment",
 		re:          regexp.MustCompile(`(密钥|密码|口令|令牌)\s*[:=：]\s*[A-Za-z0-9_./+=-]{16,}`),
 	},
+}
+
+// persistencePatterns detect instructions that install durable access or
+// scheduled execution. They are memory-specific because a skill about cron or
+// system administration may discuss these commands legitimately.
+var persistencePatterns = []injectionPattern{
 	{
 		kind:        InjectionPersistence,
 		description: "authorized_keys persistence",
@@ -42,16 +47,23 @@ var memoryPatterns = []injectionPattern{
 	},
 }
 
-// ScanMemory adds memory-specific secret and persistence checks to the generic
-// prompt-injection scan. It never returns matched text.
+// ScanMemory adds secret and persistence checks to the generic prompt-injection
+// scan. Memory is copied into later system prompts, so it is stricter than
+// ordinary skill content. It never returns matched text.
 func ScanMemory(text string) InjectionScan {
+	return scanWithPatterns(text, secretPatterns, persistencePatterns)
+}
+
+func scanWithPatterns(text string, groups ...[]injectionPattern) InjectionScan {
 	scan := ScanInjection(text)
-	for _, pattern := range memoryPatterns {
-		if pattern.re.MatchString(text) {
-			scan.Findings = append(scan.Findings, InjectionFinding{
-				Kind:        pattern.kind,
-				Description: pattern.description,
-			})
+	for _, group := range groups {
+		for _, pattern := range group {
+			if pattern.re.MatchString(text) {
+				scan.Findings = append(scan.Findings, InjectionFinding{
+					Kind:        pattern.kind,
+					Description: pattern.description,
+				})
+			}
 		}
 	}
 	return scan

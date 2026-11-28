@@ -50,6 +50,14 @@ type MemorySnapshotProvider interface {
 	MemorySnapshot() (string, error)
 }
 
+// SkillsIndexProvider supplies the budgeted L0 skills index for a new session
+// prompt. Like memory, it is consulted only when a new snapshot is assembled
+// so the index stays frozen for the lifetime of a session; skills created
+// during a session appear in the next new session.
+type SkillsIndexProvider interface {
+	SkillsIndex() (string, error)
+}
+
 // TurnStatus is the terminal state of one turn. A session is idle before the
 // turn starts and returns to idle after any terminal state.
 type TurnStatus string
@@ -119,6 +127,9 @@ type Options struct {
 	// Memory supplies MEMORY.md and USER.md for new session prompts. Nil
 	// disables the memory layer.
 	Memory MemorySnapshotProvider
+	// Skills supplies the budgeted skills index for new session prompts. Nil
+	// disables the skills layer.
+	Skills SkillsIndexProvider
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -138,6 +149,7 @@ type Runner struct {
 	workspace     string
 	home          string
 	memory        MemorySnapshotProvider
+	skills        SkillsIndexProvider
 
 	mu     sync.Mutex
 	active map[string]string
@@ -217,6 +229,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		workspace:     options.Workspace,
 		home:          options.Home,
 		memory:        options.Memory,
+		skills:        options.Skills,
 		active:        make(map[string]string),
 		snapshots:     make(map[string]prompt.Snapshot),
 	}, nil
@@ -267,11 +280,21 @@ func (r *Runner) snapshotFor(ctx context.Context, sessionID string) (prompt.Snap
 		}
 		memorySnapshot = text
 	}
+	skillsIndex := ""
+	if r.skills != nil {
+		text, skillsErr := r.skills.SkillsIndex()
+		if skillsErr != nil {
+			return prompt.Snapshot{}, model.WrapError(model.CodeInternal,
+				"agent.prompt.skills", skillsErr)
+		}
+		skillsIndex = text
+	}
 	built, err := r.prompt.Build(prompt.BuildOptions{
 		Model:          r.promptModel,
 		Workspace:      r.workspace,
 		Home:           r.home,
 		MemorySnapshot: memorySnapshot,
+		SkillsIndex:    skillsIndex,
 	})
 	if err != nil {
 		return prompt.Snapshot{}, err

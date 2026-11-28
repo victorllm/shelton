@@ -961,3 +961,127 @@ func TestRunnerMemorySnapshotFailureDoesNotPersistTurn(t *testing.T) {
 		t.Fatalf("memory failure persisted history: %+v", history)
 	}
 }
+
+type skillsProviderStub struct {
+	mu    sync.Mutex
+	index string
+	err   error
+	calls int
+}
+
+func (s *skillsProviderStub) SkillsIndex() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return s.index, s.err
+}
+
+func (s *skillsProviderStub) setIndex(index string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index = index
+}
+
+func (s *skillsProviderStub) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func TestRunnerFreezesSkillsIndexPerSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	skills := &skillsProviderStub{index: "alpha: first index"}
+	runner := newTestRunner(t, store, firstProvider, agent.Options{Skills: skills})
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if skills.callCount() != 1 {
+		t.Fatalf("skills calls = %d, want 1", skills.callCount())
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "alpha: first index") {
+		t.Fatalf("first request does not contain skills index: %+v", requests)
+	}
+
+	skills.setIndex("beta: second index")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if skills.callCount() != 1 {
+		t.Fatalf("skills calls after same-session turn = %d, want 1", skills.callCount())
+	}
+	requests = firstProvider.Requests()
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Fatal("system prompt changed within a session")
+	}
+	if systemContains(requests[1], "beta: second index") {
+		t.Fatal("same-session prompt picked up a new skills index")
+	}
+
+	resumedProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("three")},
+		provider.Response{Message: model.AssistantMessage("four")},
+	)
+	resumedSkills := &skillsProviderStub{index: "gamma: resumed index"}
+	resumed := newTestRunner(t, store, resumedProvider, agent.Options{Skills: resumedSkills})
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	if resumedSkills.callCount() != 0 {
+		t.Fatalf("resume read skills %d times, want 0", resumedSkills.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "alpha: first index") {
+		t.Fatalf("resumed request did not reuse frozen skills index: %+v", requests)
+	}
+
+	const secondSessionID = "sess-skills-2"
+	if err := store.CreateSession(ctx, model.Session{
+		ID:             secondSessionID,
+		ConversationID: testConversationID,
+		Source:         model.SourceCLI,
+		Model:          testModelID,
+		Status:         model.SessionActive,
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("create second session: %v", err)
+	}
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: secondSessionID, Text: "new session"}); err != nil {
+		t.Fatalf("new session turn: %v", err)
+	}
+	if resumedSkills.callCount() != 1 {
+		t.Fatalf("new session skills calls = %d, want 1", resumedSkills.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 2 || !systemContains(requests[1], "gamma: resumed index") {
+		t.Fatalf("new session request did not contain fresh skills index: %+v", requests)
+	}
+}
+
+func TestRunnerSkillsIndexFailureDoesNotPersistTurn(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("never")})
+	skills := &skillsProviderStub{err: errors.New("skills unavailable")}
+	runner := newTestRunner(t, store, providerStub, agent.Options{Skills: skills})
+
+	_, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "hello"})
+	if !model.IsCode(err, model.CodeInternal) {
+		t.Fatalf("RunTurn error = %v, want internal", err)
+	}
+	if len(providerStub.Requests()) != 0 {
+		t.Fatal("provider was called despite skills failure")
+	}
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("skills failure persisted history: %+v", history)
+	}
+}

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-07 已完成（2026-11-28；下一步 M1-08）
+- 状态：M1-08 已完成（2026-11-28；下一步 M1-09）
 
 ---
 
@@ -460,7 +460,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-08 Skills 系统（索引、查看、命令、自建）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-06
 - 设计依据：design.md §11
 - 内容：
@@ -472,6 +472,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 写入/导入扫描（先做基础模式）。
 - 产出：`internal/skill` + 工具 + 命令 + 测试。
 - 验收：渐进披露生效；路径逃逸被拒绝；新建技能下一会话出现在索引；斜杠命令不破坏 prompt 缓存。
+- 完成备注：`internal/skill` 解析 YAML frontmatter（name/description/version/platforms/metadata.shelton tags/category/requires_tools/requires_toolsets/fallback_for_tools/fallback_for_toolsets/config），拒绝非法名称/类别/条件、缺失描述/正文、非 UTF-8/NUL、指令覆盖与凭据内容；BOM/CRLF 规范化，单文件上限 1 MiB。发现阶段递归本地与只读 external_dirs（深度 4，跳过隐藏目录与符号链接目录，本地同名优先，最多 1000 个），按平台（`darwin` 归一为 `macos`）与 Manager 固定的工具/toolset 可用性过滤；L0 索引按类别+名称稳定排序，默认 3000 token 预算，采用贪心包含并在超限时输出 `skills_list` 提示。`View`/支持文件读取使用每技能 `PathGuard` 与 `references`/`templates`/`scripts`/`examples`/`assets` 允许列表，拒绝 `../`、绝对路径、符号链接逃逸、非普通文件、二进制与非 UTF-8，并执行 `ScanSkill`。`skill.Manager.Manage` 实现 create/patch/edit/delete/write_file/remove_file：仅可写主目录；create 校验 frontmatter 名称/类别与 agent 创建开关；patch 要求 `old_string` 唯一匹配并重新解析全文；delete 拒绝根目录与越界；支持文件允许受控嵌套目录；目录创建逐级拒绝符号链接，文件写入统一临时文件 + `0600` + fsync + rename。新增 `security.ScanSkill`：复用私钥/API key/凭据赋值模式与通用注入扫描，但允许系统管理类技能讨论 cron/systemd。工具包 `internal/tool/builtin/skills` 提供 `skills_list`、`skill_view`、`skill_manage`（toolset `skills`），参数严格校验、结构化错误码（NOT_FOUND/INVALID_PATH/READ_ONLY/ALREADY_EXISTS/AMBIGUOUS_MATCH/REJECTED/DISABLED/LIMIT/IO）。Runner 新增 `SkillsIndexProvider`，仅在新 prompt 快照构建时读取技能索引，同会话与兼容 resume 复用冻结快照；`app.Chat` 按配置构造 Manager，交互与 `-q` 模式支持 `/<skill> [args]` 展开为带 `<skill>` 块的 user 消息，未知斜杠命令保持原行为，system prompt 不变。subagent 预设排除 `skill_manage`，readonly 预设保持排除。测试覆盖 frontmatter 表驱动、条件过滤、预算/省略提示、外部只读与优先级、路径穿越/符号链接逃逸/恶意文件、全部 manage 动作与原子权限、跨 Manager 并发写、工具响应/错误码、Runner 冻结与 resume、app E2E（索引注入、斜杠命令、system prompt 字节不变、新技能下一会话可见）。限制：Agent 工具循环未接入，chat 不能调用 skills 工具；Hub 导入/quarantine/lock、bundles、`/skills reload`、curator 与类别优先级权重留待后续；chat 尚无注册工具，`requires_*` 技能当前按不可用隐藏；`security.scan_skills` 仍为配置/告警项，扫描始终开启；external_dirs 不展开 `~`/`${VAR}`。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2.5d
 
 #### M1-09 上下文压缩、微压缩与会话血缘
@@ -1069,6 +1070,7 @@ make check
 | 2026-11-28 | M1 | M1-05 审批引擎（manual + 硬黑名单） | done | `internal/approval` 分类器 + Broker（off/smart 回退、超时/取消拒绝、once/session/always/deny、session 隔离、always 两步确认、事件/审计边界）；terminal 执行前授权与容器预留；安全语料、race、终端集成测试；CLI/gateway 前端与 DB/JSONL 审计留 M1-11/M2-01/M2-09；下一步 M1-06 |
 | 2026-11-28 | M1 | M1-06 完整 PromptBuilder | done | 8 层固定顺序 + SOUL/项目根上下文/工具与模型指导 + transient；PathGuard 限制、UTF-8/BOM/CRLF 规范化、20k rune 头尾截断；`internal/security` 注入扫描覆盖指令覆盖/系统 prompt 泄漏/隐藏/凭据/不可见 Unicode；Snapshot Encode/Decode/CacheBoundary 持久化到现有列，Runner 按会话冻结并在 resume 兼容时复用；基础/完整 golden 与优先级、恶意内容、符号链接、截断、冻结恢复测试；`make check`/未缓存 test+race/4 平台交叉编译通过；memory/skills 真实快照、Anthropic cache_control、子目录 hint tracker 留后续；下一步 M1-07 |
 | 2026-11-28 | M1 | M1-07 记忆系统与 `memory` 工具 | done | `internal/memory` 双文件/rune 上限/`§` 多行条目/唯一匹配/重复与超限状态/原子写 0600/跨 Manager 目录锁；`security.ScanMemory` 叠加凭据与持久化扫描并 fail closed；46 字符快照头 + 用量，Runner 新会话注入并冻结、resume 复用；`app.Chat` 接入；`memory` 工具 add/replace/remove 返回实时 entries/usage，cron/subagent/readonly 预设排除；测试覆盖并发、重启、BOM/CRLF、恶意内容、工具与 app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环接入、scan_memory 配置接线、curator 留后续；下一步 M1-08 |
+| 2026-11-28 | M1 | M1-08 Skills 系统 | done | `internal/skill` frontmatter 解析/本地+只读 external 发现/平台与工具条件过滤/3000 token 预算 L0 索引/`View` 支持文件与 PathGuard 逃逸防护/六种 manage 动作与原子 0600 写入；`security.ScanSkill` 复用注入与凭据扫描；`skills_list`/`skill_view`/`skill_manage` 工具与结构化错误；Runner `SkillsIndexProvider` 冻结注入；`app.Chat` 索引接入与 `/<skill>` user 消息展开，system prompt 不变；subagent 预设排除 `skill_manage`；测试覆盖解析/条件/预算/逃逸/恶意内容/工具/快照/app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环、Hub 导入/bundle、`/skills reload`、curator 留后续；下一步 M1-09 |
 
 ---
 

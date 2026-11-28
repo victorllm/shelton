@@ -670,3 +670,180 @@ func TestChatInjectsMemoryFilesIntoNewSession(t *testing.T) {
 		}
 	}
 }
+
+func writeLocalSkill(t *testing.T, home, name, description, body string) {
+	t.Helper()
+	dir := filepath.Join(home, "skills", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir skill: %v", err)
+	}
+	content := "---\nname: " + name + "\ndescription: " + description + "\n---\n" + body + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+}
+
+func systemMessage(t *testing.T, messages []wireMessage) string {
+	t.Helper()
+	for _, message := range messages {
+		if message.Role == "system" {
+			return message.Content
+		}
+	}
+	t.Fatal("request has no system message")
+	return ""
+}
+
+func TestChatInjectsSkillIndexAndExpandsSlashCommand(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+	writeLocalSkill(t, home, "review", "Review code changes", "## Procedure\nRead the diff.")
+
+	first, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("first Chat() error = %v", err)
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	system := systemMessage(t, requests[0])
+	for _, want := range []string{"Available skills", "- review: Review code changes"} {
+		if !strings.Contains(system, want) {
+			t.Errorf("system prompt is missing %q", want)
+		}
+	}
+	if strings.Contains(system, "Read the diff.") {
+		t.Fatal("system prompt contains the skill body instead of only the index")
+	}
+
+	second, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Resume:  first.SessionID,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("/review check auth"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("second Chat() error = %v", err)
+	}
+	if second.SessionID != first.SessionID {
+		t.Fatalf("session = %q, want %q", second.SessionID, first.SessionID)
+	}
+	requests = server.captured()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	if got := systemMessage(t, requests[1]); got != system {
+		t.Fatalf("slash command changed the system prompt")
+	}
+	conversation := conversationOnly(requests[1])
+	last := conversation[len(conversation)-1]
+	for _, want := range []string{
+		`<skill name="review">`,
+		"## Procedure",
+		"Read the diff.",
+		"User arguments: check auth",
+	} {
+		if !strings.Contains(last.Content, want) {
+			t.Errorf("expanded user message is missing %q: %q", want, last.Content)
+		}
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), first.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if got := messages[len(messages)-2].Text(); got != last.Content {
+		t.Errorf("persisted user message = %q, want the expanded skill text", got)
+	}
+}
+
+func TestChatInteractiveSlashSkill(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+	writeLocalSkill(t, home, "review", "Review code changes", "## Procedure\nRead the diff.")
+
+	input := strings.Join([]string{"/review check auth", "/exit", ""}, "\n")
+	var out bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Version: "test",
+		In:      strings.NewReader(input),
+		Out:     &out,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 1 {
+		t.Fatalf("turns = %d, want 1", result.Turns)
+	}
+	if !strings.Contains(out.String(), "reply-1") {
+		t.Errorf("stdout = %q", out.String())
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	conversation := conversationOnly(requests[0])
+	if len(conversation) != 1 || !strings.Contains(conversation[0].Content, "User arguments: check auth") {
+		t.Fatalf("conversation = %#v", conversation)
+	}
+}
+
+func TestChatNewSkillAppearsInNextSessionIndex(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	if _, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("first"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	}); err != nil {
+		t.Fatalf("first Chat() error = %v", err)
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	if system := systemMessage(t, requests[0]); strings.Contains(system, "Available skills") {
+		t.Fatalf("empty skills directory produced an index: %q", system)
+	}
+
+	writeLocalSkill(t, home, "fresh", "Freshly added skill", "# Fresh")
+
+	if _, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("second"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	}); err != nil {
+		t.Fatalf("second Chat() error = %v", err)
+	}
+	requests = server.captured()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	if system := systemMessage(t, requests[1]); !strings.Contains(system, "- fresh: Freshly added skill") {
+		t.Fatalf("new session is missing the new skill: %q", system)
+	}
+}

@@ -155,8 +155,10 @@ var presets = map[string]map[string]bool{
 		"cronjob":        true,
 		"delegate_task":  true,
 		"code_execution": true,
-		// Subagents must not write shared memory (design.md §10.3).
-		"memory": true,
+		// Subagents must not write shared memory or create global skills
+		// (design.md §10.3, §15.3).
+		"memory":       true,
+		"skill_manage": true,
 	},
 	"readonly": {
 		"terminal":     true,
