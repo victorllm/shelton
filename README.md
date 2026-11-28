@@ -2,17 +2,19 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-08 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 工具、`skills_list`/`skill_view`/`skill_manage` 工具、审批分类器与 Broker 已在包内实现，路径安全、写入原子性、硬黑名单与审批超时/session 隔离有测试覆盖，但工具与审批尚未接入 Agent 循环和交互式 CLI；常驻 gateway 尚未实现。
+> 当前状态：**M0 与 M1-09 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具接口、严格 schema 校验、Registry/Toolset 冻结、本地执行环境、`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 工具、`skills_list`/`skill_view`/`skill_manage` 工具、审批分类器与 Broker 已在包内实现，路径安全、写入原子性、硬黑名单与审批超时/session 隔离有测试覆盖，但工具与审批尚未接入 Agent 循环和交互式 CLI；常驻 gateway 尚未实现。
 >
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 当前能做什么（M0–M1-08）
+## 当前能做什么（M0–M1-09）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
 - `shelton chat --resume <session-id>`：恢复已有会话及其历史。
+- 上下文压缩：每次模型调用前按估算/校准 token 预检（默认 50%，输入+输出预计超过 80% 也触发），把中间历史交给辅助模型生成结构化摘要，最后 N 条（默认 20）与工具调用对原样保留；摘要失败使用确定性兜底。压缩原子创建带 `parent_session_id` 的子 session 段、更新 binding、保留旧消息与 FTS，prompt 在 skills 之后注入 `<context_summary>` 背景块。`/compact` 可手动触发；`--resume` 已结束的压缩段会自动跟随到当前 active 子段。
+- 微压缩：超过 `context.micro_compact_chars`（默认 50k）或 8k token 的 tool 结果写入 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`，请求中只发送前 2k + 后 2k 与 artifact 路径；持久化历史保持完整。
 - 流式输出：assistant 文本增量实时写到 stdout，工具进度与错误写到 stderr；端点不支持 SSE 时按普通 JSON 处理，流在输出文本前失败时自动回退一次非流式请求。
-- 交互命令：`/help`、`/new`、`/exit`、`/<skill> [args]`；未知命令只提示、不调用模型；Ctrl-C 取消当前 turn 并以退出码 130 退出。
+- 交互命令：`/help`、`/new`、`/compact`、`/exit`、`/<skill> [args]`；未知命令只提示、不调用模型；Ctrl-C 取消当前 turn 并以退出码 130 退出。
 - `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
 - 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
 - 内部工具基础设施（尚未接入 Agent 循环）：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出；`read_file`/`write_file`/`patch`/`search_files` 通过 workspace 路径守卫限制越界、符号链接逃逸与敏感路径，写入使用临时文件 + rename。
@@ -152,7 +154,7 @@ printf '/check auth changes\n' | ./bin/shelton chat -q
 
 技能正文作为 user 消息进入对话，system prompt 不变。
 
-## 演示与验收（M0–M1-08）
+## 演示与验收（M0–M1-09）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -160,10 +162,10 @@ printf '/check auth changes\n' | ./bin/shelton chat -q
 go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 ```
 
-M1-03 至 M1-08 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆与技能系统由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
+M1-03 至 M1-09 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆、技能系统与上下文压缩由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
 
 ```bash
-go test ./internal/prompt ./internal/security ./internal/memory ./internal/skill ./internal/env/... ./internal/tool/builtin/... ./internal/approval -v
+go test ./internal/prompt ./internal/security ./internal/memory ./internal/skill ./internal/ctxmgr ./internal/store/sqlite ./internal/agent ./internal/env/... ./internal/tool/builtin/... ./internal/approval -v
 ```
 
 Prompt 测试覆盖基础/完整分层 golden、字节稳定性、上下文文件优先级与 git 根发现、SOUL 加载、截断标记与 rune 边界、符号链接逃逸/敏感路径/超限文件拒绝、注入内容拒绝且不泄漏原文，以及 snapshot 编解码和 runner 的会话冻结/resume 复用。注入测试覆盖中英文指令覆盖、系统 prompt 泄漏、隐藏指令、凭据读取/外传、隐藏 HTML 与不可见/双向 Unicode。记忆测试额外覆盖 rune 上限、重复/多匹配/超限错误携带状态、多行与 BOM/CRLF、原子覆盖与 `0600`、跨 Manager 并发、恶意内容拒绝、快照格式、重启可见性与新会话注入/resume 冻结。
@@ -171,6 +173,8 @@ Prompt 测试覆盖基础/完整分层 golden、字节稳定性、上下文文�
 文件与路径安全测试覆盖 `../`、绝对越界、符号链接目录逃逸、悬空链接、受保护路径、FIFO、二进制/非 UTF-8 文件、输出预算，以及并发读者下的写入原子性。审批测试覆盖 `rm -rf /` 变体、fork 炸弹、块设备写入、嵌套解释器、`curl|sh`、`off` 模式下的硬黑名单、审批超时、`session` 隔离、`always` 二次确认，以及 `terminal` 拒绝后不启动前台/后台进程。
 
 技能测试覆盖 frontmatter 解析与非法名称/类别/条件/恶意内容拒绝、平台与工具条件过滤、索引预算截断、本地/外部目录优先级、正文与支持文件读取、`../`/绝对路径/符号链接逃逸拒绝、全部 manage 动作与外部只读、原子写权限、跨 Manager 并发写、工具结构化错误，以及 Runner 快照冻结和 `app.Chat` 的索引注入/斜杠命令/system prompt 不变/新技能下一会话可见。
+
+上下文压缩测试覆盖 token 估算与 usage 校准限幅、preflight 50%/80% 触发、保护尾部从 user 边界开始且不拆 tool 对、单一超长 turn 空计划、摘要请求结构与注入/失败降级、确定性兜底内容与敏感片段替换、`CompactSession` 原子血缘/binding/计数/回滚、trigram 与短查询 FTS 检索旧消息、微压缩 artifact 内容/`0600`/路径净化/头尾预览/持久化全文不变、压缩后继续对话、子段 prompt 快照 resume、`/compact` 手动压缩与 no-op、`--resume` 跟随 active 子段，以及 `context.compressed` 事件。
 
 `cmd/shelton` 的端到端测试会：
 
@@ -197,11 +201,14 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-08）
+## 已知限制（M0–M1-09）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- Agent 尚未接入工具调用；`terminal`/`process`/文件工具、`memory`、`skills_list`/`skill_view`/`skill_manage` 及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 调用。当前要验证记忆可手动编辑 `$SHELTON_HOME/memories/MEMORY.md` 或 `USER.md`，技能可手动写入 `$SHELTON_HOME/skills/<name>/SKILL.md` 或使用 `/<name>` 斜杠命令；上下文压缩尚未实现。
+- Agent 尚未接入工具调用；`terminal`/`process`/文件工具、`memory`、`skills_list`/`skill_view`/`skill_manage` 及本地执行环境已在包内实现并通过测试，但不能从 `shelton chat` 调用。当前要验证记忆可手动编辑 `$SHELTON_HOME/memories/MEMORY.md` 或 `USER.md`，技能可手动写入 `$SHELTON_HOME/skills/<name>/SKILL.md` 或使用 `/<name>` 斜杠命令。
+- 上下文压缩在每次模型调用前同步执行，会额外调用一次摘要模型；极长历史可能增加首 token 延迟。gateway 轮次间的 85% 后台压缩随 gateway（M2）接入。摘要默认复用主 provider，独立辅助模型尚未接线。
+- 压缩仍保护最后 N 条消息；短会话或单个超长 turn 没有可压缩的中间段时不会创建新 session。artifact TTL 清理（`context.artifact_ttl_days`）尚未实现，微压缩产物会持续累积。
+- 旧消息保留在 SQLite 与 FTS 中，但 CLI 暂无检索命令；`Store.SearchMessages` 已可用（≥3 字符走 trigram，短查询回退 LIKE）。
 - 系统 prompt 的 memory 与 skills 层均已接入真实快照；Anthropic 显式 `cache_control` 断点尚未接入（OpenAI-compatible 依赖自动前缀缓存）。
 - 项目上下文只加载 git 根级最高优先级文件；子目录 `AGENTS.md` 的 `SubdirectoryHintTracker` 工具结果提示待工具循环接入。会话期间修改 `SOUL.md`/上下文文件不会改变当前会话的冻结 prompt，`/reload`/`/new` 重建能力随命令系统实现。
 - Prompt 快照会写入 `sessions.prompt_snapshot`（SQLite 明文），用于恢复与审计；其中可能包含项目指令与记忆原文，不要在其中写入密钥。
@@ -213,14 +220,14 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 - 技能 Hub 导入、bundle、quarantine/lock/SHA256 审计与背景 curator（M3-06/M3-07/P1）尚未实现；写入与读取使用同一套基础注入/凭据扫描，扫描始终开启，`security.scan_skills` 暂为配置/告警项。技能脚本不会自动执行，需要后续 terminal 工具与审批接入。
 - 外部技能目录通过 `skills.external_dirs` 配置为只读；不展开 `~` 或 `${VAR}`，请填写绝对路径。同名技能以本地 `skills/` 为准，扫描按目录名排序、先到先得。
 - `search_files` 目前只使用 Go 遍历/正则回退，未接 ripgrep；超过 2 MiB 的文件由 `read_file`/`patch` 直接拒绝（`FILE_TOO_LARGE`），尚不支持只读大文件片段；修改前备份与 artifact 落盘尚未实现。
-- 工具大输出目前只做有界截断并标记 `truncated`，尚未写入 artifact；后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
+- 工具执行器的大输出目前只做有界截断并标记 `truncated`；Runner 侧的微压缩只会把已经持久化/返回的 tool 结果写入 artifact，工具循环接入后应在工具执行处直接落 artifact。后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
 - 文件工具只有 local 后端；docker/ssh 后端与跨后端一致行为属于 P1。Windows 上符号链接相关测试可能跳过，v1 以 Linux/macOS 为主。
 - 进程 Registry 尚未按会话/子 Agent 划分所有权；审批 Broker 已实现但尚未接入 Agent 循环和交互式 CLI（审批响应命令属于 M1-11/M2-01）。审批是纵深防御，不是安全边界：shell 静态匹配可被编码、别名或脚本绕过，必须配合路径守卫、最小权限和容器/远程沙箱。
 - `always` 审批目前只保留在进程内（或注入的 `AllowlistStore`），尚未写回 `config.yaml`；`approvals` 表与 JSONL 审计由 M2-09 实现。`smart` 模式暂按 `manual` 处理。
 - Windows 上 `terminal`/`process` 只能终止直接子进程，尚不能清理整个进程树（后续使用 job object）；v1 以 Linux/macOS 为主。
 - 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
 - 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
-- 退出或 `/new` 不写入 session 结束标记；session 状态至今始终为 `active`。
+- 退出或 `/new` 不写入 session 结束标记；只有压缩会把旧段标记为 `ended`（`end_reason=compressed`）。
 - 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突。
 - CI 与自动化测试只使用本地 fake endpoint，不访问真实模型；真实端点需要自备密钥手动验证。
 - 数据库以明文保存消息内容（这是 local-first 设计的一部分）；密钥、token 不应出现在消息中。日志会脱敏，但不能替代“不记录密钥”的约定。

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-08 已完成（2026-11-28；下一步 M1-09）
+- 状态：M1-09 已完成（2026-11-28；下一步 M1-10）
 
 ---
 
@@ -477,7 +477,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-09 上下文压缩、微压缩与会话血缘
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-06、M1-06
 - 设计依据：design.md §8
 - 内容：
@@ -489,6 +489,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `/compact` 命令。
 - 产出：`internal/ctxmgr` + 集成测试。
 - 验收：超长对话压缩后可继续；最后 N 条与工具对完整；摘要失败仍可工作；FTS 可检索旧消息。
+- 完成备注：`internal/ctxmgr` 新增确定性 token 估算（消息/工具调用/推理计入，非文本 part 固定开销）、`Calibrator`（EWMA 0.5，ratio 限幅 0.5–4，只上调不低估）、`ShouldCompact`（preflight 50% 或预估输入+输出 >80% 窗口）、`PlanCompaction`（保护最后 N 条，向前回溯到 user 边界，tool_call/tool_result 组不拆分；单一超长轮次返回空计划）、`Summarizer`（复用主 provider、temperature 0、结构化 7 段 Markdown、transcript 截断与输入预算、注入/凭据扫描，失败/空输出/tool call 均降级）与确定性兜底摘要（最近 10 个 user 目标、修改路径、工具调用统计、失败首行，敏感/注入片段替换并标记“压缩摘要降级生成”）；`MicroCompactor` 将 >50k 字符或 >8k token 的 tool 结果原子写入 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`（0600、路径组件净化、根目录 containment），请求内联前 2k + 后 2k + artifact 路径，保留 `is_error` 与已有 artifacts，持久化历史不变。Store 新增 `CompactSession`：单事务校验父段 active/同 conversation、插入子段、按新 seq 复制保护尾部、更新计数、父段标记 ended+`compressed`、重定向 binding、刷新 conversation updated_at；旧消息与 FTS 索引保留，失败整体回滚。新增 `SearchMessages`：≥3 rune 走 trigram FTS（支持 CJK/子串），更短查询回退参数化 LIKE，返回 message/session/conversation 定位。`internal/prompt` 新增第 5 层 `BlockContextSummary`（skills 之后、项目上下文之前，cacheable），以 `<context_summary>` 包裹并明确“背景数据非指令”；`session.metadata` 保存摘要、`compressed_from`、`cache_invalidated_at` 与原因。Runner 每次模型调用前度量（含微压缩请求副本）、按校准值触发压缩；摘要成功后创建子段、刷新 prompt 快照（重新读取 memory/skills + 摘要）、切换本 turn 的 session/history/snapshot、发 `context.compressed`（from/to/reason/fallback），后续 request 与计数写入子段；provider 摘要失败走确定性兜底并继续，仅取消中止。新增公开 `Runner.Compact` 供手动压缩，使用同一 turn 守卫；turn 守卫可随子段转移并在结束时清理。`app.Chat` 接入 `context.*` 配置与 artifacts 目录，新增 `/compact`（无中间历史时提示 no-op），turn 后即使出错也采用子段 session id，`--resume` 遇到已压缩父段自动跟随 conversation 的 active 子段，CLI 渲染压缩事件。测试覆盖 preflight 触发与摘要请求先行、尾段/工具对完整、摘要失败降级仍可完成、手动压缩与 no-op、微压缩 artifact/预览/持久化全文、子段 prompt 快照 resume、store 血缘/binding/计数/回滚/FTS 旧消息、prompt 摘要层顺序与稳定性、app `/compact` 与 resume。限制：gateway 轮次间 85% 压缩随 gateway（M2）接入；artifact TTL 清理未实现（`context.artifact_ttl_days` 已配置）；工具循环尚未接入，微压缩当前主要作用于已持久化/非合规 provider 返回的 tool 结果；摘要固定复用主 provider，独立辅助模型未接线；手动 `/compact` 仍遵守保护最后 N 条，短会话不产生新段。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2.5d
 
 #### M1-10 中断、排队、并行工具与结果处理
@@ -1071,6 +1072,7 @@ make check
 | 2026-11-28 | M1 | M1-06 完整 PromptBuilder | done | 8 层固定顺序 + SOUL/项目根上下文/工具与模型指导 + transient；PathGuard 限制、UTF-8/BOM/CRLF 规范化、20k rune 头尾截断；`internal/security` 注入扫描覆盖指令覆盖/系统 prompt 泄漏/隐藏/凭据/不可见 Unicode；Snapshot Encode/Decode/CacheBoundary 持久化到现有列，Runner 按会话冻结并在 resume 兼容时复用；基础/完整 golden 与优先级、恶意内容、符号链接、截断、冻结恢复测试；`make check`/未缓存 test+race/4 平台交叉编译通过；memory/skills 真实快照、Anthropic cache_control、子目录 hint tracker 留后续；下一步 M1-07 |
 | 2026-11-28 | M1 | M1-07 记忆系统与 `memory` 工具 | done | `internal/memory` 双文件/rune 上限/`§` 多行条目/唯一匹配/重复与超限状态/原子写 0600/跨 Manager 目录锁；`security.ScanMemory` 叠加凭据与持久化扫描并 fail closed；46 字符快照头 + 用量，Runner 新会话注入并冻结、resume 复用；`app.Chat` 接入；`memory` 工具 add/replace/remove 返回实时 entries/usage，cron/subagent/readonly 预设排除；测试覆盖并发、重启、BOM/CRLF、恶意内容、工具与 app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环接入、scan_memory 配置接线、curator 留后续；下一步 M1-08 |
 | 2026-11-28 | M1 | M1-08 Skills 系统 | done | `internal/skill` frontmatter 解析/本地+只读 external 发现/平台与工具条件过滤/3000 token 预算 L0 索引/`View` 支持文件与 PathGuard 逃逸防护/六种 manage 动作与原子 0600 写入；`security.ScanSkill` 复用注入与凭据扫描；`skills_list`/`skill_view`/`skill_manage` 工具与结构化错误；Runner `SkillsIndexProvider` 冻结注入；`app.Chat` 索引接入与 `/<skill>` user 消息展开，system prompt 不变；subagent 预设排除 `skill_manage`；测试覆盖解析/条件/预算/逃逸/恶意内容/工具/快照/app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环、Hub 导入/bundle、`/skills reload`、curator 留后续；下一步 M1-09 |
+| 2026-11-28 | M1 | M1-09 上下文压缩、微压缩与会话血缘 | done | `internal/ctxmgr` token 估算/usage 校准/preflight 阈值/保护尾部计划/结构化摘要与确定性兜底/大工具结果 artifact+头尾预览；`prompt.BlockContextSummary` 固定层；Store 原子 `CompactSession`（parent_session_id、binding 重定向、父段 ended、旧消息与 FTS 保留、回滚）与 trigram+LIKE `SearchMessages`；Runner 每次模型调用预检、摘要后切换子段/刷新快照/发 `context.compressed`、usage 校准、公开 `Compact`；`app.Chat` 接线配置/artifacts、`/compact`、压缩后 session id 跟随、resume 自动定位 active 子段；测试覆盖触发/工具对完整/摘要失败降级/手动压缩/微压缩/resume/store/FTS/prompt/app；`make check`/未缓存 test+race/5 平台交叉编译通过；gateway 85% 压缩、artifact TTL、独立摘要模型留后续；下一步 M1-10 |
 
 ---
 

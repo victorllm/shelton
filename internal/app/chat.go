@@ -64,6 +64,7 @@ type chatStore interface {
 	CreateConversation(ctx context.Context, conversation model.Conversation) error
 	CreateSession(ctx context.Context, session model.Session) error
 	GetSession(ctx context.Context, id string) (model.Session, error)
+	ActiveSession(ctx context.Context, conversationID string) (model.Session, error)
 }
 
 // Chat runs the standalone chat frontend. It holds the profile runtime lock,
@@ -190,6 +191,11 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		Home:          res.Paths.Home(),
 		Memory:        memories,
 		Skills:        skills,
+
+		ProtectLastN:       cfg.Context.ProtectLastN,
+		PreflightThreshold: cfg.Context.PreflightThreshold,
+		MicroCompactChars:  cfg.Context.MicroCompactChars,
+		ArtifactsDir:       res.Paths.ArtifactsDir(),
 	})
 	if err != nil {
 		return result, err
@@ -252,6 +258,7 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 
 	fmt.Fprintf(c.errOut, "session: %s\n", c.sessionID)
 	turn, streamed, err := c.runTurn(ctx, text)
+	result.SessionID = c.sessionID
 	if err != nil {
 		if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
 			return result, canceledChatError(ctx, err)
@@ -317,6 +324,29 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 				result.SessionID = sessionID
 				fmt.Fprintf(c.out, "session: %s\n", sessionID)
 				continue
+			case "/compact":
+				compacted, err := c.runner.Compact(ctx, c.sessionID)
+				if err != nil {
+					if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
+						return result, canceledChatError(ctx, err)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", err)
+					continue
+				}
+				if compacted.SessionID != "" {
+					c.sessionID = compacted.SessionID
+					result.SessionID = c.sessionID
+				}
+				if !compacted.Compressed {
+					fmt.Fprintln(c.out, "nothing to compact")
+					continue
+				}
+				fmt.Fprintf(c.out, "compacted: session %s (summarized %d messages)\n",
+					c.sessionID, compacted.MessagesSummarized)
+				if compacted.SummaryFallback {
+					fmt.Fprintln(c.errOut, "note: summary model unavailable; used deterministic fallback")
+				}
+				continue
 			}
 			if strings.HasPrefix(line, "/") {
 				expanded, found, err := c.expandSkillCommand(ctx, line)
@@ -335,6 +365,7 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 			}
 
 			turn, streamed, err := c.runTurn(ctx, line)
+			result.SessionID = c.sessionID
 			if err != nil {
 				if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
 					return result, canceledChatError(ctx, err)
@@ -409,7 +440,17 @@ func resolveChatSession(ctx context.Context, store chatStore, resume, modelSpec 
 			return "", false, model.WrapErrorf(code, "app.chat.resume", err,
 				"session %q", resume)
 		}
-		return session.ID, true, nil
+		if session.Status == model.SessionActive {
+			return session.ID, true, nil
+		}
+		// A compressed segment is ended; resumes follow the conversation to
+		// its current active child so the next turn does not fail.
+		active, activeErr := store.ActiveSession(ctx, session.ConversationID)
+		if activeErr != nil {
+			return "", false, model.WrapErrorf(model.CodeConflict, "app.chat.resume", activeErr,
+				"session %q has no active segment", resume)
+		}
+		return active.ID, true, nil
 	}
 	sessionID, err := newChatSession(ctx, store, modelSpec)
 	if err != nil {
@@ -560,6 +601,7 @@ func writeHelp(w io.Writer) {
 	fmt.Fprint(w, `Commands:
   /help            Show this help
   /new             Start a new conversation session
+  /compact         Summarize earlier history into a new session segment
   /<skill> [args]  Apply an installed skill to this request
   /exit            Quit
 

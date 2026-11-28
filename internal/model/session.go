@@ -30,6 +30,18 @@ func (c Conversation) Validate() error {
 	return nil
 }
 
+// Session end reasons and metadata keys shared by ctxmgr, the store and the
+// agent runner. Compression creates a child segment; the parent keeps its
+// messages and records why it ended.
+const (
+	SessionEndReasonCompressed = "compressed"
+
+	SessionMetadataContextSummary         = "context_summary"
+	SessionMetadataCompressedFrom         = "compressed_from"
+	SessionMetadataCacheInvalidatedAt     = "cache_invalidated_at"
+	SessionMetadataCacheInvalidationCause = "cache_invalidation_reason"
+)
+
 // Session is one active/compressed segment inside a conversation.
 type Session struct {
 	ID              string            `json:"id"`

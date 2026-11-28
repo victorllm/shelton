@@ -2,15 +2,19 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"shelton/internal/ctxmgr"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/prompt"
@@ -23,6 +27,9 @@ const (
 	DefaultMaxIterations = 200
 
 	interruptedTurnNotice = "The previous turn was interrupted before it completed."
+
+	compactionReasonPreflight = "preflight"
+	compactionReasonManual    = "manual"
 )
 
 // Store is the persistence subset used by the agent loop. It is declared here
@@ -32,6 +39,8 @@ type Store interface {
 	AppendMessages(ctx context.Context, sessionID string, messages []model.Message) ([]model.Message, error)
 	Messages(ctx context.Context, sessionID string) ([]model.Message, error)
 	AddSessionUsage(ctx context.Context, sessionID string, usage model.Usage) error
+	GetSession(ctx context.Context, id string) (model.Session, error)
+	CompactSession(ctx context.Context, parentSessionID string, child model.Session, tail []model.Message) ([]model.Message, error)
 }
 
 // PromptSnapshotStore is the optional persistence used to freeze a session's
@@ -130,6 +139,21 @@ type Options struct {
 	// Skills supplies the budgeted skills index for new session prompts. Nil
 	// disables the skills layer.
 	Skills SkillsIndexProvider
+	// ProtectLastN is the number of recent messages kept verbatim when the
+	// conversation is compacted. Zero means ctxmgr.DefaultProtectLastN.
+	ProtectLastN int
+	// PreflightThreshold is the estimated context-window fraction that
+	// triggers compaction before a model call. Zero means
+	// ctxmgr.DefaultPreflightThreshold.
+	PreflightThreshold float64
+	// MicroCompactChars is the rune threshold for moving a large tool result
+	// into an artifact and sending only a head/tail preview. Zero means
+	// ctxmgr.DefaultMicroCompactChars. Micro-compaction also requires
+	// ArtifactsDir.
+	MicroCompactChars int
+	// ArtifactsDir is the root directory for micro-compacted tool output. Empty
+	// disables micro-compaction.
+	ArtifactsDir string
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -150,6 +174,11 @@ type Runner struct {
 	home          string
 	memory        MemorySnapshotProvider
 	skills        SkillsIndexProvider
+
+	protectLastN       int
+	preflightThreshold float64
+	micro              *ctxmgr.MicroCompactor
+	calibrator         *ctxmgr.Calibrator
 
 	mu     sync.Mutex
 	active map[string]string
@@ -213,25 +242,62 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		logger = slog.Default()
 	}
 
+	protectLastN := options.ProtectLastN
+	if protectLastN == 0 {
+		protectLastN = ctxmgr.DefaultProtectLastN
+	}
+	if protectLastN < 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"protect last n must be positive")
+	}
+	preflight := options.PreflightThreshold
+	if preflight == 0 {
+		preflight = ctxmgr.DefaultPreflightThreshold
+	}
+	if preflight <= 0 || preflight >= 1 {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"preflight threshold must be between 0 and 1")
+	}
+	microChars := options.MicroCompactChars
+	if microChars == 0 {
+		microChars = ctxmgr.DefaultMicroCompactChars
+	}
+	if microChars < 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"micro compact chars must be positive")
+	}
+	var micro *ctxmgr.MicroCompactor
+	if strings.TrimSpace(options.ArtifactsDir) != "" {
+		compactor, err := ctxmgr.NewMicroCompactor(options.ArtifactsDir, microChars)
+		if err != nil {
+			return nil, model.WrapError(model.CodeInvalidInput, "agent.new_runner", err)
+		}
+		micro = compactor
+	}
+
 	promptModel := target.Info
 	promptModel.MaxOutputTokens = maxTokens
 
 	return &Runner{
-		store:         store,
-		target:        target,
-		prompt:        prompt.NewBuilder(),
-		promptModel:   promptModel,
-		maxIterations: maxIterations,
-		maxTokens:     maxTokens,
-		temperature:   temperature,
-		logger:        logger,
-		eventSink:     options.EventSink,
-		workspace:     options.Workspace,
-		home:          options.Home,
-		memory:        options.Memory,
-		skills:        options.Skills,
-		active:        make(map[string]string),
-		snapshots:     make(map[string]prompt.Snapshot),
+		store:              store,
+		target:             target,
+		prompt:             prompt.NewBuilder(),
+		promptModel:        promptModel,
+		maxIterations:      maxIterations,
+		maxTokens:          maxTokens,
+		temperature:        temperature,
+		logger:             logger,
+		eventSink:          options.EventSink,
+		workspace:          options.Workspace,
+		home:               options.Home,
+		memory:             options.Memory,
+		skills:             options.Skills,
+		protectLastN:       protectLastN,
+		preflightThreshold: preflight,
+		micro:              micro,
+		calibrator:         &ctxmgr.Calibrator{},
+		active:             make(map[string]string),
+		snapshots:          make(map[string]prompt.Snapshot),
 	}, nil
 }
 
@@ -271,6 +337,32 @@ func (r *Runner) snapshotFor(ctx context.Context, sessionID string) (prompt.Snap
 		}
 	}
 
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return prompt.Snapshot{}, err
+	}
+	summary := ""
+	if session.Metadata != nil {
+		summary = session.Metadata[model.SessionMetadataContextSummary]
+	}
+	if err := ctx.Err(); err != nil {
+		return prompt.Snapshot{}, model.WrapError(model.CodeCanceled, "agent.prompt", err)
+	}
+	_, canPersist := r.store.(PromptSnapshotStore)
+	built, err := r.buildSnapshot(ctx, summary, sessionID, canPersist)
+	if err != nil {
+		return prompt.Snapshot{}, err
+	}
+	r.cacheSnapshot(sessionID, built)
+	return built, nil
+}
+
+// buildSnapshot assembles a prompt from the current memory and skills
+// providers. A non-empty summary is rendered in the context_summary block and
+// makes the snapshot incompatible with any earlier one. When persistID is
+// non-empty the snapshot is stored for that session; compression builds the
+// child snapshot before inserting the child row and persists it in that row.
+func (r *Runner) buildSnapshot(ctx context.Context, summary, persistID string, persist bool) (prompt.Snapshot, error) {
 	memorySnapshot := ""
 	if r.memory != nil {
 		text, memoryErr := r.memory.MemorySnapshot()
@@ -295,20 +387,25 @@ func (r *Runner) snapshotFor(ctx context.Context, sessionID string) (prompt.Snap
 		Home:           r.home,
 		MemorySnapshot: memorySnapshot,
 		SkillsIndex:    skillsIndex,
+		ContextSummary: summary,
 	})
 	if err != nil {
 		return prompt.Snapshot{}, err
 	}
-	if store, ok := r.store.(PromptSnapshotStore); ok {
+	if persist {
+		store, ok := r.store.(PromptSnapshotStore)
+		if !ok {
+			return prompt.Snapshot{}, model.NewError(model.CodeInternal, "agent.prompt",
+				"store does not support prompt snapshots")
+		}
 		encoded, err := built.Encode()
 		if err != nil {
 			return prompt.Snapshot{}, err
 		}
-		if err := store.SetSessionPromptSnapshot(ctx, sessionID, encoded); err != nil {
+		if err := store.SetSessionPromptSnapshot(ctx, persistID, encoded); err != nil {
 			return prompt.Snapshot{}, err
 		}
 	}
-	r.cacheSnapshot(sessionID, built)
 	return built, nil
 }
 
@@ -322,6 +419,287 @@ func (r *Runner) cacheSnapshot(sessionID string, snapshot prompt.Snapshot) {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
 	r.snapshots[sessionID] = snapshot
+}
+
+// CompactResult reports one manual compaction attempt. Compressed is false when
+// the history is too short or is a single long turn with no earlier user
+// boundary; callers may treat that as a no-op.
+type CompactResult struct {
+	SessionID          string
+	PreviousSessionID  string
+	Compressed         bool
+	MessagesSummarized int
+	SummaryFallback    bool
+}
+
+// Compact forces compaction of the session's current segment. It takes the
+// same per-session turn guard as RunTurn, so it cannot race an active turn.
+func (r *Runner) Compact(ctx context.Context, sessionID string) (CompactResult, error) {
+	if ctx == nil {
+		return CompactResult{}, model.NewError(model.CodeInvalidInput, "agent.compact", "context is nil")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return CompactResult{}, model.NewError(model.CodeInvalidInput, "agent.compact", "session id is empty")
+	}
+	turnID, release, err := r.beginTurn(sessionID)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	defer release()
+
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	if session.Status != model.SessionActive {
+		return CompactResult{}, model.NewError(model.CodeConflict, "agent.compact",
+			fmt.Sprintf("session %q is not active", sessionID))
+	}
+	history, err := r.store.Messages(ctx, sessionID)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	if len(history) == 0 {
+		return CompactResult{SessionID: sessionID, PreviousSessionID: sessionID}, nil
+	}
+	outcome, err := r.compact(ctx, compactionReasonManual, session, turnID, history)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	result := CompactResult{
+		SessionID:          sessionID,
+		PreviousSessionID:  sessionID,
+		Compressed:         outcome.compacted,
+		MessagesSummarized: outcome.summarized,
+		SummaryFallback:    outcome.fallback,
+	}
+	if outcome.compacted {
+		result.SessionID = outcome.session.ID
+	}
+	return result, nil
+}
+
+type compactionOutcome struct {
+	compacted  bool
+	session    model.Session
+	snapshot   prompt.Snapshot
+	history    []model.Message
+	summarized int
+	fallback   bool
+}
+
+// compact summarizes the middle of a history and atomically starts a child
+// segment. A provider failure falls back to a deterministic summary; only
+// cancellation aborts. The caller owns the turn guard and applies the returned
+// session/history/snapshot to its local turn state.
+func (r *Runner) compact(ctx context.Context, reason string, parent model.Session, turnID string, history []model.Message) (compactionOutcome, error) {
+	plan, err := ctxmgr.PlanCompaction(history, r.protectLastN)
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	if plan.Empty() {
+		return compactionOutcome{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return compactionOutcome{}, model.WrapError(model.CodeCanceled, "agent.compact", err)
+	}
+
+	summaryText, summaryFallback, summaryUsage, err := r.summarize(ctx, plan.Middle)
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
+		if err := r.store.AddSessionUsage(ctx, parent.ID, summaryUsage); err != nil {
+			return compactionOutcome{}, err
+		}
+	}
+
+	now := time.Now().UTC()
+	childID, err := newSessionID()
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	child := model.Session{
+		ID:              childID,
+		ConversationID:  parent.ConversationID,
+		ParentSessionID: parent.ID,
+		Source:          parent.Source,
+		Model:           r.target.Model,
+		Status:          model.SessionActive,
+		StartedAt:       now,
+		Metadata: map[string]string{
+			model.SessionMetadataContextSummary:         summaryText,
+			model.SessionMetadataCompressedFrom:         parent.ID,
+			model.SessionMetadataCacheInvalidatedAt:     strconv.FormatInt(now.Unix(), 10),
+			model.SessionMetadataCacheInvalidationCause: reason,
+		},
+	}
+	childSnapshot, err := r.buildSnapshot(ctx, summaryText, "", false)
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	encoded, err := childSnapshot.Encode()
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	child.PromptSnapshot = encoded
+
+	storedTail, err := r.store.CompactSession(ctx, parent.ID, child, plan.Tail)
+	if err != nil {
+		return compactionOutcome{}, err
+	}
+	r.cacheSnapshot(child.ID, childSnapshot)
+	r.adoptTurn(parent.ID, child.ID, turnID)
+
+	r.logger.Info("compacted conversation",
+		observability.Component("agent"),
+		observability.SessionID(parent.ID),
+		observability.TurnID(turnID),
+		slog.String("new_session", child.ID),
+		slog.String("reason", reason),
+		slog.Int("summarized_messages", len(plan.Middle)),
+		slog.Bool("summary_fallback", summaryFallback))
+	r.emitCompressedEvent(ctx, parent, child, plan, summaryFallback, reason, turnID)
+
+	return compactionOutcome{
+		compacted:  true,
+		session:    child,
+		snapshot:   childSnapshot,
+		history:    storedTail,
+		summarized: len(plan.Middle),
+		fallback:   summaryFallback,
+	}, nil
+}
+
+func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string, bool, model.Usage, error) {
+	maxSummary, inputBudget := r.summaryBudget()
+	if inputBudget <= 0 || maxSummary <= 0 {
+		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, nil
+	}
+	summarizer, err := ctxmgr.NewSummarizer(ctxmgr.SummarizerOptions{
+		Provider:         r.target.Provider,
+		Model:            r.target.Model,
+		MaxTokens:        maxSummary,
+		InputTokenBudget: inputBudget,
+	})
+	if err != nil {
+		// Configuration cannot be wrong after NewRunner validated the target;
+		// degrade rather than fail the turn.
+		r.logger.Warn("summarizer unavailable; using deterministic summary",
+			observability.Component("agent"),
+			observability.Err(err))
+		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, nil
+	}
+	result := summarizer.Summarize(ctx, middle)
+	if result.Err != nil {
+		if ctx.Err() != nil || model.IsCode(result.Err, model.CodeCanceled) {
+			return "", false, model.Usage{}, model.WrapError(model.CodeCanceled,
+				"agent.compact.summary", result.Err)
+		}
+		r.logger.Warn("summary provider failed; using deterministic summary",
+			observability.Component("agent"),
+			observability.Err(result.Err))
+	}
+	if strings.TrimSpace(result.Text) == "" {
+		return ctxmgr.DeterministicSummary(middle), true, result.Usage, nil
+	}
+	return result.Text, result.Fallback, result.Usage, nil
+}
+
+// summaryBudget reserves enough room for the summary call itself. The caps keep
+// a very large context window from producing an expensive, unbounded summary.
+func (r *Runner) summaryBudget() (maxSummary int, inputBudget int) {
+	maxSummary = r.promptModel.ContextWindow / 8
+	if maxSummary < 256 {
+		maxSummary = 256
+	}
+	if maxSummary > 1200 {
+		maxSummary = 1200
+	}
+	if r.maxTokens > 0 && maxSummary > r.maxTokens {
+		maxSummary = r.maxTokens
+	}
+	if maxSummary < 1 {
+		maxSummary = 1
+	}
+	inputBudget = r.promptModel.ContextWindow - maxSummary - 256
+	if inputBudget < 256 {
+		inputBudget = 256
+	}
+	return maxSummary, inputBudget
+}
+
+func (r *Runner) estimateRequest(snapshot prompt.Snapshot, messages []model.Message) int {
+	return snapshot.EstimatedTokens + ctxmgr.EstimateMessages(messages)
+}
+
+func (r *Runner) shouldCompact(snapshot prompt.Snapshot, messages []model.Message) bool {
+	estimated := r.estimateRequest(snapshot, messages)
+	if r.calibrator != nil {
+		estimated = r.calibrator.Scale(estimated)
+	}
+	return ctxmgr.ShouldCompact(estimated, r.promptModel.ContextWindow, r.maxTokens, r.preflightThreshold)
+}
+
+func (r *Runner) microCompact(ctx context.Context, history []model.Message, session model.Session, turnID string) []model.Message {
+	if r.micro == nil {
+		return append([]model.Message(nil), history...)
+	}
+	compacted, _, err := r.micro.CompactMessages(history, session.ConversationID, turnID)
+	if err != nil {
+		// Micro-compaction is an optimization; the full history is still a
+		// valid request and the provider can decide whether it fits.
+		r.logger.Warn("micro-compaction failed; sending full history",
+			observability.Component("agent"),
+			observability.SessionID(session.ID),
+			observability.TurnID(turnID),
+			observability.Err(err))
+		return append([]model.Message(nil), history...)
+	}
+	return compacted
+}
+
+func (r *Runner) emitCompressedEvent(ctx context.Context, parent, child model.Session, plan ctxmgr.CompactionPlan, fallback bool, reason, turnID string) {
+	data, err := json.Marshal(map[string]any{
+		"from_session_id":     parent.ID,
+		"to_session_id":       child.ID,
+		"summarized_messages": len(plan.Middle),
+		"tail_messages":       len(plan.Tail),
+		"summary_fallback":    fallback,
+		"reason":              reason,
+	})
+	if err != nil {
+		return
+	}
+	r.emitEvent(ctx, model.Event{
+		Type:           model.EventContextCompressed,
+		At:             time.Now().UTC(),
+		SessionID:      child.ID,
+		ConversationID: child.ConversationID,
+		TurnID:         turnID,
+		Text:           fmt.Sprintf("context compacted: %d messages summarized", len(plan.Middle)),
+		Data:           data,
+	})
+}
+
+// adoptTurn adds the child session to the active-turn map so a concurrent
+// caller cannot start a second turn on the newly-created segment before this
+// turn finishes. releaseTurn removes every key owned by the same turn id.
+func (r *Runner) adoptTurn(oldSessionID, newSessionID, turnID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active[oldSessionID] == turnID {
+		r.active[newSessionID] = turnID
+	}
+}
+
+func newSessionID() (string, error) {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", model.WrapError(model.CodeInternal, "agent.session_id", err)
+	}
+	return "sess-" + hex.EncodeToString(raw[:]), nil
 }
 
 // RunTurn appends one user message, calls the provider, and persists the final
@@ -382,6 +760,14 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 
 	r.emitEvent(ctx, newEvent(model.EventTurnStarted))
 
+	session, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return turnFailure(result, err)
+	}
+	if session.Status != model.SessionActive {
+		return turnFailure(result, model.NewError(model.CodeConflict, "agent.turn",
+			fmt.Sprintf("session %q is not active", sessionID)))
+	}
 	history, err := r.prepareHistory(ctx, sessionID, turnID)
 	if err != nil {
 		return turnFailure(result, err)
@@ -411,10 +797,35 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		iterations++
 		result.Iterations = iterations
 
+		requestHistory := r.microCompact(ctx, history, session, turnID)
+		if r.shouldCompact(snapshot, requestHistory) {
+			outcome, compactErr := r.compact(ctx, compactionReasonPreflight, session, turnID, history)
+			switch {
+			case compactErr != nil && (ctx.Err() != nil || model.IsCode(compactErr, model.CodeCanceled)):
+				return turnFailure(result, compactErr)
+			case compactErr != nil:
+				// Compression is best-effort at this point: the request may
+				// still fit, and failing here would lose a recoverable turn.
+				r.logger.Warn("preflight compaction failed",
+					observability.Component("agent"),
+					observability.SessionID(sessionID),
+					observability.TurnID(turnID),
+					observability.Err(compactErr))
+			case outcome.compacted:
+				session = outcome.session
+				sessionID = session.ID
+				history = outcome.history
+				snapshot = outcome.snapshot
+				result.SessionID = sessionID
+				requestHistory = r.microCompact(ctx, history, session, turnID)
+			}
+		}
+		requestEstimate := r.estimateRequest(snapshot, requestHistory)
+
 		request := provider.Request{
 			Model:       r.target.Model,
 			System:      snapshot.ProviderBlocks(),
-			Messages:    append([]model.Message(nil), history...),
+			Messages:    requestHistory,
 			Temperature: cloneTemperature(r.temperature),
 			MaxTokens:   r.maxTokens,
 			CacheKey:    snapshot.ContentHash,
@@ -455,6 +866,9 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		}
 		totalUsage.Add(response.Usage)
 		result.Usage = totalUsage
+		if r.calibrator != nil {
+			r.calibrator.Observe(requestEstimate, response.Usage.InputTokens)
+		}
 		if err := r.store.AddSessionUsage(ctx, sessionID, response.Usage); err != nil {
 			return turnFailure(result, err)
 		}
@@ -571,8 +985,10 @@ func (r *Runner) beginTurn(sessionID string) (string, func(), error) {
 	release := func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.active[sessionID] == turnID {
-			delete(r.active, sessionID)
+		for id, activeTurn := range r.active {
+			if activeTurn == turnID {
+				delete(r.active, id)
+			}
 		}
 	}
 	return turnID, release, nil

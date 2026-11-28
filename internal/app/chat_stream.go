@@ -16,6 +16,7 @@ import (
 func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResult, bool, error) {
 	if c.events == nil {
 		turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
+		c.adoptTurnSession(turn)
 		return turn, false, err
 	}
 
@@ -31,9 +32,19 @@ func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResul
 	}()
 
 	turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
+	c.adoptTurnSession(turn)
 	sub.Close()
 	<-done
 	return turn, renderer.wroteText, err
+}
+
+// adoptTurnSession follows a session segment created by compression, even when
+// the turn ended in an error: the old segment is already ended and the child is
+// the only session that may receive the next turn.
+func (c *chatRuntime) adoptTurnSession(turn agent.TurnResult) {
+	if turn.SessionID != "" && turn.SessionID != c.sessionID {
+		c.sessionID = turn.SessionID
+	}
 }
 
 // streamRenderer prints assistant deltas to stdout and tool activity to
@@ -70,6 +81,16 @@ func (r *streamRenderer) handle(event model.Event) {
 			status = "finished"
 		}
 		fmt.Fprintf(r.errOut, "tool: %s %s\n", toolLabel(event), status)
+	case model.EventContextCompressed:
+		label := event.Text
+		if label == "" {
+			label = "context compacted"
+		}
+		if event.SessionID != "" {
+			fmt.Fprintf(r.errOut, "%s (continued as %s)\n", label, event.SessionID)
+		} else {
+			fmt.Fprintf(r.errOut, "%s\n", label)
+		}
 	case model.EventSessionError:
 		if event.Error != nil {
 			fmt.Fprintf(r.errOut, "error: %s\n", eventErrorMessage(event.Error))

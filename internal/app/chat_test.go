@@ -322,6 +322,7 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 		"/unknown-command",
 		"/new",
 		"second turn",
+		"/compact",
 		"/exit",
 		"",
 	}, "\n")
@@ -340,8 +341,11 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 	if result.Turns != 2 {
 		t.Errorf("turns = %d, want 2 (one per session)", result.Turns)
 	}
-	if !strings.Contains(out.String(), "Commands:") {
+	if !strings.Contains(out.String(), "Commands:") || !strings.Contains(out.String(), "/compact") {
 		t.Errorf("stdout missing /help output: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "nothing to compact") {
+		t.Errorf("stdout missing /compact no-op message: %q", out.String())
 	}
 	if !strings.Contains(errOut.String(), `unknown command "/unknown-command"`) {
 		t.Errorf("stderr missing unknown command hint: %q", errOut.String())
@@ -845,5 +849,36 @@ func TestChatNewSkillAppearsInNextSessionIndex(t *testing.T) {
 	}
 	if system := systemMessage(t, requests[1]); !strings.Contains(system, "- fresh: Freshly added skill") {
 		t.Fatalf("new session is missing the new skill: %q", system)
+	}
+}
+
+func TestResolveChatSessionFollowsCompressedSegment(t *testing.T) {
+	ctx := context.Background()
+	store := openChatStore(t, t.TempDir())
+	parentID, err := newChatSession(ctx, store, "test-model")
+	if err != nil {
+		t.Fatalf("newChatSession() error = %v", err)
+	}
+	parent, err := store.GetSession(ctx, parentID)
+	if err != nil {
+		t.Fatalf("GetSession(parent) error = %v", err)
+	}
+	childID := "sess-compressed-child"
+	if _, err := store.CompactSession(ctx, parentID, model.Session{
+		ID:              childID,
+		ConversationID:  parent.ConversationID,
+		ParentSessionID: parentID,
+		Source:          model.SourceCLI,
+		Status:          model.SessionActive,
+	}, []model.Message{model.UserMessage("recent goal")}); err != nil {
+		t.Fatalf("CompactSession() error = %v", err)
+	}
+
+	resolved, resumed, err := resolveChatSession(ctx, store, parentID, "test-model")
+	if err != nil {
+		t.Fatalf("resolveChatSession() error = %v", err)
+	}
+	if resolved != childID || !resumed {
+		t.Fatalf("resolved = %q resumed=%v, want %q/true", resolved, resumed, childID)
 	}
 }
