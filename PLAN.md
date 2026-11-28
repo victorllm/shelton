@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-06 已完成（2026-11-29；下一步 M2-07）
+- 状态：M2-07 已完成（2026-11-29；下一步 M2-08）
 
 ---
 
@@ -640,7 +640,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-07 MCP Client（stdio）
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-02
 - 设计依据：design.md §16
 - 内容：
@@ -651,6 +651,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/mcp` + 动态工具注册 + 测试。
 - 验收：服务器崩溃可恢复；工具列表过滤正确；env 不泄漏；调用超时有错误。
 - 预估：2d
+- 完成备注：新增 `internal/mcp`（stdio JSON-RPC 2.0，协议 `2024-11-05`；懒启动、initialize/initialized、分页 tools/list、tools/call、JSON-RPC id 多路复用、进程组清理）；工具命名 `mcp__<server>__<tool>`、toolset `mcp:<server>`、include/exclude 精确过滤、非法名称/超长/schema 不符/注入描述跳过；schema 递归关闭 `additionalProperties`；env 仅安全基线 + 显式条目 + `PWD`，不继承父环境；每次调用独立超时（`MCP_TIMEOUT`），崩溃/启动失败后指数退避（250ms→30s 上限）按需重启（`MCP_UNAVAILABLE`），并发启动串行；结果包装为 `untrusted:true` JSON envelope，文本 100k/结构化 32k rune 上限，二进制只留 MIME/长度摘要；新增 `approval.ToolRequest`/`Broker.RequestTool` 非 shell 审批路径（manual/smart 每次审批、`off` 放行、无前端 `APPROVAL_REQUIRED`、headless deny 全拒、allow_safe 仅放行 readOnly 注解工具、`always` 只存内存不写 shell allowlist）；`app.setupMCP` 装配配置并注册到父 Agent/子 Agent/cron 注册表，Runtime/chat 关闭时统一清理；新增 `docs/m2-mcp.md`、`config.example.yaml` 示例。测试覆盖真实子进程崩溃恢复、超时、env 隔离、分页/过滤、非法工具、审批路径、结果截断与并发；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：仅 stdio（HTTP/SSE 为 P1）、仅 tools 能力、工具列表不热刷新、协议版本不匹配仅记日志、Windows 不杀子进程树。下一步 M2-08。
 
 #### M2-08 `session_search` 与 FTS 查询
 
@@ -1090,6 +1091,7 @@ make check
 | 2026-11-28 | M2 | M2-04 通用 Webhook Adapter | done | `internal/gateway/platform/webhook`：`POST application/json` HMAC-SHA256（`timestamp\nrequest-uri\nbody`，±5 分钟、常量时间比较）、64 KiB 上限（Content-Length+流式）、严格 JSON、route+message_id 10 分钟幂等、route→`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`、启动时校验路径/标识/回调与重复；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件、2xx 可选 `message_id` 回执），429/408/5xx/网络错误映射 `RetryableError` 并由 `Delivery` 有界重试（3 次、尊重 Retry-After），4xx 不重试；`app.startGateway` 拆 telegram/webhook 并用 `gatewayRunner.routers` 统一启停与失败清理，webhook `AllowAllUsers`（HMAC 即凭证）且无 inbox/media roots；密钥仅 `.env`（≥16 字节、错误只报变量名）；`config.validate` route 校验与受信任集成警告；`docs/m2-webhook-gateway.md`；测试覆盖固定签名向量、错误/篡改/时间窗、两种超限、重放/跨 route、严格 JSON、回调签名/重定向/重试上界、config 与 app 装配；`make check`/未缓存 test+race/五平台交叉编译通过；gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-05 |
 | 2026-11-28 | M2 | M2-05 Cron | done | `internal/cron`：五段 cron（列表/范围/步长/名称、周 7→0、Vixie DOM/DOW OR）、`every`（1m–365d）、`every Nd at`、RFC3339 `at` 与 IANA 时区；新增 `cron_jobs`/`cron_runs` 迁移与 Store CRUD/due/原子 `ClaimCronRun`（旧 next、暂停、一次性置空）/`FinishCronRun`/`SetCronJobResult`，`Store.Recover` 把遗留 running 标 interrupted；Engine 1s tick、重叠 `skipped_overlap`、全局并发、超时、grace 内补跑一次/超 grace `missed`、无效 schedule 清理、取消与有界停止；Service 校验并管理任务；executor 独立 `conversation(kind=cron)`+`session(source=cron)`、技能正文注入、固定 workdir、cron 工具排除 `cronjob`/`memory`、脚本模式、gateway 投递；无头审批 `deny|allow_safe`；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete`；启动恢复不重跑被抢占的一次性任务；`docs/m2-cron.md`；测试覆盖 parser/engine/service/store/恢复/headless/工具/executor/投递/CLI；`make check`/未缓存 test+race/五平台交叉编译通过；默认回原会话投递/失败重试/跨 profile/事件触发留后续；下一步 M2-06 |
 | 2026-11-29 | M2 | M2-06 子 Agent（Delegation） | done | `subagent_jobs` 增 `batch_id`/`task_index` 与索引（迁移 0003），Store 原子建批/条件抢占与完成/排队取消/整批选择/原子投递/恢复 unknown；`internal/subagent.Manager` 有界队列 + 固定 worker（默认 3）、批量 ≤10、rune 上限、按 `task_index` 汇总结算；`delegate_task` 单任务/批量、结构化错误；app executor 新建 subagent conversation/session（无父历史、SOUL 不加载、项目上下文/记忆快照/技能可用），继承父冻结工具并排除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，独立环境与进程管理器、无头审批、`delegation.model`；Runner `NoticeProvider` 下一轮投递摘要并重载历史；`/stop`/`/new`/`/resume`/Runtime 中断与关闭取消子批次；`docs/m2-subagent.md`；测试覆盖 manager/store/工具/app 隔离投递与 `/stop` 无孤儿进程；`make check`/未缓存 test+race/五平台交叉编译通过；深度 1/MCP/列表 UI 留后续；下一步 M2-07 |
+| 2026-11-29 | M2 | M2-07 MCP Client（stdio） | done | `internal/mcp`：stdio JSON-RPC 2.0（`2024-11-05`）懒启动、initialize/initialized、分页 tools/list、tools/call、按 id 多路复用、进程组清理；`mcp__<server>__<tool>`/toolset `mcp:<server>`、include/exclude、非法名称/schema/注入描述跳过、schema 递归关闭 `additionalProperties`；env 仅安全基线+显式条目+PWD；单请求超时 `MCP_TIMEOUT`、崩溃/启动失败 250ms→30s 指数退避后按需重启、串行启动；结果 `untrusted:true` envelope、文本 100k/结构化 32k 上限、二进制仅摘要；新增 `approval.ToolRequest`/`Broker.RequestTool`（manual/smart 每次审批、off 放行、无前端 fail-closed、headless deny 全拒、allow_safe 仅 readOnly、always 不写 shell allowlist）；`app.setupMCP` 接入父 Agent/subagent/cron，Runtime/chat 关闭清理；`docs/m2-mcp.md`、config 示例；测试覆盖崩溃恢复/超时/env 隔离/分页过滤/审批/截断/并发；`make check`/未缓存 test+race/五平台交叉编译通过；stdio-only、无 list 热刷新、HTTP P1、Windows 子进程树限制；下一步 M2-08 |
 
 ---
 

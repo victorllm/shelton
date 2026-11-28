@@ -737,3 +737,131 @@ func TestNewBrokerRejectsInvalidHeadlessMode(t *testing.T) {
 		t.Fatal("New accepted an invalid headless mode")
 	}
 }
+
+func startToolRequest(broker *Broker, ctx context.Context, request ToolRequest) <-chan requestResult {
+	results := make(chan requestResult, 1)
+	go func() {
+		outcome, err := broker.RequestTool(ctx, request)
+		results <- requestResult{outcome: outcome, err: err}
+	}()
+	return results
+}
+
+func TestRequestToolManualDecisions(t *testing.T) {
+	t.Parallel()
+
+	events := &recordingEvents{}
+	broker := testBroker(t, Options{Mode: ModeManual, EventSink: events})
+	ctx := context.Background()
+
+	results := startToolRequest(broker, ctx, ToolRequest{ID: "tool-1", SessionID: "sess-1", ToolName: "mcp__demo__echo"})
+	pending := waitPending(t, broker, "tool-1")
+	if pending.ToolName != "mcp__demo__echo" || pending.Command != "mcp__demo__echo" {
+		t.Fatalf("pending request = %+v", pending)
+	}
+	if err := broker.Resolve("tool-1", DecisionOnce); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	requireOutcome(t, waitResult(t, results), true, DecisionOnce)
+
+	// A once decision is not a session grant: the next call prompts again.
+	results = startToolRequest(broker, ctx, ToolRequest{ID: "tool-2", SessionID: "sess-1", ToolName: "mcp__demo__echo"})
+	waitPending(t, broker, "tool-2")
+	if err := broker.Resolve("tool-2", DecisionDeny); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	denied := waitResult(t, results)
+	requireOutcome(t, denied, false, DecisionDeny)
+	if denied.outcome.Reason == "" {
+		t.Fatal("denied outcome has no reason")
+	}
+}
+
+func TestRequestToolSessionGrant(t *testing.T) {
+	t.Parallel()
+
+	broker := testBroker(t, Options{Mode: ModeManual})
+	ctx := context.Background()
+	results := startToolRequest(broker, ctx, ToolRequest{ID: "tool-1", SessionID: "sess-1", ToolName: "mcp__demo__echo"})
+	waitPending(t, broker, "tool-1")
+	if err := broker.Resolve("tool-1", DecisionSession); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	requireOutcome(t, waitResult(t, results), true, DecisionSession)
+
+	// The grant is scoped to this session.
+	auto := waitResult(t, startToolRequest(broker, ctx, ToolRequest{SessionID: "sess-1", ToolName: "mcp__demo__echo"}))
+	requireOutcome(t, auto, true, decisionSessionGrant)
+
+	other := startToolRequest(broker, ctx, ToolRequest{ID: "tool-other", SessionID: "sess-2", ToolName: "mcp__demo__echo"})
+	pending := waitPending(t, broker, "tool-other")
+	if pending.ID != "tool-other" {
+		t.Fatalf("other session request = %+v", pending)
+	}
+	if err := broker.Resolve("tool-other", DecisionDeny); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	requireOutcome(t, waitResult(t, other), false, DecisionDeny)
+}
+
+func TestRequestToolAlwaysDoesNotPersistCommandAllowlist(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingAllowlist{}
+	broker := testBroker(t, Options{Mode: ModeManual, AllowlistStore: store})
+	ctx := context.Background()
+	results := startToolRequest(broker, ctx, ToolRequest{ID: "tool-1", ToolName: "mcp__demo__echo"})
+	waitPending(t, broker, "tool-1")
+	if err := broker.Resolve("tool-1", DecisionAlways); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("Resolve(always) error = %v, want ErrConfirmationRequired", err)
+	}
+	if err := broker.ConfirmAlways(ctx, "tool-1"); err != nil {
+		t.Fatalf("ConfirmAlways: %v", err)
+	}
+	requireOutcome(t, waitResult(t, results), true, DecisionAlways)
+	if commands := store.snapshot(); len(commands) != 0 {
+		t.Fatalf("tool grant was persisted as shell commands: %v", commands)
+	}
+	auto := waitResult(t, startToolRequest(broker, ctx, ToolRequest{ToolName: "mcp__demo__echo"}))
+	requireOutcome(t, auto, true, decisionAllowlist)
+}
+
+func TestRequestToolHeadlessModes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	deny := testBroker(t, Options{Mode: ModeManual, Headless: HeadlessDeny})
+	requireOutcome(t, waitResult(t, startToolRequest(deny, ctx, ToolRequest{ToolName: "mcp__demo__echo", ReadOnly: true})),
+		false, DecisionDeny)
+
+	allowSafe := testBroker(t, Options{Mode: ModeManual, Headless: HeadlessAllowSafe})
+	requireOutcome(t, waitResult(t, startToolRequest(allowSafe, ctx, ToolRequest{ToolName: "mcp__demo__echo", ReadOnly: true})),
+		true, "")
+	requireOutcome(t, waitResult(t, startToolRequest(allowSafe, ctx, ToolRequest{ToolName: "mcp__demo__write"})),
+		false, DecisionDeny)
+}
+
+func TestRequestToolOffModeAllows(t *testing.T) {
+	t.Parallel()
+
+	broker := testBroker(t, Options{Mode: ModeOff})
+	outcome, err := broker.RequestTool(context.Background(), ToolRequest{ToolName: "mcp__demo__write"})
+	if err != nil {
+		t.Fatalf("RequestTool: %v", err)
+	}
+	if !outcome.Allowed || outcome.Decision != "" {
+		t.Fatalf("outcome = %+v, want allowed without a decision", outcome)
+	}
+}
+
+func TestRequestToolValidatesName(t *testing.T) {
+	t.Parallel()
+
+	broker := testBroker(t, Options{Mode: ModeOff})
+	if _, err := broker.RequestTool(context.Background(), ToolRequest{}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty name error = %v, want ErrInvalidRequest", err)
+	}
+	if _, err := broker.RequestTool(context.Background(), ToolRequest{ToolName: strings.Repeat("x", 129)}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("long name error = %v, want ErrInvalidRequest", err)
+	}
+}

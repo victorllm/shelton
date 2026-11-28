@@ -25,12 +25,13 @@ const (
 )
 
 const (
-	decisionOff          = "off"
-	decisionAllowlist    = "allowlist"
-	decisionSessionGrant = "session_allow"
-	decisionBlocked      = "blocked"
-	decisionCanceled     = "canceled"
-	decisionHeadlessDeny = "headless_deny"
+	decisionOff           = "off"
+	decisionAllowlist     = "allowlist"
+	decisionSessionGrant  = "session_allow"
+	decisionBlocked       = "blocked"
+	decisionCanceled      = "canceled"
+	decisionHeadlessDeny  = "headless_deny"
+	decisionHeadlessAllow = "headless_allow"
 )
 
 // HeadlessMode controls approval for callers without a frontend, such as cron.
@@ -64,6 +65,13 @@ type pendingRequest struct {
 	assessment Assessment
 	createdAt  time.Time
 	resolve    chan resolution
+	// grant is the session/allowlist key. Command approvals include the
+	// working directory so a relative destructive command cannot inherit a
+	// grant from another directory; tool approvals use toolGrantKey.
+	grant string
+	// tool marks a non-shell request, which is never persisted to the command
+	// allowlist and can be resolved as a session grant by tool name.
+	tool bool
 
 	resolved        bool
 	alwaysRequested bool
@@ -196,7 +204,7 @@ func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) 
 		if b.headless == HeadlessAllowSafe {
 			if decision, ok := b.automaticAllow(request); ok {
 				b.auditDecision(ctx, request, assessment, decision, now, now)
-				return Outcome{Allowed: true, Reason: automaticReason(decision)}, nil
+				return Outcome{Allowed: true, Decision: Decision(decision), Reason: automaticReason(decision)}, nil
 			}
 		}
 		b.auditDecision(ctx, request, assessment, decisionHeadlessDeny, now, now)
@@ -214,9 +222,81 @@ func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) 
 
 	if decision, ok := b.automaticAllow(request); ok {
 		b.auditDecision(ctx, request, assessment, decision, now, now)
-		return Outcome{Allowed: true, Reason: automaticReason(decision)}, nil
+		return Outcome{Allowed: true, Decision: Decision(decision), Reason: automaticReason(decision)}, nil
 	}
 
+	return b.await(ctx, request, assessment, now, grantKey(request), false)
+}
+
+// RequestTool authorizes one non-shell operation. Unlike Request it never
+// classifies a shell command: every interactive call prompts (subject to a
+// session or in-process "always" grant), mode off allows, and headless modes
+// deny unless allow_safe receives a read-only tool annotation.
+func (b *Broker) RequestTool(ctx context.Context, request ToolRequest) (Outcome, error) {
+	if ctx == nil {
+		return Outcome{}, fmt.Errorf("%w: context is nil", ErrInvalidRequest)
+	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	request.ID = strings.TrimSpace(request.ID)
+	request.SessionID = strings.TrimSpace(request.SessionID)
+	request.TurnID = strings.TrimSpace(request.TurnID)
+	request.ToolCallID = strings.TrimSpace(request.ToolCallID)
+	request.ToolName = strings.TrimSpace(request.ToolName)
+	if request.ToolName == "" {
+		return Outcome{}, fmt.Errorf("%w: tool name is empty", ErrInvalidRequest)
+	}
+	if len(request.ToolName) > 128 {
+		return Outcome{}, fmt.Errorf("%w: tool name is too long", ErrInvalidRequest)
+	}
+
+	now := b.now()
+	assessment := Assessment{
+		Risk: RiskDangerous,
+		Reasons: []Reason{{
+			Code:        ReasonToolApproval,
+			Description: "external tool requires approval",
+		}},
+	}
+	display := Request{
+		ID:         request.ID,
+		SessionID:  request.SessionID,
+		TurnID:     request.TurnID,
+		ToolCallID: request.ToolCallID,
+		ToolName:   request.ToolName,
+		Command:    request.ToolName,
+	}
+	grant := toolGrantKey(request.ToolName)
+
+	if b.headless != "" {
+		if b.headless == HeadlessAllowSafe && request.ReadOnly {
+			b.auditDecision(ctx, display, assessment, decisionHeadlessAllow, now, now)
+			return Outcome{Allowed: true, Reason: "read-only tool is allowed in headless mode"}, nil
+		}
+		b.auditDecision(ctx, display, assessment, decisionHeadlessDeny, now, now)
+		return Outcome{
+			Allowed:  false,
+			Decision: DecisionDeny,
+			Reason:   "tool requires approval in headless mode",
+		}, nil
+	}
+	if b.mode == ModeOff {
+		b.auditDecision(ctx, display, assessment, decisionOff, now, now)
+		return Outcome{Allowed: true, Reason: "approval mode is off"}, nil
+	}
+	if decision, ok := b.toolGranted(grant, request.SessionID); ok {
+		b.auditDecision(ctx, display, assessment, decision, now, now)
+		return Outcome{Allowed: true, Decision: Decision(decision), Reason: automaticReason(decision)}, nil
+	}
+	return b.await(ctx, display, assessment, now, grant, true)
+}
+
+// await registers one pending request, emits approval.requested and blocks
+// until a frontend resolves it, the fail-closed timeout expires, or ctx is
+// canceled. request.ID is validated or generated here.
+func (b *Broker) await(ctx context.Context, request Request, assessment Assessment,
+	now time.Time, grant string, isTool bool) (Outcome, error) {
 	id, err := b.requestID(request.ID)
 	if err != nil {
 		return Outcome{}, err
@@ -227,6 +307,8 @@ func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) 
 		assessment: assessment,
 		createdAt:  now,
 		resolve:    make(chan resolution, 1),
+		grant:      grant,
+		tool:       isTool,
 	}
 
 	b.mu.Lock()
@@ -331,7 +413,7 @@ func (b *Broker) Resolve(id string, decision Decision) error {
 			grants = make(map[string]struct{})
 			b.sessions[pending.request.SessionID] = grants
 		}
-		grants[grantKey(pending.request)] = struct{}{}
+		grants[pending.grant] = struct{}{}
 	case DecisionOnce, DecisionDeny, DecisionTimeout:
 	}
 	pending.resolved = true
@@ -377,10 +459,15 @@ func (b *Broker) ConfirmAlways(ctx context.Context, id string) error {
 	}
 	pending.confirming = true
 	command := pending.request.Command
+	grant := pending.grant
+	tool := pending.tool
 	store := b.allowlistStore
 	b.mu.Unlock()
 
-	if store != nil {
+	// Tool approvals are never written to the shell command allowlist. The
+	// "always" decision lasts for this process only; a durable grant would let
+	// a server silently widen its own authority across sessions.
+	if store != nil && !tool {
 		if err := store.Add(ctx, command); err != nil {
 			b.mu.Lock()
 			if b.pending[id] == pending {
@@ -392,7 +479,11 @@ func (b *Broker) ConfirmAlways(ctx context.Context, id string) error {
 	}
 
 	b.mu.Lock()
-	b.allowlist[command] = struct{}{}
+	if tool {
+		b.allowlist[grant] = struct{}{}
+	} else {
+		b.allowlist[command] = struct{}{}
+	}
 	if current, exists := b.pending[id]; !exists || current != pending || pending.resolved {
 		pending.confirming = false
 		b.mu.Unlock()
@@ -452,6 +543,20 @@ func (b *Broker) automaticAllow(request Request) (string, bool) {
 	return "", false
 }
 
+func (b *Broker) toolGranted(grant, sessionID string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.allowlist[grant]; ok {
+		return decisionAllowlist, true
+	}
+	if sessionID != "" {
+		if _, ok := b.sessions[sessionID][grant]; ok {
+			return decisionSessionGrant, true
+		}
+	}
+	return "", false
+}
+
 func automaticReason(decision string) string {
 	switch decision {
 	case decisionAllowlist:
@@ -465,6 +570,10 @@ func automaticReason(decision string) string {
 
 func grantKey(request Request) string {
 	return request.Cwd + "\x00" + request.Command
+}
+
+func toolGrantKey(toolName string) string {
+	return "tool\x00" + toolName
 }
 
 func (b *Broker) requestID(provided string) (string, error) {

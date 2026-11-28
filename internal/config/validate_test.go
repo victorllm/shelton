@@ -126,6 +126,25 @@ func TestValidationErrors(t *testing.T) {
 		{"mcp command", "mcp.servers.local.command", func(c *Config) {
 			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
 		}},
+		{"mcp name", "mcp.servers.Bad Name", func(c *Config) {
+			c.MCP.Servers["Bad Name"] = MCPServerConfig{Enabled: true, Command: "server"}
+		}},
+		{"mcp timeout", "mcp.servers.local.timeout_seconds", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true, Command: "server", TimeoutSeconds: 3601}
+		}},
+		{"mcp env name", "mcp.servers.local.env", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{
+				Enabled: true, Command: "server", Env: map[string]string{"BAD=NAME": "x"},
+			}
+		}},
+		{"mcp arg NUL", "mcp.servers.local.args", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true, Command: "server", Args: []string{"a\x00b"}}
+		}},
+		{"mcp env NUL", "mcp.servers.local.env.VALUE", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{
+				Enabled: true, Command: "server", Env: map[string]string{"VALUE": "a\x00b"},
+			}
+		}},
 	}
 
 	for _, tc := range cases {

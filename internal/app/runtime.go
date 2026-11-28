@@ -17,6 +17,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/cron"
 	"shelton/internal/localapi"
+	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -65,6 +66,7 @@ type Runtime struct {
 	memories *memorystore.Manager
 	skills   *skillstore.Manager
 	tools    *chatTools
+	mcp      *mcpclient.Manager
 	// cronService backs the cronjob tool; cronApprovals is the headless broker
 	// used by command tools inside cron runs.
 	cronService   *cron.Service
@@ -213,7 +215,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, logger)
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService,
+		res.Env, options.Version, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +240,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry)
+		logger, composed.registry, composed.MCP())
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +268,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		memories:       memories,
 		skills:         skills,
 		tools:          composed,
+		mcp:            composed.MCP(),
 		cronService:    cronService,
 		cronApprovals:  cronApprovals,
 		subagents:      subagents,

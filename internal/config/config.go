@@ -214,11 +214,16 @@ type MCPConfig struct {
 
 // MCPServerConfig describes one MCP server.
 type MCPServerConfig struct {
-	Enabled bool              `yaml:"enabled"`
-	Command string            `yaml:"command"`
-	Args    []string          `yaml:"args,omitempty"`
-	Env     map[string]string `yaml:"env,omitempty"`
-	Tools   MCPToolFilter     `yaml:"tools"`
+	Enabled bool     `yaml:"enabled"`
+	Command string   `yaml:"command"`
+	Args    []string `yaml:"args,omitempty"`
+	// Env is an explicit allowlist of variables passed to the server. The
+	// process does not inherit the rest of Shelton's environment. Values may
+	// reference ${VAR}; config loading resolves those references before YAML.
+	Env map[string]string `yaml:"env,omitempty"`
+	// TimeoutSeconds bounds one MCP request. Zero uses the built-in default.
+	TimeoutSeconds int           `yaml:"timeout_seconds,omitempty"`
+	Tools          MCPToolFilter `yaml:"tools"`
 }
 
 // MCPToolFilter restricts the tools imported from one MCP server.

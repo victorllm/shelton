@@ -12,6 +12,7 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/env/local"
+	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -33,7 +34,7 @@ const subagentToolCleanupTimeout = 5 * time.Second
 // registers delegate_task. It returns nil when delegation is disabled.
 func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
-	logger *slog.Logger, registry *tool.Registry) (*subagent.Manager, error) {
+	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager) (*subagent.Manager, error) {
 	if cfg == nil || store == nil || router == nil || registry == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.subagent", "incomplete dependencies")
 	}
@@ -56,6 +57,7 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		memories:  memories,
 		skills:    skills,
 		approvals: headless,
+		mcp:       mcpManager,
 		logger:    logger,
 	}
 	manager, err := subagent.NewManager(subagent.Options{
@@ -87,6 +89,7 @@ type subagentExecutor struct {
 	memories  *memorystore.Manager
 	skills    *skillstore.Manager
 	approvals *approval.Broker
+	mcp       *mcpclient.Manager
 	logger    *slog.Logger
 }
 
@@ -282,6 +285,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
 	}); err != nil {
 		return fail(err)
+	}
+	if e.mcp != nil {
+		if _, err := e.mcp.RegisterTools(registry, e.approvals); err != nil {
+			return fail(err)
+		}
 	}
 	if e.skills != nil {
 		if err := skilltools.Register(registry, skilltools.Options{Manager: e.skills}); err != nil {

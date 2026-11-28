@@ -134,7 +134,7 @@ go test -race ./internal/subagent ./internal/store/sqlite ./internal/tool/builti
 ## 7. 已知限制
 
 - 仅支持深度 1；编排型子 Agent（子 Agent 再委派）未实现，`max_spawn_depth` 目前不改变行为。
-- 子 Agent 的工具只重建本地内置工具（terminal/process/文件/技能读取）；MCP 工具继承随 M2-07 提供。
+- 子 Agent 重建本地内置工具（terminal/process/文件/技能读取）并注册父 turn 冻结工具名中的 MCP 工具；MCP 调用使用子 Agent 的无头审批（默认拒绝，`allow_safe` 仅放行 server 标注为 read-only 的工具）。
 - 完成通知只在父会话下一次 turn 开始时投递；用户不继续对话时，结果停留在 `subagent_jobs`，不会主动推送。
 - 子会话保持 `active` 以便审计；没有独立的子 Agent 列表 UI/CLI，可用 SQLite 或后续 Dashboard 查看。
 - 一个 batch 最多 10 个任务；超过请分批调用。

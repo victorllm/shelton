@@ -151,7 +151,31 @@ delegation:
   # approvals.cron_mode; the hard blacklist cannot be bypassed.
 
 mcp:
+  # stdio MCP servers. Disabled by default: adding a server grants its tools to
+  # the agent (still subject to approval) and starts a child process.
+  #
+  # Server names must match ^[a-z0-9][a-z0-9_-]{0,23}$. Tools are registered as
+  # mcp__<server>__<tool> in toolset mcp:<server>. The child receives only the
+  # baseline environment (PATH/HOME/temp/locale) plus the explicit env map below;
+  # it never inherits Shelton's full environment. Reference secrets with
+  # ${VAR} in env values; unresolved names become empty strings.
+  #
+  # Every call requires approval. In headless contexts (cron/subagent),
+  # approvals.cron_mode=deny rejects all MCP calls; allow_safe permits only
+  # tools whose server annotation says readOnlyHint=true. Annotations are
+  # advisory and cannot bypass the approval policy.
   servers: {}
+  #  filesystem:
+  #    enabled: false
+  #    command: npx
+  #    args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
+  #    env:
+  #      MCP_LOG_LEVEL: info
+  #    timeout_seconds: 60        # per request; 0 uses the 60s default
+  #    tools:
+  #      include: []              # empty exposes every discovered tool
+  #      exclude: []              # exclude wins over include
+
 
 security:
   scan_context_files: true

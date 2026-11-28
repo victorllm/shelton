@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
+)
+
+var (
+	mcpServerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
+	mcpEnvName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var (
@@ -189,11 +195,31 @@ func (c *Config) Validate() error {
 
 	for _, name := range sortedKeys(c.MCP.Servers) {
 		server := c.MCP.Servers[name]
-		if strings.TrimSpace(name) == "" {
-			add("mcp.servers: server name must not be empty")
+		if !mcpServerName.MatchString(name) {
+			add("mcp.servers.%s: server name must match %s", name, mcpServerName.String())
 		}
 		if server.Enabled && strings.TrimSpace(server.Command) == "" {
 			add("mcp.servers.%s.command must not be empty when enabled", name)
+		}
+		if strings.ContainsRune(server.Command, '\x00') {
+			add("mcp.servers.%s.command must not contain NUL", name)
+		}
+		if server.TimeoutSeconds < 0 || server.TimeoutSeconds > 3600 {
+			add("mcp.servers.%s.timeout_seconds must be between 0 and 3600", name)
+		}
+		for _, raw := range server.Args {
+			if strings.ContainsRune(raw, '\x00') {
+				add("mcp.servers.%s.args must not contain NUL", name)
+				break
+			}
+		}
+		for envName, envValue := range server.Env {
+			if !mcpEnvName.MatchString(envName) {
+				add("mcp.servers.%s.env contains invalid variable name %q", name, envName)
+			}
+			if strings.ContainsRune(envValue, '\x00') {
+				add("mcp.servers.%s.env.%s must not contain NUL", name, envName)
+			}
 		}
 	}
 

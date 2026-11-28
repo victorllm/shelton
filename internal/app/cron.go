@@ -16,6 +16,7 @@ import (
 	"shelton/internal/cron"
 	"shelton/internal/env"
 	"shelton/internal/env/local"
+	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider"
@@ -76,6 +77,7 @@ type cronExecutor struct {
 	router    *provider.Router
 	skills    *skillstore.Manager
 	approvals *approval.Broker
+	mcp       *mcpclient.Manager
 	logger    *slog.Logger
 }
 
@@ -269,6 +271,13 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	}); err != nil {
 		return fail(err)
 	}
+	if e.mcp != nil {
+		// Cron has no frontend: headless deny rejects every MCP call, while
+		// allow_safe permits only tools the server marks read-only.
+		if _, err := e.mcp.RegisterTools(registry, e.approvals); err != nil {
+			return fail(err)
+		}
+	}
 	if e.skills != nil {
 		if err := skilltools.Register(registry, skilltools.Options{Manager: e.skills}); err != nil {
 			return fail(err)
@@ -363,6 +372,7 @@ func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) 
 		router:    runtime.router,
 		skills:    runtime.skills,
 		approvals: runtime.cronApprovals,
+		mcp:       runtime.mcp,
 		logger:    runtime.Logger(),
 	}
 	engine, err := cron.NewEngine(cron.EngineOptions{

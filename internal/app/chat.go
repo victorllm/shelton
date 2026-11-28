@@ -196,7 +196,8 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, logger)
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService,
+		res.Env, opts.Version, logger)
 	if err != nil {
 		return result, err
 	}
@@ -216,7 +217,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry)
+		logger, composed.registry, composed.MCP())
 	if err != nil {
 		return result, err
 	}
