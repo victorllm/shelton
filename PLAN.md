@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-04 已完成（2026-11-28；下一步 M1-05）
+- 状态：M1-05 已完成（2026-11-28；下一步 M1-06）
 
 ---
 
@@ -414,7 +414,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-05 审批引擎（manual + 硬黑名单）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-03
 - 设计依据：design.md §17.3
 - 内容：
@@ -425,6 +425,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 与 terminal 工具集成；容器后端预留跳过逻辑。
 - 产出：`internal/approval` + terminal 集成 + 安全测试。
 - 验收：硬黑名单在 YOLO/off 下仍拒绝；超时拒绝；session 允许只在当前会话生效。
+- 完成备注：新增 `internal/approval`：轻量 shell 分词（引号、控制符、重定向、wrapper、嵌套解释器）与保守分类器；硬黑名单覆盖 `rm -rf /` 及变体、`--no-preserve-root`、fork 炸弹、mkfs/dd/重定向写块设备，并递归检查 `sudo`/`env`/`timeout`/`busybox`/`bash -c`/`sh -c`/`su -c`/`eval` 等包装；危险模式覆盖递归删除、chmod/chown、mkfs/dd、SQL DROP/无 WHERE DELETE/TRUNCATE、`/etc`/`~/.ssh`/`.env`/`~/.shelton` 等敏感路径、服务与电源控制、`kill`/`pkill`、`curl|sh`、进程替换、`xargs rm`/`find -exec rm`/`find -delete`、`sed -i`、解释器、自身进程与后台 gateway、提权。Broker 提供 request/response、off 模式（硬黑名单仍优先）、smart 暂回退 manual、审批超时与 ctx 取消默认拒绝、once/session/always/deny、session grant 仅当前会话并按命令+cwd 区分、`ClearSession`、`always` 两步确认及可选 `AllowlistStore`、Pending/事件/审计边界；审计只记录脱敏截断摘要，事件使用 `approval.requested`/`approval.resolved`。`terminal` 新增 `Approvals`/`ContainerBackend`：任何前台/后台执行前统一授权；无 broker 时危险命令 fail closed；容器跳过宿主危险模式但仍拒绝硬黑名单；新增 `COMMAND_BLOCKED`/`APPROVAL_REQUIRED`/`APPROVAL_DENIED`/`APPROVAL_TIMEOUT`。测试覆盖分类器安全语料、off 下硬黑名单、超时、session 隔离、always 确认与持久化失败、事件/审计脱敏、终端的拒绝/取消/后台不启动/容器及 session context 接线。验证：`make check`、未缓存 test+race、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。限制：smart 尚未接入辅助模型；静态分类可被编码/脚本绕过，不是安全边界；交互式 CLI/gateway 前端留给 M1-11/M2-01，approvals/JSONL 持久化留给 M2-09；`always` 的 config.yaml 持久化仅预留 `AllowlistStore` 接口（未注入时仅进程内 allowlist），cron/subagent 无头默认拒绝策略随对应任务接入。
 - 预估：2d
 
 #### M1-06 完整 PromptBuilder
@@ -1063,6 +1064,7 @@ make check
 | 2026-11-28 | M1 | M1-02 Tool 接口、Registry 与 Toolset | done | Tool/ApprovalPolicy、严格 schema 子集与注册时冻结、toolset/预设解析、每快照可用性检查、结构化工具错误、panic 恢复、参数/输出上限与脱敏；`tooltest.Echo` 集成测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-03 |
 | 2026-11-28 | M1 | M1-03 本地执行环境、terminal 与后台进程 | done | `internal/env` + local（进程组、超时/取消 kill 组、env 白名单、cwd、16 KiB/流有界捕获）；`terminal` 与 `process` 工具（list/poll/wait/log/kill）、内存 Manager（64 条、淘汰、关闭语义）；真实 local 端到端测试覆盖孙进程清理与轮询；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-04 |
 | 2026-11-28 | M1 | M1-04 文件工具与路径安全 | done | `internal/security.PathGuard`（canonical root、缺失路径祖先解析、containment、受保护路径、符号链接/悬空/FIFO 拒绝）；`env.Environment` 文件契约 + local 有界读/原子写/Stat/Glob/Grep；`read_file`/`write_file`/`patch`/`search_files` 与结构化错误；配置默认保护 `config.yaml`/`memories/`/profile 文件；安全语料、原子性与 race 测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-05 |
+| 2026-11-28 | M1 | M1-05 审批引擎（manual + 硬黑名单） | done | `internal/approval` 分类器 + Broker（off/smart 回退、超时/取消拒绝、once/session/always/deny、session 隔离、always 两步确认、事件/审计边界）；terminal 执行前授权与容器预留；安全语料、race、终端集成测试；CLI/gateway 前端与 DB/JSONL 审计留 M1-11/M2-01/M2-09；下一步 M1-06 |
 
 ---
 

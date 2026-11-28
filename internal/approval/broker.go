@@ -1,0 +1,656 @@
+package approval
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"shelton/internal/model"
+	"shelton/internal/observability"
+)
+
+// DefaultTimeout is the fail-closed approval timeout from design.md §17.3.
+const DefaultTimeout = 300 * time.Second
+
+const (
+	maxApprovalIDBytes = 128
+	commandSummaryLen  = 240
+	cwdSummaryLen      = 120
+)
+
+const (
+	decisionOff          = "off"
+	decisionAllowlist    = "allowlist"
+	decisionSessionGrant = "session_allow"
+	decisionBlocked      = "blocked"
+	decisionCanceled     = "canceled"
+)
+
+type resolution struct {
+	decision Decision
+}
+
+type pendingRequest struct {
+	request    Request
+	assessment Assessment
+	createdAt  time.Time
+	resolve    chan resolution
+
+	resolved        bool
+	alwaysRequested bool
+	confirming      bool
+}
+
+// Options configures a Broker. Zero values select manual mode, a 300-second
+// timeout and an in-process allowlist.
+type Options struct {
+	Mode      Mode
+	Timeout   time.Duration
+	Allowlist []string
+	EventSink EventSink
+	Audit     AuditSink
+	// AllowlistStore persists "always" decisions. Nil keeps them for the
+	// lifetime of this Broker only.
+	AllowlistStore AllowlistStore
+	Logger         *slog.Logger
+	Now            func() time.Time
+	NewID          func() (string, error)
+}
+
+// Broker serializes approval state and correlates requests with decisions.
+// Request blocks the calling tool goroutine; Resolve is called by the CLI, TUI
+// or gateway without going through the agent's session mailbox.
+type Broker struct {
+	mode           Mode
+	timeout        time.Duration
+	eventSink      EventSink
+	audit          AuditSink
+	allowlistStore AllowlistStore
+	logger         *slog.Logger
+	now            func() time.Time
+	newID          func() (string, error)
+
+	mu        sync.Mutex
+	allowlist map[string]struct{}
+	sessions  map[string]map[string]struct{}
+	pending   map[string]*pendingRequest
+}
+
+// New validates options and creates a Broker.
+func New(options Options) (*Broker, error) {
+	mode := Mode(strings.ToLower(strings.TrimSpace(string(options.Mode))))
+	if mode == "" {
+		mode = ModeManual
+	}
+	if !mode.Valid() {
+		return nil, fmt.Errorf("approval: unsupported mode %q", options.Mode)
+	}
+	timeout := options.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+	newID := options.NewID
+	if newID == nil {
+		newID = randomID
+	}
+	allowlist := make(map[string]struct{}, len(options.Allowlist))
+	for _, command := range options.Allowlist {
+		if command = strings.TrimSpace(command); command != "" {
+			allowlist[command] = struct{}{}
+		}
+	}
+	if mode == ModeSmart {
+		logger.Warn("approval mode smart is not implemented; falling back to manual prompts",
+			observability.Component("approval"))
+	}
+	return &Broker{
+		mode:           mode,
+		timeout:        timeout,
+		eventSink:      options.EventSink,
+		audit:          options.Audit,
+		allowlistStore: options.AllowlistStore,
+		logger:         logger,
+		now:            now,
+		newID:          newID,
+		allowlist:      allowlist,
+		sessions:       make(map[string]map[string]struct{}),
+		pending:        make(map[string]*pendingRequest),
+	}, nil
+}
+
+// Request authorizes one command. If the command is dangerous and manual
+// approval is required, Request emits approval.requested and blocks until a
+// frontend resolves it, the configured timeout expires, or ctx is canceled.
+func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) {
+	if ctx == nil {
+		return Outcome{}, fmt.Errorf("%w: context is nil", ErrInvalidRequest)
+	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	request.Command = strings.TrimSpace(request.Command)
+	request.Cwd = strings.TrimSpace(request.Cwd)
+	request.SessionID = strings.TrimSpace(request.SessionID)
+	request.ToolName = strings.TrimSpace(request.ToolName)
+	if request.Command == "" {
+		return Outcome{}, fmt.Errorf("%w: command is empty", ErrInvalidRequest)
+	}
+	assessment := AssessInDir(request.Command, request.Cwd)
+	now := b.now()
+
+	switch assessment.Risk {
+	case RiskBlocked:
+		b.auditDecision(ctx, request, assessment, decisionBlocked, now, now)
+		return Outcome{}, &BlockedError{Assessment: assessment}
+	case RiskSafe:
+		return Outcome{Allowed: true, Reason: "command does not require approval"}, nil
+	}
+
+	if b.mode == ModeOff {
+		b.auditDecision(ctx, request, assessment, decisionOff, now, now)
+		return Outcome{Allowed: true, Reason: "approval mode is off"}, nil
+	}
+
+	if decision, ok := b.automaticAllow(request); ok {
+		b.auditDecision(ctx, request, assessment, decision, now, now)
+		return Outcome{Allowed: true, Reason: automaticReason(decision)}, nil
+	}
+
+	id, err := b.requestID(request.ID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	request.ID = id
+	pending := &pendingRequest{
+		request:    request,
+		assessment: assessment,
+		createdAt:  now,
+		resolve:    make(chan resolution, 1),
+	}
+
+	b.mu.Lock()
+	if _, exists := b.pending[request.ID]; exists {
+		b.mu.Unlock()
+		return Outcome{}, fmt.Errorf("%w: %s", ErrDuplicateRequest, request.ID)
+	}
+	b.pending[request.ID] = pending
+	b.mu.Unlock()
+
+	// Start the timeout before emitting so a slow frontend cannot extend the
+	// fail-closed deadline.
+	timer := time.NewTimer(b.timeout)
+	defer timer.Stop()
+
+	b.emitRequested(ctx, pending)
+	b.logger.Info("approval requested",
+		observability.Component("approval"),
+		observability.SessionID(request.SessionID),
+		observability.TurnID(request.TurnID),
+		observability.ToolCallID(request.ToolCallID),
+		observability.ToolName(request.ToolName),
+		slog.String("approval_id", request.ID),
+		slog.String("risk", string(assessment.Risk)),
+		slog.String("reasons", reasonCodes(assessment.Reasons)),
+		slog.String("command_summary", summarize(request.Command, commandSummaryLen)),
+	)
+
+	select {
+	case result := <-pending.resolve:
+		b.removePending(pending)
+		b.finish(ctx, pending, result.decision)
+		return outcomeFor(result.decision), nil
+	case <-timer.C:
+		if result, ok := b.resolutionOnTimeout(pending); ok {
+			b.finish(ctx, pending, result.decision)
+			return outcomeFor(result.decision), nil
+		}
+		b.finish(ctx, pending, DecisionTimeout)
+		return Outcome{
+			Allowed:  false,
+			Decision: DecisionTimeout,
+			Reason:   "approval timed out",
+		}, nil
+	case <-ctx.Done():
+		if result, ok := b.resolutionOnCancellation(pending); ok {
+			b.finish(ctx, pending, result.decision)
+			return Outcome{}, ctx.Err()
+		}
+		b.auditDecision(context.WithoutCancel(ctx), pending.request, pending.assessment,
+			decisionCanceled, pending.createdAt, b.now())
+		b.logger.Info("approval canceled",
+			observability.Component("approval"),
+			observability.SessionID(pending.request.SessionID),
+			observability.ToolName(pending.request.ToolName),
+			slog.String("approval_id", pending.request.ID),
+		)
+		return Outcome{}, ctx.Err()
+	}
+}
+
+// Resolve delivers a frontend decision. "always" intentionally does not
+// resolve the request: it returns ErrConfirmationRequired and the caller must
+// make a second explicit ConfirmAlways call. A session decision requires a
+// request with a session id.
+func (b *Broker) Resolve(id string, decision Decision) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: approval id is empty", ErrInvalidRequest)
+	}
+	if !decision.Valid() {
+		return fmt.Errorf("%w: %q", ErrInvalidDecision, decision)
+	}
+
+	b.mu.Lock()
+	pending, ok := b.pending[id]
+	if !ok {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrUnknownRequest, id)
+	}
+	if pending.resolved {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrAlreadyResolved, id)
+	}
+	if pending.confirming {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrConfirmationPending, id)
+	}
+
+	switch decision {
+	case DecisionAlways:
+		pending.alwaysRequested = true
+		b.mu.Unlock()
+		return fmt.Errorf("%w: call ConfirmAlways(%q) after the user confirms", ErrConfirmationRequired, id)
+	case DecisionSession:
+		if pending.request.SessionID == "" {
+			b.mu.Unlock()
+			return ErrSessionRequired
+		}
+		grants := b.sessions[pending.request.SessionID]
+		if grants == nil {
+			grants = make(map[string]struct{})
+			b.sessions[pending.request.SessionID] = grants
+		}
+		grants[grantKey(pending.request)] = struct{}{}
+	case DecisionOnce, DecisionDeny, DecisionTimeout:
+	}
+	pending.resolved = true
+	resolve := pending.resolve
+	b.mu.Unlock()
+
+	resolve <- resolution{decision: decision}
+	return nil
+}
+
+// ConfirmAlways completes an "always" decision that was first selected with
+// Resolve(id, DecisionAlways). It persists through AllowlistStore when one is
+// configured, then keeps the exact command in the in-process allowlist.
+func (b *Broker) ConfirmAlways(ctx context.Context, id string) error {
+	if ctx == nil {
+		return fmt.Errorf("%w: context is nil", ErrInvalidRequest)
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: approval id is empty", ErrInvalidRequest)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	b.mu.Lock()
+	pending, ok := b.pending[id]
+	if !ok {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrUnknownRequest, id)
+	}
+	if pending.resolved {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrAlreadyResolved, id)
+	}
+	if pending.confirming {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrConfirmationPending, id)
+	}
+	if !pending.alwaysRequested {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: select always before confirming", ErrConfirmationRequired)
+	}
+	pending.confirming = true
+	command := pending.request.Command
+	store := b.allowlistStore
+	b.mu.Unlock()
+
+	if store != nil {
+		if err := store.Add(ctx, command); err != nil {
+			b.mu.Lock()
+			if b.pending[id] == pending {
+				pending.confirming = false
+			}
+			b.mu.Unlock()
+			return fmt.Errorf("persist approval allowlist: %w", err)
+		}
+	}
+
+	b.mu.Lock()
+	b.allowlist[command] = struct{}{}
+	if current, exists := b.pending[id]; !exists || current != pending || pending.resolved {
+		pending.confirming = false
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrUnknownRequest, id)
+	}
+	pending.confirming = false
+	pending.resolved = true
+	resolve := pending.resolve
+	b.mu.Unlock()
+
+	resolve <- resolution{decision: DecisionAlways}
+	return nil
+}
+
+// Pending returns a snapshot of unresolved requests, sorted by approval id.
+// It is intended for /status and frontend reconnect logic.
+func (b *Broker) Pending() []Request {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ids := make([]string, 0, len(b.pending))
+	for id, pending := range b.pending {
+		if !pending.resolved {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	requests := make([]Request, 0, len(ids))
+	for _, id := range ids {
+		requests = append(requests, b.pending[id].request)
+	}
+	return requests
+}
+
+// ClearSession drops every session-scoped approval for sessionID. The session
+// actor calls this when a session ends so grants cannot outlive it.
+func (b *Broker) ClearSession(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.sessions, sessionID)
+	b.mu.Unlock()
+}
+
+func (b *Broker) automaticAllow(request Request) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.allowlist[request.Command]; ok {
+		return decisionAllowlist, true
+	}
+	if request.SessionID != "" {
+		if _, ok := b.sessions[request.SessionID][grantKey(request)]; ok {
+			return decisionSessionGrant, true
+		}
+	}
+	return "", false
+}
+
+func automaticReason(decision string) string {
+	switch decision {
+	case decisionAllowlist:
+		return "command is allowlisted"
+	case decisionSessionGrant:
+		return "command is approved for this session"
+	default:
+		return "command is automatically approved"
+	}
+}
+
+func grantKey(request Request) string {
+	return request.Cwd + "\x00" + request.Command
+}
+
+func (b *Broker) requestID(provided string) (string, error) {
+	id := strings.TrimSpace(provided)
+	if id == "" {
+		generated, err := b.newID()
+		if err != nil {
+			return "", fmt.Errorf("generate approval id: %w", err)
+		}
+		id = strings.TrimSpace(generated)
+	}
+	if id == "" {
+		return "", fmt.Errorf("%w: approval id is empty", ErrInvalidRequest)
+	}
+	if len(id) > maxApprovalIDBytes {
+		return "", fmt.Errorf("%w: approval id is too long", ErrInvalidRequest)
+	}
+	for index := 0; index < len(id); index++ {
+		if id[index] < 0x20 || id[index] == 0x7f {
+			return "", fmt.Errorf("%w: approval id contains a control character", ErrInvalidRequest)
+		}
+	}
+	return id, nil
+}
+
+func randomID() (string, error) {
+	var buffer [16]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return "", err
+	}
+	return "ap-" + hex.EncodeToString(buffer[:]), nil
+}
+
+func (b *Broker) removePending(pending *pendingRequest) {
+	b.mu.Lock()
+	if current, ok := b.pending[pending.request.ID]; ok && current == pending {
+		delete(b.pending, pending.request.ID)
+	}
+	b.mu.Unlock()
+}
+
+// resolutionOnTimeout prefers a decision that landed at the deadline. The
+// pending map is only removed when no decision was accepted.
+func (b *Broker) resolutionOnTimeout(pending *pendingRequest) (resolution, bool) {
+	b.mu.Lock()
+	if pending.resolved {
+		b.mu.Unlock()
+		return <-pending.resolve, true
+	}
+	if current, ok := b.pending[pending.request.ID]; ok && current == pending {
+		delete(b.pending, pending.request.ID)
+	}
+	b.mu.Unlock()
+	return resolution{}, false
+}
+
+// resolutionOnCancellation mirrors the timeout race handling. The turn context
+// still wins, so the tool does not execute after cancellation even if a user
+// approved concurrently.
+func (b *Broker) resolutionOnCancellation(pending *pendingRequest) (resolution, bool) {
+	b.mu.Lock()
+	if pending.resolved {
+		b.mu.Unlock()
+		return <-pending.resolve, true
+	}
+	if current, ok := b.pending[pending.request.ID]; ok && current == pending {
+		delete(b.pending, pending.request.ID)
+	}
+	b.mu.Unlock()
+	return resolution{}, false
+}
+
+func outcomeFor(decision Decision) Outcome {
+	switch decision {
+	case DecisionOnce, DecisionSession, DecisionAlways:
+		return Outcome{Allowed: true, Decision: decision, Reason: "approved by user"}
+	case DecisionDeny:
+		return Outcome{Allowed: false, Decision: decision, Reason: "denied by user"}
+	case DecisionTimeout:
+		return Outcome{Allowed: false, Decision: decision, Reason: "approval timed out"}
+	default:
+		return Outcome{Allowed: false, Decision: decision, Reason: "unsupported approval decision"}
+	}
+}
+
+func (b *Broker) finish(ctx context.Context, pending *pendingRequest, decision Decision) {
+	now := b.now()
+	b.emitResolved(ctx, pending.request.ID, decision)
+	b.auditDecision(ctx, pending.request, pending.assessment, string(decision), pending.createdAt, now)
+}
+
+func (b *Broker) emitRequested(ctx context.Context, pending *pendingRequest) {
+	reasons := make([]ReasonCode, 0, len(pending.assessment.Reasons))
+	for _, reason := range pending.assessment.Reasons {
+		reasons = append(reasons, reason.Code)
+	}
+	payload, err := model.MarshalStable(approvalRequestedPayload{
+		ApprovalID: pending.request.ID,
+		Command:    pending.request.Command,
+		Risk:       pending.assessment.Risk,
+		Reasons:    reasons,
+	})
+	if err != nil {
+		b.logger.Warn("encode approval request event",
+			observability.Component("approval"),
+			observability.Err(err))
+		return
+	}
+	b.emit(ctx, model.Event{
+		Type:       model.EventApprovalRequested,
+		At:         b.now(),
+		SessionID:  pending.request.SessionID,
+		TurnID:     pending.request.TurnID,
+		ToolCallID: pending.request.ToolCallID,
+		ToolName:   pending.request.ToolName,
+		Data:       payload,
+	})
+}
+
+func (b *Broker) emitResolved(ctx context.Context, approvalID string, decision Decision) {
+	payload, err := model.MarshalStable(approvalResolvedPayload{
+		ApprovalID: approvalID,
+		Decision:   decision,
+	})
+	if err != nil {
+		b.logger.Warn("encode approval resolved event",
+			observability.Component("approval"),
+			observability.Err(err))
+		return
+	}
+	b.emit(ctx, model.Event{
+		Type: model.EventApprovalResolved,
+		At:   b.now(),
+		Data: payload,
+	})
+}
+
+func (b *Broker) emit(ctx context.Context, event model.Event) {
+	if b.eventSink == nil {
+		return
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			b.logger.Warn("approval event sink panicked",
+				observability.Component("approval"),
+				slog.Any("panic", value))
+		}
+	}()
+	b.eventSink.Emit(ctx, event)
+}
+
+func (b *Broker) auditDecision(
+	ctx context.Context,
+	request Request,
+	assessment Assessment,
+	decision string,
+	createdAt, resolvedAt time.Time,
+) {
+	record := Record{
+		ID:             request.ID,
+		SessionID:      request.SessionID,
+		TurnID:         request.TurnID,
+		ToolCallID:     request.ToolCallID,
+		ToolName:       request.ToolName,
+		CommandSummary: summarize(request.Command, commandSummaryLen),
+		CwdSummary:     summarize(request.Cwd, cwdSummaryLen),
+		Risk:           assessment.Risk,
+		Reasons:        append([]Reason(nil), assessment.Reasons...),
+		Decision:       decision,
+		Mode:           b.mode,
+		CreatedAt:      createdAt,
+		ResolvedAt:     resolvedAt,
+	}
+	if b.audit != nil {
+		auditContext := context.WithoutCancel(ctx)
+		func() {
+			defer func() {
+				if value := recover(); value != nil {
+					b.logger.Warn("approval audit sink panicked",
+						observability.Component("approval"),
+						slog.Any("panic", value))
+				}
+			}()
+			b.audit.Record(auditContext, record)
+		}()
+	}
+
+	level := slog.LevelInfo
+	switch decision {
+	case decisionBlocked, string(DecisionDeny), string(DecisionTimeout), decisionCanceled:
+		level = slog.LevelWarn
+	}
+	b.logger.Log(ctx, level, "approval decision",
+		observability.Component("approval"),
+		observability.SessionID(record.SessionID),
+		observability.TurnID(record.TurnID),
+		observability.ToolCallID(record.ToolCallID),
+		observability.ToolName(record.ToolName),
+		slog.String("approval_id", record.ID),
+		slog.String("risk", string(record.Risk)),
+		slog.String("decision", record.Decision),
+		slog.String("reasons", reasonCodes(record.Reasons)),
+		slog.String("command_summary", record.CommandSummary),
+	)
+}
+
+func reasonCodes(reasons []Reason) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	codes := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		codes = append(codes, string(reason.Code))
+	}
+	return strings.Join(codes, ",")
+}
+
+func summarize(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return observability.TrimForLog(observability.RedactString(value), limit)
+}
+
+type approvalRequestedPayload struct {
+	ApprovalID string       `json:"approval_id"`
+	Command    string       `json:"command"`
+	Risk       Risk         `json:"risk"`
+	Reasons    []ReasonCode `json:"reasons,omitempty"`
+}
+
+type approvalResolvedPayload struct {
+	ApprovalID string   `json:"approval_id"`
+	Decision   Decision `json:"decision"`
+}

@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M1-04 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现，尚未接入 Agent 循环。下一步是 `PLAN.md` 中的 `M1-05`（审批引擎与硬黑名单）。
+**当前状态**：M1-05 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现；`internal/approval` 提供硬黑名单分类器与审批 Broker，`terminal` 在执行前通过 Broker 授权（`off` 仍拒绝硬黑名单、超时拒绝、session 授权隔离、`always` 二次确认）。工具与审批尚未接入 Agent 循环或交互式 CLI。下一步是 `PLAN.md` 中的 `M1-06`（完整 PromptBuilder）。
 
 ## 2. 唯一事实来源
 
@@ -312,4 +312,4 @@ cmd/app → agent/gateway/cron/subagent
 - 执行计划与当前任务：[PLAN.md](./PLAN.md)
 - 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
 
-最后更新：2026-11-28（M1-04 完成，新增文件工具、文件环境操作与路径安全）
+最后更新：2026-11-28（M1-05 完成，新增审批分类器、Broker 与 terminal 授权集成）

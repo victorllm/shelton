@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/approval"
 	"shelton/internal/env"
 	"shelton/internal/model"
 	"shelton/internal/tool"
@@ -41,14 +42,25 @@ type Options struct {
 	Processes      *process.Manager
 	DefaultTimeout time.Duration
 	MaxTimeout     time.Duration
+	// Approvals is the interactive approval broker. Without one, dangerous
+	// commands fail closed. A container backend may omit it only together with
+	// ContainerBackend=true.
+	Approvals *approval.Broker
+	// ContainerBackend marks the execution environment as a disposable
+	// container or remote sandbox. Host dangerous-command checks are skipped
+	// because the container is the boundary, but the hard blacklist still
+	// rejects obvious host-destroying commands to prevent accidents.
+	ContainerBackend bool
 }
 
 // Tool implements tool.Tool for shell commands.
 type Tool struct {
-	environment    env.Environment
-	processes      *process.Manager
-	defaultTimeout time.Duration
-	maxTimeout     time.Duration
+	environment      env.Environment
+	processes        *process.Manager
+	defaultTimeout   time.Duration
+	maxTimeout       time.Duration
+	approvals        *approval.Broker
+	containerBackend bool
 }
 
 // New creates a terminal tool. A process manager is optional; without one,
@@ -72,10 +84,12 @@ func New(options Options) (*Tool, error) {
 		defaultTimeout = maxTimeout
 	}
 	return &Tool{
-		environment:    options.Environment,
-		processes:      options.Processes,
-		defaultTimeout: defaultTimeout,
-		maxTimeout:     maxTimeout,
+		environment:      options.Environment,
+		processes:        options.Processes,
+		defaultTimeout:   defaultTimeout,
+		maxTimeout:       maxTimeout,
+		approvals:        options.Approvals,
+		containerBackend: options.ContainerBackend,
 	}, nil
 }
 
@@ -142,17 +156,28 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "command is required")
 	}
 
+	var timeout time.Duration
 	if args.Background {
 		if args.Timeout != nil {
 			return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "timeout cannot be used with background")
 		}
+		if t.processes == nil {
+			return tool.Result{}, tool.NewError(tool.CodeToolError, "background processes are not available")
+		}
+	} else {
+		var err error
+		timeout, err = t.foregroundTimeout(args.Timeout)
+		if err != nil {
+			return tool.Result{}, err
+		}
+	}
+	if err := t.authorize(ctx, call, command, args.Cwd); err != nil {
+		return tool.Result{}, err
+	}
+	if args.Background {
 		return t.startBackground(ctx, command, args.Cwd)
 	}
 
-	timeout, err := t.foregroundTimeout(args.Timeout)
-	if err != nil {
-		return tool.Result{}, err
-	}
 	result, err := t.environment.Exec(ctx, env.ExecSpec{
 		Command: command,
 		Cwd:     args.Cwd,
@@ -173,6 +198,63 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 		return tool.Result{}, tool.Errorf(tool.CodeToolError, "encode terminal result")
 	}
 	return tool.Result{Content: string(payload), IsError: result.TimedOut}, nil
+}
+
+// authorize enforces the hard blacklist and requests interactive approval for
+// dangerous commands. It runs before any execution path starts, including
+// background processes, so a denial never leaves a process behind.
+//
+// With a broker, every non-container command goes through Broker.Request so
+// hard-blacklist denials and dangerous commands share one audit and event
+// path. Container commands skip host dangerous checks but still reject the
+// hard blacklist locally.
+func (t *Tool) authorize(ctx context.Context, call tool.Call, command, cwd string) error {
+	if t.containerBackend {
+		assessment := approval.AssessInDir(command, cwd)
+		if assessment.Blocked() {
+			return blockedToolError(assessment)
+		}
+		return nil
+	}
+	if t.approvals != nil {
+		outcome, err := t.approvals.Request(ctx, approval.Request{
+			SessionID:  approval.SessionFromContext(ctx),
+			ToolCallID: call.ID,
+			ToolName:   t.Name(),
+			Command:    command,
+			Cwd:        cwd,
+		})
+		if err != nil {
+			var blocked *approval.BlockedError
+			if errors.As(err, &blocked) {
+				return blockedToolError(blocked.Assessment)
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			return tool.Errorf(tool.CodeToolError, "approval: %v", err)
+		}
+		if outcome.Allowed {
+			return nil
+		}
+		if outcome.Decision == approval.DecisionTimeout {
+			return tool.NewError(tool.CodeApprovalTimeout, "approval timed out; command was not executed")
+		}
+		return tool.NewError(tool.CodeApprovalDenied, "command was not approved")
+	}
+
+	assessment := approval.AssessInDir(command, cwd)
+	if assessment.Blocked() {
+		return blockedToolError(assessment)
+	}
+	if assessment.RequiresApproval() {
+		return tool.NewError(tool.CodeApprovalRequired, "command requires approval: "+assessment.Summary())
+	}
+	return nil
+}
+
+func blockedToolError(assessment approval.Assessment) error {
+	return tool.NewError(tool.CodeCommandBlocked, "command blocked by hard blacklist: "+assessment.Summary())
 }
 
 func (t *Tool) startBackground(ctx context.Context, command, cwd string) (tool.Result, error) {
