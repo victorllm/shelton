@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"shelton/internal/model"
 )
@@ -21,6 +22,15 @@ type Binding struct {
 	ActiveSessionID string
 	UserID          string
 	UpdatedAt       time.Time
+}
+
+// MessageSearchHit is one full-text match. Hits may come from compressed
+// session segments, so each carries its session and conversation id.
+type MessageSearchHit struct {
+	Message        model.Message
+	SessionID      string
+	ConversationID string
+	CreatedAt      time.Time
 }
 
 // CreateConversation inserts a conversation. Zero timestamps default to now.
@@ -155,6 +165,59 @@ func (s *Store) GetSession(ctx context.Context, id string) (model.Session, error
 		return model.Session{}, classifyError("store.get_session", err)
 	}
 	return session, nil
+}
+
+// SessionPromptSnapshot returns the frozen system prompt stored for a session.
+// A session without a snapshot returns nil, nil.
+func (s *Store) SessionPromptSnapshot(ctx context.Context, sessionID string) (json.RawMessage, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.session_prompt", "session id is empty")
+	}
+	var snapshot sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT prompt_snapshot FROM sessions WHERE id = ?`, sessionID).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound("store.session_prompt", "session", sessionID)
+	}
+	if err != nil {
+		return nil, classifyError("store.session_prompt", err)
+	}
+	if !snapshot.Valid || snapshot.String == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(snapshot.String)) {
+		return nil, model.NewError(model.CodeStore, "store.session_prompt",
+			fmt.Sprintf("session %q prompt snapshot is invalid JSON", sessionID))
+	}
+	return json.RawMessage(snapshot.String), nil
+}
+
+// SetSessionPromptSnapshot writes the frozen system prompt for a session. It
+// overwrites an existing snapshot so a model/config change can rebuild at a
+// session boundary; callers must not change it mid-session.
+func (s *Store) SetSessionPromptSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_prompt", "session id is empty")
+	}
+	if len(snapshot) == 0 || !json.Valid(snapshot) {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_prompt",
+			"prompt snapshot must be valid JSON")
+	}
+	return s.withWriteTx(ctx, "store.set_session_prompt", func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET prompt_snapshot = ? WHERE id = ?`, string(snapshot), sessionID)
+		if err != nil {
+			return classifyError("store.set_session_prompt", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return classifyError("store.set_session_prompt", err)
+		}
+		if affected == 0 {
+			return notFound("store.set_session_prompt", "session", sessionID)
+		}
+		return nil
+	})
 }
 
 // ActiveSession returns the most recent active segment of a conversation.
@@ -344,38 +407,9 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages [
 			return classifyError("store.append_messages", err)
 		}
 
-		stored = make([]model.Message, 0, len(prepared))
-		for i, item := range prepared {
-			result, err := tx.ExecContext(ctx, `
-				INSERT INTO messages (
-					conversation_id, session_id, seq, role, content, tool_call_id,
-					tool_calls, tool_name, reasoning, extras, token_count,
-					finish_reason, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				conversationID,
-				sessionID,
-				seq+int64(i),
-				string(item.message.Role),
-				item.content,
-				nullString(item.message.ToolCallID),
-				item.toolCalls,
-				nullString(item.message.ToolName),
-				item.reasoning,
-				item.extras,
-				item.message.TokenCount,
-				nullString(item.message.FinishReason),
-				item.message.CreatedAt.Unix(),
-			)
-			if err != nil {
-				return classifyError("store.append_messages", err)
-			}
-			id, err := result.LastInsertId()
-			if err != nil {
-				return classifyError("store.append_messages", err)
-			}
-			storedMessage := item.message
-			storedMessage.ID = strconv.FormatInt(id, 10)
-			stored = append(stored, storedMessage)
+		stored, err = insertPreparedMessages(ctx, tx, conversationID, sessionID, seq, prepared)
+		if err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `
@@ -393,6 +427,181 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages [
 	})
 	if err != nil {
 		return nil, err
+	}
+	return stored, nil
+}
+
+// CompactSession starts a new compressed segment atomically. The child session
+// must be active, belong to the parent's conversation, and name the parent in
+// ParentSessionID. Tail messages are copied verbatim (same content and
+// timestamps, new ids and sequence numbers) into the child. The parent is
+// marked ended with SessionEndReasonCompressed and every binding that pointed
+// at it is redirected to the child. Old messages remain untouched and
+// full-text searchable.
+func (s *Store) CompactSession(ctx context.Context, parentSessionID string, child model.Session, tail []model.Message) ([]model.Message, error) {
+	if strings.TrimSpace(parentSessionID) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.compact_session", "parent session id is empty")
+	}
+	if err := child.Validate(); err != nil {
+		return nil, err
+	}
+	if child.ParentSessionID != parentSessionID {
+		return nil, model.NewError(model.CodeInvalidInput, "store.compact_session",
+			"child session does not reference the parent session")
+	}
+	if child.Status != model.SessionActive {
+		return nil, model.NewError(model.CodeInvalidInput, "store.compact_session",
+			"child session must be active")
+	}
+	if len(tail) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "store.compact_session", "tail messages are empty")
+	}
+	if err := model.ValidateSequence(tail); err != nil {
+		return nil, model.WrapError(model.CodeInvalidSequence, "store.compact_session", err)
+	}
+
+	now := time.Now().UTC()
+	started := normalizeTime(child.StartedAt, now)
+	metadata, err := marshalStringMap(child.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	prepared := make([]preparedMessage, len(tail))
+	toolCallCount := 0
+	for i, message := range tail {
+		item, err := prepareMessage(message, now)
+		if err != nil {
+			return nil, err
+		}
+		prepared[i] = item
+		toolCallCount += len(item.message.ToolCalls)
+	}
+
+	var stored []model.Message
+	err = s.withWriteTx(ctx, "store.compact_session", func(ctx context.Context, tx *sql.Tx) error {
+		var (
+			parentConversationID string
+			parentStatus         string
+		)
+		err := tx.QueryRowContext(ctx,
+			`SELECT conversation_id, status FROM sessions WHERE id = ?`, parentSessionID).
+			Scan(&parentConversationID, &parentStatus)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound("store.compact_session", "session", parentSessionID)
+		}
+		if err != nil {
+			return classifyError("store.compact_session", err)
+		}
+		if parentStatus != string(model.SessionActive) {
+			return model.NewError(model.CodeConflict, "store.compact_session",
+				fmt.Sprintf("session %q is not active", parentSessionID))
+		}
+		if parentConversationID != child.ConversationID {
+			return model.NewError(model.CodeInvalidInput, "store.compact_session",
+				"child session belongs to a different conversation")
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO sessions (
+				id, conversation_id, parent_session_id, source, model, model_config,
+				prompt_snapshot, status, started_at, ended_at, end_reason,
+				message_count, tool_call_count, input_tokens, output_tokens,
+				cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, metadata
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			child.ID,
+			child.ConversationID,
+			parentSessionID,
+			string(child.Source),
+			nullString(child.Model),
+			nullBytes(child.ModelConfig),
+			nullBytes(child.PromptSnapshot),
+			string(child.Status),
+			started.Unix(),
+			nil,
+			nil,
+			0,
+			0,
+			child.Usage.InputTokens,
+			child.Usage.OutputTokens,
+			child.Usage.CacheReadTokens,
+			child.Usage.CacheWriteTokens,
+			child.Usage.ReasoningTokens,
+			child.Usage.CostUSD,
+			metadata,
+		)
+		if err != nil {
+			return classifyError("store.compact_session", err)
+		}
+
+		stored, err = insertPreparedMessages(ctx, tx, child.ConversationID, child.ID, 1, prepared)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions
+			SET message_count = message_count + ?, tool_call_count = tool_call_count + ?
+			WHERE id = ?`, len(prepared), toolCallCount, child.ID); err != nil {
+			return classifyError("store.compact_session", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions
+			SET status = ?, ended_at = ?, end_reason = ?
+			WHERE id = ?`, string(model.SessionEnded), now.Unix(), model.SessionEndReasonCompressed, parentSessionID); err != nil {
+			return classifyError("store.compact_session", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE session_bindings
+			SET active_session_id = ?, updated_at = ?
+			WHERE active_session_id = ?`, child.ID, now.Unix(), parentSessionID); err != nil {
+			return classifyError("store.compact_session", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?`,
+			now.Unix(), child.ConversationID); err != nil {
+			return classifyError("store.compact_session", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+func insertPreparedMessages(ctx context.Context, tx *sql.Tx, conversationID, sessionID string, startSeq int64, prepared []preparedMessage) ([]model.Message, error) {
+	stored := make([]model.Message, 0, len(prepared))
+	for i, item := range prepared {
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO messages (
+				conversation_id, session_id, seq, role, content, tool_call_id,
+				tool_calls, tool_name, reasoning, extras, token_count,
+				finish_reason, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			conversationID,
+			sessionID,
+			startSeq+int64(i),
+			string(item.message.Role),
+			item.content,
+			nullString(item.message.ToolCallID),
+			item.toolCalls,
+			nullString(item.message.ToolName),
+			item.reasoning,
+			item.extras,
+			item.message.TokenCount,
+			nullString(item.message.FinishReason),
+			item.message.CreatedAt.Unix(),
+		)
+		if err != nil {
+			return nil, classifyError("store.insert_messages", err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return nil, classifyError("store.insert_messages", err)
+		}
+		storedMessage := item.message
+		storedMessage.ID = strconv.FormatInt(id, 10)
+		stored = append(stored, storedMessage)
 	}
 	return stored, nil
 }
@@ -463,7 +672,79 @@ func (s *Store) Messages(ctx context.Context, sessionID string) ([]model.Message
 	return messages, nil
 }
 
+// SearchMessages searches message content across every session segment,
+// including segments that were compressed away. Queries of at least three
+// runes use the trigram index, which supports CJK and substring matches;
+// shorter queries fall back to a bounded LIKE scan. Results are newest-first
+// for LIKE and best-match-first for FTS.
+func (s *Store) SearchMessages(ctx context.Context, query string, limit int) ([]MessageSearchHit, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.search_messages", "query is empty")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	const columns = `m.id, m.role, m.content, m.tool_call_id, m.tool_calls, m.tool_name,
+		m.reasoning, m.extras, m.token_count, m.finish_reason, m.created_at,
+		m.session_id, m.conversation_id`
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if utf8.RuneCountInString(query) >= 3 {
+		phrase := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT `+columns+`
+			FROM messages_fts_trigram JOIN messages m ON m.id = messages_fts_trigram.rowid
+			WHERE messages_fts_trigram MATCH ?
+			ORDER BY messages_fts_trigram.rank, m.id DESC
+			LIMIT ?`, phrase, limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT `+columns+`
+			FROM messages m
+			WHERE m.content LIKE ? ESCAPE '\'
+			ORDER BY m.id DESC
+			LIMIT ?`, "%"+escapeLike(query)+"%", limit)
+	}
+	if err != nil {
+		return nil, classifyError("store.search_messages", err)
+	}
+	defer rows.Close()
+
+	hits := make([]MessageSearchHit, 0, limit)
+	for rows.Next() {
+		var hit MessageSearchHit
+		message, err := scanMessageWith(rows, &hit.SessionID, &hit.ConversationID)
+		if err != nil {
+			return nil, classifyError("store.search_messages", err)
+		}
+		hit.Message = message
+		hit.CreatedAt = message.CreatedAt
+		hits = append(hits, hit)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.search_messages", err)
+	}
+	return hits, nil
+}
+
+func escapeLike(query string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(query)
+}
+
 func scanMessage(rows *sql.Rows) (model.Message, error) {
+	return scanMessageWith(rows)
+}
+
+func scanMessageWith(rows *sql.Rows, extra ...any) (model.Message, error) {
 	var (
 		message      model.Message
 		id           int64
@@ -478,10 +759,12 @@ func scanMessage(rows *sql.Rows) (model.Message, error) {
 		finishReason sql.NullString
 		createdAt    int64
 	)
-	if err := rows.Scan(
+	targets := []any{
 		&id, &role, &content, &toolCallID, &toolCalls, &toolName,
 		&reasoning, &extras, &tokenCount, &finishReason, &createdAt,
-	); err != nil {
+	}
+	targets = append(targets, extra...)
+	if err := rows.Scan(targets...); err != nil {
 		return model.Message{}, err
 	}
 	message.ID = strconv.FormatInt(id, 10)

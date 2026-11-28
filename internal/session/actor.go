@@ -1,0 +1,409 @@
+// Package session owns per-session turn serialization. A SessionActor accepts
+// user messages, runs at most one turn at a time, and cancels the running turn
+// on interrupt. It deliberately owns no conversation history: the Runner and
+// Store remain the source of truth so a restarted runtime can resume.
+package session
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"shelton/internal/agent"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+)
+
+// State is the actor's observable lifecycle state.
+type State string
+
+const (
+	StateIdle        State = "idle"
+	StateRunning     State = "running"
+	StateCompressing State = "compressing"
+	StateClosing     State = "closing"
+)
+
+// DefaultMailboxSize bounds queued user messages for one session.
+const DefaultMailboxSize = 16
+
+// Runner runs one agent turn. The actor serializes calls so the Runner's own
+// per-session guard is a second line of defense, not the primary one.
+type Runner interface {
+	RunTurn(ctx context.Context, input agent.TurnInput) (agent.TurnResult, error)
+}
+
+// Compactor is implemented by runners that support manual compaction.
+type Compactor interface {
+	Compact(ctx context.Context, sessionID string) (agent.CompactResult, error)
+}
+
+// Options configures an Actor. SessionID is required; Runner is required.
+type Options struct {
+	SessionID string
+	// Key identifies the session for logs and future SessionManager lookups.
+	// It defaults to SessionID.
+	Key string
+	// Runner executes turns.
+	Runner Runner
+	// QueueWhenRunning leaves the current turn running and queues new messages.
+	// The default (false) interrupts the current turn, matching design.md §4.2.
+	QueueWhenRunning bool
+	// MailboxSize bounds queued messages. Zero means DefaultMailboxSize.
+	MailboxSize int
+	Logger      *slog.Logger
+}
+
+// Outcome is one finished turn. Err is the error returned by the runner.
+type Outcome struct {
+	Turn agent.TurnResult
+	Err  error
+}
+
+// Actor serializes turns for one session segment. It is safe for concurrent
+// use; Submit and Interrupt may be called from different goroutines.
+type Actor struct {
+	runner      Runner
+	key         string
+	logger      *slog.Logger
+	mailboxSize int
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	wake     chan struct{}
+	runDone  chan struct{}
+	fwdDone  chan struct{}
+	outcomes chan Outcome
+
+	mu         sync.Mutex
+	sessionID  string
+	state      State
+	queue      []string
+	queueMode  bool
+	closed     bool
+	turnCancel context.CancelFunc
+
+	outcomeMu      sync.Mutex
+	pendingOutcome []Outcome
+	outcomeReady   chan struct{}
+}
+
+// New validates options and starts the actor's dispatch goroutines. Call Close
+// when the session is no longer served so a running turn is canceled and no
+// goroutine is leaked.
+func New(options Options) (*Actor, error) {
+	sessionID := strings.TrimSpace(options.SessionID)
+	if sessionID == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "session.new", "session id is empty")
+	}
+	if options.Runner == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "session.new", "runner is nil")
+	}
+	key := strings.TrimSpace(options.Key)
+	if key == "" {
+		key = sessionID
+	}
+	mailboxSize := options.MailboxSize
+	if mailboxSize <= 0 {
+		mailboxSize = DefaultMailboxSize
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	actor := &Actor{
+		runner:       options.Runner,
+		key:          key,
+		logger:       logger,
+		mailboxSize:  mailboxSize,
+		ctx:          ctx,
+		cancel:       cancel,
+		sessionID:    sessionID,
+		state:        StateIdle,
+		queueMode:    options.QueueWhenRunning,
+		wake:         make(chan struct{}, 1),
+		runDone:      make(chan struct{}),
+		fwdDone:      make(chan struct{}),
+		outcomes:     make(chan Outcome),
+		outcomeReady: make(chan struct{}, 1),
+	}
+	go actor.run()
+	go actor.forwardOutcomes()
+	return actor, nil
+}
+
+// SessionID returns the currently active session segment. Compression can
+// replace it during a turn, so callers should re-read it after each outcome.
+func (a *Actor) SessionID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessionID
+}
+
+// Key returns the actor's session key.
+func (a *Actor) Key() string { return a.key }
+
+// State returns the current lifecycle state.
+func (a *Actor) State() State {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state
+}
+
+// QueueMode reports whether new messages queue instead of interrupting.
+func (a *Actor) QueueMode() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.queueMode
+}
+
+// SetQueueMode switches the running-turn policy. The actor applies it to the
+// next submitted message.
+func (a *Actor) SetQueueMode(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.queueMode = enabled
+}
+
+// Pending reports the number of queued messages, excluding the running turn.
+func (a *Actor) Pending() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.queue)
+}
+
+// Submit queues one user message. When a turn is running and queue mode is
+// disabled, the running turn is canceled first. Submit never waits for the
+// turn to finish; outcomes arrive on Outcomes.
+func (a *Actor) Submit(ctx context.Context, text string) error {
+	return a.submit(ctx, text, true)
+}
+
+// SubmitQueued queues one user message without canceling a running turn,
+// regardless of queue mode. It backs the CLI's explicit /queue command.
+func (a *Actor) SubmitQueued(ctx context.Context, text string) error {
+	return a.submit(ctx, text, false)
+}
+
+func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) error {
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "session.submit", "context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return model.WrapError(model.CodeCanceled, "session.submit", err)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return model.NewError(model.CodeInvalidInput, "session.submit", "user text is empty")
+	}
+
+	a.mu.Lock()
+	switch {
+	case a.closed:
+		a.mu.Unlock()
+		return model.NewError(model.CodeConflict, "session.submit", "session is closing")
+	case a.state == StateCompressing:
+		a.mu.Unlock()
+		return model.NewError(model.CodeConflict, "session.submit", "session is compacting")
+	case len(a.queue) >= a.mailboxSize:
+		a.mu.Unlock()
+		return model.NewError(model.CodeConflict, "session.submit",
+			fmt.Sprintf("session mailbox is full (%d messages)", a.mailboxSize))
+	}
+	a.queue = append(a.queue, text)
+	running := a.state == StateRunning
+	interrupt := honorInterrupt && running && !a.queueMode && a.turnCancel != nil
+	cancelTurn := a.turnCancel
+	a.mu.Unlock()
+
+	if interrupt {
+		cancelTurn()
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// Interrupt cancels the running turn, if any, and reports whether a turn was
+// active. Queued messages are left in place; they run after the canceled turn
+// finishes cleaning up.
+func (a *Actor) Interrupt() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state != StateRunning || a.turnCancel == nil {
+		return false
+	}
+	a.turnCancel()
+	return true
+}
+
+// Compact compacts the current segment. It is only allowed while idle and with
+// no queued messages, so it cannot race a user turn.
+func (a *Actor) Compact(ctx context.Context) (agent.CompactResult, error) {
+	if ctx == nil {
+		return agent.CompactResult{}, model.NewError(model.CodeInvalidInput, "session.compact", "context is nil")
+	}
+	compactor, ok := a.runner.(Compactor)
+	if !ok {
+		return agent.CompactResult{}, model.NewError(model.CodeUnavailable, "session.compact",
+			"runner does not support compaction")
+	}
+
+	a.mu.Lock()
+	switch {
+	case a.closed:
+		a.mu.Unlock()
+		return agent.CompactResult{}, model.NewError(model.CodeConflict, "session.compact", "session is closing")
+	case a.state != StateIdle || len(a.queue) > 0:
+		a.mu.Unlock()
+		return agent.CompactResult{}, model.NewError(model.CodeConflict, "session.compact",
+			"cannot compact while a turn is running or queued")
+	}
+	a.state = StateCompressing
+	sessionID := a.sessionID
+	a.mu.Unlock()
+
+	result, err := compactor.Compact(ctx, sessionID)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state == StateCompressing {
+		a.state = StateIdle
+	}
+	if result.SessionID != "" {
+		a.sessionID = result.SessionID
+	}
+	return result, err
+}
+
+// Outcomes returns the stream of finished turns. The channel closes after
+// Close. Consumers must drain it or Close may wait for the forwarder only.
+func (a *Actor) Outcomes() <-chan Outcome { return a.outcomes }
+
+// Close cancels the running turn, drops queued messages without running them,
+// and waits for the actor to stop. It is idempotent.
+func (a *Actor) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+	} else {
+		a.closed = true
+		a.state = StateClosing
+		if a.turnCancel != nil {
+			a.turnCancel()
+		}
+		a.cancel()
+		a.mu.Unlock()
+	}
+
+	select {
+	case <-a.runDone:
+	case <-ctx.Done():
+		return model.WrapError(model.CodeCanceled, "session.close", ctx.Err())
+	}
+	select {
+	case <-a.fwdDone:
+	case <-ctx.Done():
+		return model.WrapError(model.CodeCanceled, "session.close", ctx.Err())
+	}
+	return nil
+}
+
+func (a *Actor) run() {
+	defer close(a.runDone)
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-a.wake:
+		}
+		for {
+			a.mu.Lock()
+			if a.closed || len(a.queue) == 0 {
+				if !a.closed {
+					a.state = StateIdle
+				}
+				a.mu.Unlock()
+				break
+			}
+			text := a.queue[0]
+			a.queue = a.queue[1:]
+			a.state = StateRunning
+			turnCtx, cancel := context.WithCancel(a.ctx)
+			a.turnCancel = cancel
+			sessionID := a.sessionID
+			a.mu.Unlock()
+
+			result, err := a.runTurn(turnCtx, agent.TurnInput{SessionID: sessionID, Text: text})
+			cancel()
+
+			a.mu.Lock()
+			a.turnCancel = nil
+			if result.SessionID != "" {
+				a.sessionID = result.SessionID
+			}
+			a.mu.Unlock()
+			a.enqueueOutcome(Outcome{Turn: result, Err: err})
+		}
+	}
+}
+
+func (a *Actor) runTurn(ctx context.Context, input agent.TurnInput) (result agent.TurnResult, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			panicErr := observability.Recover(value, a.logger, "session")
+			result = agent.TurnResult{
+				SessionID: input.SessionID,
+				Status:    agent.TurnStatusFailed,
+			}
+			err = model.WrapError(model.CodeInternal, "session.turn", panicErr)
+		}
+	}()
+	return a.runner.RunTurn(ctx, input)
+}
+
+func (a *Actor) enqueueOutcome(outcome Outcome) {
+	a.outcomeMu.Lock()
+	a.pendingOutcome = append(a.pendingOutcome, outcome)
+	a.outcomeMu.Unlock()
+	select {
+	case a.outcomeReady <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Actor) forwardOutcomes() {
+	defer close(a.fwdDone)
+	defer close(a.outcomes)
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-a.outcomeReady:
+		}
+		for {
+			a.outcomeMu.Lock()
+			if len(a.pendingOutcome) == 0 {
+				a.outcomeMu.Unlock()
+				break
+			}
+			outcome := a.pendingOutcome[0]
+			a.pendingOutcome = a.pendingOutcome[1:]
+			a.outcomeMu.Unlock()
+			select {
+			case a.outcomes <- outcome:
+			case <-a.ctx.Done():
+				return
+			}
+		}
+	}
+}

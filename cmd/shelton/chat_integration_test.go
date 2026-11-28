@@ -37,6 +37,7 @@ type e2eChatServer struct {
 	*httptest.Server
 	mu           sync.Mutex
 	requests     [][]e2eWireMessage
+	streams      []bool
 	unauthorized int
 }
 
@@ -53,6 +54,7 @@ func newE2EChatServer(t *testing.T) *e2eChatServer {
 		}
 		var wire struct {
 			Messages []e2eWireMessage `json:"messages"`
+			Stream   bool             `json:"stream"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 			http.Error(w, "bad request body", http.StatusBadRequest)
@@ -60,8 +62,22 @@ func newE2EChatServer(t *testing.T) *e2eChatServer {
 		}
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, wire.Messages)
+		fake.streams = append(fake.streams, wire.Stream)
 		index := len(fake.requests)
 		fake.mu.Unlock()
+
+		if wire.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"reply-\"}}]}\n\n")
+			flusher.Flush()
+			fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", fmt.Sprint(index))
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+			fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14}}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
@@ -75,12 +91,14 @@ func newE2EChatServer(t *testing.T) *e2eChatServer {
 	return fake
 }
 
-func (f *e2eChatServer) snapshot() ([][]e2eWireMessage, int) {
+func (f *e2eChatServer) snapshot() ([][]e2eWireMessage, []bool, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([][]e2eWireMessage, len(f.requests))
 	copy(out, f.requests)
-	return out, f.unauthorized
+	streams := make([]bool, len(f.streams))
+	copy(streams, f.streams)
+	return out, streams, f.unauthorized
 }
 
 func conversationMessages(messages []e2eWireMessage) []e2eWireMessage {
@@ -217,12 +235,17 @@ logging:
 		t.Errorf(".env permissions = %04o, want 0600", info.Mode().Perm())
 	}
 
-	requests, unauthorized := server.snapshot()
+	requests, streams, unauthorized := server.snapshot()
 	if unauthorized != 0 {
 		t.Errorf("provider saw %d requests without the .env API key", unauthorized)
 	}
 	if len(requests) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	for i, stream := range streams {
+		if !stream {
+			t.Errorf("provider request %d stream = false, want true", i)
+		}
 	}
 	secondConversation := conversationMessages(requests[1])
 	wantTexts := []string{"first integration turn", "reply-1", "second integration turn"}

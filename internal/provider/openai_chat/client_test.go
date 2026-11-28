@@ -176,7 +176,7 @@ func TestStreamSuccess(t *testing.T) {
 	if err := json.Unmarshal(got.body, &wire); err != nil {
 		t.Fatalf("decode request body: %v\n%s", err, got.body)
 	}
-	if wire.Model != "gpt-test" || wire.Temp != 0.3 || wire.Max != 256 || wire.Stream {
+	if wire.Model != "gpt-test" || wire.Temp != 0.3 || wire.Max != 256 || !wire.Stream {
 		t.Errorf("model/temp/max/stream = %q/%v/%d/%v", wire.Model, wire.Temp, wire.Max, wire.Stream)
 	}
 	if len(wire.Messages) != 6 {

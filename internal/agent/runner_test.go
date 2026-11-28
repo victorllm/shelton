@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/prompt"
 	"shelton/internal/provider"
 	"shelton/internal/provider/fake"
 	"shelton/internal/store/sqlite"
@@ -93,6 +95,124 @@ func newTestRunner(t *testing.T, store *sqlite.Store, p provider.Provider, optio
 		t.Fatalf("new runner: %v", err)
 	}
 	return runner
+}
+
+func TestRunnerFreezesAndPersistsPromptSnapshot(t *testing.T) {
+	workspace := t.TempDir()
+	home := t.TempDir()
+	writeAgentTestFile(t, filepath.Join(workspace, ".git", "keep"), "")
+	writeAgentTestFile(t, filepath.Join(workspace, "AGENTS.md"), "project context version one")
+	writeAgentTestFile(t, filepath.Join(home, "SOUL.md"), "soul identity version one")
+
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	options := agent.Options{Workspace: workspace, Home: home}
+	runner := newTestRunner(t, store, firstProvider, options)
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	session, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if len(session.PromptSnapshot) == 0 {
+		t.Fatal("prompt snapshot was not persisted")
+	}
+	frozen, err := prompt.DecodeSnapshot(session.PromptSnapshot)
+	if err != nil {
+		t.Fatalf("decode persisted snapshot: %v", err)
+	}
+	if !strings.Contains(frozen.SystemText(), "project context version one") ||
+		!strings.Contains(frozen.SystemText(), "soul identity version one") {
+		t.Fatalf("snapshot is missing context layers: %q", frozen.SystemText())
+	}
+
+	writeAgentTestFile(t, filepath.Join(workspace, "AGENTS.md"), "project context version two")
+	writeAgentTestFile(t, filepath.Join(home, "SOUL.md"), "soul identity version two")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Error("system prompt changed within the same runner")
+	}
+
+	// A new runner in the same process must reuse the persisted snapshot even
+	// after the files changed, preserving the session's frozen prefix.
+	resumedProvider := fake.New("fake", provider.Response{Message: model.AssistantMessage("three")})
+	resumed := newTestRunner(t, store, resumedProvider, options)
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	resumedRequests := resumedProvider.Requests()
+	if len(resumedRequests) != 1 {
+		t.Fatalf("resumed provider requests = %d, want 1", len(resumedRequests))
+	}
+	if !reflect.DeepEqual(resumedRequests[0].System, requests[0].System) {
+		t.Error("resumed runner did not reuse the frozen prompt snapshot")
+	}
+	loaded, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session after resume: %v", err)
+	}
+	if string(loaded.PromptSnapshot) != string(session.PromptSnapshot) {
+		t.Error("resume rewrote the frozen prompt snapshot")
+	}
+
+	// Changing the model at a session boundary rebuilds and persists a new
+	// snapshot instead of reusing an incompatible one.
+	otherInfo := testModelInfo()
+	otherInfo.ID = "other-model"
+	otherProvider := fake.New("fake", provider.Response{Message: model.AssistantMessage("four")})
+	other, err := agent.NewRunner(store, provider.Target{
+		Provider:     otherProvider,
+		ProviderName: "test",
+		Model:        "other-model",
+		Info:         otherInfo,
+	}, agent.Options{
+		Logger:    discardLogger(),
+		Workspace: workspace,
+		Home:      home,
+	})
+	if err != nil {
+		t.Fatalf("new runner for other model: %v", err)
+	}
+	if _, err := other.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "fourth"}); err != nil {
+		t.Fatalf("other model turn: %v", err)
+	}
+	otherRequests := otherProvider.Requests()
+	if len(otherRequests) != 1 || !strings.Contains(otherRequests[0].System[len(otherRequests[0].System)-1].Text, "other-model") {
+		t.Fatalf("other model prompt does not mention the new model: %+v", otherRequests)
+	}
+	rebuilt, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session after model change: %v", err)
+	}
+	rebuiltSnapshot, err := prompt.DecodeSnapshot(rebuilt.PromptSnapshot)
+	if err != nil {
+		t.Fatalf("decode rebuilt snapshot: %v", err)
+	}
+	if rebuiltSnapshot.Model != "other-model" {
+		t.Errorf("rebuilt snapshot model = %q, want other-model", rebuiltSnapshot.Model)
+	}
+}
+
+func writeAgentTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }
 
 func TestNewRunnerValidation(t *testing.T) {
@@ -704,4 +824,312 @@ func messageTexts(messages []model.Message) []string {
 		texts[i] = message.Text()
 	}
 	return texts
+}
+
+type memoryProviderStub struct {
+	mu       sync.Mutex
+	snapshot string
+	err      error
+	calls    int
+}
+
+func (m *memoryProviderStub) MemorySnapshot() (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	return m.snapshot, m.err
+}
+
+func (m *memoryProviderStub) setSnapshot(snapshot string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshot = snapshot
+}
+
+func (m *memoryProviderStub) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+func systemContains(request provider.Request, needle string) bool {
+	for _, block := range request.System {
+		if strings.Contains(block.Text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunnerFreezesMemorySnapshotPerSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	memory := &memoryProviderStub{snapshot: "remembered fact version one"}
+	options := agent.Options{Memory: memory}
+	runner := newTestRunner(t, store, firstProvider, options)
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if memory.callCount() != 1 {
+		t.Fatalf("memory calls = %d, want 1", memory.callCount())
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "remembered fact version one") {
+		t.Fatalf("first request does not contain memory: %+v", requests)
+	}
+
+	memory.setSnapshot("remembered fact version two")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if memory.callCount() != 1 {
+		t.Fatalf("memory calls after same-session turn = %d, want 1", memory.callCount())
+	}
+	requests = firstProvider.Requests()
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Fatal("system prompt changed within a session")
+	}
+	if systemContains(requests[1], "remembered fact version two") {
+		t.Fatal("same-session prompt picked up a new memory snapshot")
+	}
+
+	// A new runner resuming the persisted session must not read memory at all.
+	resumedProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("three")},
+		provider.Response{Message: model.AssistantMessage("four")},
+	)
+	resumedMemory := &memoryProviderStub{snapshot: "remembered fact version three"}
+	resumed := newTestRunner(t, store, resumedProvider, agent.Options{Memory: resumedMemory})
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	if resumedMemory.callCount() != 0 {
+		t.Fatalf("resume read memory %d times, want 0", resumedMemory.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "remembered fact version one") {
+		t.Fatalf("resumed request did not reuse frozen memory: %+v", requests)
+	}
+
+	// A genuinely new session does read memory and gets a fresh snapshot.
+	const secondSessionID = "sess-memory-2"
+	if err := store.CreateSession(ctx, model.Session{
+		ID:             secondSessionID,
+		ConversationID: testConversationID,
+		Source:         model.SourceCLI,
+		Model:          testModelID,
+		Status:         model.SessionActive,
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("create second session: %v", err)
+	}
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: secondSessionID, Text: "new session"}); err != nil {
+		t.Fatalf("new session turn: %v", err)
+	}
+	if resumedMemory.callCount() != 1 {
+		t.Fatalf("new session memory calls = %d, want 1", resumedMemory.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 2 || !systemContains(requests[1], "remembered fact version three") {
+		t.Fatalf("new session request did not contain fresh memory: %+v", requests)
+	}
+}
+
+func TestRunnerReloadPromptRebuildsFrozenSnapshot(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	p := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	memory := &memoryProviderStub{snapshot: "reload version one"}
+	runner := newTestRunner(t, store, p, agent.Options{Memory: memory})
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	before, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+
+	memory.setSnapshot("reload version two")
+	if err := runner.ReloadPrompt(ctx, testSessionID); err != nil {
+		t.Fatalf("ReloadPrompt: %v", err)
+	}
+	if memory.callCount() != 2 {
+		t.Fatalf("memory calls = %d, want 2", memory.callCount())
+	}
+	after, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("reload session: %v", err)
+	}
+	if string(before.PromptSnapshot) == string(after.PromptSnapshot) {
+		t.Fatal("ReloadPrompt did not persist a new snapshot")
+	}
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	requests := p.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(requests))
+	}
+	if !systemContains(requests[1], "reload version two") {
+		t.Fatal("reloaded snapshot was not used by the next turn")
+	}
+	if systemContains(requests[1], "reload version one") {
+		t.Fatal("reloaded snapshot still contains stale memory")
+	}
+}
+
+func TestRunnerMemorySnapshotFailureDoesNotPersistTurn(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("never")})
+	memory := &memoryProviderStub{err: errors.New("memory unavailable")}
+	runner := newTestRunner(t, store, providerStub, agent.Options{Memory: memory})
+
+	_, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "hello"})
+	if !model.IsCode(err, model.CodeInternal) {
+		t.Fatalf("RunTurn error = %v, want internal", err)
+	}
+	if len(providerStub.Requests()) != 0 {
+		t.Fatal("provider was called despite memory failure")
+	}
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("memory failure persisted history: %+v", history)
+	}
+}
+
+type skillsProviderStub struct {
+	mu    sync.Mutex
+	index string
+	err   error
+	calls int
+}
+
+func (s *skillsProviderStub) SkillsIndex() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return s.index, s.err
+}
+
+func (s *skillsProviderStub) setIndex(index string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index = index
+}
+
+func (s *skillsProviderStub) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func TestRunnerFreezesSkillsIndexPerSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	skills := &skillsProviderStub{index: "alpha: first index"}
+	runner := newTestRunner(t, store, firstProvider, agent.Options{Skills: skills})
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if skills.callCount() != 1 {
+		t.Fatalf("skills calls = %d, want 1", skills.callCount())
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "alpha: first index") {
+		t.Fatalf("first request does not contain skills index: %+v", requests)
+	}
+
+	skills.setIndex("beta: second index")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if skills.callCount() != 1 {
+		t.Fatalf("skills calls after same-session turn = %d, want 1", skills.callCount())
+	}
+	requests = firstProvider.Requests()
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Fatal("system prompt changed within a session")
+	}
+	if systemContains(requests[1], "beta: second index") {
+		t.Fatal("same-session prompt picked up a new skills index")
+	}
+
+	resumedProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("three")},
+		provider.Response{Message: model.AssistantMessage("four")},
+	)
+	resumedSkills := &skillsProviderStub{index: "gamma: resumed index"}
+	resumed := newTestRunner(t, store, resumedProvider, agent.Options{Skills: resumedSkills})
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	if resumedSkills.callCount() != 0 {
+		t.Fatalf("resume read skills %d times, want 0", resumedSkills.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "alpha: first index") {
+		t.Fatalf("resumed request did not reuse frozen skills index: %+v", requests)
+	}
+
+	const secondSessionID = "sess-skills-2"
+	if err := store.CreateSession(ctx, model.Session{
+		ID:             secondSessionID,
+		ConversationID: testConversationID,
+		Source:         model.SourceCLI,
+		Model:          testModelID,
+		Status:         model.SessionActive,
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("create second session: %v", err)
+	}
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: secondSessionID, Text: "new session"}); err != nil {
+		t.Fatalf("new session turn: %v", err)
+	}
+	if resumedSkills.callCount() != 1 {
+		t.Fatalf("new session skills calls = %d, want 1", resumedSkills.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 2 || !systemContains(requests[1], "gamma: resumed index") {
+		t.Fatalf("new session request did not contain fresh skills index: %+v", requests)
+	}
+}
+
+func TestRunnerSkillsIndexFailureDoesNotPersistTurn(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("never")})
+	skills := &skillsProviderStub{err: errors.New("skills unavailable")}
+	runner := newTestRunner(t, store, providerStub, agent.Options{Skills: skills})
+
+	_, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "hello"})
+	if !model.IsCode(err, model.CodeInternal) {
+		t.Fatalf("RunTurn error = %v, want internal", err)
+	}
+	if len(providerStub.Requests()) != 0 {
+		t.Fatal("provider was called despite skills failure")
+	}
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("skills failure persisted history: %+v", history)
+	}
 }

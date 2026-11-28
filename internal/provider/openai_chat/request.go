@@ -61,9 +61,14 @@ type chatImageURL struct {
 }
 
 // buildRequest validates the provider request and converts it to the OpenAI
-// Chat Completions wire format. System blocks are rendered as one leading
-// system message; system-role history messages are rejected earlier.
+// Chat Completions wire format with streaming disabled.
 func buildRequest(request provider.Request) (chatRequest, error) {
+	return buildRequestWithStream(request, false)
+}
+
+// buildRequestWithStream is the shared conversion used by streaming and
+// non-streaming requests.
+func buildRequestWithStream(request provider.Request, stream bool) (chatRequest, error) {
 	if err := request.Validate(); err != nil {
 		return chatRequest{}, err
 	}
@@ -72,6 +77,7 @@ func buildRequest(request provider.Request) (chatRequest, error) {
 		Model:       request.Model,
 		Temperature: request.Temperature,
 		MaxTokens:   request.MaxTokens,
+		Stream:      stream,
 	}
 	if system := systemText(request.System); system != "" {
 		built.Messages = append(built.Messages, chatRequestMessage{Role: "system", Content: system})

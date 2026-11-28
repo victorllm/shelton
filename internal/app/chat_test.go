@@ -169,6 +169,73 @@ func TestChatOneShotPersistsTurnAndUsage(t *testing.T) {
 	}
 }
 
+func TestChatOneShotStreamsDeltasWithoutDuplicatingFinalText(t *testing.T) {
+	home := t.TempDir()
+	var streamMu sync.Mutex
+	streamRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			Stream bool `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if !wire.Stream {
+			http.Error(w, "expected a streaming request", http.StatusBadRequest)
+			return
+		}
+		streamMu.Lock()
+		streamRequests++
+		streamMu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hel\"}}]}\n\n")
+		flusher.Flush()
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer server.Close()
+	writeChatConfig(t, home, server.URL)
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello there"),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	streamMu.Lock()
+	requests := streamRequests
+	streamMu.Unlock()
+	if requests != 1 {
+		t.Errorf("streaming requests = %d, want 1", requests)
+	}
+	if got := out.String(); got != "hello\n" {
+		t.Errorf("stdout = %q, want exactly the streamed answer", got)
+	}
+	if !strings.Contains(errOut.String(), "usage: input=5 output=2") {
+		t.Errorf("stderr = %q, want usage", errOut.String())
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), result.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 2 || messages[1].Text() != "hello" {
+		t.Fatalf("persisted messages = %#v, want user + hello", messages)
+	}
+}
+
 func TestChatResumeRestoresHistory(t *testing.T) {
 	home := t.TempDir()
 	server := newFakeChatServer(t)
@@ -244,6 +311,35 @@ func TestChatResumeRestoresHistory(t *testing.T) {
 	}
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(data)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func waitForOutput(t *testing.T, buffer *syncBuffer, substr string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buffer.String(), substr) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %q in output: %q", substr, buffer.String())
+}
+
 func TestChatInteractiveSlashCommands(t *testing.T) {
 	home := t.TempDir()
 	server := newFakeChatServer(t)
@@ -255,6 +351,7 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 		"/unknown-command",
 		"/new",
 		"second turn",
+		"/compact",
 		"/exit",
 		"",
 	}, "\n")
@@ -273,8 +370,11 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 	if result.Turns != 2 {
 		t.Errorf("turns = %d, want 2 (one per session)", result.Turns)
 	}
-	if !strings.Contains(out.String(), "Commands:") {
+	if !strings.Contains(out.String(), "Commands:") || !strings.Contains(out.String(), "/compact") {
 		t.Errorf("stdout missing /help output: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "nothing to compact") {
+		t.Errorf("stdout missing /compact no-op message: %q", out.String())
 	}
 	if !strings.Contains(errOut.String(), `unknown command "/unknown-command"`) {
 		t.Errorf("stderr missing unknown command hint: %q", errOut.String())
@@ -539,5 +639,275 @@ func TestChatResumeMissingSession(t *testing.T) {
 	}
 	if requests := server.captured(); len(requests) != 0 {
 		t.Errorf("provider requests = %d, want 0", len(requests))
+	}
+}
+
+func TestChatInjectsMemoryFilesIntoNewSession(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	memoriesDir := filepath.Join(home, "memories")
+	if err := os.MkdirAll(memoriesDir, 0o700); err != nil {
+		t.Fatalf("mkdir memories: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memoriesDir, "MEMORY.md"), []byte(
+		"User's project is a Go service at ~/code/api.\n§\n"+
+			"Staging SSH uses port 2222 and key ~/.ssh/staging_ed25519.\n"), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memoriesDir, "USER.md"),
+		[]byte("Prefers concise answers.\n"), 0o600); err != nil {
+		t.Fatalf("write USER.md: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello"),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	var system string
+	for _, message := range requests[0] {
+		if message.Role == "system" {
+			system = message.Content
+			break
+		}
+	}
+	if system == "" {
+		t.Fatal("request has no system message")
+	}
+	for _, want := range []string{
+		"MEMORY (your personal notes)",
+		"User's project is a Go service at ~/code/api.",
+		"Staging SSH uses port 2222 and key ~/.ssh/staging_ed25519.",
+		"USER PROFILE",
+		"Prefers concise answers.",
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("system prompt is missing %q", want)
+		}
+	}
+}
+
+func writeLocalSkill(t *testing.T, home, name, description, body string) {
+	t.Helper()
+	dir := filepath.Join(home, "skills", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir skill: %v", err)
+	}
+	content := "---\nname: " + name + "\ndescription: " + description + "\n---\n" + body + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+}
+
+func systemMessage(t *testing.T, messages []wireMessage) string {
+	t.Helper()
+	for _, message := range messages {
+		if message.Role == "system" {
+			return message.Content
+		}
+	}
+	t.Fatal("request has no system message")
+	return ""
+}
+
+func TestChatInjectsSkillIndexAndExpandsSlashCommand(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+	writeLocalSkill(t, home, "review", "Review code changes", "## Procedure\nRead the diff.")
+
+	first, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("first Chat() error = %v", err)
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	system := systemMessage(t, requests[0])
+	for _, want := range []string{"Available skills", "- review: Review code changes"} {
+		if !strings.Contains(system, want) {
+			t.Errorf("system prompt is missing %q", want)
+		}
+	}
+	if strings.Contains(system, "Read the diff.") {
+		t.Fatal("system prompt contains the skill body instead of only the index")
+	}
+
+	second, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Resume:  first.SessionID,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("/review check auth"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("second Chat() error = %v", err)
+	}
+	if second.SessionID != first.SessionID {
+		t.Fatalf("session = %q, want %q", second.SessionID, first.SessionID)
+	}
+	requests = server.captured()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	if got := systemMessage(t, requests[1]); got != system {
+		t.Fatalf("slash command changed the system prompt")
+	}
+	conversation := conversationOnly(requests[1])
+	last := conversation[len(conversation)-1]
+	for _, want := range []string{
+		`<skill name="review">`,
+		"## Procedure",
+		"Read the diff.",
+		"User arguments: check auth",
+	} {
+		if !strings.Contains(last.Content, want) {
+			t.Errorf("expanded user message is missing %q: %q", want, last.Content)
+		}
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), first.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if got := messages[len(messages)-2].Text(); got != last.Content {
+		t.Errorf("persisted user message = %q, want the expanded skill text", got)
+	}
+}
+
+func TestChatInteractiveSlashSkill(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+	writeLocalSkill(t, home, "review", "Review code changes", "## Procedure\nRead the diff.")
+
+	input := strings.Join([]string{"/review check auth", "/exit", ""}, "\n")
+	var out bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Version: "test",
+		In:      strings.NewReader(input),
+		Out:     &out,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 1 {
+		t.Fatalf("turns = %d, want 1", result.Turns)
+	}
+	if !strings.Contains(out.String(), "reply-1") {
+		t.Errorf("stdout = %q", out.String())
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	conversation := conversationOnly(requests[0])
+	if len(conversation) != 1 || !strings.Contains(conversation[0].Content, "User arguments: check auth") {
+		t.Fatalf("conversation = %#v", conversation)
+	}
+}
+
+func TestChatNewSkillAppearsInNextSessionIndex(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	if _, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("first"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	}); err != nil {
+		t.Fatalf("first Chat() error = %v", err)
+	}
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	if system := systemMessage(t, requests[0]); strings.Contains(system, "Available skills") {
+		t.Fatalf("empty skills directory produced an index: %q", system)
+	}
+
+	writeLocalSkill(t, home, "fresh", "Freshly added skill", "# Fresh")
+
+	if _, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("second"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	}); err != nil {
+		t.Fatalf("second Chat() error = %v", err)
+	}
+	requests = server.captured()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	if system := systemMessage(t, requests[1]); !strings.Contains(system, "- fresh: Freshly added skill") {
+		t.Fatalf("new session is missing the new skill: %q", system)
+	}
+}
+
+func TestResolveChatSessionFollowsCompressedSegment(t *testing.T) {
+	ctx := context.Background()
+	store := openChatStore(t, t.TempDir())
+	parentID, err := newChatSession(ctx, store, "test-model")
+	if err != nil {
+		t.Fatalf("newChatSession() error = %v", err)
+	}
+	parent, err := store.GetSession(ctx, parentID)
+	if err != nil {
+		t.Fatalf("GetSession(parent) error = %v", err)
+	}
+	childID := "sess-compressed-child"
+	if _, err := store.CompactSession(ctx, parentID, model.Session{
+		ID:              childID,
+		ConversationID:  parent.ConversationID,
+		ParentSessionID: parentID,
+		Source:          model.SourceCLI,
+		Status:          model.SessionActive,
+	}, []model.Message{model.UserMessage("recent goal")}); err != nil {
+		t.Fatalf("CompactSession() error = %v", err)
+	}
+
+	resolved, resumed, err := resolveChatSession(ctx, store, parentID, "test-model")
+	if err != nil {
+		t.Fatalf("resolveChatSession() error = %v", err)
+	}
+	if resolved != childID || !resumed {
+		t.Fatalf("resolved = %q resumed=%v, want %q/true", resolved, resumed, childID)
 	}
 }

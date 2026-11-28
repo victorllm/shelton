@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 已完成（2026-11-28，门禁通过；下一步 M1-01）
+- 状态：M1-12 已完成，M1 门禁通过（2026-11-28；下一步 M2-01）
 
 ---
 
@@ -355,9 +355,9 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-01 事件总线与流式输出
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-09
-- 设计依据：design.md §5.4
+- 设计依据：design.md §5.4、§6.4
 - 内容：
   - typed `Event` + 进程内 fan-out；订阅者有界缓冲；慢消费者丢非关键事件。
   - CLI 渲染 delta/tool progress/errors；非流式降级。
@@ -365,11 +365,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - turn usage 事件。
 - 产出：`internal/agent/event` + SSE 解析 + CLI 流式显示。
 - 验收：流式断线可降级；事件顺序稳定；无 goroutine 泄漏。
+- 完成备注：新增 `internal/agent/event`（无 goroutine 的非阻塞 fan-out；每订阅者有界缓冲，满时丢弃 reasoning/tool.progress，关键事件驱逐最旧事件）；Runner 按 session 顺序发 `turn.started`/`model.started`/delta/reasoning/usage/`turn.finished`，provider 新增 `CollectWithHandler`。`openai_chat` 增加 SSE 解析（`[DONE]`、注释、多行 data、CRLF、未知字段/event、UTF-8 分片、单行与总响应上限）、tool-call 分片聚合与 usage 事件；非 SSE 响应走 JSON；可见输出前流失败自动重试一次非流式。CLI 每 turn 订阅事件流，delta 写 stdout、tool/error 写 stderr，最终消息不重复输出；E2E 改为真实 SSE。验证：`make check`、未缓存 `-race`、4 平台交叉编译通过；取消后事件通道关闭测试覆盖无 goroutine 泄漏。限制：流空闲超时仍由单一 120s 请求超时覆盖，design §6.4 的分层超时留待网络加固。
 - 预估：2d
 
 #### M1-02 Tool 接口、Registry 与 Toolset
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-05
 - 设计依据：design.md §12.1–§12.2
 - 内容：
@@ -379,11 +380,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 先注册一个 `echo`/`todo` 假工具用于集成测试。
 - 产出：`internal/tool` 核心 + 测试。
 - 验收：schema 校验失败不 panic；toolset 过滤正确；注册顺序不影响结果。
+- 完成备注：新增 `internal/tool`：`Tool`/`ApprovalPolicy` 接口、`ToolDefinition`、结构化 `Error`（UNKNOWN_TOOL/INVALID_ARGUMENTS/ARGUMENTS_TOO_LARGE/TOOL_ERROR/TOOL_PANIC）、参数/输出上限、脱敏与头尾截断。Registry 在注册时校验名称/toolset/描述并冻结 schema（严格子集：对象各层 `additionalProperties=false`、数组必须 `items`、拒绝 `$ref`、校验 required/pattern/长度/数量/枚举/组合）；`Freeze` 解析 toolset/预设，每个快照只调用一次可用性检查，panic 视为不可用，按名称排序并深拷贝定义，注册顺序不影响结果；`Set.Execute` 拒绝快照外工具，工具 panic 转为结构化错误且不泄漏 panic 值。`tooltest.Echo` 覆盖注册→冻结→执行→tool history 合法性。验证：`make check`、未缓存 `go test ./...`、未缓存 `-race`、4 平台交叉编译通过。限制：大输出 artifact 化、按轮可用性缓存、memory 写过滤与 MCP 动态工具留待后续任务；`readonly` 预设暂按测试约定仅排除 terminal/process/write_file/patch/skill_manage。
 - 预估：1.5d
 
 #### M1-03 本地执行环境、terminal 与后台进程
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-02
 - 设计依据：design.md §12.4–§12.5
 - 内容：
@@ -393,11 +395,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 取消时 kill 进程组。
 - 产出：`internal/env/local`、`terminal`、`process` + 测试。
 - 验收：超时/中断能杀死子进程组；后台进程可轮询；输出不会无限占内存。
+- 完成备注：新增 `internal/env` 契约（`Exec`/`Start`/`Close`、`ExecSpec`、`ProcessHandle`）与 `internal/env/local`：Unix 使用 `Setpgid` + 负 PID `SIGKILL` 杀整个进程组，超时和 ctx 取消共用该路径；`WaitDelay` 防止孙进程占住管道；cwd 相对 workspace 解析并校验；env 默认白名单（空列表只传 `PWD`）；stdout/stderr 各自 16 KiB 头尾有界捕获，中间以 `truncated` 标记。新增 `terminal` 工具（command/timeout/background/cwd；默认 120s、上限 600s；后台与 timeout 互斥；超时结果标记 `IsError` 但保留 exit code/输出）与 `process` 工具（list/poll/wait/log/kill；默认等待 30s、上限 300s）。`process.Manager` 为并发安全的内存 Registry：最多 64 条、优先淘汰最早完成项、关闭后拒绝新进程且会回收启动竞态中的进程；后台输出同样有界。验证：新增包单测覆盖超时/取消/`Kill` 杀死孙进程、输出上限、env 隔离、cwd、等待超时、容量淘汰、关闭竞态与 Registry 端到端；`make check`、未缓存 test/race、4 平台交叉编译通过。限制：大输出仅 `truncated` 标记、artifact 落盘留给后续；进程结果重启恢复与 `write`/PTY 留给后续；Windows 暂不杀进程树（job object 后续）；工具尚未接入 Agent 循环；进程所有权/会话隔离与工具审批分别在 session 集成和 M1-05 接入。
 - 预估：2.5d
 
 #### M1-04 文件工具与路径安全
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-03
 - 设计依据：design.md §12、§17.5
 - 内容：
@@ -406,11 +409,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 二进制检测；大文件截断；修改前备份可选。
 - 产出：`internal/tool/builtin/file` + 安全测试语料。
 - 验收：`../`、符号链接逃逸、敏感文件读取均被拒绝；写入原子性测试通过。
+- 完成备注：新增 `internal/security.PathGuard`：canonical root（`EvalSymlinks`）、相对/绝对路径解析、`ReadPath`/`WritePath`/`DirPath`/`StatPath` 模式、containment + 受保护路径检查；缺失路径先解析最近存在的祖先再校验，确保 `../`、绝对越界、经符号链接目录的缺失路径都返回安全错误而不是 `FILE_NOT_FOUND`；拒绝悬空/循环符号链接、非普通文件（目录/FIFO/设备）和受保护目标；默认保护 `~/.shelton`、`~/.ssh`、`$SHELTON_HOME`、`/etc`，支持 `~`、相对 workspace 与尚不存在的受保护路径。扩展 `env.Environment` 文件契约并在 local 后端实现：有界读取（默认 8 MiB）、同目录临时文件 + chmod + sync + rename 原子写（rename 前检查 ctx、失败清理临时文件）、Stat、Glob、Grep（Go 回退、跳过符号链接/受保护路径/排除目录/二进制或非 UTF-8 文件、单文件 1 MiB、结果与行文本有界）。新增 `internal/tool/builtin/file`：`read_file`（1-based 行号、offset/limit、2 MiB 上限、行长与 40k 字符输出预算、`has_more`/`next_offset`）、`write_file`（保留原权限，缺失默认 0644）、`patch`（唯一匹配或 `replace_all`，冲突 `PATCH_CONFLICT`）、`search_files`（Go regexp + glob、结果上限、路径安全）；结构化错误新增 `INVALID_PATH`/`FILE_NOT_FOUND`/`FILE_TOO_LARGE`/`BINARY_FILE`/`PATCH_CONFLICT`。配置默认受保护路径补充 `config.yaml`、`memories/` 及命名 profile 的 base `.env`/`config.yaml`。测试覆盖 `../`、绝对越界、经符号链接目录的新增/缺失路径、悬空/循环链接、受保护文件/目录/缺失子路径、FIFO、权限保留、并发读者原子性、二进制/非 UTF-8、输出预算与搜索 glob/排序/上限。验证：`make check`、未缓存 `go test ./...` 与 `-race`、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译全部通过。限制：`search_files` 仅使用 Go 回退（未接 ripgrep，避免绕过 Environment/路径安全抽象）；超过 2 MiB 的文件直接返回 `FILE_TOO_LARGE`，尚不支持只读大文件片段；修改前备份未实现（PLAN 可选）；工具结果尚未写入 artifacts；工具仍未接入 Agent 循环，且只有 local 后端（docker/ssh 为 P1）。
 - 预估：2d
 
 #### M1-05 审批引擎（manual + 硬黑名单）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-03
 - 设计依据：design.md §17.3
 - 内容：
@@ -421,11 +425,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 与 terminal 工具集成；容器后端预留跳过逻辑。
 - 产出：`internal/approval` + terminal 集成 + 安全测试。
 - 验收：硬黑名单在 YOLO/off 下仍拒绝；超时拒绝；session 允许只在当前会话生效。
+- 完成备注：新增 `internal/approval`：轻量 shell 分词（引号、控制符、重定向、wrapper、嵌套解释器）与保守分类器；硬黑名单覆盖 `rm -rf /` 及变体、`--no-preserve-root`、fork 炸弹、mkfs/dd/重定向写块设备，并递归检查 `sudo`/`env`/`timeout`/`busybox`/`bash -c`/`sh -c`/`su -c`/`eval` 等包装；危险模式覆盖递归删除、chmod/chown、mkfs/dd、SQL DROP/无 WHERE DELETE/TRUNCATE、`/etc`/`~/.ssh`/`.env`/`~/.shelton` 等敏感路径、服务与电源控制、`kill`/`pkill`、`curl|sh`、进程替换、`xargs rm`/`find -exec rm`/`find -delete`、`sed -i`、解释器、自身进程与后台 gateway、提权。Broker 提供 request/response、off 模式（硬黑名单仍优先）、smart 暂回退 manual、审批超时与 ctx 取消默认拒绝、once/session/always/deny、session grant 仅当前会话并按命令+cwd 区分、`ClearSession`、`always` 两步确认及可选 `AllowlistStore`、Pending/事件/审计边界；审计只记录脱敏截断摘要，事件使用 `approval.requested`/`approval.resolved`。`terminal` 新增 `Approvals`/`ContainerBackend`：任何前台/后台执行前统一授权；无 broker 时危险命令 fail closed；容器跳过宿主危险模式但仍拒绝硬黑名单；新增 `COMMAND_BLOCKED`/`APPROVAL_REQUIRED`/`APPROVAL_DENIED`/`APPROVAL_TIMEOUT`。测试覆盖分类器安全语料、off 下硬黑名单、超时、session 隔离、always 确认与持久化失败、事件/审计脱敏、终端的拒绝/取消/后台不启动/容器及 session context 接线。验证：`make check`、未缓存 test+race、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。限制：smart 尚未接入辅助模型；静态分类可被编码/脚本绕过，不是安全边界；交互式 CLI/gateway 前端留给 M1-11/M2-01，approvals/JSONL 持久化留给 M2-09；`always` 的 config.yaml 持久化仅预留 `AllowlistStore` 接口（未注入时仅进程内 allowlist），cron/subagent 无头默认拒绝策略随对应任务接入。
 - 预估：2d
 
 #### M1-06 完整 PromptBuilder
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-08、M1-02
 - 设计依据：design.md §7
 - 内容：
@@ -435,11 +440,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `PromptSnapshot` 持久化；缓存边界标记；golden test。
 - 产出：`internal/prompt` 完整实现 + 测试。
 - 验收：无显式操作时 prompt 字节稳定；上下文文件优先级正确；恶意内容被拦截。
+- 完成备注：`internal/prompt` 按固定顺序组装 8 层，空层省略、非空层严格排序（Snapshot 校验拒绝乱序/重复）；SOUL.md 仅从 profile home 加载并并入 identity block。项目上下文从 workspace 向上定位最近 `.git` 根，只加载根级最高优先级文件（`.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules` > 排序后的 `.cursor/rules/*.mdc`）；子目录文件按 design §7.4 留给后续工具结果提示。所有文件经 `security.PathGuard` 解析符号链接并限制在根目录内、拒绝敏感路径与非普通文件；2 MiB 读取上限、UTF-8/BOM/CRLF 规范化、20k rune 截断（头 14k + 尾 4k，中间标记省略数）。新增 `internal/security` 注入扫描（指令覆盖、系统 prompt 泄漏、隐藏/隐瞒、凭据访问/外传、隐藏 HTML、不可见/双向 Unicode），SOUL/项目文件/memory/skills 命中即拒绝且错误不泄漏原文；仓库自身 CLAUDE.md 通过扫描。Snapshot 新增 `Encode`/`DecodeSnapshot`/`CacheBoundary`，通过现有 `sessions.prompt_snapshot` 列持久化（无迁移）；Runner 每会话冻结 prompt，resume 时模型元数据兼容则复用，不兼容/损坏则重建并覆盖，新增可选 `PromptSnapshotStore` 接口保持测试 store 兼容。golden 覆盖基础与完整分层 prompt，另测优先级、截断、符号链接逃逸、恶意内容、快照编解码与 runner 冻结/恢复。限制：memory/skills 仍是调用方占位输入（M1-07/M1-08 接入真实快照）；Anthropic 显式 cache_control 断点未接；子目录 `AGENTS.md` 工具结果提示（`SubdirectoryHintTracker`）待工具循环接入。验证：`make check`、未缓存 test+race、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。
 - 预估：2d
 
 #### M1-07 记忆系统与 `memory` 工具
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-03、M1-06
 - 设计依据：design.md §10
 - 内容：
@@ -449,11 +455,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 注入/凭据/不可见字符扫描。
 - 产出：`internal/memory` + memory 工具 + 测试。
 - 验收：超限/重复/多匹配行为正确；写入不丢条目；恶意内容被拒绝；重启后记忆可见。
+- 完成备注：`internal/memory` 实现 `memories/MEMORY.md`（默认 2,200）与 `USER.md`（默认 1,375）的 rune 计数、独立行 `§` 分隔、多行条目、BOM/CRLF 规范化与 1 MiB 读取上限；`State`/`Add`/`Replace`/`Remove` 全部按目录共享的进程内锁串行化，唯一子串匹配区分 not found/ambiguous，重复条目与超限返回携带当前 entries/usage 的类型化错误，写入路径为同目录临时文件 + `Chmod(0600)` + `Sync` + `Rename`。新增 `security.ScanMemory`：在通用注入扫描上叠加私钥、常见 API key、中英文凭据赋值、`authorized_keys`/cron/systemd 持久化模式；加载与写入均 fail closed，错误不返回原文。`MemorySnapshot` 生成设计规定的 46 个 `═` 字符分隔线标题块（含百分比与千分位），空 target 省略；Runner 新增 `MemorySnapshotProvider`，仅在新 prompt 快照构建时读取，同会话/兼容 resume 复用持久化快照，实现“会话开始时冻结”。`app.Chat` 按配置接入 `memories/` 并注入 Runner。`memory` 工具（toolset `memory`）支持 add/replace/remove、无 read，成功与可恢复错误均返回 `usage` 与 `entries`，预设从 cron/subagent/readonly 中排除。测试覆盖 rune/重复/多匹配/超限/恶意内容/原子覆盖/权限恢复/BOM/CRLF/重启可见/并发与跨 Manager、快照格式、工具响应与 agent/app 注入。限制：Agent 工具循环尚未接入，`shelton chat` 不能调用 `memory` 工具；`security.scan_memory` 保留为配置/告警项、扫描始终开启；无 curator/自动合并；进程内锁依赖单运行时约定；快照冻结导致同会话修改需新会话才进入 prompt。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2d
 
 #### M1-08 Skills 系统（索引、查看、命令、自建）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-06
 - 设计依据：design.md §11
 - 内容：
@@ -465,11 +472,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 写入/导入扫描（先做基础模式）。
 - 产出：`internal/skill` + 工具 + 命令 + 测试。
 - 验收：渐进披露生效；路径逃逸被拒绝；新建技能下一会话出现在索引；斜杠命令不破坏 prompt 缓存。
+- 完成备注：`internal/skill` 解析 YAML frontmatter（name/description/version/platforms/metadata.shelton tags/category/requires_tools/requires_toolsets/fallback_for_tools/fallback_for_toolsets/config），拒绝非法名称/类别/条件、缺失描述/正文、非 UTF-8/NUL、指令覆盖与凭据内容；BOM/CRLF 规范化，单文件上限 1 MiB。发现阶段递归本地与只读 external_dirs（深度 4，跳过隐藏目录与符号链接目录，本地同名优先，最多 1000 个），按平台（`darwin` 归一为 `macos`）与 Manager 固定的工具/toolset 可用性过滤；L0 索引按类别+名称稳定排序，默认 3000 token 预算，采用贪心包含并在超限时输出 `skills_list` 提示。`View`/支持文件读取使用每技能 `PathGuard` 与 `references`/`templates`/`scripts`/`examples`/`assets` 允许列表，拒绝 `../`、绝对路径、符号链接逃逸、非普通文件、二进制与非 UTF-8，并执行 `ScanSkill`。`skill.Manager.Manage` 实现 create/patch/edit/delete/write_file/remove_file：仅可写主目录；create 校验 frontmatter 名称/类别与 agent 创建开关；patch 要求 `old_string` 唯一匹配并重新解析全文；delete 拒绝根目录与越界；支持文件允许受控嵌套目录；目录创建逐级拒绝符号链接，文件写入统一临时文件 + `0600` + fsync + rename。新增 `security.ScanSkill`：复用私钥/API key/凭据赋值模式与通用注入扫描，但允许系统管理类技能讨论 cron/systemd。工具包 `internal/tool/builtin/skills` 提供 `skills_list`、`skill_view`、`skill_manage`（toolset `skills`），参数严格校验、结构化错误码（NOT_FOUND/INVALID_PATH/READ_ONLY/ALREADY_EXISTS/AMBIGUOUS_MATCH/REJECTED/DISABLED/LIMIT/IO）。Runner 新增 `SkillsIndexProvider`，仅在新 prompt 快照构建时读取技能索引，同会话与兼容 resume 复用冻结快照；`app.Chat` 按配置构造 Manager，交互与 `-q` 模式支持 `/<skill> [args]` 展开为带 `<skill>` 块的 user 消息，未知斜杠命令保持原行为，system prompt 不变。subagent 预设排除 `skill_manage`，readonly 预设保持排除。测试覆盖 frontmatter 表驱动、条件过滤、预算/省略提示、外部只读与优先级、路径穿越/符号链接逃逸/恶意文件、全部 manage 动作与原子权限、跨 Manager 并发写、工具响应/错误码、Runner 冻结与 resume、app E2E（索引注入、斜杠命令、system prompt 字节不变、新技能下一会话可见）。限制：Agent 工具循环未接入，chat 不能调用 skills 工具；Hub 导入/quarantine/lock、bundles、`/skills reload`、curator 与类别优先级权重留待后续；chat 尚无注册工具，`requires_*` 技能当前按不可用隐藏；`security.scan_skills` 仍为配置/告警项，扫描始终开启；external_dirs 不展开 `~`/`${VAR}`。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2.5d
 
 #### M1-09 上下文压缩、微压缩与会话血缘
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-06、M1-06
 - 设计依据：design.md §8
 - 内容：
@@ -481,11 +489,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `/compact` 命令。
 - 产出：`internal/ctxmgr` + 集成测试。
 - 验收：超长对话压缩后可继续；最后 N 条与工具对完整；摘要失败仍可工作；FTS 可检索旧消息。
+- 完成备注：`internal/ctxmgr` 新增确定性 token 估算（消息/工具调用/推理计入，非文本 part 固定开销）、`Calibrator`（EWMA 0.5，ratio 限幅 0.5–4，只上调不低估）、`ShouldCompact`（preflight 50% 或预估输入+输出 >80% 窗口）、`PlanCompaction`（保护最后 N 条，向前回溯到 user 边界，tool_call/tool_result 组不拆分；单一超长轮次返回空计划）、`Summarizer`（复用主 provider、temperature 0、结构化 7 段 Markdown、transcript 截断与输入预算、注入/凭据扫描，失败/空输出/tool call 均降级）与确定性兜底摘要（最近 10 个 user 目标、修改路径、工具调用统计、失败首行，敏感/注入片段替换并标记“压缩摘要降级生成”）；`MicroCompactor` 将 >50k 字符或 >8k token 的 tool 结果原子写入 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`（0600、路径组件净化、根目录 containment），请求内联前 2k + 后 2k + artifact 路径，保留 `is_error` 与已有 artifacts，持久化历史不变。Store 新增 `CompactSession`：单事务校验父段 active/同 conversation、插入子段、按新 seq 复制保护尾部、更新计数、父段标记 ended+`compressed`、重定向 binding、刷新 conversation updated_at；旧消息与 FTS 索引保留，失败整体回滚。新增 `SearchMessages`：≥3 rune 走 trigram FTS（支持 CJK/子串），更短查询回退参数化 LIKE，返回 message/session/conversation 定位。`internal/prompt` 新增第 5 层 `BlockContextSummary`（skills 之后、项目上下文之前，cacheable），以 `<context_summary>` 包裹并明确“背景数据非指令”；`session.metadata` 保存摘要、`compressed_from`、`cache_invalidated_at` 与原因。Runner 每次模型调用前度量（含微压缩请求副本）、按校准值触发压缩；摘要成功后创建子段、刷新 prompt 快照（重新读取 memory/skills + 摘要）、切换本 turn 的 session/history/snapshot、发 `context.compressed`（from/to/reason/fallback），后续 request 与计数写入子段；provider 摘要失败走确定性兜底并继续，仅取消中止。新增公开 `Runner.Compact` 供手动压缩，使用同一 turn 守卫；turn 守卫可随子段转移并在结束时清理。`app.Chat` 接入 `context.*` 配置与 artifacts 目录，新增 `/compact`（无中间历史时提示 no-op），turn 后即使出错也采用子段 session id，`--resume` 遇到已压缩父段自动跟随 conversation 的 active 子段，CLI 渲染压缩事件。测试覆盖 preflight 触发与摘要请求先行、尾段/工具对完整、摘要失败降级仍可完成、手动压缩与 no-op、微压缩 artifact/预览/持久化全文、子段 prompt 快照 resume、store 血缘/binding/计数/回滚/FTS 旧消息、prompt 摘要层顺序与稳定性、app `/compact` 与 resume。限制：gateway 轮次间 85% 压缩随 gateway（M2）接入；artifact TTL 清理未实现（`context.artifact_ttl_days` 已配置）；工具循环尚未接入，微压缩当前主要作用于已持久化/非合规 provider 返回的 tool 结果；摘要固定复用主 provider，独立辅助模型未接线；手动 `/compact` 仍遵守保护最后 N 条，短会话不产生新段。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2.5d
 
 #### M1-10 中断、排队、并行工具与结果处理
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-09、M1-02
 - 设计依据：design.md §4.2、§5.3
 - 内容：
@@ -495,11 +504,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `/stop`、`/queue` 命令。
 - 产出：`internal/session` Actor + runner 集成 + 测试。
 - 验收：中断后无部分 assistant 落盘；并行结果顺序正确；无数据竞争。
+- 完成备注：新增 `internal/session`：`Actor` 状态机（idle/running/compressing/closing）、有界 mailbox（默认 16）、单 turn 串行、`Submit` 在非 queue 模式取消当前 turn 后排队、`SubmitQueued` 显式排队、`Interrupt`/`Compact`（仅 idle 且无排队）/`Close`（取消并丢弃排队）、turn panic 边界，以及经内部 pending 切片转发、不阻塞 turn 循环的 outcome 通道。Runner 接入冻结工具快照：工具定义同时传入 prompt 构建（tool guidance 层与 schema 哈希）并每轮发送给 provider，执行 assistant `tool_calls` 后继续模型循环；同一 assistant 消息的多个调用并行执行（`ToolParallelism` 默认且最大 8），批内含 `Interactive` 工具时整批串行；结果按原始调用顺序分配并落盘；assistant tool-call 消息先持久化，取消时已完成结果及未完成调用的结构化 `CANCELED` 结果用 `context.WithoutCancel`+10s 落盘，不产生部分 assistant。`internal/tool` 统一结果封装：脱敏、超过结果上限（`MaxResultRunes`，默认 50k rune）的输出按 turn scope 原子写 artifact（0600、路径组件净化、根目录 containment）、内联头尾预览、artifact 写失败时确定性截断、空错误结构化为 `is_error`。`app` 新增 `internal/app/tools.go`：组合本地环境/进程管理器/artifacts 目录，注册 `terminal`/`process`/文件/`memory` 工具后 probe-freeze 得到技能可用性，再注册 skills 工具并冻结 `"cli"` 快照；非 local 后端明确拒绝；尚无交互审批前端，危险命令 fail-closed 返回 `APPROVAL_REQUIRED`。交互式 TTY CLI 改为基于 Actor 的异步 REPL（输入、事件、outcome 在同一 goroutine 协调），新增 `/stop`、`/queue` 开关、`/queue <msg>`（`SubmitQueued`）、`/new`（取消并重建）、`/compact`（仅 idle），帮助文本同步；管道/脚本输入保持顺序 REPL 以保证确定性。测试覆盖 Actor 运行/中断/排队/mailbox/compact/关闭/并发竞态、并行上限与逆序完成后的落盘顺序、interactive 串行、取消后无部分 assistant 且工具结果完整、artifact 内容/0600/路径逃逸、脱敏/截断/空错误，以及 CLI `/stop`、`/queue` 和 chat 工具调用 E2E。限制：交互式 `/approve`/`/deny` 前端与集中命令注册表留 M1-11；docker/ssh 后端留 P1；gateway 会话 Actor 与 85% 压缩留 M2；排队消息仅在内存、重启不恢复；进程注册表仍为全局。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：1.5d
 
 #### M1-11 CLI 命令系统与斜杠命令
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-05、M1-08、M1-09、M1-10
 - 设计依据：design.md §13.5
 - 内容：
@@ -508,11 +518,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 命令解析与 CLI/gateway 复用。
 - 产出：`internal/command` + CLI 集成。
 - 验收：运行中命令行为符合 design；审批响应不阻塞 actor。
+- 完成备注：新增 `internal/command`（无 I/O、无执行，后续 gateway 可直接复用）：规范名/别名、大小写不敏感精确匹配、唯一前缀匹配、歧义/未知命令类型化错误、`RawArgs` 保留原始空格，以及 `bypass`/`interrupt`/`idle-only` 运行策略；默认注册 `/new`（别名 `/reset`、interrupt）、`/stop`、`/status`、`/model`（idle-only）、`/queue`、`/approve`、`/deny`、`/skills`、`/memory`、`/compact`（idle-only）、`/resume`（idle-only）、`/help`、`/exit`（别名 `/quit`）。`app` 接入统一 `handleSlashCommand`：未知斜杠先尝试 `/<skill>` 展开，再提示 `unknown command ...; use /help`，不进入模型；运行中 `idle-only` 命令返回提示且不打断 turn；`/new`/`/reset` 关闭并重建 Actor（取消运行中 turn），`/resume` 校验并切换 session、清空两端审批 session grant，`/model` 重建 Runner 并重启 idle Actor（失败回滚），`/skills reload` 通过新增 `Runner.ReloadPrompt` 重建并持久化 prompt 快照，`/compact` 经 Actor（空闲）或 Runner 压缩并跟随子段。交互式非 one-shot CLI 注入审批 Broker（`off` 仍可配置；管道/one-shot manual 保持 fail-closed），terminal 审批请求以 `approval.requested` 事件渲染到 stderr，`/approve`/`/deny` 由 REPL 直接调用 Broker（不经 Actor）；`/status` 可同时展示运行状态、队列、当前模型、session 用量、待审批及运行中工具。测试覆盖命令解析/别名/前缀/歧义/错误、审批阻塞期间 `/status` 与 idle-only 拒绝、`/approve` 后命令执行、`/deny` 不执行、异步 `/new` 取消运行中 turn 并切换 session、`/model` 切换后的 provider 请求模型、`/skills reload` 前后 system prompt 变化、`/resume` 历史继续、顺序 REPL 的 status/memory/skills 输出，以及 race。限制：`/cron` 随 cron 里程碑接入（M3）；gateway 命令适配器在 M2 接入，当前仅共享解析层；`/reload`（SOUL/项目上下文）未提供，技能通过 `/skills reload` 刷新；审批审计持久化仍留 M2-09。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：1d
 
 #### M1-12 M1 集成、安全回归与门禁
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-01..M1-11
 - 设计依据：design.md §24 Phase 1
 - 内容：
@@ -526,9 +537,10 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 危险命令无法绕过硬黑名单。
   - 压缩后可继续长对话。
   - 记忆/技能跨会话生效。
+- 完成备注：新增 `internal/app/m1_demo_test.go`。`TestM1DemoProjectWorkflowAndRestartReuse` 用脚本化 fake OpenAI endpoint 驱动真实 `app.Chat`：临时 workspace 中 `read_file answer.txt(41)` → `terminal ./check.sh` 失败 → `patch` 改为 42 → 重新检查通过 → `memory add` → `skill_manage create fix-answer`；随后在同一临时 home 启动新会话，断言 system prompt 同时含新记忆与技能索引、session id 已切换。安全回归覆盖：`rm --no-preserve-root` 在 manual 与 `approvals.mode=off` 下均 `COMMAND_BLOCKED`（探针无删除目标，分类器回归也不会造成破坏）；`chmod 600 keep/keep.txt` 在无审批前端时 `APPROVAL_REQUIRED` 且权限保持 `0644`；`../outside.txt` 返回 `INVALID_PATH`；恶意 `MEMORY.md` 在 provider 调用前被拒绝且不回显原文、请求数为 0；超限 `memory add` 返回 `MEMORY_LIMIT_EXCEEDED` 且不落盘；1 秒审批超时返回 `APPROVAL_TIMEOUT`、渲染 `timeout`，`chmod` 未执行且文件权限不变。prompt golden、压缩后继续、工具顺序/interactive 串行、硬黑名单与审批超时由既有包内测试复核。新增 `docs/m1-demo.md`（demo 步骤断言、安全语料、测试报告、门禁表、工具/记忆/技能/审批用法），README 状态与演示命令同步。验证：`make check` exit 0、未缓存 `-race` M1 场景、门禁证据测试、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。M1 门禁通过，下一步 M2-01。
 - 预估：1d
 
-**M1 门禁**：以上通过；否则不进入 M2。
+**M1 门禁**：已通过（2026-11-28），可以进入 M2。
 
 ---
 
@@ -1055,6 +1067,18 @@ make check
 | 2026-11-28 | M0 | M0-10 CLI chat（standalone） | done | `internal/app.Chat` composition root + profile 锁（Unix flock/Windows 独占句柄）+ `shelton chat` 交互/`-q`/`--resume`/斜杠命令/Ctrl-C；session/usage/错误展示；fake OpenAI 端到端、锁冲突与取消测试；顺带修复 `provider.Collect` 取消/流关闭竞争；`make check`/race/4 平台交叉编译通过；真实外部端点待有密钥时手动验证；下一步 M0-11 |
 | 2026-11-28 | M0 | M0-11 M0 集成、文档与门禁 | done | 真实 CLI 子进程 + 临时 `SHELTON_HOME` + fake OpenAI endpoint 的 chat→exit→resume E2E；密钥不进日志/DB/输出；README 快速开始/demo/限制；`make check`/未缓存 race/4 平台交叉编译通过；下一步 M1-01 |
 | 2026-11-28 | M0 | M0 门禁 | passed | 全部 M0 任务完成；demo 可重复；安全与文档检查通过；进入 M1 |
+| 2026-11-28 | M1 | M1-01 事件总线与流式输出 | done | 事件总线/CLI 流式渲染/OpenAI Chat SSE（含 tool-call 聚合、大小上限、非流式降级）/usage 事件；E2E 使用真实 SSE；`make check`/未缓存 race/交叉编译通过；下一步 M1-02 |
+| 2026-11-28 | M1 | M1-02 Tool 接口、Registry 与 Toolset | done | Tool/ApprovalPolicy、严格 schema 子集与注册时冻结、toolset/预设解析、每快照可用性检查、结构化工具错误、panic 恢复、参数/输出上限与脱敏；`tooltest.Echo` 集成测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-03 |
+| 2026-11-28 | M1 | M1-03 本地执行环境、terminal 与后台进程 | done | `internal/env` + local（进程组、超时/取消 kill 组、env 白名单、cwd、16 KiB/流有界捕获）；`terminal` 与 `process` 工具（list/poll/wait/log/kill）、内存 Manager（64 条、淘汰、关闭语义）；真实 local 端到端测试覆盖孙进程清理与轮询；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-04 |
+| 2026-11-28 | M1 | M1-04 文件工具与路径安全 | done | `internal/security.PathGuard`（canonical root、缺失路径祖先解析、containment、受保护路径、符号链接/悬空/FIFO 拒绝）；`env.Environment` 文件契约 + local 有界读/原子写/Stat/Glob/Grep；`read_file`/`write_file`/`patch`/`search_files` 与结构化错误；配置默认保护 `config.yaml`/`memories/`/profile 文件；安全语料、原子性与 race 测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-05 |
+| 2026-11-28 | M1 | M1-05 审批引擎（manual + 硬黑名单） | done | `internal/approval` 分类器 + Broker（off/smart 回退、超时/取消拒绝、once/session/always/deny、session 隔离、always 两步确认、事件/审计边界）；terminal 执行前授权与容器预留；安全语料、race、终端集成测试；CLI/gateway 前端与 DB/JSONL 审计留 M1-11/M2-01/M2-09；下一步 M1-06 |
+| 2026-11-28 | M1 | M1-06 完整 PromptBuilder | done | 8 层固定顺序 + SOUL/项目根上下文/工具与模型指导 + transient；PathGuard 限制、UTF-8/BOM/CRLF 规范化、20k rune 头尾截断；`internal/security` 注入扫描覆盖指令覆盖/系统 prompt 泄漏/隐藏/凭据/不可见 Unicode；Snapshot Encode/Decode/CacheBoundary 持久化到现有列，Runner 按会话冻结并在 resume 兼容时复用；基础/完整 golden 与优先级、恶意内容、符号链接、截断、冻结恢复测试；`make check`/未缓存 test+race/4 平台交叉编译通过；memory/skills 真实快照、Anthropic cache_control、子目录 hint tracker 留后续；下一步 M1-07 |
+| 2026-11-28 | M1 | M1-07 记忆系统与 `memory` 工具 | done | `internal/memory` 双文件/rune 上限/`§` 多行条目/唯一匹配/重复与超限状态/原子写 0600/跨 Manager 目录锁；`security.ScanMemory` 叠加凭据与持久化扫描并 fail closed；46 字符快照头 + 用量，Runner 新会话注入并冻结、resume 复用；`app.Chat` 接入；`memory` 工具 add/replace/remove 返回实时 entries/usage，cron/subagent/readonly 预设排除；测试覆盖并发、重启、BOM/CRLF、恶意内容、工具与 app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环接入、scan_memory 配置接线、curator 留后续；下一步 M1-08 |
+| 2026-11-28 | M1 | M1-08 Skills 系统 | done | `internal/skill` frontmatter 解析/本地+只读 external 发现/平台与工具条件过滤/3000 token 预算 L0 索引/`View` 支持文件与 PathGuard 逃逸防护/六种 manage 动作与原子 0600 写入；`security.ScanSkill` 复用注入与凭据扫描；`skills_list`/`skill_view`/`skill_manage` 工具与结构化错误；Runner `SkillsIndexProvider` 冻结注入；`app.Chat` 索引接入与 `/<skill>` user 消息展开，system prompt 不变；subagent 预设排除 `skill_manage`；测试覆盖解析/条件/预算/逃逸/恶意内容/工具/快照/app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环、Hub 导入/bundle、`/skills reload`、curator 留后续；下一步 M1-09 |
+| 2026-11-28 | M1 | M1-09 上下文压缩、微压缩与会话血缘 | done | `internal/ctxmgr` token 估算/usage 校准/preflight 阈值/保护尾部计划/结构化摘要与确定性兜底/大工具结果 artifact+头尾预览；`prompt.BlockContextSummary` 固定层；Store 原子 `CompactSession`（parent_session_id、binding 重定向、父段 ended、旧消息与 FTS 保留、回滚）与 trigram+LIKE `SearchMessages`；Runner 每次模型调用预检、摘要后切换子段/刷新快照/发 `context.compressed`、usage 校准、公开 `Compact`；`app.Chat` 接线配置/artifacts、`/compact`、压缩后 session id 跟随、resume 自动定位 active 子段；测试覆盖触发/工具对完整/摘要失败降级/手动压缩/微压缩/resume/store/FTS/prompt/app；`make check`/未缓存 test+race/5 平台交叉编译通过；gateway 85% 压缩、artifact TTL、独立摘要模型留后续；下一步 M1-10 |
+| 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
+| 2026-11-28 | M1 | M1-11 CLI 命令系统与斜杠命令 | done | `internal/command` 集中注册表（规范名/别名/唯一前缀/歧义与未知错误/RawArgs/bypass·interrupt·idle-only 策略）；CLI 接入 `/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/skills reload`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`；未知斜杠先尝试技能展开后提示且不进模型；运行中 idle-only 拒绝、`/new` 取消并重建 Actor、`/model` 重建 Runner、`/skills reload` 经 `Runner.ReloadPrompt` 重建持久化快照；交互式 CLI 注入审批 Broker，审批事件渲染，`/approve`/`/deny` 直连 Broker 不阻塞 Actor；测试覆盖解析/前缀/歧义、审批期间 `/status` 与 idle-only、approve/deny 执行语义、模型切换、skills reload prompt、resume 继续历史与 race；`make check`/未缓存 test+race/5 平台交叉编译通过；`/cron` 随 cron 里程碑、gateway 命令适配器随 M2、`/reload` 与审批持久化留后续；下一步 M1-12 |
+| 2026-11-28 | M1 | M1-12 M1 集成、安全回归与门禁 | done | `internal/app/m1_demo_test.go`：脚本化 fake provider 的完整 demo（读取→运行检查→patch→复检→写记忆→建技能→新会话复用）+ 安全回归（硬黑名单 manual/off、危险命令 fail-closed、路径穿越、注入记忆、超限记忆、审批超时）+ `-race`；`docs/m1-demo.md` 记录 demo/测试报告/门禁表/用法；README/PLAN 同步；`make check` exit 0、证据测试与五平台交叉编译通过；**M1 门禁通过，下一步 M2-01** |
 
 ---
 
