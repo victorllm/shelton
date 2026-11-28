@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-09 已完成（2026-11-28；下一步 M1-10）
+- 状态：M1-10 已完成（2026-11-28；下一步 M1-11）
 
 ---
 
@@ -494,7 +494,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-10 中断、排队、并行工具与结果处理
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-09、M1-02
 - 设计依据：design.md §4.2、§5.3
 - 内容：
@@ -504,6 +504,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `/stop`、`/queue` 命令。
 - 产出：`internal/session` Actor + runner 集成 + 测试。
 - 验收：中断后无部分 assistant 落盘；并行结果顺序正确；无数据竞争。
+- 完成备注：新增 `internal/session`：`Actor` 状态机（idle/running/compressing/closing）、有界 mailbox（默认 16）、单 turn 串行、`Submit` 在非 queue 模式取消当前 turn 后排队、`SubmitQueued` 显式排队、`Interrupt`/`Compact`（仅 idle 且无排队）/`Close`（取消并丢弃排队）、turn panic 边界，以及经内部 pending 切片转发、不阻塞 turn 循环的 outcome 通道。Runner 接入冻结工具快照：工具定义同时传入 prompt 构建（tool guidance 层与 schema 哈希）并每轮发送给 provider，执行 assistant `tool_calls` 后继续模型循环；同一 assistant 消息的多个调用并行执行（`ToolParallelism` 默认且最大 8），批内含 `Interactive` 工具时整批串行；结果按原始调用顺序分配并落盘；assistant tool-call 消息先持久化，取消时已完成结果及未完成调用的结构化 `CANCELED` 结果用 `context.WithoutCancel`+10s 落盘，不产生部分 assistant。`internal/tool` 统一结果封装：脱敏、超过结果上限（`MaxResultRunes`，默认 50k rune）的输出按 turn scope 原子写 artifact（0600、路径组件净化、根目录 containment）、内联头尾预览、artifact 写失败时确定性截断、空错误结构化为 `is_error`。`app` 新增 `internal/app/tools.go`：组合本地环境/进程管理器/artifacts 目录，注册 `terminal`/`process`/文件/`memory` 工具后 probe-freeze 得到技能可用性，再注册 skills 工具并冻结 `"cli"` 快照；非 local 后端明确拒绝；尚无交互审批前端，危险命令 fail-closed 返回 `APPROVAL_REQUIRED`。交互式 TTY CLI 改为基于 Actor 的异步 REPL（输入、事件、outcome 在同一 goroutine 协调），新增 `/stop`、`/queue` 开关、`/queue <msg>`（`SubmitQueued`）、`/new`（取消并重建）、`/compact`（仅 idle），帮助文本同步；管道/脚本输入保持顺序 REPL 以保证确定性。测试覆盖 Actor 运行/中断/排队/mailbox/compact/关闭/并发竞态、并行上限与逆序完成后的落盘顺序、interactive 串行、取消后无部分 assistant 且工具结果完整、artifact 内容/0600/路径逃逸、脱敏/截断/空错误，以及 CLI `/stop`、`/queue` 和 chat 工具调用 E2E。限制：交互式 `/approve`/`/deny` 前端与集中命令注册表留 M1-11；docker/ssh 后端留 P1；gateway 会话 Actor 与 85% 压缩留 M2；排队消息仅在内存、重启不恢复；进程注册表仍为全局。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：1.5d
 
 #### M1-11 CLI 命令系统与斜杠命令
@@ -1073,6 +1074,7 @@ make check
 | 2026-11-28 | M1 | M1-07 记忆系统与 `memory` 工具 | done | `internal/memory` 双文件/rune 上限/`§` 多行条目/唯一匹配/重复与超限状态/原子写 0600/跨 Manager 目录锁；`security.ScanMemory` 叠加凭据与持久化扫描并 fail closed；46 字符快照头 + 用量，Runner 新会话注入并冻结、resume 复用；`app.Chat` 接入；`memory` 工具 add/replace/remove 返回实时 entries/usage，cron/subagent/readonly 预设排除；测试覆盖并发、重启、BOM/CRLF、恶意内容、工具与 app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环接入、scan_memory 配置接线、curator 留后续；下一步 M1-08 |
 | 2026-11-28 | M1 | M1-08 Skills 系统 | done | `internal/skill` frontmatter 解析/本地+只读 external 发现/平台与工具条件过滤/3000 token 预算 L0 索引/`View` 支持文件与 PathGuard 逃逸防护/六种 manage 动作与原子 0600 写入；`security.ScanSkill` 复用注入与凭据扫描；`skills_list`/`skill_view`/`skill_manage` 工具与结构化错误；Runner `SkillsIndexProvider` 冻结注入；`app.Chat` 索引接入与 `/<skill>` user 消息展开，system prompt 不变；subagent 预设排除 `skill_manage`；测试覆盖解析/条件/预算/逃逸/恶意内容/工具/快照/app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环、Hub 导入/bundle、`/skills reload`、curator 留后续；下一步 M1-09 |
 | 2026-11-28 | M1 | M1-09 上下文压缩、微压缩与会话血缘 | done | `internal/ctxmgr` token 估算/usage 校准/preflight 阈值/保护尾部计划/结构化摘要与确定性兜底/大工具结果 artifact+头尾预览；`prompt.BlockContextSummary` 固定层；Store 原子 `CompactSession`（parent_session_id、binding 重定向、父段 ended、旧消息与 FTS 保留、回滚）与 trigram+LIKE `SearchMessages`；Runner 每次模型调用预检、摘要后切换子段/刷新快照/发 `context.compressed`、usage 校准、公开 `Compact`；`app.Chat` 接线配置/artifacts、`/compact`、压缩后 session id 跟随、resume 自动定位 active 子段；测试覆盖触发/工具对完整/摘要失败降级/手动压缩/微压缩/resume/store/FTS/prompt/app；`make check`/未缓存 test+race/5 平台交叉编译通过；gateway 85% 压缩、artifact TTL、独立摘要模型留后续；下一步 M1-10 |
+| 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
 
 ---
 

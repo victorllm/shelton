@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider/factory"
+	"shelton/internal/session"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 )
@@ -47,6 +49,10 @@ type ChatOptions struct {
 	In  io.Reader
 	Out io.Writer
 	Err io.Writer
+
+	// forceTTY treats the input as a terminal, enabling the asynchronous
+	// interrupt/queue REPL. Tests use it with a pipe-backed reader.
+	forceTTY bool
 }
 
 // ChatResult is the outcome of a standalone chat process.
@@ -166,18 +172,28 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 
-	// No tools are registered in the M1 chat runtime yet. Skills that require
-	// tools or toolsets are therefore hidden; conditional filtering starts
-	// reflecting live availability when the tool loop is wired in.
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, logger)
+	if err != nil {
+		return result, err
+	}
+	defer composed.Close()
+
 	skills, err := skillstore.New(skillstore.Options{
 		Dir:              res.Paths.SkillsDir(),
 		ExternalDirs:     cfg.Skills.ExternalDirs,
 		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
 		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
-		Availability:     skillstore.Availability{},
+		Availability:     composed.Availability(),
 	})
 	if err != nil {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
+	}
+	if err := composed.RegisterSkills(skills); err != nil {
+		return result, err
+	}
+	availableTools, err := composed.Freeze(ctx)
+	if err != nil {
+		return result, err
 	}
 
 	temperature := cfg.Model.Temperature
@@ -196,6 +212,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		PreflightThreshold: cfg.Context.PreflightThreshold,
 		MicroCompactChars:  cfg.Context.MicroCompactChars,
 		ArtifactsDir:       res.Paths.ArtifactsDir(),
+		Tools:              availableTools,
 	})
 	if err != nil {
 		return result, err
@@ -211,11 +228,14 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		store:     store,
 		events:    events,
 		skills:    skills,
+		logger:    logger,
 		sessionID: sessionID,
 		modelSpec: cfg.Model.Default,
 		in:        in,
 		out:       out,
 		errOut:    errOut,
+		forceTTY:  opts.forceTTY,
+		queueMode: cfg.Agent.InterruptBehavior == "queue",
 	}
 
 	if opts.OneShot {
@@ -231,11 +251,14 @@ type chatRuntime struct {
 	store     chatStore
 	events    *agentevent.Bus
 	skills    *skillstore.Manager
+	logger    *slog.Logger
 	sessionID string
 	modelSpec string
 	in        io.Reader
 	out       io.Writer
 	errOut    io.Writer
+	forceTTY  bool
+	queueMode bool
 }
 
 func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
@@ -281,15 +304,21 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 	return result, nil
 }
 
+// runInteractive dispatches between the asynchronous terminal REPL (where
+// input stays readable while a turn runs) and the sequential piped/scripted
+// REPL, which must not let input overtake the turn it follows.
 func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
+	if c.forceTTY || isTerminalInput(c.in) {
+		return c.runInteractiveAsync(ctx)
+	}
+	return c.runInteractiveSequential(ctx)
+}
+
+func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult, error) {
 	result := ChatResult{SessionID: c.sessionID}
 	lines := readLines(ctx, c.in)
-	terminal := isTerminalInput(c.in)
 
 	for {
-		if terminal {
-			fmt.Fprint(c.out, "> ")
-		}
 		select {
 		case <-ctx.Done():
 			return result, canceledChatError(ctx, nil)
@@ -305,11 +334,26 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 				continue
 			}
 
+			if line == "/queue" {
+				fmt.Fprintln(c.out, "usage: /queue <message>")
+				continue
+			}
+			if strings.HasPrefix(line, "/queue ") {
+				line = strings.TrimSpace(strings.TrimPrefix(line, "/queue "))
+				if line == "" {
+					fmt.Fprintln(c.out, "usage: /queue <message>")
+					continue
+				}
+			}
+
 			switch line {
 			case "/exit":
 				return result, nil
 			case "/help":
 				writeHelp(c.out)
+				continue
+			case "/stop":
+				fmt.Fprintln(c.out, "nothing is running")
 				continue
 			case "/new":
 				sessionID, err := newChatSession(ctx, c.store, c.modelSpec)
@@ -390,6 +434,316 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 			}
 		}
 	}
+}
+
+// runInteractiveAsync keeps reading input while a turn runs. Input, events and
+// turn outcomes are all handled on this goroutine, so streamed text, prompts
+// and final messages never race each other.
+func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, error) {
+	result := ChatResult{SessionID: c.sessionID}
+	actor, err := c.newActor()
+	if err != nil {
+		return result, err
+	}
+	outcomes := actor.Outcomes()
+	activeClosed := false
+	closeActive := func() error {
+		if activeClosed {
+			return nil
+		}
+		activeClosed = true
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return actor.Close(closeCtx)
+	}
+	defer func() { _ = closeActive() }()
+
+	renderer := &streamRenderer{out: c.out, errOut: c.errOut}
+	var eventsCh <-chan model.Event
+	if c.events != nil {
+		sub := c.events.Subscribe()
+		defer sub.Close()
+		eventsCh = sub.Events()
+	}
+	lines := readLines(ctx, c.in)
+	c.printPrompt()
+	// The main select usually consumes turn.finished before the matching
+	// outcome arrives. Remember which turns already rendered their terminal
+	// event so renderOutcome does not wait for it a second time.
+	renderedTurns := make(map[string]bool)
+
+	for {
+		select {
+		case <-ctx.Done():
+			if err := closeActive(); err != nil {
+				return result, err
+			}
+			return result, canceledChatError(ctx, nil)
+		case event, ok := <-eventsCh:
+			if !ok {
+				eventsCh = nil
+				continue
+			}
+			renderer.handle(event)
+			if event.Type == model.EventTurnFinished {
+				renderedTurns[event.TurnID] = true
+			}
+		case item, ok := <-lines:
+			if !ok {
+				if err := closeActive(); err != nil {
+					return result, err
+				}
+				return result, nil
+			}
+			if item.err != nil {
+				_ = closeActive()
+				return result, item.err
+			}
+			line := strings.TrimSpace(item.line)
+			if line == "" {
+				c.printPromptIfIdle(actor)
+				continue
+			}
+
+			if line == "/queue" {
+				enabled := !actor.QueueMode()
+				actor.SetQueueMode(enabled)
+				if enabled {
+					fmt.Fprintln(c.out, "queue mode on: new messages wait for the current turn")
+				} else {
+					fmt.Fprintln(c.out, "queue mode off: new messages interrupt the current turn")
+				}
+				c.printPromptIfIdle(actor)
+				continue
+			}
+			if strings.HasPrefix(line, "/queue ") {
+				text := strings.TrimSpace(strings.TrimPrefix(line, "/queue "))
+				if text == "" {
+					fmt.Fprintln(c.out, "usage: /queue <message>")
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				expanded, found, expandErr := c.expandSkillCommand(ctx, text)
+				if expandErr != nil {
+					if ctx.Err() != nil || model.IsCode(expandErr, model.CodeCanceled) {
+						_ = closeActive()
+						return result, canceledChatError(ctx, expandErr)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", expandErr)
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				if !found {
+					expanded = text
+				}
+				if submitErr := actor.SubmitQueued(ctx, expanded); submitErr != nil {
+					fmt.Fprintf(c.errOut, "error: %v\n", submitErr)
+				} else {
+					fmt.Fprintf(c.out, "queued (%d pending)\n", actor.Pending())
+				}
+				c.printPromptIfIdle(actor)
+				continue
+			}
+
+			switch line {
+			case "/exit":
+				if err := closeActive(); err != nil {
+					return result, err
+				}
+				return result, nil
+			case "/help":
+				writeHelp(c.out)
+				c.printPromptIfIdle(actor)
+				continue
+			case "/stop":
+				if actor.Interrupt() {
+					fmt.Fprintln(c.out, "stopping the current turn...")
+				} else {
+					fmt.Fprintln(c.out, "nothing is running")
+					c.printPromptIfIdle(actor)
+				}
+				continue
+			case "/new":
+				if err := closeActive(); err != nil {
+					return result, err
+				}
+				sessionID, newErr := newChatSession(ctx, c.store, c.modelSpec)
+				if newErr != nil {
+					if ctx.Err() != nil {
+						return result, canceledChatError(ctx, newErr)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", newErr)
+					return result, newErr
+				}
+				newActor, newErr := c.actorFor(sessionID)
+				if newErr != nil {
+					return result, newErr
+				}
+				actor = newActor
+				outcomes = actor.Outcomes()
+				activeClosed = false
+				c.sessionID = sessionID
+				result.SessionID = sessionID
+				fmt.Fprintf(c.out, "session: %s\n", sessionID)
+				c.printPromptIfIdle(actor)
+				continue
+			case "/compact":
+				if actor.State() != session.StateIdle || actor.Pending() > 0 {
+					fmt.Fprintln(c.errOut, "error: cannot compact while a turn is running or queued; use /stop first")
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				compacted, compactErr := actor.Compact(ctx)
+				if compactErr != nil {
+					if ctx.Err() != nil || model.IsCode(compactErr, model.CodeCanceled) {
+						_ = closeActive()
+						return result, canceledChatError(ctx, compactErr)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", compactErr)
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				if compacted.SessionID != "" {
+					c.sessionID = compacted.SessionID
+					result.SessionID = c.sessionID
+				}
+				if !compacted.Compressed {
+					fmt.Fprintln(c.out, "nothing to compact")
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				fmt.Fprintf(c.out, "compacted: session %s (summarized %d messages)\n",
+					c.sessionID, compacted.MessagesSummarized)
+				if compacted.SummaryFallback {
+					fmt.Fprintln(c.errOut, "note: summary model unavailable; used deterministic fallback")
+				}
+				c.printPromptIfIdle(actor)
+				continue
+			}
+
+			if strings.HasPrefix(line, "/") {
+				expanded, found, expandErr := c.expandSkillCommand(ctx, line)
+				if expandErr != nil {
+					if ctx.Err() != nil || model.IsCode(expandErr, model.CodeCanceled) {
+						_ = closeActive()
+						return result, canceledChatError(ctx, expandErr)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", expandErr)
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				if !found {
+					fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", line)
+					c.printPromptIfIdle(actor)
+					continue
+				}
+				line = expanded
+			}
+
+			if submitErr := actor.Submit(ctx, line); submitErr != nil {
+				if ctx.Err() != nil || model.IsCode(submitErr, model.CodeCanceled) {
+					_ = closeActive()
+					return result, canceledChatError(ctx, submitErr)
+				}
+				fmt.Fprintf(c.errOut, "error: %v\n", submitErr)
+				c.printPromptIfIdle(actor)
+			}
+		case outcome, ok := <-outcomes:
+			if !ok {
+				outcomes = nil
+				continue
+			}
+			c.renderOutcome(ctx, renderer, &eventsCh, renderedTurns, outcome, &result)
+			c.printPromptIfIdle(actor)
+		}
+	}
+}
+
+func (c *chatRuntime) newActor() (*session.Actor, error) {
+	return c.actorFor(c.sessionID)
+}
+
+func (c *chatRuntime) actorFor(sessionID string) (*session.Actor, error) {
+	actor, err := session.New(session.Options{
+		SessionID:        sessionID,
+		Runner:           c.runner,
+		QueueWhenRunning: c.queueMode,
+		Logger:           c.logger,
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.chat.actor", err)
+	}
+	return actor, nil
+}
+
+func (c *chatRuntime) printPrompt() {
+	fmt.Fprint(c.out, "> ")
+}
+
+func (c *chatRuntime) printPromptIfIdle(actor *session.Actor) {
+	if actor == nil || actor.State() != session.StateIdle || actor.Pending() > 0 {
+		return
+	}
+	c.printPrompt()
+}
+
+// renderOutcome waits for the turn's terminal event so streamed text and the
+// final message are ordered, then reports the turn. An interrupted turn is a
+// normal REPL event, not a process-ending error.
+func (c *chatRuntime) renderOutcome(ctx context.Context, renderer *streamRenderer, eventsCh *<-chan model.Event, rendered map[string]bool, outcome session.Outcome, result *ChatResult) {
+	turn := outcome.Turn
+	if eventsCh != nil && *eventsCh != nil && turn.TurnID != "" && !rendered[turn.TurnID] {
+		timer := time.NewTimer(5 * time.Second)
+	drain:
+		for {
+			select {
+			case event, ok := <-*eventsCh:
+				if !ok {
+					*eventsCh = nil
+					break drain
+				}
+				renderer.handle(event)
+				if event.Type == model.EventTurnFinished && event.TurnID == turn.TurnID {
+					rendered[event.TurnID] = true
+					break drain
+				}
+			case <-timer.C:
+				break drain
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+		}
+		timer.Stop()
+	}
+	delete(rendered, turn.TurnID)
+
+	c.adoptTurnSession(turn)
+	result.SessionID = c.sessionID
+	if outcome.Err != nil {
+		renderer.reset()
+		if model.IsCode(outcome.Err, model.CodeCanceled) {
+			fmt.Fprintln(c.errOut, "turn canceled")
+			return
+		}
+		fmt.Fprintf(c.errOut, "error: %v\n", outcome.Err)
+		return
+	}
+	if turn.Status != agent.TurnStatusCompleted && turn.Status != agent.TurnStatusBudgetExceeded {
+		renderer.reset()
+		fmt.Fprintf(c.errOut, "error: turn ended in unexpected state %q\n", turn.Status)
+		return
+	}
+
+	result.Turns++
+	if !renderer.wroteText || turn.Status == agent.TurnStatusBudgetExceeded {
+		writeAssistant(c.out, turn.Message)
+	}
+	writeUsage(c.errOut, turn.Usage)
+	if turn.Status == agent.TurnStatusBudgetExceeded {
+		fmt.Fprintln(c.errOut, "note: iteration limit reached before a final answer")
+	}
+	renderer.reset()
 }
 
 // expandSkillCommand turns a /<skill> [args] line into the user message that
@@ -600,7 +954,10 @@ func writeBanner(w io.Writer, version, profile, home, modelSpec, sessionID strin
 func writeHelp(w io.Writer) {
 	fmt.Fprint(w, `Commands:
   /help            Show this help
-  /new             Start a new conversation session
+  /stop            Cancel the turn that is currently running
+  /queue           Toggle queue mode (on: new messages wait; off: they interrupt)
+  /queue <message> Queue a message without interrupting the running turn
+  /new             Start a new conversation session (cancels a running turn)
   /compact         Summarize earlier history into a new session segment
   /<skill> [args]  Apply an installed skill to this request
   /exit            Quit
