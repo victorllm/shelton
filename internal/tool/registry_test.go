@@ -198,16 +198,16 @@ func TestFreezeResolvesToolsetsAndPresets(t *testing.T) {
 			"memory", "read_file", "skill_manage", "terminal", "web_search", "write_file",
 		}},
 		{"cron", []string{
-			"code_execution", "delegate_task", "echo", "mcp_fs", "memory",
+			"code_execution", "delegate_task", "echo", "mcp_fs",
 			"read_file", "skill_manage", "terminal", "web_search", "write_file",
 		}},
 		{"subagent", []string{
-			"echo", "mcp_fs", "memory", "read_file", "skill_manage",
+			"echo", "mcp_fs", "read_file", "skill_manage",
 			"terminal", "web_search", "write_file",
 		}},
 		{"readonly", []string{
 			"code_execution", "cronjob", "delegate_task", "echo", "mcp_fs",
-			"memory", "read_file", "web_search",
+			"read_file", "web_search",
 		}},
 	}
 

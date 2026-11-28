@@ -148,11 +148,15 @@ var presets = map[string]map[string]bool{
 	"telegram": {},
 	"cron": {
 		"cronjob": true,
+		// Cron jobs must not write shared memory (design.md §10.3).
+		"memory": true,
 	},
 	"subagent": {
 		"cronjob":        true,
 		"delegate_task":  true,
 		"code_execution": true,
+		// Subagents must not write shared memory (design.md §10.3).
+		"memory": true,
 	},
 	"readonly": {
 		"terminal":     true,
@@ -160,6 +164,7 @@ var presets = map[string]map[string]bool{
 		"write_file":   true,
 		"patch":        true,
 		"skill_manage": true,
+		"memory":       true,
 	},
 }
 

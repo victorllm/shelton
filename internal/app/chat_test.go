@@ -608,3 +608,65 @@ func TestChatResumeMissingSession(t *testing.T) {
 		t.Errorf("provider requests = %d, want 0", len(requests))
 	}
 }
+
+func TestChatInjectsMemoryFilesIntoNewSession(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	memoriesDir := filepath.Join(home, "memories")
+	if err := os.MkdirAll(memoriesDir, 0o700); err != nil {
+		t.Fatalf("mkdir memories: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memoriesDir, "MEMORY.md"), []byte(
+		"User's project is a Go service at ~/code/api.\n§\n"+
+			"Staging SSH uses port 2222 and key ~/.ssh/staging_ed25519.\n"), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memoriesDir, "USER.md"),
+		[]byte("Prefers concise answers.\n"), 0o600); err != nil {
+		t.Fatalf("write USER.md: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello"),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	var system string
+	for _, message := range requests[0] {
+		if message.Role == "system" {
+			system = message.Content
+			break
+		}
+	}
+	if system == "" {
+		t.Fatal("request has no system message")
+	}
+	for _, want := range []string{
+		"MEMORY (your personal notes)",
+		"User's project is a Go service at ~/code/api.",
+		"Staging SSH uses port 2222 and key ~/.ssh/staging_ed25519.",
+		"USER PROFILE",
+		"Prefers concise answers.",
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("system prompt is missing %q", want)
+		}
+	}
+}

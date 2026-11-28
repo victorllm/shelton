@@ -825,3 +825,139 @@ func messageTexts(messages []model.Message) []string {
 	}
 	return texts
 }
+
+type memoryProviderStub struct {
+	mu       sync.Mutex
+	snapshot string
+	err      error
+	calls    int
+}
+
+func (m *memoryProviderStub) MemorySnapshot() (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	return m.snapshot, m.err
+}
+
+func (m *memoryProviderStub) setSnapshot(snapshot string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshot = snapshot
+}
+
+func (m *memoryProviderStub) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+func systemContains(request provider.Request, needle string) bool {
+	for _, block := range request.System {
+		if strings.Contains(block.Text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunnerFreezesMemorySnapshotPerSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	firstProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("one")},
+		provider.Response{Message: model.AssistantMessage("two")},
+	)
+	memory := &memoryProviderStub{snapshot: "remembered fact version one"}
+	options := agent.Options{Memory: memory}
+	runner := newTestRunner(t, store, firstProvider, options)
+
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if memory.callCount() != 1 {
+		t.Fatalf("memory calls = %d, want 1", memory.callCount())
+	}
+	requests := firstProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "remembered fact version one") {
+		t.Fatalf("first request does not contain memory: %+v", requests)
+	}
+
+	memory.setSnapshot("remembered fact version two")
+	if _, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "second"}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if memory.callCount() != 1 {
+		t.Fatalf("memory calls after same-session turn = %d, want 1", memory.callCount())
+	}
+	requests = firstProvider.Requests()
+	if !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Fatal("system prompt changed within a session")
+	}
+	if systemContains(requests[1], "remembered fact version two") {
+		t.Fatal("same-session prompt picked up a new memory snapshot")
+	}
+
+	// A new runner resuming the persisted session must not read memory at all.
+	resumedProvider := fake.New("fake",
+		provider.Response{Message: model.AssistantMessage("three")},
+		provider.Response{Message: model.AssistantMessage("four")},
+	)
+	resumedMemory := &memoryProviderStub{snapshot: "remembered fact version three"}
+	resumed := newTestRunner(t, store, resumedProvider, agent.Options{Memory: resumedMemory})
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "third"}); err != nil {
+		t.Fatalf("resumed turn: %v", err)
+	}
+	if resumedMemory.callCount() != 0 {
+		t.Fatalf("resume read memory %d times, want 0", resumedMemory.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 1 || !systemContains(requests[0], "remembered fact version one") {
+		t.Fatalf("resumed request did not reuse frozen memory: %+v", requests)
+	}
+
+	// A genuinely new session does read memory and gets a fresh snapshot.
+	const secondSessionID = "sess-memory-2"
+	if err := store.CreateSession(ctx, model.Session{
+		ID:             secondSessionID,
+		ConversationID: testConversationID,
+		Source:         model.SourceCLI,
+		Model:          testModelID,
+		Status:         model.SessionActive,
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("create second session: %v", err)
+	}
+	if _, err := resumed.RunTurn(ctx, agent.TurnInput{SessionID: secondSessionID, Text: "new session"}); err != nil {
+		t.Fatalf("new session turn: %v", err)
+	}
+	if resumedMemory.callCount() != 1 {
+		t.Fatalf("new session memory calls = %d, want 1", resumedMemory.callCount())
+	}
+	requests = resumedProvider.Requests()
+	if len(requests) != 2 || !systemContains(requests[1], "remembered fact version three") {
+		t.Fatalf("new session request did not contain fresh memory: %+v", requests)
+	}
+}
+
+func TestRunnerMemorySnapshotFailureDoesNotPersistTurn(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("never")})
+	memory := &memoryProviderStub{err: errors.New("memory unavailable")}
+	runner := newTestRunner(t, store, providerStub, agent.Options{Memory: memory})
+
+	_, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "hello"})
+	if !model.IsCode(err, model.CodeInternal) {
+		t.Fatalf("RunTurn error = %v, want internal", err)
+	}
+	if len(providerStub.Requests()) != 0 {
+		t.Fatal("provider was called despite memory failure")
+	}
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("memory failure persisted history: %+v", history)
+	}
+}

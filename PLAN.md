@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-06 已完成（2026-11-28；下一步 M1-07）
+- 状态：M1-07 已完成（2026-11-28；下一步 M1-08）
 
 ---
 
@@ -445,7 +445,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-07 记忆系统与 `memory` 工具
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-03、M1-06
 - 设计依据：design.md §10
 - 内容：
@@ -455,6 +455,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 注入/凭据/不可见字符扫描。
 - 产出：`internal/memory` + memory 工具 + 测试。
 - 验收：超限/重复/多匹配行为正确；写入不丢条目；恶意内容被拒绝；重启后记忆可见。
+- 完成备注：`internal/memory` 实现 `memories/MEMORY.md`（默认 2,200）与 `USER.md`（默认 1,375）的 rune 计数、独立行 `§` 分隔、多行条目、BOM/CRLF 规范化与 1 MiB 读取上限；`State`/`Add`/`Replace`/`Remove` 全部按目录共享的进程内锁串行化，唯一子串匹配区分 not found/ambiguous，重复条目与超限返回携带当前 entries/usage 的类型化错误，写入路径为同目录临时文件 + `Chmod(0600)` + `Sync` + `Rename`。新增 `security.ScanMemory`：在通用注入扫描上叠加私钥、常见 API key、中英文凭据赋值、`authorized_keys`/cron/systemd 持久化模式；加载与写入均 fail closed，错误不返回原文。`MemorySnapshot` 生成设计规定的 46 个 `═` 字符分隔线标题块（含百分比与千分位），空 target 省略；Runner 新增 `MemorySnapshotProvider`，仅在新 prompt 快照构建时读取，同会话/兼容 resume 复用持久化快照，实现“会话开始时冻结”。`app.Chat` 按配置接入 `memories/` 并注入 Runner。`memory` 工具（toolset `memory`）支持 add/replace/remove、无 read，成功与可恢复错误均返回 `usage` 与 `entries`，预设从 cron/subagent/readonly 中排除。测试覆盖 rune/重复/多匹配/超限/恶意内容/原子覆盖/权限恢复/BOM/CRLF/重启可见/并发与跨 Manager、快照格式、工具响应与 agent/app 注入。限制：Agent 工具循环尚未接入，`shelton chat` 不能调用 `memory` 工具；`security.scan_memory` 保留为配置/告警项、扫描始终开启；无 curator/自动合并；进程内锁依赖单运行时约定；快照冻结导致同会话修改需新会话才进入 prompt。验证：`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。
 - 预估：2d
 
 #### M1-08 Skills 系统（索引、查看、命令、自建）
@@ -1067,6 +1068,7 @@ make check
 | 2026-11-28 | M1 | M1-04 文件工具与路径安全 | done | `internal/security.PathGuard`（canonical root、缺失路径祖先解析、containment、受保护路径、符号链接/悬空/FIFO 拒绝）；`env.Environment` 文件契约 + local 有界读/原子写/Stat/Glob/Grep；`read_file`/`write_file`/`patch`/`search_files` 与结构化错误；配置默认保护 `config.yaml`/`memories/`/profile 文件；安全语料、原子性与 race 测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-05 |
 | 2026-11-28 | M1 | M1-05 审批引擎（manual + 硬黑名单） | done | `internal/approval` 分类器 + Broker（off/smart 回退、超时/取消拒绝、once/session/always/deny、session 隔离、always 两步确认、事件/审计边界）；terminal 执行前授权与容器预留；安全语料、race、终端集成测试；CLI/gateway 前端与 DB/JSONL 审计留 M1-11/M2-01/M2-09；下一步 M1-06 |
 | 2026-11-28 | M1 | M1-06 完整 PromptBuilder | done | 8 层固定顺序 + SOUL/项目根上下文/工具与模型指导 + transient；PathGuard 限制、UTF-8/BOM/CRLF 规范化、20k rune 头尾截断；`internal/security` 注入扫描覆盖指令覆盖/系统 prompt 泄漏/隐藏/凭据/不可见 Unicode；Snapshot Encode/Decode/CacheBoundary 持久化到现有列，Runner 按会话冻结并在 resume 兼容时复用；基础/完整 golden 与优先级、恶意内容、符号链接、截断、冻结恢复测试；`make check`/未缓存 test+race/4 平台交叉编译通过；memory/skills 真实快照、Anthropic cache_control、子目录 hint tracker 留后续；下一步 M1-07 |
+| 2026-11-28 | M1 | M1-07 记忆系统与 `memory` 工具 | done | `internal/memory` 双文件/rune 上限/`§` 多行条目/唯一匹配/重复与超限状态/原子写 0600/跨 Manager 目录锁；`security.ScanMemory` 叠加凭据与持久化扫描并 fail closed；46 字符快照头 + 用量，Runner 新会话注入并冻结、resume 复用；`app.Chat` 接入；`memory` 工具 add/replace/remove 返回实时 entries/usage，cron/subagent/readonly 预设排除；测试覆盖并发、重启、BOM/CRLF、恶意内容、工具与 app E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；工具循环接入、scan_memory 配置接线、curator 留后续；下一步 M1-08 |
 
 ---
 
