@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,6 +32,14 @@ type Store interface {
 	AppendMessages(ctx context.Context, sessionID string, messages []model.Message) ([]model.Message, error)
 	Messages(ctx context.Context, sessionID string) ([]model.Message, error)
 	AddSessionUsage(ctx context.Context, sessionID string, usage model.Usage) error
+}
+
+// PromptSnapshotStore is the optional persistence used to freeze a session's
+// system prompt across turns and process restarts. A store that does not
+// implement it still runs; its prompts are only frozen in memory.
+type PromptSnapshotStore interface {
+	SessionPromptSnapshot(ctx context.Context, sessionID string) (json.RawMessage, error)
+	SetSessionPromptSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) error
 }
 
 // TurnStatus is the terminal state of one turn. A session is idle before the
@@ -92,6 +101,13 @@ type Options struct {
 	Logger *slog.Logger
 	// EventSink receives turn, model and streaming events. Nil disables events.
 	EventSink EventSink
+	// Workspace enables project context discovery (.shelton.md, AGENTS.md,
+	// CLAUDE.md, ...). Empty disables it; relative paths resolve against the
+	// process working directory.
+	Workspace string
+	// Home enables loading <Home>/SOUL.md into the identity block. Empty
+	// disables it.
+	Home string
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -108,9 +124,14 @@ type Runner struct {
 	temperature   *float64
 	logger        *slog.Logger
 	eventSink     EventSink
+	workspace     string
+	home          string
 
 	mu     sync.Mutex
 	active map[string]string
+
+	promptMu  sync.Mutex
+	snapshots map[string]prompt.Snapshot
 }
 
 // NewRunner validates dependencies and returns a Runner. The same Runner may
@@ -181,8 +202,80 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		temperature:   temperature,
 		logger:        logger,
 		eventSink:     options.EventSink,
+		workspace:     options.Workspace,
+		home:          options.Home,
 		active:        make(map[string]string),
+		snapshots:     make(map[string]prompt.Snapshot),
 	}, nil
+}
+
+// snapshotFor returns the session's frozen prompt snapshot. It first reuses an
+// in-memory snapshot, then a persisted one compatible with the current model,
+// and only then assembles and persists a new prompt. The session turn guard
+// serializes same-session callers, so a rebuild cannot race another turn.
+func (r *Runner) snapshotFor(ctx context.Context, sessionID string) (prompt.Snapshot, error) {
+	r.promptMu.Lock()
+	snapshot, ok := r.snapshots[sessionID]
+	r.promptMu.Unlock()
+	if ok {
+		return snapshot, nil
+	}
+
+	if store, ok := r.store.(PromptSnapshotStore); ok {
+		raw, err := store.SessionPromptSnapshot(ctx, sessionID)
+		if err != nil {
+			return prompt.Snapshot{}, err
+		}
+		if len(raw) > 0 {
+			persisted, err := prompt.DecodeSnapshot(raw)
+			switch {
+			case err != nil:
+				r.logger.Warn("discard invalid prompt snapshot",
+					observability.Component("agent"),
+					observability.SessionID(sessionID),
+					observability.Err(err))
+			case r.snapshotCompatible(persisted):
+				r.cacheSnapshot(sessionID, persisted)
+				return persisted, nil
+			default:
+				r.logger.Info("rebuild prompt snapshot for changed model",
+					observability.Component("agent"),
+					observability.SessionID(sessionID))
+			}
+		}
+	}
+
+	built, err := r.prompt.Build(prompt.BuildOptions{
+		Model:     r.promptModel,
+		Workspace: r.workspace,
+		Home:      r.home,
+	})
+	if err != nil {
+		return prompt.Snapshot{}, err
+	}
+	if store, ok := r.store.(PromptSnapshotStore); ok {
+		encoded, err := built.Encode()
+		if err != nil {
+			return prompt.Snapshot{}, err
+		}
+		if err := store.SetSessionPromptSnapshot(ctx, sessionID, encoded); err != nil {
+			return prompt.Snapshot{}, err
+		}
+	}
+	r.cacheSnapshot(sessionID, built)
+	return built, nil
+}
+
+func (r *Runner) snapshotCompatible(snapshot prompt.Snapshot) bool {
+	return snapshot.Model == r.promptModel.ID &&
+		snapshot.ContextWindow == r.promptModel.ContextWindow &&
+		snapshot.MaxOutputTokens == r.promptModel.MaxOutputTokens
+}
+
+func (r *Runner) cacheSnapshot(sessionID string, snapshot prompt.Snapshot) {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	r.snapshots[sessionID] = snapshot
 }
 
 // RunTurn appends one user message, calls the provider, and persists the final
@@ -247,7 +340,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 	if err != nil {
 		return turnFailure(result, err)
 	}
-	snapshot, err := r.prompt.Build(prompt.BuildOptions{Model: r.promptModel})
+	snapshot, err := r.snapshotFor(ctx, sessionID)
 	if err != nil {
 		return turnFailure(result, err)
 	}

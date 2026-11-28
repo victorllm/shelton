@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M1-05 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现；`internal/approval` 提供硬黑名单分类器与审批 Broker，`terminal` 在执行前通过 Broker 授权（`off` 仍拒绝硬黑名单、超时拒绝、session 授权隔离、`always` 二次确认）。工具与审批尚未接入 Agent 循环或交互式 CLI。下一步是 `PLAN.md` 中的 `M1-06`（完整 PromptBuilder）。
+**当前状态**：M1-06 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，assistant 文本流式输出到 stdout，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；`internal/tool` 已提供 Tool 接口、严格 schema 校验、Registry/Toolset 冻结与结构化错误；`internal/env` 与 local 后端提供进程组清理、超时、cwd、env 白名单、有界输出，以及有界读取、原子写入、Stat/Glob/Grep；`internal/security.PathGuard` 统一执行 workspace containment、符号链接解析与受保护路径检查；`terminal`、`process`、`read_file`、`write_file`、`patch`、`search_files` 已实现；`internal/approval` 提供硬黑名单分类器与审批 Broker，`terminal` 在执行前通过 Broker 授权（`off` 仍拒绝硬黑名单、超时拒绝、session 授权隔离、`always` 二次确认）；`internal/prompt` 已按 8 层固定顺序组装系统 prompt，支持 profile `SOUL.md`、项目根上下文文件（含 `.cursor/rules`）、20k rune 头尾截断与缓存边界，`PromptSnapshot` 可编码并持久化到 session，Runner 每会话冻结并在 resume 兼容时复用；`internal/security` 提供上下文注入扫描。工具与审批尚未接入 Agent 循环或交互式 CLI，memory/skills 层仍是调用方占位输入。下一步是 `PLAN.md` 中的 `M1-07`（记忆系统与 `memory` 工具）。
 
 ## 2. 唯一事实来源
 
@@ -33,7 +33,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 
 ## 3. 当前阶段与优先级
 
-- 当前处于 **M1（可用 Agent）**，按 `PLAN.md` 顺序推进；M0 门禁已通过（2026-11-28），M1-04 已完成，下一步为 M1-05（审批引擎）。
+- 当前处于 **M1（可用 Agent）**，按 `PLAN.md` 顺序推进；M0 门禁已通过（2026-11-28），M1-06 已完成，下一步为 M1-07（记忆系统与 `memory` 工具）。
 - 不提前实现后续里程碑的 gateway、cron、子 Agent、UI；只做 `PLAN.md` 当前任务及必要依赖。
 - MVP 切割线是 **M2 结束**；M3/M4 是 v1.0 强化与发布。
 - 不实现 `design.md` 明确列为非目标的功能：多租户、20+ 平台、云沙箱、Python 插件、Electron、语音唤醒、RL 训练、向量数据库。
@@ -312,4 +312,4 @@ cmd/app → agent/gateway/cron/subagent
 - 执行计划与当前任务：[PLAN.md](./PLAN.md)
 - 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
 
-最后更新：2026-11-28（M1-05 完成，新增审批分类器、Broker 与 terminal 授权集成）
+最后更新：2026-11-28（M1-06 完成，新增分层 PromptBuilder、上下文文件、注入扫描与快照持久化）

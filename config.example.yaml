@@ -44,6 +44,9 @@ agent:
   max_tokens_per_turn: 120000
   max_cost_per_session_usd: 5
   interrupt_behavior: interrupt
+  # Workspace root for file tools and project context discovery
+  # (.shelton.md, AGENTS.md, CLAUDE.md, ...). Relative paths resolve against
+  # the process working directory.
   workspace: "."
 
 context:
