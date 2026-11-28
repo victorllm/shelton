@@ -78,6 +78,8 @@ terminal:
     key: ""
 
 approvals:
+  # manual: prompt for dangerous commands. off: skip prompts but still enforce
+  # the hard blacklist. smart: reserved; currently behaves like manual.
   mode: manual
   timeout_seconds: 300
   command_allowlist: []
