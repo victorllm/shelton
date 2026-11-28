@@ -19,8 +19,9 @@ model:
   temperature: 0.7
 
 providers:
-  # M0 implements type: openai_chat only. The other types can be configured
-  # but their adapters are wired in later milestones.
+  # Only type: openai_chat is implemented (SSE streaming with JSON fallback).
+  # The other types can be configured but their adapters are wired in later
+  # milestones.
   openrouter:
     type: openai_chat
     base_url: https://openrouter.ai/api/v1

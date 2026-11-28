@@ -169,6 +169,73 @@ func TestChatOneShotPersistsTurnAndUsage(t *testing.T) {
 	}
 }
 
+func TestChatOneShotStreamsDeltasWithoutDuplicatingFinalText(t *testing.T) {
+	home := t.TempDir()
+	var streamMu sync.Mutex
+	streamRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			Stream bool `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if !wire.Stream {
+			http.Error(w, "expected a streaming request", http.StatusBadRequest)
+			return
+		}
+		streamMu.Lock()
+		streamRequests++
+		streamMu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hel\"}}]}\n\n")
+		flusher.Flush()
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer server.Close()
+	writeChatConfig(t, home, server.URL)
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello there"),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	streamMu.Lock()
+	requests := streamRequests
+	streamMu.Unlock()
+	if requests != 1 {
+		t.Errorf("streaming requests = %d, want 1", requests)
+	}
+	if got := out.String(); got != "hello\n" {
+		t.Errorf("stdout = %q, want exactly the streamed answer", got)
+	}
+	if !strings.Contains(errOut.String(), "usage: input=5 output=2") {
+		t.Errorf("stderr = %q, want usage", errOut.String())
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), result.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 2 || messages[1].Text() != "hello" {
+		t.Fatalf("persisted messages = %#v, want user + hello", messages)
+	}
+}
+
 func TestChatResumeRestoresHistory(t *testing.T) {
 	home := t.TempDir()
 	server := newFakeChatServer(t)

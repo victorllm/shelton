@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"shelton/internal/agent"
+	agentevent "shelton/internal/agent/event"
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -150,12 +151,16 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
+	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
+	defer events.Close()
+
 	temperature := cfg.Model.Temperature
 	runner, err := agent.NewRunner(store, target, agent.Options{
 		MaxIterations: cfg.Agent.MaxIterations,
 		MaxTokens:     cfg.Model.MaxOutputTokens,
 		Temperature:   &temperature,
 		Logger:        logger,
+		EventSink:     events,
 	})
 	if err != nil {
 		return result, err
@@ -169,6 +174,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	runtime := &chatRuntime{
 		runner:    runner,
 		store:     store,
+		events:    events,
 		sessionID: sessionID,
 		modelSpec: cfg.Model.Default,
 		in:        in,
@@ -187,6 +193,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 type chatRuntime struct {
 	runner    *agent.Runner
 	store     chatStore
+	events    *agentevent.Bus
 	sessionID string
 	modelSpec string
 	in        io.Reader
@@ -207,7 +214,7 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 	}
 
 	fmt.Fprintf(c.errOut, "session: %s\n", c.sessionID)
-	turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
+	turn, streamed, err := c.runTurn(ctx, text)
 	if err != nil {
 		if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
 			return result, canceledChatError(ctx, err)
@@ -219,7 +226,9 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 			fmt.Sprintf("turn ended in unexpected state %q", turn.Status))
 	}
 
-	writeAssistant(c.out, turn.Message)
+	if !streamed || turn.Status == agent.TurnStatusBudgetExceeded {
+		writeAssistant(c.out, turn.Message)
+	}
 	writeUsage(c.errOut, turn.Usage)
 	if turn.Status == agent.TurnStatusBudgetExceeded {
 		fmt.Fprintln(c.errOut, "note: iteration limit reached before a final answer")
@@ -277,7 +286,7 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 				continue
 			}
 
-			turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: line})
+			turn, streamed, err := c.runTurn(ctx, line)
 			if err != nil {
 				if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
 					return result, canceledChatError(ctx, err)
@@ -291,7 +300,9 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 			}
 
 			result.Turns++
-			writeAssistant(c.out, turn.Message)
+			if !streamed || turn.Status == agent.TurnStatusBudgetExceeded {
+				writeAssistant(c.out, turn.Message)
+			}
 			// Usage is diagnostic output; keep stdout limited to the
 			// conversation so interactive pipes stay readable.
 			writeUsage(c.errOut, turn.Usage)

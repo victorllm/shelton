@@ -1,9 +1,11 @@
 // Package openaichat implements the OpenAI Chat Completions provider adapter.
 // It maps the normalized provider request/response types onto the wire format
 // used by OpenAI and compatible endpoints (OpenRouter, DeepSeek, Ollama,
-// llama.cpp and similar). The M0 implementation is non-streaming: Stream
-// performs one HTTP request and emits a usage event followed by a completed
-// event.
+// llama.cpp and similar). Stream requests server-sent events and emits text,
+// reasoning, tool-call and usage events as they arrive. An endpoint that
+// ignores the stream flag and answers with plain JSON is handled the same way;
+// a stream that fails before any visible output triggers one non-streaming
+// fallback request.
 package openaichat
 
 import (
@@ -12,7 +14,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,7 +41,7 @@ const (
 
 // Options configures one OpenAI-compatible provider endpoint. BaseURL empty
 // selects the public OpenAI API. Timeout zero selects 120 seconds; it covers
-// one complete non-streaming request.
+// one complete HTTP request, including the full streamed response.
 type Options struct {
 	Name             string
 	BaseURL          string
@@ -127,9 +131,12 @@ func (c *Client) String() string {
 // GoString prevents %#v from dumping the struct and leaking the API key.
 func (c *Client) GoString() string { return c.String() }
 
-// Stream performs one non-streaming Chat Completions request and returns a
-// closed channel containing a usage event and a completed event. Validation,
-// transport, HTTP, and response-contract errors are returned directly.
+// Stream performs one Chat Completions request. When the endpoint responds
+// with text/event-stream, provider events are emitted while the body is read.
+// Other content types are parsed as one non-streaming response, which keeps
+// compatible endpoints that ignore stream=true working. If a stream fails
+// before any text or reasoning was emitted, Stream retries once without
+// streaming (design.md §5.4/§6.4).
 func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan provider.Event, error) {
 	if ctx == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "openai_chat.stream", "context is nil")
@@ -138,24 +145,77 @@ func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan p
 		return nil, model.WrapError(model.CodeCanceled, "openai_chat.stream", err)
 	}
 
-	payload, err := buildRequest(request)
+	response, requestCtx, cancel, err := c.doRequest(ctx, request, true)
 	if err != nil {
 		return nil, err
 	}
+	if !isEventStream(response.Header.Get("Content-Type")) {
+		defer cancel()
+		defer response.Body.Close()
+		data, err := readResponseBody(response.Body, c.maxResponseBytes)
+		if err != nil {
+			return nil, classifyReadError(requestCtx, err)
+		}
+		parsed, err := c.parseResponse(data)
+		if err != nil {
+			return nil, err
+		}
+		return bufferedEvents(parsed), nil
+	}
+
+	events := make(chan provider.Event, 64)
+	go func() {
+		defer close(events)
+		visible, streamErr := func() (bool, error) {
+			defer response.Body.Close()
+			defer cancel()
+			body := &limitedBodyReader{reader: response.Body, remaining: c.maxResponseBytes}
+			return c.consumeSSE(requestCtx, body, events)
+		}()
+		if streamErr == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			streamErr = canceledStreamError(ctx.Err())
+			c.sendErrorEvent(ctx, events, streamErr)
+			return
+		}
+		if !visible {
+			if fallbackErr := c.fallbackNonStreaming(ctx, request, events); fallbackErr == nil {
+				return
+			} else {
+				streamErr = fallbackErr
+			}
+		}
+		c.sendErrorEvent(ctx, events, streamErr)
+	}()
+	return events, nil
+}
+
+// doRequest builds and executes one HTTP request. The returned cancel func
+// must be called after the response body is no longer needed.
+func (c *Client) doRequest(ctx context.Context, request provider.Request, stream bool) (*http.Response, context.Context, context.CancelFunc, error) {
+	payload, err := buildRequestWithStream(request, stream)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, model.WrapError(model.CodeInternal, "openai_chat.marshal", err)
+		return nil, nil, nil, model.WrapError(model.CodeInternal, "openai_chat.marshal", err)
 	}
 
 	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
 	httpRequest, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, model.WrapError(model.CodeInvalidInput, "openai_chat.request", err)
+		cancel()
+		return nil, nil, nil, model.WrapError(model.CodeInvalidInput, "openai_chat.request", err)
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
-	httpRequest.Header.Set("Accept", "application/json")
+	if stream {
+		httpRequest.Header.Set("Accept", "text/event-stream")
+	} else {
+		httpRequest.Header.Set("Accept", "application/json")
+	}
 	if c.apiKey != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
@@ -165,22 +225,57 @@ func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan p
 
 	response, err := c.httpClient.Do(httpRequest)
 	if err != nil {
-		return nil, classifyTransportError(ctx, requestCtx, err)
+		cancel()
+		return nil, nil, nil, classifyTransportError(ctx, requestCtx, err)
 	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		err := c.httpError(response)
+		_ = response.Body.Close()
+		cancel()
+		return nil, nil, nil, err
+	}
+	return response, requestCtx, cancel, nil
+}
+
+func (c *Client) fallbackNonStreaming(ctx context.Context, request provider.Request, events chan<- provider.Event) error {
+	response, requestCtx, cancel, err := c.doRequest(ctx, request, false)
+	if err != nil {
+		return err
+	}
+	defer cancel()
 	defer response.Body.Close()
 
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, c.httpError(response)
-	}
 	data, err := readResponseBody(response.Body, c.maxResponseBytes)
 	if err != nil {
-		return nil, classifyReadError(requestCtx, err)
+		return classifyReadError(requestCtx, err)
 	}
 	parsed, err := c.parseResponse(data)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	usage := parsed.Usage
+	if !sendProviderEvent(ctx, events, provider.Event{Type: provider.EventUsage, Usage: &usage}) {
+		return canceledStreamError(ctx.Err())
+	}
+	message := parsed.Message
+	if !sendProviderEvent(ctx, events, provider.Event{
+		Type:         provider.EventCompleted,
+		Message:      &message,
+		FinishReason: message.FinishReason,
+	}) {
+		return canceledStreamError(ctx.Err())
+	}
+	return nil
+}
 
+func (c *Client) sendErrorEvent(ctx context.Context, events chan<- provider.Event, err error) {
+	if err == nil {
+		return
+	}
+	_ = sendProviderEvent(ctx, events, provider.Event{Type: provider.EventError, Err: err})
+}
+
+func bufferedEvents(parsed provider.Response) <-chan provider.Event {
 	events := make(chan provider.Event, 2)
 	usage := parsed.Usage
 	events <- provider.Event{Type: provider.EventUsage, Usage: &usage}
@@ -191,7 +286,30 @@ func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan p
 		FinishReason: message.FinishReason,
 	}
 	close(events)
-	return events, nil
+	return events
+}
+
+func canceledStreamError(err error) error {
+	if err == nil {
+		err = context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &model.Error{
+			Code:      model.CodeTimeout,
+			Op:        "openai_chat.stream",
+			Message:   "provider stream timed out",
+			Retryable: true,
+		}
+	}
+	return model.WrapError(model.CodeCanceled, "openai_chat.stream", err)
+}
+
+func isEventStream(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, "text/event-stream")
 }
 
 // normalizeBaseURL validates a provider endpoint and strips trailing slashes.

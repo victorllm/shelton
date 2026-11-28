@@ -137,9 +137,18 @@ type Response struct {
 	Usage   model.Usage
 }
 
-// Collect drains a provider event channel into one response. It is the
-// non-streaming path used by the agent loop and by tests.
+// Collect drains a provider event channel into one response without observing
+// intermediate events.
 func Collect(ctx context.Context, events <-chan Event) (Response, error) {
+	return CollectWithHandler(ctx, events, nil)
+}
+
+// CollectWithHandler drains a provider event channel into one response and
+// invokes handler for every event that passes basic validation. The handler is
+// called in stream order and must not block; it is intended for translating
+// deltas and usage into frontend events. A nil handler is equivalent to
+// Collect.
+func CollectWithHandler(ctx context.Context, events <-chan Event, handler func(Event)) (Response, error) {
 	if ctx == nil {
 		return Response{}, model.NewError(model.CodeInvalidInput, "provider.collect", "context is nil")
 	}
@@ -172,10 +181,16 @@ func Collect(ctx context.Context, events <-chan Event) (Response, error) {
 			case EventTextDelta, EventReasoningDelta, EventStarted:
 				// Deltas are informative for streaming frontends. The completed
 				// message is authoritative for persistence.
+				if handler != nil {
+					handler(event)
+				}
 			case EventToolCall:
 				if event.ToolCall == nil {
 					return Response{}, model.NewError(model.CodeProvider, "provider.collect",
 						"tool call event has no tool call")
+				}
+				if handler != nil {
+					handler(event)
 				}
 			case EventUsage:
 				if event.Usage != nil {
@@ -183,6 +198,9 @@ func Collect(ctx context.Context, events <-chan Event) (Response, error) {
 						return Response{}, model.WrapError(model.CodeProvider, "provider.collect", err)
 					}
 					response.Usage = *event.Usage
+				}
+				if handler != nil {
+					handler(event)
 				}
 			case EventCompleted:
 				if event.Message == nil {
@@ -198,10 +216,16 @@ func Collect(ctx context.Context, events <-chan Event) (Response, error) {
 				}
 				response.Message = *event.Message
 				completed = true
+				if handler != nil {
+					handler(event)
+				}
 			case EventError:
 				if event.Err == nil {
 					return Response{}, model.NewError(model.CodeProvider, "provider.collect",
 						"error event has no error")
+				}
+				if handler != nil {
+					handler(event)
 				}
 				if model.CodeOf(event.Err) != model.CodeUnknown {
 					return Response{}, event.Err
