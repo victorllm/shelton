@@ -187,6 +187,66 @@ gateway:
 	}
 }
 
+func TestLoadWebhookGatewayConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: TEST_API_KEY
+gateway:
+  enabled: true
+  webhook:
+    enabled: true
+    listen: 127.0.0.1:0
+    shared_secret_env: WEBHOOK_SECRET
+    routes:
+      - path: /hooks/build
+        chat_id: ci
+        chat_type: group
+        user_id: deploy-bot
+        user_name: Deploy Bot
+        callback_url: https://example.com/shelton/callback
+      - path: /hooks/deploy
+        chat_id: deploy
+        thread_id: release
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	webhook := res.Config.Gateway.Webhook
+	if !webhook.Enabled || webhook.Listen != "127.0.0.1:0" || webhook.SharedSecretEnv != "WEBHOOK_SECRET" {
+		t.Fatalf("webhook config = %+v", webhook)
+	}
+	if len(webhook.Routes) != 2 {
+		t.Fatalf("routes = %d, want 2", len(webhook.Routes))
+	}
+	first := webhook.Routes[0]
+	if first.Path != "/hooks/build" || first.ChatID != "ci" || first.ChatType != "group" ||
+		first.UserID != "deploy-bot" || first.UserName != "Deploy Bot" ||
+		first.CallbackURL != "https://example.com/shelton/callback" {
+		t.Fatalf("first route = %+v", first)
+	}
+	second := webhook.Routes[1]
+	if second.Path != "/hooks/deploy" || second.ChatID != "deploy" || second.ThreadID != "release" ||
+		second.ChatType != "" || second.CallbackURL != "" {
+		t.Fatalf("second route = %+v", second)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	warnings := strings.Join(res.Config.Warnings(), "\n")
+	if !strings.Contains(warnings, "gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists") {
+		t.Errorf("warnings missing webhook trust warning:\n%s", warnings)
+	}
+}
+
 func TestLoadUnknownField(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

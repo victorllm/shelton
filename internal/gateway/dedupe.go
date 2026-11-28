@@ -46,6 +46,17 @@ func (d *Dedupe) Seen(key string, now time.Time) bool {
 	return false
 }
 
+// Forget removes key so a failed delivery can be retried. It is a no-op for a
+// key that was never seen. Stale order entries are ignored by eviction.
+func (d *Dedupe) Forget(key string) {
+	if d == nil || key == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.entries, key)
+	d.mu.Unlock()
+}
+
 func (d *Dedupe) evictLocked(now time.Time) {
 	// The order slice can contain stale ids after a key expires and is seen
 	// again, so compact whenever it grows well past the entry bound.

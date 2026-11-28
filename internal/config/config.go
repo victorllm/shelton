@@ -167,6 +167,22 @@ type WebhookConfig struct {
 	Enabled         bool   `yaml:"enabled"`
 	Listen          string `yaml:"listen"`
 	SharedSecretEnv string `yaml:"shared_secret_env"`
+	// Routes maps an inbound URL path to a fixed gateway session key. Each
+	// route authenticates with the shared secret and can call back to one
+	// configured HTTP endpoint.
+	Routes []WebhookRouteConfig `yaml:"routes,omitempty"`
+}
+
+// WebhookRouteConfig is one inbound webhook route.
+type WebhookRouteConfig struct {
+	Path     string `yaml:"path"`
+	ChatID   string `yaml:"chat_id"`
+	ChatType string `yaml:"chat_type,omitempty"`
+	ThreadID string `yaml:"thread_id,omitempty"`
+	// UserID and UserName are defaults; signed payloads may override them.
+	UserID      string `yaml:"user_id,omitempty"`
+	UserName    string `yaml:"user_name,omitempty"`
+	CallbackURL string `yaml:"callback_url,omitempty"`
 }
 
 // CronConfig controls the scheduler.

@@ -23,6 +23,23 @@ func TestDedupeBasics(t *testing.T) {
 	}
 }
 
+func TestDedupeForgetAllowsRetry(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	dedupe := NewDedupe(time.Hour, 8)
+	if dedupe.Seen("key", now) {
+		t.Fatal("first Seen reported duplicate")
+	}
+	if !dedupe.Seen("key", now) {
+		t.Fatal("second Seen did not report duplicate")
+	}
+	dedupe.Forget("key")
+	if dedupe.Seen("key", now) {
+		t.Fatal("Seen after Forget reported duplicate")
+	}
+	dedupe.Forget("")
+	dedupe.Forget("never-seen")
+}
+
 func TestDedupeBounded(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	dedupe := NewDedupe(time.Hour, 4)

@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-03 已完成（2026-11-28；下一步 M2-04）
+- 状态：M2-04 已完成（2026-11-28；下一步 M2-05）
 
 ---
 
@@ -595,7 +595,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-04 通用 Webhook Adapter
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §13.7
 - 内容：
@@ -605,6 +605,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/gateway/platform/webhook` + 测试。
 - 验收：错误签名被拒绝；重放/超大请求被限制；出站重试有界。
 - 预估：1d
+- 完成备注：新增 `internal/gateway/platform/webhook`：`POST application/json` 路由，共享密钥对 `timestamp\nrequest-uri\nbody` 做 HMAC-SHA256（`X-Shelton-Timestamp` ±5 分钟、`X-Shelton-Signature: sha256=<hex>`，常量时间比较）；默认 64 KiB 请求体上限（`Content-Length` + 流式双重限制）、严格 JSON（未知字段/尾部内容拒绝）、按 route+`message_id` 10 分钟幂等；route 固定映射 `gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`（`chat_type` 默认 private，路径/标识/回调 URL 启动时校验，路径与 chat+thread 唯一）；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件），2xx 可回传 `message_id`，429/408/5xx/网络错误映射为 `gateway.RetryableError` 并由 `gateway.Delivery` 有界重试（默认 3 次，尊重 `Retry-After`），4xx 不重试；错误信息不含回调 URL。`app.startGateway` 拆为 `startTelegramGateway`/`startWebhookGateway`，`gatewayRunner.routers` 统一启停并在部分启动失败时清理；webhook Authorizer 用 `AllowAllUsers`（HMAC 即凭证，绕过用户 allowlist/配对），不配置 inbox/media roots。共享密钥只从 profile `.env` 读取（≥16 字节，缺失/过短只报环境变量名，不写日志）；`config.validate` 校验 route 路径/`chat_id`/`thread_id`/`chat_type`/`callback_url` 与重复项，并输出受信任集成警告。测试覆盖固定签名向量、错误/篡改/缺失/畸形签名、过去与未来时间戳、两种超限路径、重放与跨 route 隔离、严格 JSON/字段/超长 id、404/405/415、sink panic、Start/Stop/重启、回调签名与 query 绑定/不回执/重定向/错误分类/三次重试上界；config 解析/校验与 app 缺密钥/router 启停。`make check`、未缓存 test+race 与五平台交叉编译通过。
 
 #### M2-05 Cron
 
@@ -1084,6 +1085,7 @@ make check
 | 2026-11-28 | M2 | M2-01 常驻运行时、本地 API 与 attach 客户端 | done | `internal/localapi` HTTP/JSON+SSE server/client（Unix socket、TCP bearer token、错误映射、有界请求/响应）；`app.Runtime` 常驻装配（profile 锁、SQLite、provider、审批事件路由、memory/skills/工具冻结、per-key Actor+事件总线+binding 恢复/压缩跟随）；`shelton serve`（Unix `0600`、TCP loopback+`0600` token 文件、优雅退出）、`shelton attach`（事件流、审批、`/status`/`/stop`/`/queue`/`/new`、断线重连、不打开 DB）；`session` key 构建器；serve+attach 真实 Unix socket E2E、Runtime 重启恢复、session 隔离、审批端到端、TCP token 与 socket 权限测试；`make check`/未缓存 race/五平台交叉编译通过；Windows 命名管道与 `server.auto_start` 留后续，attach 高级命令仍用 standalone chat；下一步 M2-02 |
 | 2026-11-28 | M2 | M2-02 运行时锁、恢复与优雅退出 | done | 复用 flock/独占句柄锁并改进冲突提示；用 `state_meta` 运行标记弥补 schema 无 `running` 状态，`Store.Recover` 启动 checkpoint/quick_check/标记 interrupted/清标记，Runtime 与 Chat 接入并在恢复后原 id 重开；优雅退出顺序为停入口→取消/落盘→checkpoint→释放锁；新增 store/app/turnstate 测试与真实二进制 kill -9 E2E（并发拒绝、历史可读、死 socket 替换、无 WAL/锁残留）；cron 状态恢复推迟到 M2-05；`make check`/未缓存 race/五平台交叉编译通过；下一步 M2-03 |
 | 2026-11-28 | M2 | M2-03 Telegram Adapter | done | `internal/gateway`：`PlatformAdapter`/规范化事件/`Router`/`Authorizer`/`Delivery`/媒体路径与去重；`internal/gateway/pairing`：8 位码、1h TTL、10min 限流、3 pending、5 次锁定 1h、`0600` 跨进程状态；`internal/gateway/platform/telegram`：`getMe`+long polling、私聊/群组/topic/caption/附件规范化、mention/`@otherbot` 过滤、multipart 发送/图片降级文档/下载限制、token 脱敏；`app.startGateway` 装配与 `.shelton/gateway-inbox`（`0700`/`0600`、符号链接逃逸拒绝）；`Runtime.MessagesForSession`；`shelton pairing list|approve|revoke`；命令 `/new`/`/stop`/`/status`/`/queue [msg]`/`/approve`/`/deny`/`/help`/`/<skill>`，运行中默认中断、queue 排队、审批旁路、idle-only 拒绝；分片/Markdown 降级/429 Retry-After/媒体/敏感文件名阻断；授权顺序与默认拒绝、`default_deny=false` opt-out；`docs/m2-telegram-gateway.md`；`make check`/未缓存 test+race/五平台交叉编译通过；Webhook 留 M2-04，gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-04 |
+| 2026-11-28 | M2 | M2-04 通用 Webhook Adapter | done | `internal/gateway/platform/webhook`：`POST application/json` HMAC-SHA256（`timestamp\nrequest-uri\nbody`，±5 分钟、常量时间比较）、64 KiB 上限（Content-Length+流式）、严格 JSON、route+message_id 10 分钟幂等、route→`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`、启动时校验路径/标识/回调与重复；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件、2xx 可选 `message_id` 回执），429/408/5xx/网络错误映射 `RetryableError` 并由 `Delivery` 有界重试（3 次、尊重 Retry-After），4xx 不重试；`app.startGateway` 拆 telegram/webhook 并用 `gatewayRunner.routers` 统一启停与失败清理，webhook `AllowAllUsers`（HMAC 即凭证）且无 inbox/media roots；密钥仅 `.env`（≥16 字节、错误只报变量名）；`config.validate` route 校验与受信任集成警告；`docs/m2-webhook-gateway.md`；测试覆盖固定签名向量、错误/篡改/时间窗、两种超限、重放/跨 route、严格 JSON、回调签名/重定向/重试上界、config 与 app 装配；`make check`/未缓存 test+race/五平台交叉编译通过；gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-05 |
 
 ---
 

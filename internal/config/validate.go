@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 )
@@ -155,6 +157,7 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.Gateway.Webhook.SharedSecretEnv) == "" {
 			add("gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
 		}
+		addWebhookRouteProblems(c.Gateway.Webhook.Routes, add)
 	}
 
 	if c.Cron.MaxParallelJobs <= 0 {
@@ -249,6 +252,9 @@ func (c *Config) Warnings() []string {
 	if c.Gateway.AllowAllUsers {
 		add("gateway.allow_all_users=true authorizes every user on every platform; prefer allowlists or pairing")
 	}
+	if c.Gateway.Enabled && c.Gateway.Webhook.Enabled {
+		add("gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists and run as trusted integrations")
+	}
 
 	if !c.Security.ScanContextFiles {
 		add("security.scan_context_files=false disables prompt-injection scanning for project files")
@@ -267,6 +273,91 @@ func (c *Config) Warnings() []string {
 	}
 
 	return warnings
+}
+
+func addWebhookRouteProblems(routes []WebhookRouteConfig, add func(string, ...any)) {
+	if len(routes) == 0 {
+		add("gateway.webhook.routes must contain at least one route when the webhook adapter is enabled")
+		return
+	}
+	paths := make(map[string]bool, len(routes))
+	sessions := make(map[string]bool, len(routes))
+	for index, route := range routes {
+		label := fmt.Sprintf("gateway.webhook.routes[%d]", index)
+		if !validWebhookPath(route.Path) {
+			add(label + ".path must be a clean absolute path without a query or fragment")
+		} else if paths[route.Path] {
+			add(label + ".path duplicates another webhook route")
+		}
+		paths[route.Path] = true
+		if !validRouteIdentifier(route.ChatID) {
+			add(label + ".chat_id must be 1-128 characters from A-Z, a-z, 0-9, '.', '_' or '-'")
+		}
+		switch strings.TrimSpace(route.ChatType) {
+		case "", "private", "group", "channel":
+		default:
+			add(label + ".chat_type must be private, group or channel")
+		}
+		if route.ThreadID != "" && !validRouteIdentifier(route.ThreadID) {
+			add(label + ".thread_id must be 1-128 characters from A-Z, a-z, 0-9, '.', '_' or '-'")
+		}
+		if route.UserID != "" && !validRouteText(route.UserID, 128) {
+			add(label + ".user_id must be 1-128 printable characters")
+		}
+		if route.UserName != "" && !validRouteText(route.UserName, 128) {
+			add(label + ".user_name must be 1-128 printable characters")
+		}
+		if route.CallbackURL != "" {
+			parsed, err := url.Parse(route.CallbackURL)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+				parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+				add(label + ".callback_url must be an absolute http(s) URL without credentials or a fragment")
+			}
+		}
+		key := route.ChatID + "\x00" + route.ThreadID
+		if sessions[key] {
+			add(label + " duplicates another webhook route's chat_id/thread_id")
+		}
+		sessions[key] = true
+	}
+}
+
+func validWebhookPath(value string) bool {
+	if value == "" || len(value) > 256 || !strings.HasPrefix(value, "/") {
+		return false
+	}
+	if strings.ContainsAny(value, "?#") {
+		return false
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return false
+	}
+	return path.Clean(value) == value
+}
+
+func validRouteIdentifier(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validRouteText(value string, limit int) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > limit {
+		return false
+	}
+	return strings.IndexFunc(value, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0
 }
 
 func sortedKeys[V any](m map[string]V) []string {

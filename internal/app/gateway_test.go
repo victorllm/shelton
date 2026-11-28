@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,6 +55,76 @@ func TestStartGatewayMissingTokenNamesEnvOnly(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "do-not-print-me") {
 		t.Errorf("error leaked an unrelated value: %v", err)
+	}
+}
+
+func TestStartGatewayMissingWebhookSecretNamesEnvOnly(t *testing.T) {
+	for name, value := range map[string]string{
+		"missing": "",
+		"weak":    "too-short",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.Enabled = true
+			cfg.Gateway.Webhook.Enabled = true
+			cfg.Gateway.Webhook.SharedSecretEnv = "SHELTON_TEST_WEBHOOK_SECRET"
+			cfg.Gateway.Webhook.Routes = []config.WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci"}}
+			runtime := &Runtime{
+				cfg:    cfg,
+				env:    map[string]string{"SHELTON_TEST_WEBHOOK_SECRET": value},
+				logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			}
+			_, err := startGateway(context.Background(), runtime)
+			if err == nil {
+				t.Fatal("invalid webhook secret was accepted")
+			}
+			if !strings.Contains(err.Error(), cfg.Gateway.Webhook.SharedSecretEnv) {
+				t.Errorf("error does not name the env variable: %v", err)
+			}
+			if value != "" && strings.Contains(err.Error(), value) {
+				t.Errorf("error leaked the secret value: %v", err)
+			}
+		})
+	}
+}
+
+func TestStartWebhookGatewayStartsAndStops(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.Enabled = true
+	cfg.Gateway.Webhook.Enabled = true
+	cfg.Gateway.Webhook.Listen = "127.0.0.1:0"
+	cfg.Gateway.Webhook.SharedSecretEnv = "SHELTON_TEST_WEBHOOK_SECRET"
+	cfg.Gateway.Webhook.Routes = []config.WebhookRouteConfig{
+		{Path: "/hooks/build", ChatID: "ci", ChatType: "group"},
+		{Path: "/hooks/deploy", ChatID: "deploy", ThreadID: "release"},
+	}
+	runtime := &Runtime{
+		cfg:    cfg,
+		env:    map[string]string{"SHELTON_TEST_WEBHOOK_SECRET": "0123456789abcdef"},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	runner, err := startGateway(context.Background(), runtime)
+	if err != nil {
+		t.Fatalf("startGateway: %v", err)
+	}
+	if runner == nil || len(runner.routers) != 1 {
+		t.Fatalf("runner = %+v, want one router", runner)
+	}
+	if err := stopGateway(runner); err != nil {
+		t.Fatalf("stopGateway: %v", err)
+	}
+}
+
+func TestWebhookRoutesDefaultsChatType(t *testing.T) {
+	routes, err := webhookRoutes([]config.WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci"}})
+	if err != nil {
+		t.Fatalf("webhookRoutes: %v", err)
+	}
+	if len(routes) != 1 || routes[0].ChatType != "private" || routes[0].ChatID != "ci" {
+		t.Fatalf("routes = %+v", routes)
+	}
+	if _, err := webhookRoutes([]config.WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci", ChatType: "forum"}}); err == nil {
+		t.Fatal("unsupported chat type was accepted")
 	}
 }
 

@@ -21,8 +21,12 @@ import (
 // Platform is the normalized platform name used in session keys.
 type Platform string
 
-// PlatformTelegram is the v1 messaging platform.
-const PlatformTelegram Platform = "telegram"
+const (
+	// PlatformTelegram is the Telegram messaging platform.
+	PlatformTelegram Platform = "telegram"
+	// PlatformWebhook is the generic HMAC-authenticated HTTP webhook platform.
+	PlatformWebhook Platform = "webhook"
+)
 
 // ChatType is the normalized conversation kind.
 type ChatType string

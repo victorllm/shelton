@@ -111,8 +111,24 @@ gateway:
     group_require_mention: true
   webhook:
     enabled: false
+    # Bind a loopback address. Put TLS and public exposure behind a reverse proxy.
     listen: 127.0.0.1:8787
+    # Shared secret for inbound HMAC signatures and outbound callbacks. Set the
+    # value in the profile .env; it must be at least 16 bytes. Treat it as a
+    # trusted integration credential: signed routes bypass user allowlists.
     shared_secret_env: WEBHOOK_SECRET
+    # One route per integration. The path is matched exactly; chat_id identifies
+    # the session key gw:webhook:<chat_type>:<chat_id>[:<thread_id>]. Set
+    # callback_url to receive assistant replies (POST, signed with the same
+    # secret). Routes must have unique paths and unique chat_id/thread_id pairs.
+    routes: []
+    #  - path: /hooks/ci
+    #    chat_id: ci
+    #    chat_type: group        # private (default), group or channel
+    #    thread_id: builds       # optional
+    #    user_id: ci-bot         # optional identity defaults
+    #    user_name: CI Bot
+    #    callback_url: https://ci.example.com/shelton/callback
 
 cron:
   enabled: true

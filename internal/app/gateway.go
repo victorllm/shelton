@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -9,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/config"
 	"shelton/internal/gateway"
 	"shelton/internal/gateway/pairing"
 	"shelton/internal/gateway/platform/telegram"
+	"shelton/internal/gateway/platform/webhook"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -152,18 +155,26 @@ func (g gatewayRuntime) SkillCommand(ctx context.Context, name, args string) (st
 	return g.runtime.skills.Command(name, args)
 }
 
-// gatewayRunner owns a started gateway router for graceful shutdown.
+// gatewayRunner owns the started gateway routers for graceful shutdown.
 type gatewayRunner struct {
-	router *gateway.Router
-	logger *slog.Logger
+	routers []*gateway.Router
 }
 
-// Stop stops the adapter and closes session subscriptions.
+// Stop stops every adapter and closes session subscriptions.
 func (g *gatewayRunner) Stop(ctx context.Context) error {
-	if g == nil || g.router == nil {
+	if g == nil {
 		return nil
 	}
-	return g.router.Stop(ctx)
+	var errs []error
+	for _, router := range g.routers {
+		if router == nil {
+			continue
+		}
+		if err := router.Stop(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // startGateway starts the configured messaging adapters. It returns nil without
@@ -174,10 +185,42 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway", "runtime is nil")
 	}
 	cfg := runtime.Config()
-	if cfg == nil || !cfg.Gateway.Enabled || !cfg.Gateway.Telegram.Enabled {
+	if cfg == nil || !cfg.Gateway.Enabled {
 		return nil, nil
 	}
 
+	var routers []*gateway.Router
+	if cfg.Gateway.Telegram.Enabled {
+		router, err := startTelegramGateway(ctx, runtime)
+		if err != nil {
+			return nil, err
+		}
+		routers = append(routers, router)
+	}
+	if cfg.Gateway.Webhook.Enabled {
+		router, err := startWebhookGateway(ctx, runtime)
+		if err != nil {
+			stopRouters(routers)
+			return nil, err
+		}
+		routers = append(routers, router)
+	}
+	if len(routers) == 0 {
+		return nil, nil
+	}
+	return &gatewayRunner{routers: routers}, nil
+}
+
+func stopRouters(routers []*gateway.Router) {
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayStopTimeout)
+	defer cancel()
+	for _, router := range routers {
+		_ = router.Stop(ctx)
+	}
+}
+
+func startTelegramGateway(ctx context.Context, runtime *Runtime) (*gateway.Router, error) {
+	cfg := runtime.Config()
 	tokenEnv := strings.TrimSpace(cfg.Gateway.Telegram.TokenEnv)
 	token := strings.TrimSpace(runtime.env[tokenEnv])
 	if token == "" {
@@ -260,7 +303,87 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 	runtime.Logger().Info("gateway adapter started",
 		observability.Component("app.gateway"),
 		slog.String("platform", string(gateway.PlatformTelegram)))
-	return &gatewayRunner{router: router, logger: runtime.Logger()}, nil
+	return router, nil
+}
+
+func startWebhookGateway(ctx context.Context, runtime *Runtime) (*gateway.Router, error) {
+	cfg := runtime.Config()
+	secretEnv := strings.TrimSpace(cfg.Gateway.Webhook.SharedSecretEnv)
+	if secretEnv == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
+			"gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
+	}
+	secret := runtime.env[secretEnv]
+	if strings.TrimSpace(secret) == "" || len(secret) < webhook.MinSecretBytes {
+		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
+			fmt.Sprintf("gateway.webhook is enabled but %s is missing or shorter than %d bytes; set it in the profile .env",
+				secretEnv, webhook.MinSecretBytes))
+	}
+	routes, err := webhookRoutes(cfg.Gateway.Webhook.Routes)
+	if err != nil {
+		return nil, err
+	}
+	adapter, err := webhook.New(webhook.Options{
+		Listen: cfg.Gateway.Webhook.Listen,
+		Secret: []byte(secret),
+		Routes: routes,
+		Logger: runtime.Logger(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	authorizer := gateway.NewAuthorizer(gateway.AuthOptions{
+		Platform: string(gateway.PlatformWebhook),
+		// HMAC verification happens in the adapter before routing. The shared
+		// secret is the credential, and every session is operator-configured.
+		AllowAllUsers: true,
+	}, nil)
+	delivery := gateway.NewDelivery(adapter, runtime.Logger())
+	router, err := gateway.NewRouter(gateway.RouterOptions{
+		Platform:   gateway.PlatformWebhook,
+		Adapter:    adapter,
+		Runtime:    gatewayRuntime{runtime: runtime},
+		Authorizer: authorizer,
+		Delivery:   delivery,
+		Logger:     runtime.Logger(),
+		// No inbox and no media roots: webhook callbacks carry JSON text and
+		// must never receive local files or absolute paths.
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := router.Start(ctx); err != nil {
+		router.Close()
+		return nil, err
+	}
+	runtime.Logger().Info("gateway adapter started",
+		observability.Component("app.gateway"),
+		slog.String("platform", string(gateway.PlatformWebhook)))
+	return router, nil
+}
+
+func webhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) {
+	converted := make([]webhook.Route, 0, len(routes))
+	for _, route := range routes {
+		chatType := gateway.ChatType(strings.TrimSpace(route.ChatType))
+		if chatType == "" {
+			chatType = gateway.ChatPrivate
+		}
+		if !chatType.Valid() {
+			return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
+				fmt.Sprintf("route %q has unsupported chat_type %q", route.Path, route.ChatType))
+		}
+		converted = append(converted, webhook.Route{
+			Path:        route.Path,
+			ChatID:      route.ChatID,
+			ChatType:    chatType,
+			ThreadID:    route.ThreadID,
+			UserID:      route.UserID,
+			UserName:    route.UserName,
+			CallbackURL: route.CallbackURL,
+		})
+	}
+	return converted, nil
 }
 
 // secureInboxDir creates the workspace attachment inbox and refuses a path
