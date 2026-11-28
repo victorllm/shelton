@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-01 已完成（2026-11-28；下一步 M1-02）
+- 状态：M1-02 已完成（2026-11-28；下一步 M1-03）
 
 ---
 
@@ -370,7 +370,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M1-02 Tool 接口、Registry 与 Toolset
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-05
 - 设计依据：design.md §12.1–§12.2
 - 内容：
@@ -380,6 +380,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 先注册一个 `echo`/`todo` 假工具用于集成测试。
 - 产出：`internal/tool` 核心 + 测试。
 - 验收：schema 校验失败不 panic；toolset 过滤正确；注册顺序不影响结果。
+- 完成备注：新增 `internal/tool`：`Tool`/`ApprovalPolicy` 接口、`ToolDefinition`、结构化 `Error`（UNKNOWN_TOOL/INVALID_ARGUMENTS/ARGUMENTS_TOO_LARGE/TOOL_ERROR/TOOL_PANIC）、参数/输出上限、脱敏与头尾截断。Registry 在注册时校验名称/toolset/描述并冻结 schema（严格子集：对象各层 `additionalProperties=false`、数组必须 `items`、拒绝 `$ref`、校验 required/pattern/长度/数量/枚举/组合）；`Freeze` 解析 toolset/预设，每个快照只调用一次可用性检查，panic 视为不可用，按名称排序并深拷贝定义，注册顺序不影响结果；`Set.Execute` 拒绝快照外工具，工具 panic 转为结构化错误且不泄漏 panic 值。`tooltest.Echo` 覆盖注册→冻结→执行→tool history 合法性。验证：`make check`、未缓存 `go test ./...`、未缓存 `-race`、4 平台交叉编译通过。限制：大输出 artifact 化、按轮可用性缓存、memory 写过滤与 MCP 动态工具留待后续任务；`readonly` 预设暂按测试约定仅排除 terminal/process/write_file/patch/skill_manage。
 - 预估：1.5d
 
 #### M1-03 本地执行环境、terminal 与后台进程
@@ -1057,6 +1058,7 @@ make check
 | 2026-11-28 | M0 | M0-11 M0 集成、文档与门禁 | done | 真实 CLI 子进程 + 临时 `SHELTON_HOME` + fake OpenAI endpoint 的 chat→exit→resume E2E；密钥不进日志/DB/输出；README 快速开始/demo/限制；`make check`/未缓存 race/4 平台交叉编译通过；下一步 M1-01 |
 | 2026-11-28 | M0 | M0 门禁 | passed | 全部 M0 任务完成；demo 可重复；安全与文档检查通过；进入 M1 |
 | 2026-11-28 | M1 | M1-01 事件总线与流式输出 | done | 事件总线/CLI 流式渲染/OpenAI Chat SSE（含 tool-call 聚合、大小上限、非流式降级）/usage 事件；E2E 使用真实 SSE；`make check`/未缓存 race/交叉编译通过；下一步 M1-02 |
+| 2026-11-28 | M1 | M1-02 Tool 接口、Registry 与 Toolset | done | Tool/ApprovalPolicy、严格 schema 子集与注册时冻结、toolset/预设解析、每快照可用性检查、结构化工具错误、panic 恢复、参数/输出上限与脱敏；`tooltest.Echo` 集成测试；`make check`/未缓存 test+race/4 平台交叉编译通过；下一步 M1-03 |
 
 ---
 
