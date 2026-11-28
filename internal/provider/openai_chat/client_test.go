@@ -296,6 +296,19 @@ func TestStreamHTTPErrors(t *testing.T) {
 			wantRetryable: true,
 		},
 		{
+			name:   "context length code",
+			status: http.StatusBadRequest,
+			body: `{"error":{"message":"request rejected","type":"invalid_request_error",` +
+				`"code":"context_length_exceeded"}}`,
+			wantCode: model.CodeContextOverflow,
+		},
+		{
+			name:     "context length message",
+			status:   http.StatusBadRequest,
+			body:     `{"error":{"message":"This model's maximum context length is 128000 tokens"}}`,
+			wantCode: model.CodeContextOverflow,
+		},
+		{
 			name:     "bad request",
 			status:   http.StatusBadRequest,
 			body:     `{"error":{"message":"bad parameters"}}`,

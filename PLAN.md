@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M0 进行中（M0-08 已完成，下一步 M0-09）
+- 状态：M0 已完成（2026-11-28，门禁通过；下一步 M1-01）
 
 ---
 
@@ -261,7 +261,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - `shelton session list/show` 最小命令（可选）。
 - 产出：`internal/store/sqlite` + migrations + repository + 测试。
 - 验收：临时 home 中创建/恢复会话；并发读+单写无 `database is locked`；迁移重复执行安全。
-- 完成备注：schema v1 + FTS5/trigram 触发器 + `VACUUM INTO` 迁移前备份 + 单写锁 + repository（会话/分段/消息/绑定/重开恢复）；`modernc.org/sqlite` 固定 v1.59.0 以保持 Go 1.25 基线（v1.60+ 要求 Go 1.26）。`go test -race`、`make check` 与 5 平台交叉编译通过。可选 `shelton session list/show` 延后到 M0-10 与完整 CLI 一起实现。
+- 完成备注：schema v1 + FTS5/trigram 触发器 + `VACUUM INTO` 迁移前备份 + 单写锁 + repository（会话/分段/消息/绑定/重开恢复）；`modernc.org/sqlite` 固定 v1.59.0 以保持 Go 1.25 基线（v1.60+ 要求 Go 1.26）。`go test -race`、`make check` 与 5 平台交叉编译通过。可选 `shelton session list/show` 未纳入 M0-10（该任务通过显式 session id 实现 `--resume`），延后到后续 CLI 任务。
 - 预估：2d
 
 #### M0-07 Provider 契约与 OpenAI Chat（非流式）
@@ -297,7 +297,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M0-09 最小 Agent 循环
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-06、M0-07、M0-08
 - 设计依据：design.md §5.1、§5.5
 - 内容：
@@ -308,11 +308,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 暂不实现流式/工具/压缩。
 - 产出：`internal/agent` 最小 runner + fake provider 集成测试。
 - 验收：多轮对话历史正确；取消后状态可恢复；达到上限返回总结而非挂死。
+- 完成备注：`internal/agent.Runner`（别名 `AgentRunner`）通过消费者侧 `Store` 接口实现最小 turn：per-session active-turn 守卫（冲突返回 `conflict`）、加载历史并在边界 `Repair`、上次 turn 中断留下的尾随 user/tool 结果会追加固定 assistant 中断提示、构建 prompt snapshot、经 `provider.Stream`/`Collect` 调用、最终 assistant 落盘、usage 累加并写回 session、panic 边界返回 `internal`。M0 不执行工具；非合规 provider 返回 tool calls 时，以一次事务原子落盘 assistant 调用与结构化 `tool_unavailable` 结果，避免历史悬空；达到迭代上限落盘固定总结并返回 `budget_exceeded`，不挂死。Store 新增 `AppendMessages` 批量原子追加与 `AddSessionUsage`；新增 `model.CodeContextOverflow`，openai_chat 将 HTTP 400 的 context-length 错误（code/message 多种变体）分类为 `context_overflow`。测试覆盖多轮历史、取消恢复、并发 turn 冲突、panic 恢复、迭代上限总结、溢出传播与输入校验；`make check`、`go test -race` 与 linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译通过。流式、工具执行、重试/fallback、压缩与 prompt snapshot 持久化留后续任务。
 - 预估：1.5d
 
 #### M0-10 CLI `chat`（standalone）
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-03、M0-09
 - 设计依据：design.md §2.2、§21
 - 内容：
@@ -323,11 +324,12 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 斜杠命令先只做 `/exit`、`/new`、`/help`。
 - 产出：可用 CLI + 端到端测试（fake provider）。
 - 验收：真实 OpenAI-compatible 端点可连续对话；重启 `--resume` 历史存在。
+- 完成备注：新增 `internal/app.Chat` 作为 composition root：加载/校验 config、`EnsureDirs`、获取 profile 运行时锁（Unix `flock`；Windows 无共享独占句柄；`run/runtime.lock` 记录 PID/启动时间/版本）、打开 SQLite/迁移、用 `provider/factory` 构建 router 与 `agent.Runner`、创建或 `--resume` 会话。`cmd/shelton` 新增 `chat`：交互 stdin、`-q` 单次、`--standalone`（默认且当前唯一模式）、`--resume`、`--home/--profile/--config`；Ctrl-C 经 `signal.NotifyContext` 取消 turn 并以 130 退出；展示 session id、每轮 usage 与错误；斜杠命令 `/help`、`/new`、`/exit`（未知命令不调用模型）。测试用 httptest OpenAI-compatible fake 覆盖单次落盘/usage、`--resume` 历史、交互多会话与斜杠命令、profile 锁冲突、provider 错误、取消后 user 消息保留、缺模型/空输入/不存在会话；另有锁与 CLI 参数测试。`make check`、未缓存 `go test ./...`、`go test -race ./...`、4 平台交叉编译（含 Windows/macOS 测试包编译）通过；本地 fake OpenAI 端点手动 smoke 验证连续对话与 `--resume`。顺带修复 `provider.Collect` 在 ctx 取消与事件 channel 关闭竞争时误报 provider 错误的问题，改为优先返回 `canceled` 并加回归测试。限制：退出/`/new` 未写 session ended 标记；真实外部端点待有密钥时手动验证；流式、工具、`serve`/`attach` 属后续里程碑。
 - 预估：1d
 
 #### M0-11 M0 集成、文档与门禁
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M0-01..M0-10
 - 设计依据：design.md §24 Phase 0
 - 内容：
@@ -340,9 +342,10 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 新目录下配置一个 OpenAI-compatible 端点，5 分钟内完成首次对话。
   - 重启后能恢复上下文。
   - 无密钥进入日志/DB 明文（除消息内容本身）。
+- 完成备注：新增 `cmd/shelton/chat_integration_test.go`：在 `t.TempDir()` 创建全新 `SHELTON_HOME`/`config.yaml`/`.env`，构建真实 CLI 二进制并连接本地 OpenAI-compatible fake endpoint，完成「交互对话 → `/exit` → 新进程 `--resume -q`」；断言第二次请求包含前文、SQLite 中 4 条消息、fake 收到 `.env` 中的 key，且 key 不出现在 stdout/stderr、日志、`state.db`/WAL（`.env` 本身除外）；验证 `.env` 权限 0600。README 重写为 M0 快速开始（构建、配置、首次对话、`-q`、`--resume`）、可重复 demo（自动化测试 + 真实端点步骤）、已知限制、开发命令、实际项目结构和数据/安全说明；`config.example.yaml` 标注 M0 仅实现 `openai_chat`；CLAUDE.md 更新 M0 状态与可用命令。验证：`make check`、未缓存 `go test -count=1 ./...`、`go test -count=1 -race ./...`、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 交叉编译全部通过。限制：真实外部端点保留到有密钥时手动验收（自动化使用 fake）；流式、工具、常驻 runtime 属 M1+。
 - 预估：1d
 
-**M0 门禁**：以上全部通过；否则不进入 M1。
+**M0 门禁**：已通过（2026-11-28），可以进入 M1。
 
 ---
 
@@ -1048,6 +1051,10 @@ make check
 | 2026-11-28 | M0 | M0-06 SQLite 存储与迁移 | done | schema v1 + FTS5/trigram + 迁移备份/幂等 + 单写并发 + repository；sqlite v1.59.0（Go 1.25 兼容）；`make check`/race/交叉编译通过；下一步 M0-07 |
 | 2026-11-28 | M0 | M0-07 Provider 契约与 OpenAI Chat（非流式） | done | provider 接口/模型目录/router+别名+fake+config factory；openai_chat 请求/响应/usage/错误分类；httptest 成功/401/403/404/408/429/5xx/超时/畸形 JSON/超大响应；无密钥泄漏；`make check`/race/4 平台交叉编译通过；下一步 M0-08 |
 | 2026-11-28 | M0 | M0-08 最小 Prompt 组装 | done | 固定身份/规则 block + 预留分层/cacheable + 工具指导；PromptSnapshot（内容/工具 schema 哈希、模型限制、token 估算、创建时间）；`internal/ctxmgr` ASCII/CJK 启发式 + 输入预算；golden + 字节稳定/时钟无关测试；`make check`/race/4 平台交叉编译通过；下一步 M0-09 |
+| 2026-11-28 | M0 | M0-09 最小 Agent 循环 | done | Runner（别名 AgentRunner）+ per-session turn 守卫/取消恢复/panic 边界；prompt + provider Collect + assistant 落盘；迭代上限总结；usage 写回；Store 批量追加/usage；context overflow 错误码与 openai_chat 分类；`make check`/race/4 平台交叉编译通过；下一步 M0-10 |
+| 2026-11-28 | M0 | M0-10 CLI chat（standalone） | done | `internal/app.Chat` composition root + profile 锁（Unix flock/Windows 独占句柄）+ `shelton chat` 交互/`-q`/`--resume`/斜杠命令/Ctrl-C；session/usage/错误展示；fake OpenAI 端到端、锁冲突与取消测试；顺带修复 `provider.Collect` 取消/流关闭竞争；`make check`/race/4 平台交叉编译通过；真实外部端点待有密钥时手动验证；下一步 M0-11 |
+| 2026-11-28 | M0 | M0-11 M0 集成、文档与门禁 | done | 真实 CLI 子进程 + 临时 `SHELTON_HOME` + fake OpenAI endpoint 的 chat→exit→resume E2E；密钥不进日志/DB/输出；README 快速开始/demo/限制；`make check`/未缓存 race/4 平台交叉编译通过；下一步 M1-01 |
+| 2026-11-28 | M0 | M0 门禁 | passed | 全部 M0 任务完成；demo 可重复；安全与文档检查通过；进入 M1 |
 
 ---
 

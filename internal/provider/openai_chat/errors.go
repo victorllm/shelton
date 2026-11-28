@@ -55,6 +55,10 @@ func truncateRunes(text string, limit int) string {
 func (c *Client) httpError(response *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes))
 	code, retryable := classifyStatus(response.StatusCode)
+	if response.StatusCode == http.StatusBadRequest && isContextOverflow(body) {
+		code = model.CodeContextOverflow
+		retryable = false
+	}
 	message := fmt.Sprintf("provider returned HTTP %d", response.StatusCode)
 	if detail := c.sanitize(apiErrorMessage(body)); detail != "" {
 		message += ": " + detail
@@ -65,6 +69,40 @@ func (c *Client) httpError(response *http.Response) error {
 		Message:   message,
 		Retryable: retryable,
 	}
+}
+
+// isContextOverflow recognizes provider-specific ways of reporting that the
+// request exceeded the model context window. OpenAI-compatible endpoints use
+// several different codes and messages for the same condition.
+func isContextOverflow(body []byte) bool {
+	var envelope struct {
+		Error *struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+		} `json:"error"`
+	}
+	text := strings.ToLower(string(body))
+	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error != nil {
+		text = strings.ToLower(envelope.Error.Code + " " + envelope.Error.Type + " " + envelope.Error.Message)
+	}
+	markers := []string{
+		"context_length_exceeded",
+		"maximum context length",
+		"context window exceeded",
+		"exceeds the context window",
+		"context window is",
+		"too many tokens",
+		"prompt is too long",
+		"input is too long",
+		"reduce the length of the messages",
+	}
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func classifyStatus(status int) (code model.ErrorCode, retryable bool) {

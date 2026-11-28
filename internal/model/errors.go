@@ -13,6 +13,7 @@ const (
 	CodeInvalidInput    ErrorCode = "invalid_input"
 	CodeInvalidMessage  ErrorCode = "invalid_message"
 	CodeInvalidSequence ErrorCode = "invalid_sequence"
+	CodeContextOverflow ErrorCode = "context_overflow"
 	CodeNotFound        ErrorCode = "not_found"
 	CodeConflict        ErrorCode = "conflict"
 	CodeUnauthorized    ErrorCode = "unauthorized"

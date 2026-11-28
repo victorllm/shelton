@@ -240,31 +240,33 @@ func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
 	return session, nil
 }
 
-// AppendMessage appends a message to a session, assigning its sequence number
-// and database id, and updates session counters. CreatedAt defaults to now and
-// is stored with second precision.
-func (s *Store) AppendMessage(ctx context.Context, sessionID string, message model.Message) (model.Message, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return model.Message{}, model.NewError(model.CodeInvalidInput, "store.append_message", "session id is empty")
-	}
+type preparedMessage struct {
+	message   model.Message
+	content   any
+	toolCalls any
+	reasoning any
+	extras    any
+}
+
+func prepareMessage(message model.Message, fallback time.Time) (preparedMessage, error) {
 	if err := message.Validate(); err != nil {
-		return model.Message{}, err
+		return preparedMessage{}, err
 	}
-	message.CreatedAt = normalizeTime(message.CreatedAt, time.Now().UTC())
+	message.CreatedAt = normalizeTime(message.CreatedAt, fallback)
 
 	content, err := marshalRaw(message.Content)
 	if err != nil {
-		return model.Message{}, err
+		return preparedMessage{}, err
 	}
 	toolCalls, err := marshalRaw(message.ToolCalls)
 	if err != nil {
-		return model.Message{}, err
+		return preparedMessage{}, err
 	}
 	var reasoning any
 	if message.Reasoning != nil {
 		raw, err := model.MarshalStable(message.Reasoning)
 		if err != nil {
-			return model.Message{}, model.WrapError(model.CodeInvalidInput, "store.append_message", err)
+			return preparedMessage{}, model.WrapError(model.CodeInvalidInput, "store.marshal", err)
 		}
 		reasoning = string(raw)
 	}
@@ -272,76 +274,168 @@ func (s *Store) AppendMessage(ctx context.Context, sessionID string, message mod
 	if len(message.Extras) > 0 {
 		raw, err := model.MarshalStable(message.Extras)
 		if err != nil {
-			return model.Message{}, model.WrapError(model.CodeInvalidInput, "store.append_message", err)
+			return preparedMessage{}, model.WrapError(model.CodeInvalidInput, "store.marshal", err)
 		}
 		extras = string(raw)
 	}
+	return preparedMessage{
+		message:   message,
+		content:   content,
+		toolCalls: toolCalls,
+		reasoning: reasoning,
+		extras:    extras,
+	}, nil
+}
 
-	var stored model.Message
-	err = s.withWriteTx(ctx, "store.append_message", func(ctx context.Context, tx *sql.Tx) error {
+// AppendMessage appends a message to a session, assigning its sequence number
+// and database id, and updates session counters. CreatedAt defaults to now and
+// is stored with second precision.
+func (s *Store) AppendMessage(ctx context.Context, sessionID string, message model.Message) (model.Message, error) {
+	stored, err := s.AppendMessages(ctx, sessionID, []model.Message{message})
+	if err != nil {
+		return model.Message{}, err
+	}
+	return stored[0], nil
+}
+
+// AppendMessages appends a batch of messages in one transaction. Sequence
+// numbers are contiguous and assigned in slice order, so callers can persist an
+// assistant tool-call message and its tool results atomically. CreatedAt
+// defaults to one shared timestamp for messages without an explicit time.
+func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages []model.Message) ([]model.Message, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.append_messages", "session id is empty")
+	}
+	if len(messages) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "store.append_messages", "messages are empty")
+	}
+
+	now := time.Now().UTC()
+	prepared := make([]preparedMessage, len(messages))
+	toolCallCount := 0
+	var newest int64
+	for i, message := range messages {
+		item, err := prepareMessage(message, now)
+		if err != nil {
+			return nil, err
+		}
+		prepared[i] = item
+		toolCallCount += len(item.message.ToolCalls)
+		if created := item.message.CreatedAt.Unix(); created > newest {
+			newest = created
+		}
+	}
+
+	var stored []model.Message
+	err := s.withWriteTx(ctx, "store.append_messages", func(ctx context.Context, tx *sql.Tx) error {
 		var conversationID string
 		err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM sessions WHERE id = ?`, sessionID).Scan(&conversationID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return notFound("store.append_message", "session", sessionID)
+			return notFound("store.append_messages", "session", sessionID)
 		}
 		if err != nil {
-			return classifyError("store.append_message", err)
+			return classifyError("store.append_messages", err)
 		}
 
 		var seq int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?`, sessionID,
 		).Scan(&seq); err != nil {
-			return classifyError("store.append_message", err)
+			return classifyError("store.append_messages", err)
 		}
 
-		result, err := tx.ExecContext(ctx, `
-			INSERT INTO messages (
-				conversation_id, session_id, seq, role, content, tool_call_id,
-				tool_calls, tool_name, reasoning, extras, token_count,
-				finish_reason, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			conversationID,
-			sessionID,
-			seq,
-			string(message.Role),
-			content,
-			nullString(message.ToolCallID),
-			toolCalls,
-			nullString(message.ToolName),
-			reasoning,
-			extras,
-			message.TokenCount,
-			nullString(message.FinishReason),
-			message.CreatedAt.Unix(),
-		)
-		if err != nil {
-			return classifyError("store.append_message", err)
+		stored = make([]model.Message, 0, len(prepared))
+		for i, item := range prepared {
+			result, err := tx.ExecContext(ctx, `
+				INSERT INTO messages (
+					conversation_id, session_id, seq, role, content, tool_call_id,
+					tool_calls, tool_name, reasoning, extras, token_count,
+					finish_reason, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				conversationID,
+				sessionID,
+				seq+int64(i),
+				string(item.message.Role),
+				item.content,
+				nullString(item.message.ToolCallID),
+				item.toolCalls,
+				nullString(item.message.ToolName),
+				item.reasoning,
+				item.extras,
+				item.message.TokenCount,
+				nullString(item.message.FinishReason),
+				item.message.CreatedAt.Unix(),
+			)
+			if err != nil {
+				return classifyError("store.append_messages", err)
+			}
+			id, err := result.LastInsertId()
+			if err != nil {
+				return classifyError("store.append_messages", err)
+			}
+			storedMessage := item.message
+			storedMessage.ID = strconv.FormatInt(id, 10)
+			stored = append(stored, storedMessage)
 		}
-		id, err := result.LastInsertId()
-		if err != nil {
-			return classifyError("store.append_message", err)
-		}
+
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions
-			SET message_count = message_count + 1, tool_call_count = tool_call_count + ?
-			WHERE id = ?`, len(message.ToolCalls), sessionID); err != nil {
-			return classifyError("store.append_message", err)
+			SET message_count = message_count + ?, tool_call_count = tool_call_count + ?
+			WHERE id = ?`, len(prepared), toolCallCount, sessionID); err != nil {
+			return classifyError("store.append_messages", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?`,
-			message.CreatedAt.Unix(), conversationID); err != nil {
-			return classifyError("store.append_message", err)
+			newest, conversationID); err != nil {
+			return classifyError("store.append_messages", err)
 		}
-
-		stored = message
-		stored.ID = strconv.FormatInt(id, 10)
 		return nil
 	})
 	if err != nil {
-		return model.Message{}, err
+		return nil, err
 	}
 	return stored, nil
+}
+
+// AddSessionUsage adds usage counters to a session's cumulative totals.
+func (s *Store) AddSessionUsage(ctx context.Context, sessionID string, usage model.Usage) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.add_session_usage", "session id is empty")
+	}
+	if err := usage.Validate(); err != nil {
+		return err
+	}
+
+	return s.withWriteTx(ctx, "store.add_session_usage", func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET
+				input_tokens = input_tokens + ?,
+				output_tokens = output_tokens + ?,
+				cache_read_tokens = cache_read_tokens + ?,
+				cache_write_tokens = cache_write_tokens + ?,
+				reasoning_tokens = reasoning_tokens + ?,
+				cost_usd = cost_usd + ?
+			WHERE id = ?`,
+			usage.InputTokens,
+			usage.OutputTokens,
+			usage.CacheReadTokens,
+			usage.CacheWriteTokens,
+			usage.ReasoningTokens,
+			usage.CostUSD,
+			sessionID,
+		)
+		if err != nil {
+			return classifyError("store.add_session_usage", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return classifyError("store.add_session_usage", err)
+		}
+		if affected == 0 {
+			return notFound("store.add_session_usage", "session", sessionID)
+		}
+		return nil
+	})
 }
 
 // Messages loads a session's messages in append order.

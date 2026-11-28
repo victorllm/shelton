@@ -1,0 +1,543 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"shelton/internal/config"
+	"shelton/internal/model"
+	"shelton/internal/store/sqlite"
+)
+
+type wireMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type fakeChatServer struct {
+	*httptest.Server
+	mu       sync.Mutex
+	requests [][]wireMessage
+}
+
+func newFakeChatServer(t *testing.T) *fakeChatServer {
+	t.Helper()
+	fake := &fakeChatServer{}
+	fake.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read body", http.StatusBadRequest)
+			return
+		}
+		var wire struct {
+			Messages []wireMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &wire); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+
+		fake.mu.Lock()
+		fake.requests = append(fake.requests, wire.Messages)
+		index := len(fake.requests)
+		fake.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{
+			"id": "chatcmpl-%d",
+			"model": "test-model",
+			"choices": [{"index": 0, "message": {"role": "assistant", "content": "reply-%d"}, "finish_reason": "stop"}],
+			"usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+		}`, index, index)
+	}))
+	t.Cleanup(fake.Server.Close)
+	return fake
+}
+
+func (f *fakeChatServer) captured() [][]wireMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]wireMessage, len(f.requests))
+	copy(out, f.requests)
+	return out
+}
+
+func conversationOnly(messages []wireMessage) []wireMessage {
+	out := make([]wireMessage, 0, len(messages))
+	for _, message := range messages {
+		if message.Role == "user" || message.Role == "assistant" {
+			out = append(out, message)
+		}
+	}
+	return out
+}
+
+func writeChatConfig(t *testing.T, home, baseURL string) {
+	t.Helper()
+	content := fmt.Sprintf(`config_version: 1
+model:
+  default: local/test-model
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+`, baseURL)
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+func openChatStore(t *testing.T, home string) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(context.Background(), filepath.Join(home, "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestChatOneShotPersistsTurnAndUsage(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello there"),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 1 || result.SessionID == "" {
+		t.Fatalf("result = %#v", result)
+	}
+	if !strings.Contains(out.String(), "reply-1") {
+		t.Errorf("stdout = %q, want assistant reply", out.String())
+	}
+	if !strings.Contains(errOut.String(), "session: "+result.SessionID) {
+		t.Errorf("stderr = %q, want session id", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "usage: input=5 output=2") {
+		t.Errorf("stderr = %q, want usage", errOut.String())
+	}
+
+	requests := server.captured()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	conversation := conversationOnly(requests[0])
+	if len(conversation) != 1 || conversation[0].Role != "user" || conversation[0].Content != "hello there" {
+		t.Errorf("request conversation = %#v", conversation)
+	}
+
+	store := openChatStore(t, home)
+	session, err := store.GetSession(context.Background(), result.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if session.MessageCount != 2 {
+		t.Errorf("message count = %d, want 2", session.MessageCount)
+	}
+	if session.Usage.InputTokens != 5 || session.Usage.OutputTokens != 2 {
+		t.Errorf("session usage = %#v", session.Usage)
+	}
+
+	messages, err := store.Messages(context.Background(), result.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 2 || messages[0].Text() != "hello there" || messages[1].Text() != "reply-1" {
+		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestChatResumeRestoresHistory(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	first, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("first message"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("first Chat() error = %v", err)
+	}
+
+	var out bytes.Buffer
+	second, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Resume:  first.SessionID,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("second message"),
+		Out:     &out,
+		Err:     io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("resumed Chat() error = %v", err)
+	}
+	if second.SessionID != first.SessionID {
+		t.Errorf("resumed session = %q, want %q", second.SessionID, first.SessionID)
+	}
+	if !strings.Contains(out.String(), "reply-2") {
+		t.Errorf("stdout = %q, want second reply", out.String())
+	}
+
+	requests := server.captured()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	conversation := conversationOnly(requests[1])
+	want := []string{"first message", "reply-1", "second message"}
+	if len(conversation) != len(want) {
+		t.Fatalf("resumed request conversation = %#v, want %d messages", conversation, len(want))
+	}
+	for i, text := range want {
+		if conversation[i].Content != text {
+			t.Errorf("message[%d] = %q, want %q", i, conversation[i].Content, text)
+		}
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), first.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 4 {
+		t.Fatalf("persisted messages = %d, want 4", len(messages))
+	}
+	wantTexts := []string{"first message", "reply-1", "second message", "reply-2"}
+	for i, text := range wantTexts {
+		if messages[i].Text() != text {
+			t.Errorf("persisted message[%d] = %q, want %q", i, messages[i].Text(), text)
+		}
+	}
+	session, err := store.GetSession(context.Background(), first.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if session.MessageCount != 4 || session.Usage.InputTokens != 10 || session.Usage.OutputTokens != 4 {
+		t.Errorf("session = count %d usage %#v", session.MessageCount, session.Usage)
+	}
+}
+
+func TestChatInteractiveSlashCommands(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	input := strings.Join([]string{
+		"first turn",
+		"/help",
+		"/unknown-command",
+		"/new",
+		"second turn",
+		"/exit",
+		"",
+	}, "\n")
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Version: "test",
+		In:      strings.NewReader(input),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 2 {
+		t.Errorf("turns = %d, want 2 (one per session)", result.Turns)
+	}
+	if !strings.Contains(out.String(), "Commands:") {
+		t.Errorf("stdout missing /help output: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), `unknown command "/unknown-command"`) {
+		t.Errorf("stderr missing unknown command hint: %q", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "usage: input=5 output=2") {
+		t.Errorf("stderr missing usage: %q", errOut.String())
+	}
+
+	sessionRE := regexp.MustCompile(`session: (sess-[0-9a-f]+)`)
+	matches := sessionRE.FindAllStringSubmatch(out.String(), -1)
+	if len(matches) != 2 {
+		t.Fatalf("session banners = %v, want 2", matches)
+	}
+	firstSession := matches[0][1]
+	if result.SessionID != matches[1][1] {
+		t.Errorf("final session = %q, want %q", result.SessionID, matches[1][1])
+	}
+	if firstSession == result.SessionID {
+		t.Fatal("/new did not switch sessions")
+	}
+
+	store := openChatStore(t, home)
+	for _, sessionID := range []string{firstSession, result.SessionID} {
+		messages, err := store.Messages(context.Background(), sessionID)
+		if err != nil {
+			t.Fatalf("Messages(%s) error = %v", sessionID, err)
+		}
+		if len(messages) != 2 {
+			t.Errorf("session %s has %d messages, want 2", sessionID, len(messages))
+		}
+	}
+	if requests := server.captured(); len(requests) != 2 {
+		t.Errorf("provider requests = %d, want 2 (slash commands must not call the model)", len(requests))
+	}
+}
+
+func TestChatRejectsLockedProfile(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	paths := config.Paths{BaseHome: home, HomeDir: home, Profile: "default"}
+	lock, err := acquireProfileLock(paths, "other-process")
+	if err != nil {
+		t.Fatalf("acquire lock: %v", err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	_, err = Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if !model.IsCode(err, model.CodeConflict) {
+		t.Fatalf("Chat() error = %v, want conflict", err)
+	}
+	if requests := server.captured(); len(requests) != 0 {
+		t.Errorf("provider requests = %d, want 0 while the profile is locked", len(requests))
+	}
+}
+
+func TestChatRequiresConfiguredModel(t *testing.T) {
+	home := t.TempDir()
+	_, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("Chat() error = %v, want invalid input", err)
+	}
+	if !strings.Contains(err.Error(), "model.default") {
+		t.Errorf("error = %v, want actionable model.default hint", err)
+	}
+}
+
+func TestChatOneShotRejectsEmptyInput(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	_, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		In:      strings.NewReader("  \n"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("Chat() error = %v, want invalid input", err)
+	}
+	if !strings.Contains(err.Error(), "no input") {
+		t.Errorf("error = %v, want no-input hint", err)
+	}
+	if requests := server.captured(); len(requests) != 0 {
+		t.Errorf("provider requests = %d, want 0", len(requests))
+	}
+}
+
+func TestChatPropagatesProviderError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":{"message":"upstream exploded"}}`)
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	writeChatConfig(t, home, server.URL)
+	var errOut bytes.Buffer
+	_, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		OneShot: true,
+		Version: "test",
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     &errOut,
+	})
+	if !model.IsCode(err, model.CodeProvider) {
+		t.Fatalf("Chat() error = %v, want provider error", err)
+	}
+	if !strings.Contains(err.Error(), "upstream exploded") {
+		t.Errorf("error = %v, want provider detail", err)
+	}
+	if !strings.Contains(errOut.String(), "session: ") {
+		t.Errorf("stderr = %q, want the session id even after a failed turn", errOut.String())
+	}
+}
+
+func TestChatCancellationReturnsCanceled(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+
+	home := t.TempDir()
+	writeChatConfig(t, home, server.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type outcome struct {
+		result ChatResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := Chat(ctx, ChatOptions{
+			Home:    home,
+			OneShot: true,
+			Version: "test",
+			In:      strings.NewReader("cancel me"),
+			Out:     io.Discard,
+			Err:     io.Discard,
+		})
+		done <- outcome{result: result, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider request did not start")
+	}
+	cancel()
+
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Chat did not return after cancellation")
+	}
+	if !model.IsCode(got.err, model.CodeCanceled) {
+		t.Fatalf("Chat() error = %v, want canceled", got.err)
+	}
+
+	store := openChatStore(t, home)
+	messages, err := store.Messages(context.Background(), got.result.SessionID)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].Role != model.RoleUser || messages[0].Text() != "cancel me" {
+		t.Fatalf("persisted messages = %#v, want the interrupted user message", messages)
+	}
+}
+
+type blockingReader struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingReader) Read(p []byte) (int, error) {
+	close(r.started)
+	<-r.release
+	return 0, io.EOF
+}
+
+func TestChatCancellationDuringInput(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader := &blockingReader{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(reader.release)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Chat(ctx, ChatOptions{
+			Home:    home,
+			OneShot: true,
+			Version: "test",
+			In:      reader,
+			Out:     io.Discard,
+			Err:     io.Discard,
+		})
+		done <- err
+	}()
+
+	select {
+	case <-reader.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stdin read did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !model.IsCode(err, model.CodeCanceled) {
+			t.Fatalf("Chat() error = %v, want canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Chat did not return after cancellation")
+	}
+	if requests := server.captured(); len(requests) != 0 {
+		t.Errorf("provider requests = %d, want 0", len(requests))
+	}
+}
+
+func TestChatResumeMissingSession(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfig(t, home, server.URL)
+
+	_, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Resume:  "sess-does-not-exist",
+		OneShot: true,
+		In:      strings.NewReader("hello"),
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	if !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("Chat() error = %v, want not found", err)
+	}
+	if requests := server.captured(); len(requests) != 0 {
+		t.Errorf("provider requests = %d, want 0", len(requests))
+	}
+}

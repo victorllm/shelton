@@ -357,6 +357,185 @@ func TestAppendMessageErrors(t *testing.T) {
 	}
 }
 
+func TestAppendMessagesBatch(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateConversation(t, store, testConversation())
+	mustCreateSession(t, store, testSession())
+
+	created := testBaseTime.Add(5 * time.Second)
+	batch := []model.Message{
+		{
+			Role: model.RoleAssistant,
+			ToolCalls: []model.ToolCall{
+				{ID: "call-1", Name: "read_file", Arguments: json.RawMessage(`{"path":"a.txt"}`)},
+			},
+			CreatedAt: created,
+		},
+		model.ToolResult{
+			CallID:  "call-1",
+			Name:    "read_file",
+			Content: "file contents",
+		}.Message(),
+	}
+
+	stored, err := store.AppendMessages(ctx, "sess-1", batch)
+	if err != nil {
+		t.Fatalf("append messages: %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored messages = %d, want 2", len(stored))
+	}
+	for i, message := range stored {
+		if message.ID == "" {
+			t.Errorf("stored[%d] has no id", i)
+		}
+		if message.CreatedAt.IsZero() {
+			t.Errorf("stored[%d] has zero created_at", i)
+		}
+	}
+	if !stored[0].CreatedAt.Equal(created) {
+		t.Errorf("stored[0].CreatedAt = %v, want %v", stored[0].CreatedAt, created)
+	}
+	if err := model.ValidateSequence(stored); err != nil {
+		t.Fatalf("stored sequence is invalid: %v", err)
+	}
+
+	rows, err := store.db.QueryContext(ctx,
+		`SELECT seq FROM messages WHERE session_id = ? ORDER BY seq`, "sess-1")
+	if err != nil {
+		t.Fatalf("query sequence: %v", err)
+	}
+	defer rows.Close()
+	var sequences []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			t.Fatalf("scan sequence: %v", err)
+		}
+		sequences = append(sequences, seq)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate sequence: %v", err)
+	}
+	if !reflect.DeepEqual(sequences, []int64{1, 2}) {
+		t.Errorf("sequences = %v, want [1 2]", sequences)
+	}
+
+	read, err := store.Messages(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("read messages: %v", err)
+	}
+	if !reflect.DeepEqual(read, stored) {
+		t.Errorf("message batch round trip mismatch:\n got %#v\nwant %#v", read, stored)
+	}
+
+	session, err := store.GetSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if session.MessageCount != 2 {
+		t.Errorf("message_count = %d, want 2", session.MessageCount)
+	}
+	if session.ToolCallCount != 1 {
+		t.Errorf("tool_call_count = %d, want 1", session.ToolCallCount)
+	}
+	conversation, err := store.GetConversation(ctx, "conv-1")
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if conversation.UpdatedAt.Before(created) {
+		t.Errorf("conversation updated_at = %v, want at least %v", conversation.UpdatedAt, created)
+	}
+}
+
+func TestAppendMessagesValidationIsAtomic(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+
+	if _, err := store.AppendMessages(ctx, "sess-1", nil); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty batch error = %v, want invalid input", err)
+	}
+	if _, err := store.AppendMessages(ctx, "missing", []model.Message{model.UserMessage("x")}); !model.IsCode(err, model.CodeNotFound) {
+		t.Errorf("missing session error = %v, want not found", err)
+	}
+
+	mustCreateConversation(t, store, testConversation())
+	mustCreateSession(t, store, testSession())
+
+	invalid := model.Message{Role: "invalid", Content: []model.ContentPart{model.TextPart("x")}}
+	if _, err := store.AppendMessages(ctx, "sess-1", []model.Message{
+		model.UserMessage("valid first"),
+		invalid,
+	}); !model.IsCode(err, model.CodeInvalidMessage) {
+		t.Errorf("invalid batch error = %v, want invalid message", err)
+	}
+
+	messages, err := store.Messages(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("read messages: %v", err)
+	}
+	if len(messages) != 0 {
+		t.Errorf("messages after invalid batch = %d, want 0", len(messages))
+	}
+	session, err := store.GetSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if session.MessageCount != 0 || session.ToolCallCount != 0 {
+		t.Errorf("counters after invalid batch = %d/%d, want 0/0",
+			session.MessageCount, session.ToolCallCount)
+	}
+}
+
+func TestAddSessionUsage(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateConversation(t, store, testConversation())
+	mustCreateSession(t, store, testSession())
+
+	usage := model.Usage{
+		InputTokens:      1,
+		OutputTokens:     2,
+		CacheReadTokens:  3,
+		CacheWriteTokens: 4,
+		ReasoningTokens:  5,
+		CostUSD:          0.25,
+	}
+	if err := store.AddSessionUsage(ctx, "sess-1", usage); err != nil {
+		t.Fatalf("add usage: %v", err)
+	}
+	if err := store.AddSessionUsage(ctx, "sess-1", usage); err != nil {
+		t.Fatalf("add usage again: %v", err)
+	}
+
+	loaded, err := store.GetSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	want := testSession().Usage
+	want.Add(usage)
+	want.Add(usage)
+	if !reflect.DeepEqual(loaded.Usage, want) {
+		t.Errorf("usage = %#v, want %#v", loaded.Usage, want)
+	}
+}
+
+func TestAddSessionUsageErrors(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+
+	if err := store.AddSessionUsage(ctx, "", model.Usage{}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty session id error = %v, want invalid input", err)
+	}
+	if err := store.AddSessionUsage(ctx, "sess-1", model.Usage{InputTokens: -1}); !model.IsCode(err, model.CodeInvalidMessage) {
+		t.Errorf("negative usage error = %v, want invalid message", err)
+	}
+	if err := store.AddSessionUsage(ctx, "missing", model.Usage{}); !model.IsCode(err, model.CodeNotFound) {
+		t.Errorf("missing session error = %v, want not found", err)
+	}
+}
+
 func TestBindSessionUpsert(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

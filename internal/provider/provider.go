@@ -140,15 +140,29 @@ type Response struct {
 // Collect drains a provider event channel into one response. It is the
 // non-streaming path used by the agent loop and by tests.
 func Collect(ctx context.Context, events <-chan Event) (Response, error) {
+	if ctx == nil {
+		return Response{}, model.NewError(model.CodeInvalidInput, "provider.collect", "context is nil")
+	}
 	var response Response
 	completed := false
 	for {
+		// Check cancellation before accepting a closed stream: a provider that
+		// closes its channel because the caller canceled must surface
+		// cancellation, not a spurious "stream ended" contract error.
+		if err := ctx.Err(); err != nil {
+			return Response{}, model.WrapError(model.CodeCanceled, "provider.collect", err)
+		}
 		select {
 		case <-ctx.Done():
 			return Response{}, model.WrapError(model.CodeCanceled, "provider.collect", ctx.Err())
 		case event, ok := <-events:
 			if !ok {
 				if !completed {
+					// A provider that closes its channel because the caller
+					// canceled must surface cancellation, not a contract error.
+					if err := ctx.Err(); err != nil {
+						return Response{}, model.WrapError(model.CodeCanceled, "provider.collect", err)
+					}
 					return Response{}, model.NewError(model.CodeProvider, "provider.collect",
 						"provider stream ended without a completed event")
 				}

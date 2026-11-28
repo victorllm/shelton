@@ -1,0 +1,707 @@
+package agent_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"shelton/internal/agent"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+	"shelton/internal/provider"
+	"shelton/internal/provider/fake"
+	"shelton/internal/store/sqlite"
+)
+
+const (
+	testConversationID = "conv-1"
+	testSessionID      = "sess-1"
+	testModelID        = "test-model"
+)
+
+var _ agent.Store = (*sqlite.Store)(nil)
+
+func testModelInfo() provider.ModelInfo {
+	return provider.ModelInfo{
+		ID:              testModelID,
+		Provider:        "test",
+		ContextWindow:   8192,
+		MaxOutputTokens: 1024,
+		SupportsTools:   true,
+		Known:           true,
+	}
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func newTestStore(t *testing.T) *sqlite.Store {
+	t.Helper()
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID:        testConversationID,
+		Kind:      model.ConversationCLI,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	if err := store.CreateSession(ctx, model.Session{
+		ID:             testSessionID,
+		ConversationID: testConversationID,
+		Source:         model.SourceCLI,
+		Model:          testModelID,
+		Status:         model.SessionActive,
+		StartedAt:      now,
+	}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	return store
+}
+
+func newTestRunner(t *testing.T, store *sqlite.Store, p provider.Provider, options agent.Options) *agent.Runner {
+	t.Helper()
+	options.Logger = discardLogger()
+	runner, err := agent.NewRunner(store, provider.Target{
+		Provider:     p,
+		ProviderName: "test",
+		Model:        testModelID,
+		Info:         testModelInfo(),
+	}, options)
+	if err != nil {
+		t.Fatalf("new runner: %v", err)
+	}
+	return runner
+}
+
+func TestNewRunnerValidation(t *testing.T) {
+	store := newTestStore(t)
+	baseTarget := provider.Target{
+		Provider:     fake.New("fake"),
+		ProviderName: "test",
+		Model:        testModelID,
+		Info:         testModelInfo(),
+	}
+	nilProvider := baseTarget
+	nilProvider.Provider = nil
+	emptyModel := baseTarget
+	emptyModel.Model = " "
+	badInfo := baseTarget
+	badInfo.Info = testModelInfo()
+	badInfo.Info.ContextWindow = 0
+	hot := 2.1
+	cold := -0.1
+
+	tests := []struct {
+		name     string
+		store    agent.Store
+		target   provider.Target
+		options  agent.Options
+		wantCode model.ErrorCode
+	}{
+		{name: "nil store", store: nil, target: baseTarget, wantCode: model.CodeInvalidInput},
+		{name: "nil provider", store: store, target: nilProvider, wantCode: model.CodeInvalidInput},
+		{name: "empty model", store: store, target: emptyModel, wantCode: model.CodeInvalidInput},
+		{name: "invalid model info", store: store, target: badInfo, wantCode: model.CodeInvalidInput},
+		{name: "negative max iterations", store: store, target: baseTarget,
+			options: agent.Options{MaxIterations: -1}, wantCode: model.CodeInvalidInput},
+		{name: "negative max tokens", store: store, target: baseTarget,
+			options: agent.Options{MaxTokens: -1}, wantCode: model.CodeInvalidInput},
+		{name: "max tokens above model limit", store: store, target: baseTarget,
+			options: agent.Options{MaxTokens: 1025}, wantCode: model.CodeInvalidInput},
+		{name: "temperature above range", store: store, target: baseTarget,
+			options: agent.Options{Temperature: &hot}, wantCode: model.CodeInvalidInput},
+		{name: "temperature below range", store: store, target: baseTarget,
+			options: agent.Options{Temperature: &cold}, wantCode: model.CodeInvalidInput},
+		{name: "defaults", store: store, target: baseTarget},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner, err := agent.NewRunner(test.store, test.target, test.options)
+			if test.wantCode == "" {
+				if err != nil {
+					t.Fatalf("NewRunner() error = %v", err)
+				}
+				if runner == nil {
+					t.Fatal("NewRunner() returned nil runner")
+				}
+				return
+			}
+			if !model.IsCode(err, test.wantCode) {
+				t.Fatalf("NewRunner() = %v, want code %s", err, test.wantCode)
+			}
+			if runner != nil {
+				t.Fatal("NewRunner() returned a runner for invalid options")
+			}
+		})
+	}
+}
+
+func TestRunTurnMultiTurnHistory(t *testing.T) {
+	store := newTestStore(t)
+	fakeProvider := fake.New("fake",
+		provider.Response{
+			Message: model.AssistantMessage("first reply"),
+			Usage:   model.Usage{InputTokens: 10, OutputTokens: 2},
+		},
+		provider.Response{
+			Message: model.AssistantMessage("second reply"),
+			Usage:   model.Usage{InputTokens: 5, OutputTokens: 3},
+		},
+	)
+	temperature := 0.4
+	runner := newTestRunner(t, store, fakeProvider, agent.Options{
+		MaxTokens:   256,
+		Temperature: &temperature,
+	})
+	ctx := context.Background()
+
+	first, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "hello"})
+	if err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if first.Status != agent.TurnStatusCompleted {
+		t.Errorf("first status = %q, want completed", first.Status)
+	}
+	if first.Message.ID == "" || first.Message.Text() != "first reply" {
+		t.Errorf("first message = %#v", first.Message)
+	}
+	if first.Iterations != 1 {
+		t.Errorf("first iterations = %d, want 1", first.Iterations)
+	}
+	if first.Usage.InputTokens != 10 || first.Usage.OutputTokens != 2 {
+		t.Errorf("first usage = %#v", first.Usage)
+	}
+
+	second, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "again"})
+	if err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if second.Status != agent.TurnStatusCompleted || second.Message.Text() != "second reply" {
+		t.Errorf("second result = %#v", second)
+	}
+	if second.Usage.InputTokens != 5 || second.Usage.OutputTokens != 3 {
+		t.Errorf("second usage = %#v", second.Usage)
+	}
+
+	requests := fakeProvider.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("provider calls = %d, want 2", len(requests))
+	}
+	wantRoles := [][]model.Role{
+		{model.RoleUser},
+		{model.RoleUser, model.RoleAssistant, model.RoleUser},
+	}
+	wantTexts := [][]string{
+		{"hello"},
+		{"hello", "first reply", "again"},
+	}
+	for i, request := range requests {
+		if request.Model != testModelID {
+			t.Errorf("request %d model = %q", i, request.Model)
+		}
+		if request.MaxTokens != 256 {
+			t.Errorf("request %d max tokens = %d, want 256", i, request.MaxTokens)
+		}
+		if request.Temperature == nil || *request.Temperature != 0.4 {
+			t.Errorf("request %d temperature = %v", i, request.Temperature)
+		}
+		if len(request.Tools) != 0 {
+			t.Errorf("request %d has tools in M0", i)
+		}
+		if len(request.CacheKey) != 64 {
+			t.Errorf("request %d cache key = %q, want content hash", i, request.CacheKey)
+		}
+		if got := messageRoles(request.Messages); !reflect.DeepEqual(got, wantRoles[i]) {
+			t.Errorf("request %d roles = %v, want %v", i, got, wantRoles[i])
+		}
+		if got := messageTexts(request.Messages); !reflect.DeepEqual(got, wantTexts[i]) {
+			t.Errorf("request %d texts = %v, want %v", i, got, wantTexts[i])
+		}
+	}
+	if len(requests[0].System) == 0 || !reflect.DeepEqual(requests[0].System, requests[1].System) {
+		t.Error("system prompt is empty or changed between turns")
+	}
+	if !strings.Contains(requests[0].System[0].Text, "Shelton") {
+		t.Errorf("system prompt does not identify Shelton: %q", requests[0].System[0].Text)
+	}
+
+	history, err := store.Messages(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if err := model.ValidateSequence(history); err != nil {
+		t.Fatalf("stored history is invalid: %v", err)
+	}
+	wantHistoryRoles := []model.Role{model.RoleUser, model.RoleAssistant, model.RoleUser, model.RoleAssistant}
+	if got := messageRoles(history); !reflect.DeepEqual(got, wantHistoryRoles) {
+		t.Errorf("history roles = %v, want %v", got, wantHistoryRoles)
+	}
+	if got := messageTexts(history); !reflect.DeepEqual(got, []string{"hello", "first reply", "again", "second reply"}) {
+		t.Errorf("history texts = %v", got)
+	}
+
+	session, err := store.GetSession(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if session.Usage.InputTokens != 15 || session.Usage.OutputTokens != 5 {
+		t.Errorf("session usage = %#v, want 15/5", session.Usage)
+	}
+	if session.MessageCount != 4 {
+		t.Errorf("session message count = %d, want 4", session.MessageCount)
+	}
+}
+
+func TestRunTurnCancellationRecovery(t *testing.T) {
+	store := newTestStore(t)
+	started := make(chan struct{}, 1)
+	providerStub := &scriptedProvider{stream: func(ctx context.Context, call int, request provider.Request) (<-chan provider.Event, error) {
+		if call == 1 {
+			started <- struct{}{}
+			return blockingEvents(ctx), nil
+		}
+		return staticEvents(provider.Response{
+			Message: model.AssistantMessage("after cancel"),
+			Usage:   model.Usage{InputTokens: 4, OutputTokens: 1},
+		}), nil
+	}}
+	runner := newTestRunner(t, store, providerStub, agent.Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	outcome := make(chan turnOutcome, 1)
+	go func() {
+		result, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "cancel me"})
+		outcome <- turnOutcome{result: result, err: err}
+	}()
+	<-started
+	cancel()
+
+	first := <-outcome
+	if !model.IsCode(first.err, model.CodeCanceled) {
+		t.Fatalf("canceled turn error = %v, want canceled", first.err)
+	}
+	if first.result.Status != agent.TurnStatusCanceled {
+		t.Errorf("canceled turn status = %q, want canceled", first.result.Status)
+	}
+	if first.result.Message.ID != "" {
+		t.Errorf("canceled turn persisted a message: %#v", first.result.Message)
+	}
+
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load history after cancel: %v", err)
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, []model.Role{model.RoleUser}) {
+		t.Fatalf("history after cancel roles = %v, want [user]", got)
+	}
+
+	second, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "continue"})
+	if err != nil {
+		t.Fatalf("turn after cancel: %v", err)
+	}
+	if second.Status != agent.TurnStatusCompleted || second.Message.Text() != "after cancel" {
+		t.Errorf("turn after cancel = %#v", second)
+	}
+	if providerStub.Calls() != 2 {
+		t.Errorf("provider calls = %d, want 2", providerStub.Calls())
+	}
+
+	history, err = store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load recovered history: %v", err)
+	}
+	if err := model.ValidateSequence(history); err != nil {
+		t.Fatalf("recovered history is invalid: %v", err)
+	}
+	wantRoles := []model.Role{model.RoleUser, model.RoleAssistant, model.RoleUser, model.RoleAssistant}
+	if got := messageRoles(history); !reflect.DeepEqual(got, wantRoles) {
+		t.Errorf("recovered history roles = %v, want %v", got, wantRoles)
+	}
+	if !strings.Contains(history[1].Text(), "interrupted") {
+		t.Errorf("recovery notice = %q, want interruption notice", history[1].Text())
+	}
+
+	session, err := store.GetSession(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if session.Usage.InputTokens != 4 || session.Usage.OutputTokens != 1 {
+		t.Errorf("session usage = %#v, want 4/1", session.Usage)
+	}
+}
+
+func TestRunTurnRejectsConcurrentTurn(t *testing.T) {
+	store := newTestStore(t)
+	started := make(chan struct{}, 1)
+	providerStub := &scriptedProvider{stream: func(ctx context.Context, call int, request provider.Request) (<-chan provider.Event, error) {
+		if call == 1 {
+			started <- struct{}{}
+			return blockingEvents(ctx), nil
+		}
+		return staticEvents(provider.Response{Message: model.AssistantMessage("second turn")}), nil
+	}}
+	runner := newTestRunner(t, store, providerStub, agent.Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	outcome := make(chan turnOutcome, 1)
+	go func() {
+		result, err := runner.RunTurn(ctx, agent.TurnInput{SessionID: testSessionID, Text: "first"})
+		outcome <- turnOutcome{result: result, err: err}
+	}()
+	<-started
+
+	conflict, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "second"})
+	if !model.IsCode(err, model.CodeConflict) {
+		t.Fatalf("concurrent turn error = %v, want conflict", err)
+	}
+	if conflict.TurnID != "" {
+		t.Errorf("conflict result has turn id %q", conflict.TurnID)
+	}
+	if providerStub.Calls() != 1 {
+		t.Errorf("provider calls while first runs = %d, want 1", providerStub.Calls())
+	}
+
+	cancel()
+	first := <-outcome
+	if !model.IsCode(first.err, model.CodeCanceled) {
+		t.Fatalf("first turn error = %v, want canceled", first.err)
+	}
+
+	// The active-turn guard must release after cancellation.
+	third, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "third"})
+	if err != nil {
+		t.Fatalf("turn after release: %v", err)
+	}
+	if third.Status != agent.TurnStatusCompleted || third.Message.Text() != "second turn" {
+		t.Errorf("turn after release = %#v", third)
+	}
+}
+
+func TestRunTurnPanicRecovery(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := &scriptedProvider{stream: func(ctx context.Context, call int, request provider.Request) (<-chan provider.Event, error) {
+		if call == 1 {
+			panic("provider exploded")
+		}
+		return staticEvents(provider.Response{Message: model.AssistantMessage("after panic")}), nil
+	}}
+	runner := newTestRunner(t, store, providerStub, agent.Options{})
+
+	first, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "panic"})
+	if !model.IsCode(err, model.CodeInternal) {
+		t.Fatalf("panic turn error = %v, want internal", err)
+	}
+	var panicErr *observability.PanicError
+	if !errors.As(err, &panicErr) {
+		t.Fatalf("panic turn error = %v, want PanicError in chain", err)
+	}
+	if first.Status != agent.TurnStatusFailed {
+		t.Errorf("panic turn status = %q, want failed", first.Status)
+	}
+	if first.Message.ID != "" {
+		t.Errorf("panic turn persisted a message: %#v", first.Message)
+	}
+
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load history after panic: %v", err)
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, []model.Role{model.RoleUser}) {
+		t.Fatalf("history after panic roles = %v, want [user]", got)
+	}
+
+	second, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "continue"})
+	if err != nil {
+		t.Fatalf("turn after panic: %v", err)
+	}
+	if second.Status != agent.TurnStatusCompleted || second.Message.Text() != "after panic" {
+		t.Errorf("turn after panic = %#v", second)
+	}
+
+	history, err = store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load recovered history: %v", err)
+	}
+	if err := model.ValidateSequence(history); err != nil {
+		t.Fatalf("history after panic recovery is invalid: %v", err)
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, []model.Role{
+		model.RoleUser, model.RoleAssistant, model.RoleUser, model.RoleAssistant,
+	}) {
+		t.Errorf("history roles = %v", got)
+	}
+}
+
+func TestRunTurnIterationLimit(t *testing.T) {
+	store := newTestStore(t)
+	providerStub := &scriptedProvider{stream: func(ctx context.Context, call int, request provider.Request) (<-chan provider.Event, error) {
+		return staticEvents(provider.Response{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				ToolCalls: []model.ToolCall{{
+					ID:        fmt.Sprintf("call-%d", call),
+					Name:      "missing_tool",
+					Arguments: json.RawMessage(`{}`),
+				}},
+			},
+			Usage: model.Usage{InputTokens: 1, OutputTokens: 1},
+		}), nil
+	}}
+	runner := newTestRunner(t, store, providerStub, agent.Options{
+		MaxIterations: 3,
+		MaxTokens:     128,
+	})
+
+	result, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "loop"})
+	if err != nil {
+		t.Fatalf("iteration-limited turn: %v", err)
+	}
+	if result.Status != agent.TurnStatusBudgetExceeded {
+		t.Errorf("status = %q, want budget exceeded", result.Status)
+	}
+	if result.Iterations != 3 {
+		t.Errorf("iterations = %d, want 3", result.Iterations)
+	}
+	if !strings.Contains(result.Message.Text(), "iteration limit") {
+		t.Errorf("summary = %q, want iteration limit notice", result.Message.Text())
+	}
+	if result.Usage.InputTokens != 3 || result.Usage.OutputTokens != 3 {
+		t.Errorf("usage = %#v, want 3/3", result.Usage)
+	}
+	if providerStub.Calls() != 3 {
+		t.Errorf("provider calls = %d, want 3", providerStub.Calls())
+	}
+
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if err := model.ValidateSequence(history); err != nil {
+		t.Fatalf("stored iteration history is invalid: %v", err)
+	}
+	wantRoles := []model.Role{
+		model.RoleUser,
+		model.RoleAssistant, model.RoleTool,
+		model.RoleAssistant, model.RoleTool,
+		model.RoleAssistant, model.RoleTool,
+		model.RoleAssistant,
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, wantRoles) {
+		t.Fatalf("history roles = %v, want %v", got, wantRoles)
+	}
+	for i, call := range []int{1, 2, 3} {
+		toolMessage := history[2+i*2]
+		if toolMessage.ToolCallID != fmt.Sprintf("call-%d", call) {
+			t.Errorf("tool result %d call id = %q", i, toolMessage.ToolCallID)
+		}
+		if toolMessage.Extras["is_error"] == nil || string(toolMessage.Extras["is_error"]) != "true" {
+			t.Errorf("tool result %d is not marked as an error", i)
+		}
+	}
+	if !strings.Contains(history[len(history)-1].Text(), "iteration limit") {
+		t.Errorf("last history message = %q, want budget summary", history[len(history)-1].Text())
+	}
+
+	session, err := store.GetSession(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if session.ToolCallCount != 3 {
+		t.Errorf("session tool call count = %d, want 3", session.ToolCallCount)
+	}
+	if session.MessageCount != 8 {
+		t.Errorf("session message count = %d, want 8", session.MessageCount)
+	}
+	if session.Usage.InputTokens != 3 || session.Usage.OutputTokens != 3 {
+		t.Errorf("session usage = %#v, want 3/3", session.Usage)
+	}
+}
+
+func TestRunTurnContextOverflow(t *testing.T) {
+	store := newTestStore(t)
+	fakeProvider := fake.New("fake")
+	fakeProvider.SetError(model.NewError(model.CodeContextOverflow, "test.overflow", "context too long"))
+	runner := newTestRunner(t, store, fakeProvider, agent.Options{})
+
+	first, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "too big"})
+	if !model.IsCode(err, model.CodeContextOverflow) {
+		t.Fatalf("overflow turn error = %v, want context overflow", err)
+	}
+	if first.Status != agent.TurnStatusFailed {
+		t.Errorf("overflow status = %q, want failed", first.Status)
+	}
+	if first.Message.ID != "" {
+		t.Errorf("overflow turn persisted a message")
+	}
+	history, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load history after overflow: %v", err)
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, []model.Role{model.RoleUser}) {
+		t.Fatalf("history after overflow roles = %v, want [user]", got)
+	}
+
+	fakeProvider.SetError(nil)
+	fakeProvider.Enqueue(provider.Response{Message: model.AssistantMessage("recovered")})
+	second, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "retry"})
+	if err != nil {
+		t.Fatalf("turn after overflow: %v", err)
+	}
+	if second.Status != agent.TurnStatusCompleted || second.Message.Text() != "recovered" {
+		t.Errorf("turn after overflow = %#v", second)
+	}
+	history, err = store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load recovered history: %v", err)
+	}
+	if err := model.ValidateSequence(history); err != nil {
+		t.Fatalf("history after overflow recovery is invalid: %v", err)
+	}
+	if got := messageRoles(history); !reflect.DeepEqual(got, []model.Role{
+		model.RoleUser, model.RoleAssistant, model.RoleUser, model.RoleAssistant,
+	}) {
+		t.Errorf("history roles = %v", got)
+	}
+}
+
+func TestRunTurnInputValidation(t *testing.T) {
+	store := newTestStore(t)
+	fakeProvider := fake.New("fake")
+	runner := newTestRunner(t, store, fakeProvider, agent.Options{})
+
+	if _, err := runner.RunTurn(context.Background(), agent.TurnInput{Text: "hello"}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty session error = %v, want invalid input", err)
+	}
+	if _, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: " "}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty text error = %v, want invalid input", err)
+	}
+	if _, err := runner.RunTurn(nil, agent.TurnInput{SessionID: testSessionID, Text: "hello"}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("nil context error = %v, want invalid input", err)
+	}
+	if fakeProvider.Calls() != 0 {
+		t.Errorf("provider calls = %d, want 0", fakeProvider.Calls())
+	}
+	messages, err := store.Messages(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(messages) != 0 {
+		t.Errorf("messages after invalid turns = %d, want 0", len(messages))
+	}
+
+	result, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "valid"})
+	if err != nil {
+		t.Fatalf("valid turn after validation errors: %v", err)
+	}
+	if result.Status != agent.TurnStatusCompleted {
+		t.Errorf("status = %q, want completed", result.Status)
+	}
+}
+
+type turnOutcome struct {
+	result agent.TurnResult
+	err    error
+}
+
+type scriptedProvider struct {
+	mu       sync.Mutex
+	calls    int
+	requests []provider.Request
+	stream   func(ctx context.Context, call int, request provider.Request) (<-chan provider.Event, error)
+}
+
+func (p *scriptedProvider) Name() string { return "scripted" }
+
+func (p *scriptedProvider) Stream(ctx context.Context, request provider.Request) (<-chan provider.Event, error) {
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.requests = append(p.requests, cloneTestRequest(request))
+	p.mu.Unlock()
+	return p.stream(ctx, call, request)
+}
+
+func (p *scriptedProvider) Calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func (p *scriptedProvider) Requests() []provider.Request {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]provider.Request(nil), p.requests...)
+}
+
+func cloneTestRequest(request provider.Request) provider.Request {
+	cloned := request
+	cloned.System = append([]provider.Block(nil), request.System...)
+	cloned.Messages = append([]model.Message(nil), request.Messages...)
+	cloned.Tools = append([]provider.ToolDefinition(nil), request.Tools...)
+	if request.Temperature != nil {
+		value := *request.Temperature
+		cloned.Temperature = &value
+	}
+	return cloned
+}
+
+func staticEvents(response provider.Response) <-chan provider.Event {
+	events := make(chan provider.Event, 2)
+	usage := response.Usage
+	events <- provider.Event{Type: provider.EventUsage, Usage: &usage}
+	message := response.Message
+	events <- provider.Event{Type: provider.EventCompleted, Message: &message, FinishReason: message.FinishReason}
+	close(events)
+	return events
+}
+
+func blockingEvents(ctx context.Context) <-chan provider.Event {
+	events := make(chan provider.Event)
+	go func() {
+		<-ctx.Done()
+		close(events)
+	}()
+	return events
+}
+
+func messageRoles(messages []model.Message) []model.Role {
+	roles := make([]model.Role, len(messages))
+	for i, message := range messages {
+		roles[i] = message.Role
+	}
+	return roles
+}
+
+func messageTexts(messages []model.Message) []string {
+	texts := make([]string, len(messages))
+	for i, message := range messages {
+		texts[i] = message.Text()
+	}
+	return texts
+}

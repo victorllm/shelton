@@ -317,8 +317,25 @@ func TestCollectErrors(t *testing.T) {
 func TestCollectContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+
 	_, err := Collect(ctx, make(chan Event))
 	if !model.IsCode(err, model.CodeCanceled) {
-		t.Fatalf("Collect() = %v, want canceled", err)
+		t.Fatalf("Collect(open stream) = %v, want canceled", err)
+	}
+
+	// A provider commonly closes its event channel when the caller cancels.
+	// The closed stream must not be reported as a provider contract error.
+	closed := make(chan Event)
+	close(closed)
+	_, err = Collect(ctx, closed)
+	if !model.IsCode(err, model.CodeCanceled) {
+		t.Fatalf("Collect(closed stream) = %v, want canceled", err)
+	}
+}
+
+func TestCollectNilContext(t *testing.T) {
+	_, err := Collect(nil, make(chan Event))
+	if !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("Collect(nil ctx) = %v, want invalid input", err)
 	}
 }
