@@ -190,7 +190,12 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, logger)
+	cronService, err := newCronService(store)
+	if err != nil {
+		return result, err
+	}
+
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, logger)
 	if err != nil {
 		return result, err
 	}

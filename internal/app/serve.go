@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/cron"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -86,6 +87,22 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 	}()
 
+	// The scheduler starts after the gateway so cron delivery targets are
+	// available, and stops before it on shutdown.
+	var deliverer cron.Deliverer
+	if messaging != nil {
+		deliverer = messaging
+	}
+	scheduler, err := startCron(ctx, runtime, deliverer)
+	if err != nil {
+		return model.WrapError(model.CodeUnavailable, "app.serve.cron", err)
+	}
+	defer func() {
+		if err := stopCron(scheduler); err != nil {
+			fmt.Fprintf(errOut, "shelton serve: cron shutdown: %v\n", err)
+		}
+	}()
+
 	endpoint, err := resolveEndpoint(runtime, options.Socket, options.Listen)
 	if err != nil {
 		return err
@@ -138,6 +155,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 			observability.Component("app.serve"))
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), serveShutdownTimeout)
 		defer cancel()
+		if err := stopCron(scheduler); err != nil {
+			runtime.Logger().Warn("cron shutdown",
+				observability.Component("app.serve"),
+				observability.Err(err))
+		}
 		if err := stopGateway(messaging); err != nil {
 			runtime.Logger().Warn("gateway shutdown",
 				observability.Component("app.serve"),

@@ -19,6 +19,10 @@ var (
 		"smart":  true,
 		"off":    true,
 	}
+	cronApprovalModes = map[string]bool{
+		"deny":       true,
+		"allow_safe": true,
+	}
 	interruptBehaviors = map[string]bool{
 		"interrupt": true,
 		"queue":     true,
@@ -146,6 +150,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Approvals.TimeoutSeconds <= 0 {
 		add("approvals.timeout_seconds must be > 0")
+	}
+	if !cronApprovalModes[c.Approvals.CronMode] {
+		add("approvals.cron_mode must be deny or allow_safe")
 	}
 	if c.Gateway.Enabled && c.Gateway.Telegram.Enabled && strings.TrimSpace(c.Gateway.Telegram.TokenEnv) == "" {
 		add("gateway.telegram.token_env must not be empty when Telegram is enabled")

@@ -193,6 +193,61 @@ func TestRecoverFollowsCompressedSegment(t *testing.T) {
 	}
 }
 
+func TestRecoverMarksInterruptedCronRuns(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateCronJob(t, store, cronTestJob("job-1", "nightly", testBaseTime))
+	finished := model.CronRun{ID: "run-done", JobID: "job-1", StartedAt: testBaseTime, Status: model.CronRunRunning}
+	if claimed, err := store.ClaimCronRun(ctx, "job-1", testBaseTime, testBaseTime.Add(time.Minute), finished); err != nil || !claimed {
+		t.Fatalf("ClaimCronRun(finished) = %v, %v", claimed, err)
+	}
+	running := model.CronRun{ID: "run-running", JobID: "job-1", StartedAt: testBaseTime.Add(time.Minute), Status: model.CronRunRunning}
+	if claimed, err := store.ClaimCronRun(ctx, "job-1", testBaseTime.Add(time.Minute), testBaseTime.Add(2*time.Minute), running); err != nil || !claimed {
+		t.Fatalf("ClaimCronRun(running) = %v, %v", claimed, err)
+	}
+	if _, err := store.FinishCronRun(ctx, "run-done", model.CronRunSuccess, "ok", "", "", testBaseTime); err != nil {
+		t.Fatalf("FinishCronRun() error = %v", err)
+	}
+
+	now := testBaseTime.Add(2 * time.Hour)
+	recovery, err := store.Recover(ctx, now)
+	if err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	if !reflect.DeepEqual(recovery.InterruptedCronRuns, []string{"run-running"}) {
+		t.Fatalf("interrupted cron runs = %v, want [run-running]", recovery.InterruptedCronRuns)
+	}
+	runs, err := store.CronRuns(ctx, "job-1", 10)
+	if err != nil {
+		t.Fatalf("CronRuns() error = %v", err)
+	}
+	statusByID := make(map[string]model.CronRun, len(runs))
+	for _, run := range runs {
+		statusByID[run.ID] = run
+	}
+	interrupted := statusByID["run-running"]
+	if interrupted.Status != model.CronRunInterrupted {
+		t.Errorf("running run status = %q, want interrupted", interrupted.Status)
+	}
+	if interrupted.EndedAt == nil || !interrupted.EndedAt.Equal(now) {
+		t.Errorf("interrupted ended_at = %v, want %v", interrupted.EndedAt, now)
+	}
+	if interrupted.Error != "run interrupted by an unclean shutdown" {
+		t.Errorf("interrupted error = %q", interrupted.Error)
+	}
+	if done := statusByID["run-done"]; done.Status != model.CronRunSuccess || done.Output != "ok" {
+		t.Errorf("finished run changed to %+v", done)
+	}
+
+	second, err := store.Recover(ctx, now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("second Recover() error = %v", err)
+	}
+	if len(second.InterruptedCronRuns) != 0 {
+		t.Errorf("second recovery interrupted = %v, want none", second.InterruptedCronRuns)
+	}
+}
+
 func TestRecoverClearsMarkersForMissingSessions(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

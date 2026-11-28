@@ -17,12 +17,15 @@ import (
 // includes the turn id; the value is the segment that was active at turn start.
 const runningTurnPrefix = "runtime.running_turn."
 
-// Recovery reports what startup recovery changed. It is intentionally small:
-// cron state and other subsystems will add their own fields as they land.
+// Recovery reports what startup recovery changed.
 type Recovery struct {
 	// InterruptedSessions lists the session segments that were active when the
 	// previous process died. They are marked interrupted and reopened lazily.
 	InterruptedSessions []string
+	// InterruptedCronRuns lists cron runs left running by the previous process.
+	// They are marked interrupted; the cron engine recomputes next_run_at when
+	// it starts.
+	InterruptedCronRuns []string
 }
 
 // Checkpoint folds the WAL into the main database file. It is called at
@@ -98,7 +101,38 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 	}
 
 	var interrupted []string
+	var interruptedCron []string
 	err := s.withWriteTx(ctx, "store.recover", func(ctx context.Context, tx *sql.Tx) error {
+		cronRows, err := tx.QueryContext(ctx,
+			`SELECT id FROM cron_runs WHERE status = ? ORDER BY id`,
+			string(model.CronRunRunning))
+		if err != nil {
+			return classifyError("store.recover", err)
+		}
+		for cronRows.Next() {
+			var id string
+			if err := cronRows.Scan(&id); err != nil {
+				_ = cronRows.Close()
+				return classifyError("store.recover", err)
+			}
+			interruptedCron = append(interruptedCron, id)
+		}
+		if err := cronRows.Err(); err != nil {
+			_ = cronRows.Close()
+			return classifyError("store.recover", err)
+		}
+		_ = cronRows.Close()
+		if len(interruptedCron) > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE cron_runs
+				SET status = ?, ended_at = ?, error = ?
+				WHERE status = ?`,
+				string(model.CronRunInterrupted), now.UTC().Unix(),
+				"run interrupted by an unclean shutdown", string(model.CronRunRunning)); err != nil {
+				return classifyError("store.recover", err)
+			}
+		}
+
 		rows, err := tx.QueryContext(ctx,
 			`SELECT key, value FROM state_meta WHERE key GLOB ?`, runningTurnPrefix+"*")
 		if err != nil {
@@ -122,9 +156,6 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 			return classifyError("store.recover", err)
 		}
 		_ = rows.Close()
-		if len(keys) == 0 {
-			return nil
-		}
 
 		conversations := make(map[string]struct{})
 		for sessionID := range sessionIDs {
@@ -190,6 +221,7 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 
 	sort.Strings(interrupted)
 	recovery.InterruptedSessions = dedupeStrings(interrupted)
+	recovery.InterruptedCronRuns = dedupeStrings(interruptedCron)
 	return recovery, nil
 }
 

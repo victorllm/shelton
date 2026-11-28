@@ -15,6 +15,7 @@ import (
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/approval"
 	"shelton/internal/config"
+	"shelton/internal/cron"
 	"shelton/internal/localapi"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
@@ -63,9 +64,13 @@ type Runtime struct {
 	memories *memorystore.Manager
 	skills   *skillstore.Manager
 	tools    *chatTools
-	lock     *profileLock
-	logClose io.Closer
-	version  string
+	// cronService backs the cronjob tool; cronApprovals is the headless broker
+	// used by command tools inside cron runs.
+	cronService   *cron.Service
+	cronApprovals *approval.Broker
+	lock          *profileLock
+	logClose      io.Closer
+	version       string
 
 	approvals      *approval.Broker
 	approvalEvents *approvalEventRouter
@@ -158,6 +163,12 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 			slog.Int("count", len(recovery.InterruptedSessions)),
 			slog.String("sessions", strings.Join(recovery.InterruptedSessions, ",")))
 	}
+	if len(recovery.InterruptedCronRuns) > 0 {
+		logger.Warn("marked cron runs interrupted after an unclean shutdown",
+			observability.Component("app.runtime"),
+			slog.Int("count", len(recovery.InterruptedCronRuns)),
+			slog.String("runs", strings.Join(recovery.InterruptedCronRuns, ",")))
+	}
 
 	router, err := factory.NewRouter(cfg, func(key string) string {
 		return res.Env[key]
@@ -191,7 +202,16 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, logger)
+	cronService, err := newCronService(store)
+	if err != nil {
+		return nil, err
+	}
+	cronApprovals, err := newCronApprovalBroker(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +250,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		memories:       memories,
 		skills:         skills,
 		tools:          composed,
+		cronService:    cronService,
+		cronApprovals:  cronApprovals,
 		lock:           lock,
 		logClose:       logClose,
 		version:        options.Version,

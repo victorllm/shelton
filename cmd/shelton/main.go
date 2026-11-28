@@ -38,6 +38,8 @@ func main() {
 		os.Exit(runAttachCommand(os.Args[2:]))
 	case "pairing":
 		os.Exit(runPairingCommand(os.Args[2:]))
+	case "cron":
+		os.Exit(runCronCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -62,6 +64,7 @@ func printUsage() {
   shelton attach              Attach to a running resident runtime
   shelton chat                Start a standalone conversation session
   shelton pairing             Manage gateway DM pairing grants
+  shelton cron                Manage scheduled jobs
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -97,6 +100,11 @@ Pairing commands:
   shelton pairing revoke P USER
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME              Named profile (default: default)
+
+Cron commands:
+  shelton cron list|show|add|pause|resume|run|delete|runs
+  Run "shelton cron help" for schedule, prompt, script and delivery flags.
+  The profile lock is held, so stop "shelton serve" first.
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

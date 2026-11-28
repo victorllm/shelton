@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-04 已完成（2026-11-28；下一步 M2-05）
+- 状态：M2-05 已完成（2026-11-28；下一步 M2-06）
 
 ---
 
@@ -609,7 +609,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-05 Cron
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M2-01、M1-08
 - 设计依据：design.md §14
 - 内容：
@@ -622,6 +622,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/cron` + 工具 + 测试。
 - 验收：定时任务按预期触发；重启后 next_run 正确；重叠不堆积；脚本模式 stdout 投递。
 - 预估：3d
+- 完成备注：新增 `internal/cron`：五段 cron（`*`/列表/范围/步长/月份与星期名称、周 7→0、Vixie DOM/DOW OR）+ `every <n>s|m|h|d`（1m–365d）+ `every <n>d at HH:MM` + RFC3339 `at`，IANA 时区，`Next` 严格大于当前时间；`cron_jobs`/`cron_runs` 迁移（删除 job 时 run 保留历史）、Store CRUD/JSON 列损坏检测、due 过滤排序、`ClaimCronRun` 条件更新（`paused=0 AND next_run_at=?`、一次性置空）、`FinishCronRun` 仅 running→终态、`SetCronJobResult`、恢复遗留 running 为 `interrupted`；Engine 1s tick、同 job 重叠 `skipped_overlap`、全局 `max_parallel_jobs`、单次超时、grace（至少 2 tick）内补跑一次、超 grace `missed`、无效 schedule 清 next、Start/Stop 取消与有界等待、输出/错误截断；Service 校验名称唯一性、prompt 与 script 互斥、skills 存在、workdir 绝对且存在、delivery platform/chat、暂停一次性时间规则，提供 list/show/pause/resume/run-now/delete/runs；`app` executor 创建独立 `conversation(kind=cron)` + `session(source=cron)`、按序注入技能正文（`<skill>` + `Task:`）、固定 workdir、仅 local 后端、cron 工具预设排除 `cronjob`/`memory`、脚本模式绕过模型、stdout 作为输出、gateway 投递；无头审批 `approvals.cron_mode=deny|allow_safe`（硬黑名单优先）；`cronjob` 工具（create/list/show/pause/resume/run/delete/runs、隐藏脚本正文）与 `shelton cron ...` 离线 CLI；启动复用 `Store.Recover`；`docs/m2-cron.md`；`config.example.yaml` 增 `cron.*` 与 `approvals.cron_mode`。测试覆盖 parser/engine/service/store/恢复/headless 审批/工具/executor/投递/CLI；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：默认回原会话投递（缺 origin）、失败重试、跨 profile/事件触发未实现；CLI 需停止 serve；`run` 会取消暂停；一次性任务完成后保持 active 且无 next。下一步 M2-06。
 
 #### M2-06 子 Agent（Delegation）
 
@@ -1086,6 +1087,7 @@ make check
 | 2026-11-28 | M2 | M2-02 运行时锁、恢复与优雅退出 | done | 复用 flock/独占句柄锁并改进冲突提示；用 `state_meta` 运行标记弥补 schema 无 `running` 状态，`Store.Recover` 启动 checkpoint/quick_check/标记 interrupted/清标记，Runtime 与 Chat 接入并在恢复后原 id 重开；优雅退出顺序为停入口→取消/落盘→checkpoint→释放锁；新增 store/app/turnstate 测试与真实二进制 kill -9 E2E（并发拒绝、历史可读、死 socket 替换、无 WAL/锁残留）；cron 状态恢复推迟到 M2-05；`make check`/未缓存 race/五平台交叉编译通过；下一步 M2-03 |
 | 2026-11-28 | M2 | M2-03 Telegram Adapter | done | `internal/gateway`：`PlatformAdapter`/规范化事件/`Router`/`Authorizer`/`Delivery`/媒体路径与去重；`internal/gateway/pairing`：8 位码、1h TTL、10min 限流、3 pending、5 次锁定 1h、`0600` 跨进程状态；`internal/gateway/platform/telegram`：`getMe`+long polling、私聊/群组/topic/caption/附件规范化、mention/`@otherbot` 过滤、multipart 发送/图片降级文档/下载限制、token 脱敏；`app.startGateway` 装配与 `.shelton/gateway-inbox`（`0700`/`0600`、符号链接逃逸拒绝）；`Runtime.MessagesForSession`；`shelton pairing list|approve|revoke`；命令 `/new`/`/stop`/`/status`/`/queue [msg]`/`/approve`/`/deny`/`/help`/`/<skill>`，运行中默认中断、queue 排队、审批旁路、idle-only 拒绝；分片/Markdown 降级/429 Retry-After/媒体/敏感文件名阻断；授权顺序与默认拒绝、`default_deny=false` opt-out；`docs/m2-telegram-gateway.md`；`make check`/未缓存 test+race/五平台交叉编译通过；Webhook 留 M2-04，gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-04 |
 | 2026-11-28 | M2 | M2-04 通用 Webhook Adapter | done | `internal/gateway/platform/webhook`：`POST application/json` HMAC-SHA256（`timestamp\nrequest-uri\nbody`，±5 分钟、常量时间比较）、64 KiB 上限（Content-Length+流式）、严格 JSON、route+message_id 10 分钟幂等、route→`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`、启动时校验路径/标识/回调与重复；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件、2xx 可选 `message_id` 回执），429/408/5xx/网络错误映射 `RetryableError` 并由 `Delivery` 有界重试（3 次、尊重 Retry-After），4xx 不重试；`app.startGateway` 拆 telegram/webhook 并用 `gatewayRunner.routers` 统一启停与失败清理，webhook `AllowAllUsers`（HMAC 即凭证）且无 inbox/media roots；密钥仅 `.env`（≥16 字节、错误只报变量名）；`config.validate` route 校验与受信任集成警告；`docs/m2-webhook-gateway.md`；测试覆盖固定签名向量、错误/篡改/时间窗、两种超限、重放/跨 route、严格 JSON、回调签名/重定向/重试上界、config 与 app 装配；`make check`/未缓存 test+race/五平台交叉编译通过；gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-05 |
+| 2026-11-28 | M2 | M2-05 Cron | done | `internal/cron`：五段 cron（列表/范围/步长/名称、周 7→0、Vixie DOM/DOW OR）、`every`（1m–365d）、`every Nd at`、RFC3339 `at` 与 IANA 时区；新增 `cron_jobs`/`cron_runs` 迁移与 Store CRUD/due/原子 `ClaimCronRun`（旧 next、暂停、一次性置空）/`FinishCronRun`/`SetCronJobResult`，`Store.Recover` 把遗留 running 标 interrupted；Engine 1s tick、重叠 `skipped_overlap`、全局并发、超时、grace 内补跑一次/超 grace `missed`、无效 schedule 清理、取消与有界停止；Service 校验并管理任务；executor 独立 `conversation(kind=cron)`+`session(source=cron)`、技能正文注入、固定 workdir、cron 工具排除 `cronjob`/`memory`、脚本模式、gateway 投递；无头审批 `deny|allow_safe`；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete`；启动恢复不重跑被抢占的一次性任务；`docs/m2-cron.md`；测试覆盖 parser/engine/service/store/恢复/headless/工具/executor/投递/CLI；`make check`/未缓存 test+race/五平台交叉编译通过；默认回原会话投递/失败重试/跨 profile/事件触发留后续；下一步 M2-06 |
 
 ---
 

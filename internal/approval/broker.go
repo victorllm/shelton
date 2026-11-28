@@ -30,7 +30,30 @@ const (
 	decisionSessionGrant = "session_allow"
 	decisionBlocked      = "blocked"
 	decisionCanceled     = "canceled"
+	decisionHeadlessDeny = "headless_deny"
 )
+
+// HeadlessMode controls approval for callers without a frontend, such as cron.
+// The hard blacklist is enforced before this policy in every mode.
+type HeadlessMode string
+
+const (
+	// HeadlessDeny rejects every command that would require approval.
+	HeadlessDeny HeadlessMode = "deny"
+	// HeadlessAllowSafe additionally permits commands that auto-allow, which
+	// in a fresh cron session means the configured command allowlist.
+	HeadlessAllowSafe HeadlessMode = "allow_safe"
+)
+
+// Valid reports whether mode is a supported headless policy.
+func (m HeadlessMode) Valid() bool {
+	switch m {
+	case HeadlessDeny, HeadlessAllowSafe:
+		return true
+	default:
+		return false
+	}
+}
 
 type resolution struct {
 	decision Decision
@@ -53,6 +76,9 @@ type Options struct {
 	Mode      Mode
 	Timeout   time.Duration
 	Allowlist []string
+	// Headless applies a no-frontend policy after the hard blacklist and safe
+	// commands. Empty keeps normal interactive behavior.
+	Headless  HeadlessMode
 	EventSink EventSink
 	Audit     AuditSink
 	// AllowlistStore persists "always" decisions. Nil keeps them for the
@@ -68,6 +94,7 @@ type Options struct {
 // or gateway without going through the agent's session mailbox.
 type Broker struct {
 	mode           Mode
+	headless       HeadlessMode
 	timeout        time.Duration
 	eventSink      EventSink
 	audit          AuditSink
@@ -90,6 +117,10 @@ func New(options Options) (*Broker, error) {
 	}
 	if !mode.Valid() {
 		return nil, fmt.Errorf("approval: unsupported mode %q", options.Mode)
+	}
+	headless := HeadlessMode(strings.ToLower(strings.TrimSpace(string(options.Headless))))
+	if headless != "" && !headless.Valid() {
+		return nil, fmt.Errorf("approval: unsupported headless mode %q", options.Headless)
 	}
 	timeout := options.Timeout
 	if timeout <= 0 {
@@ -119,6 +150,7 @@ func New(options Options) (*Broker, error) {
 	}
 	return &Broker{
 		mode:           mode,
+		headless:       headless,
 		timeout:        timeout,
 		eventSink:      options.EventSink,
 		audit:          options.Audit,
@@ -158,6 +190,21 @@ func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) 
 		return Outcome{}, &BlockedError{Assessment: assessment}
 	case RiskSafe:
 		return Outcome{Allowed: true, Reason: "command does not require approval"}, nil
+	}
+
+	if b.headless != "" {
+		if b.headless == HeadlessAllowSafe {
+			if decision, ok := b.automaticAllow(request); ok {
+				b.auditDecision(ctx, request, assessment, decision, now, now)
+				return Outcome{Allowed: true, Reason: automaticReason(decision)}, nil
+			}
+		}
+		b.auditDecision(ctx, request, assessment, decisionHeadlessDeny, now, now)
+		return Outcome{
+			Allowed:  false,
+			Decision: DecisionDeny,
+			Reason:   "command requires approval in headless mode",
+		}, nil
 	}
 
 	if b.mode == ModeOff {
@@ -607,7 +654,8 @@ func (b *Broker) auditDecision(
 
 	level := slog.LevelInfo
 	switch decision {
-	case decisionBlocked, string(DecisionDeny), string(DecisionTimeout), decisionCanceled:
+	case decisionBlocked, decisionHeadlessDeny, string(DecisionDeny),
+		string(DecisionTimeout), decisionCanceled:
 		level = slog.LevelWarn
 	}
 	b.logger.Log(ctx, level, "approval decision",

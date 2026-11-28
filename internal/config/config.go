@@ -126,8 +126,13 @@ type SSHConfig struct {
 
 // ApprovalsConfig controls dangerous-command approval.
 type ApprovalsConfig struct {
-	Mode             string   `yaml:"mode"`
-	TimeoutSeconds   int      `yaml:"timeout_seconds"`
+	Mode           string `yaml:"mode"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	// CronMode controls headless cron approvals. deny rejects every command
+	// that would require a prompt; allow_safe permits commands the classifier
+	// considers safe and commands on command_allowlist. The hard blacklist is
+	// always enforced.
+	CronMode         string   `yaml:"cron_mode"`
 	CommandAllowlist []string `yaml:"command_allowlist,omitempty"`
 }
 
@@ -303,6 +308,7 @@ func Defaults(paths Paths) Config {
 		Approvals: ApprovalsConfig{
 			Mode:           "manual",
 			TimeoutSeconds: 300,
+			CronMode:       "deny",
 		},
 		Gateway: GatewayConfig{
 			Enabled:     true,

@@ -71,13 +71,14 @@ func TestOpenCreatesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if version != 1 {
-		t.Errorf("schema version = %d, want 1", version)
+	if version != 2 {
+		t.Errorf("schema version = %d, want 2", version)
 	}
 
 	for _, table := range []string{
 		"conversations", "sessions", "session_bindings", "messages",
 		"messages_fts", "messages_fts_trigram", "state_meta", "schema_version",
+		"cron_jobs", "cron_runs",
 	} {
 		var count int
 		err := store.db.QueryRowContext(ctx,

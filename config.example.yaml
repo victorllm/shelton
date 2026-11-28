@@ -90,6 +90,11 @@ approvals:
   # the hard blacklist. smart: reserved; currently behaves like manual.
   mode: manual
   timeout_seconds: 300
+  # Headless cron approvals. deny rejects every command that would prompt;
+  # allow_safe also permits commands on command_allowlist. Safe commands run in
+  # both modes and the hard blacklist always applies. There is no prompt in a
+  # cron run, so this must not be loosened casually.
+  cron_mode: deny
   command_allowlist: []
 
 gateway:
