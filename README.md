@@ -2,11 +2,11 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1-11 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。常驻 gateway 尚未实现。
+> 当前状态：**M0 与 M1 已完成，M1 门禁通过**（2026-11-28；下一步 M2-01）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。常驻 gateway 尚未实现。
 >
-> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
+> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)，M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)。
 
-## 当前能做什么（M0–M1-11）
+## 当前能做什么（M0–M1-12）
 
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
@@ -156,15 +156,21 @@ printf '/check auth changes\n' | ./bin/shelton chat -q
 
 技能正文作为 user 消息进入对话，system prompt 不变。
 
-## 演示与验收（M0–M1-11）
+## 演示与验收（M0–M1-12）
 
 自动化的可重复演示（不需要真实密钥）：
 
 ```bash
+# M0：真实 CLI 子进程 + 临时 home + fake OpenAI endpoint 的 chat/exit/resume E2E
 go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
+
+# M1：读取项目 → 运行检查 → 修复 → 写记忆 → 建技能 → 重启复用 + 安全回归
+go test ./internal/app -run 'TestM1' -count=1 -v
 ```
 
-M1-03 至 M1-11 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆、技能系统、上下文压缩、SessionActor、工具循环与命令系统由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
+M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，包含步骤断言、安全语料、门禁证据与工具/记忆/技能/审批用法。
+
+M1-03 至 M1-12 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆、技能系统、上下文压缩、SessionActor、工具循环与命令系统由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
 
 ```bash
 go test ./internal/prompt ./internal/security ./internal/memory ./internal/skill ./internal/ctxmgr ./internal/store/sqlite ./internal/session ./internal/agent ./internal/env/... ./internal/tool/... ./internal/approval -v
@@ -205,7 +211,7 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-11）
+## 已知限制（M0–M1-12）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
@@ -289,6 +295,7 @@ internal/tool/builtin/memory   # memory 工具（add/replace/remove）
 internal/tool/builtin/skills   # skills_list/skill_view/skill_manage
 config.example.yaml   # 配置样例
 .env.example          # 环境变量样例（不含真实密钥）
+docs/                 # M1 demo、测试报告与用法速查
 Makefile
 design.md
 PLAN.md
