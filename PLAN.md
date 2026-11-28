@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-12 已完成，M1 门禁通过（2026-11-28；下一步 M2-01）
+- 状态：M2-02 已完成（2026-11-28；下一步 M2-03）
 
 ---
 
@@ -550,7 +550,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-01 常驻运行时、本地 API 与 attach 客户端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-10、M1-11
 - 设计依据：design.md §2.2、§13
 - 内容：
@@ -561,11 +561,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - Windows 命名管道/回环地址的构建标签（可先 Linux/macOS）。
 - 产出：`internal/app` 完整装配 + `internal/localapi` + attach 客户端。
 - 验收：serve + attach 可对话；CLI 不直接写 DB；断开重连不丢会话。
-- 预估：2.5d
+- 完成备注：新增 `internal/localapi`：`GET /local/health`、`GET /local/events?session=`（SSE，含 heartbeat）、`POST/GET /local/sessions/{key}/messages`、`GET /local/sessions/{key}`、`POST /local/sessions/{key}/stop|new`、`POST /local/approvals/{id}`；请求体/响应有界、严格 JSON、按 `model.ErrorCode` 映射 HTTP 状态；TCP bearer token 使用常量时间比较，Unix Socket 依赖 `0600` 权限。`internal/app.Runtime` 是唯一拥有 SQLite/runner/actor/审批的常驻装配：profile 锁、provider router、审批 Broker + 按 session/approval 路由事件、memory/skills 冻结工具快照；每个 key 一个 `runtimeSession`（Actor + 事件总线 + binding），启动/重启时从 `session_bindings` 恢复 active 段并跟随压缩子段，turn 结束刷新 binding；`Submit` 在服务端展开 `/<skill>`，`Subscribe/ResolveApproval/SessionStatus/Interrupt/NewSession/Messages` 实现 local API 契约。`shelton serve` 支持 `--socket`/`--listen unix:/path|tcp://loopback:port`/`--token-file`，Unix socket 目录 `0700`、文件 `0600`、仅清理死 socket；TCP 仅 loopback + 随机 32 字节 token 写入 `0600` 文件（不打印 token）；`BaseContext` 使 SSE 在 SIGINT/SIGTERM 优雅退出。`shelton attach` 只经过 local API：`/help`、`/exit`、`/stop`、`/status`、`/approve`、`/deny`、`/queue [msg]`、`/new`，未知斜杠转交运行时做技能展开；事件流按 turn 渲染，turn 结束用 Messages 补最终 assistant（避免非流式丢失/重复），断线指数退避重连并保持 session key。新增 `session.BuildKey/ValidateKey/LocalCLIKey` 统一 `cli:local:<user>` 等 key 格式。`shelton chat --standalone` 保持原样。测试覆盖 localapi 路由/认证/错误映射/SSE/Unix 客户端、Runtime 对话与重启恢复、session key 隔离、审批 approve 端到端、第二进程锁冲突、TCP token 文件 `0600`；`TestServeAttachConversationOverUnixSocket` 用真实 `Serve` + `Attach` 完成对话、`/status`、`/new`；`TestAttachReconnectsAfterRuntimeRestart` 停掉 serve 后重启，attach 自动重连并验证同一 session id 与历史；`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。限制/后续：Windows 未实现命名管道，Unix socket 构建返回明确错误并引导 `--listen tcp://127.0.0.1:PORT`（TCP 代码跨平台可用）；`server.auto_start` 仍未实现；attach 暂不提供 `/compact`、`/model`、`/resume`、`/skills`、`/memory`（继续用 standalone chat），gateway 命令适配器随后续 gateway 任务接入；审批 `always` 持久化与 approvals 表仍属 M2-09；TCP 仅由 endpoint/token 单测覆盖，主 E2E 使用 Unix socket。
 
 #### M2-02 运行时锁、恢复与优雅退出
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §4.3、§18.5
 - 内容：
@@ -575,7 +575,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 崩溃恢复测试：kill -9 后重启。
 - 产出：锁/恢复/退出实现 + 测试。
 - 验收：并发启动被拒绝；崩溃重启后历史可读；无 WAL 泄露/锁残留。
-- 预估：1.5d
+- 完成备注：profile 锁复用 M2-01 的 Unix `flock` / Windows 独占句柄，冲突消息统一提示 PID 与 `shelton attach`。SQLite schema 只有 `active|ended|interrupted`、没有 design §4.3 字面提到的 `running`，因此不新增表/列：每个 turn 在 `state_meta` 写入 `runtime.running_turn.<turnID>`（值=起始 session）作为运行标记，`turn.started` 同步写入、`turn.finished`（含取消/失败）清除；`Store.Recover` 启动时先 `PRAGMA wal_checkpoint(TRUNCATE)`、`PRAGMA quick_check(1)`，再把标记所属 conversation 的当前 active 段设为 `interrupted`（`ended_at`/`end_reason=interrupted`）并清空标记，因此 turn 中发生压缩时也能命中 active 子段；`Runtime` 与 standalone `Chat` 启动均执行恢复，访问 binding 或 `--resume` 到 interrupted 段时原子 `ReactivateSession` 回原 session（保留 id/history），干净退出的正常 turn 不留下标记。优雅退出沿用 Serve `Shutdown` → Actor 取消/落盘 → tools close → `Store.Close`（内部 TRUNCATE checkpoint）→ 释放锁的顺序。测试新增 `internal/store/sqlite/recovery_test.go`（标记生命周期、恢复/幂等、压缩子段、缺失 session、reactivate、WAL 零残留）、`internal/app/recovery_test.go`（Chat 启动恢复 + interrupted resume，Runtime 启动先在 DB 标记再由状态访问重开）、`turnstate_test.go`，以及 `cmd/shelton/crash_recovery_test.go` 真实二进制 kill -9：并发启动被拒、崩溃后 WAL 非空、死 socket 被替换、重启后同 session id/历史可读、SIGTERM 优雅退出后 WAL 为 0 且 socket 移除。cron 状态恢复推迟到 M2-05（当前无 `internal/cron`/cron 状态可恢复）；未改 schema、未新增依赖；`make check`、未缓存 test+race、五平台交叉编译通过。
 
 #### M2-03 Telegram Adapter
 
@@ -616,6 +616,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 运行：独立会话、skills 注入、workdir、禁用 cron 工具、投递。
   - 脚本模式（无 LLM）。
   - `cronjob` 工具 + CLI `shelton cron ...`。
+  - 启动恢复：复用 M2-02 的 `Store.Recover` 入口，恢复被打断的 run 状态并重算 next_run。
 - 产出：`internal/cron` + 工具 + 测试。
 - 验收：定时任务按预期触发；重启后 next_run 正确；重叠不堆积；脚本模式 stdout 投递。
 - 预估：3d
@@ -1079,6 +1080,8 @@ make check
 | 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
 | 2026-11-28 | M1 | M1-11 CLI 命令系统与斜杠命令 | done | `internal/command` 集中注册表（规范名/别名/唯一前缀/歧义与未知错误/RawArgs/bypass·interrupt·idle-only 策略）；CLI 接入 `/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/skills reload`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`；未知斜杠先尝试技能展开后提示且不进模型；运行中 idle-only 拒绝、`/new` 取消并重建 Actor、`/model` 重建 Runner、`/skills reload` 经 `Runner.ReloadPrompt` 重建持久化快照；交互式 CLI 注入审批 Broker，审批事件渲染，`/approve`/`/deny` 直连 Broker 不阻塞 Actor；测试覆盖解析/前缀/歧义、审批期间 `/status` 与 idle-only、approve/deny 执行语义、模型切换、skills reload prompt、resume 继续历史与 race；`make check`/未缓存 test+race/5 平台交叉编译通过；`/cron` 随 cron 里程碑、gateway 命令适配器随 M2、`/reload` 与审批持久化留后续；下一步 M1-12 |
 | 2026-11-28 | M1 | M1-12 M1 集成、安全回归与门禁 | done | `internal/app/m1_demo_test.go`：脚本化 fake provider 的完整 demo（读取→运行检查→patch→复检→写记忆→建技能→新会话复用）+ 安全回归（硬黑名单 manual/off、危险命令 fail-closed、路径穿越、注入记忆、超限记忆、审批超时）+ `-race`；`docs/m1-demo.md` 记录 demo/测试报告/门禁表/用法；README/PLAN 同步；`make check` exit 0、证据测试与五平台交叉编译通过；**M1 门禁通过，下一步 M2-01** |
+| 2026-11-28 | M2 | M2-01 常驻运行时、本地 API 与 attach 客户端 | done | `internal/localapi` HTTP/JSON+SSE server/client（Unix socket、TCP bearer token、错误映射、有界请求/响应）；`app.Runtime` 常驻装配（profile 锁、SQLite、provider、审批事件路由、memory/skills/工具冻结、per-key Actor+事件总线+binding 恢复/压缩跟随）；`shelton serve`（Unix `0600`、TCP loopback+`0600` token 文件、优雅退出）、`shelton attach`（事件流、审批、`/status`/`/stop`/`/queue`/`/new`、断线重连、不打开 DB）；`session` key 构建器；serve+attach 真实 Unix socket E2E、Runtime 重启恢复、session 隔离、审批端到端、TCP token 与 socket 权限测试；`make check`/未缓存 race/五平台交叉编译通过；Windows 命名管道与 `server.auto_start` 留后续，attach 高级命令仍用 standalone chat；下一步 M2-02 |
+| 2026-11-28 | M2 | M2-02 运行时锁、恢复与优雅退出 | done | 复用 flock/独占句柄锁并改进冲突提示；用 `state_meta` 运行标记弥补 schema 无 `running` 状态，`Store.Recover` 启动 checkpoint/quick_check/标记 interrupted/清标记，Runtime 与 Chat 接入并在恢复后原 id 重开；优雅退出顺序为停入口→取消/落盘→checkpoint→释放锁；新增 store/app/turnstate 测试与真实二进制 kill -9 E2E（并发拒绝、历史可读、死 socket 替换、无 WAL/锁残留）；cron 状态恢复推迟到 M2-05；`make check`/未缓存 race/五平台交叉编译通过；下一步 M2-03 |
 
 ---
 

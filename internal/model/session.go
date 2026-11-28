@@ -34,7 +34,8 @@ func (c Conversation) Validate() error {
 // agent runner. Compression creates a child segment; the parent keeps its
 // messages and records why it ended.
 const (
-	SessionEndReasonCompressed = "compressed"
+	SessionEndReasonCompressed  = "compressed"
+	SessionEndReasonInterrupted = "interrupted"
 
 	SessionMetadataContextSummary         = "context_summary"
 	SessionMetadataCompressedFrom         = "compressed_from"

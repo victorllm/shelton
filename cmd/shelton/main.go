@@ -1,7 +1,9 @@
 // Command shelton is the single binary entry point for the Shelton agent.
 //
-// M0 provides version output, config check, and the standalone chat frontend.
-// The resident runtime, gateway and scheduler are wired in later milestones.
+// M2 provides version output, config check, the resident runtime with its
+// local API, and the attach client. The standalone chat frontend remains
+// available for compatibility. The gateway and scheduler are wired in later
+// milestones.
 package main
 
 import (
@@ -30,6 +32,10 @@ func main() {
 		os.Exit(runConfigCommand(os.Args[2:]))
 	case "chat":
 		os.Exit(runChatCommand(os.Args[2:]))
+	case "serve":
+		os.Exit(runServeCommand(os.Args[2:]))
+	case "attach":
+		os.Exit(runAttachCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -50,9 +56,29 @@ func printUsage() {
 	fmt.Print(`Usage:
   shelton                     Print version
   shelton version             Print version
+  shelton serve               Start the resident runtime and local API
+  shelton attach              Attach to a running resident runtime
   shelton chat                Start a standalone conversation session
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
+
+Serve flags:
+  --socket PATH               Unix socket path override
+  --listen ADDR               unix:/path or tcp://127.0.0.1:port
+  --token-file PATH           TCP bearer token file
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE               Explicit config.yaml path
+
+Attach flags:
+  --session KEY               Session key or local user (default: cli:local:default)
+  --socket PATH               Unix socket path override
+  --server URL                TCP local API base URL (loopback only)
+  --token TOKEN               TCP bearer token
+  --token-file PATH           TCP bearer token file
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE               Explicit config.yaml path
 
 Chat flags:
   -q                          Read all stdin, run one turn and exit

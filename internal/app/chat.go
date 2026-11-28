@@ -73,6 +73,10 @@ type chatStore interface {
 	CreateSession(ctx context.Context, session model.Session) error
 	GetSession(ctx context.Context, id string) (model.Session, error)
 	ActiveSession(ctx context.Context, conversationID string) (model.Session, error)
+	Recover(ctx context.Context, now time.Time) (sqlite.Recovery, error)
+	ReactivateSession(ctx context.Context, sessionID string) (model.Session, error)
+	MarkTurnRunning(ctx context.Context, turnID, sessionID string) error
+	ClearTurnRunning(ctx context.Context, turnID string) error
 }
 
 // Chat runs the standalone chat frontend. It holds the profile runtime lock,
@@ -153,6 +157,16 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		}
 	}()
 
+	recovery, err := store.Recover(ctx, time.Now().UTC())
+	if err != nil {
+		return result, err
+	}
+	if len(recovery.InterruptedSessions) > 0 {
+		logger.Warn("marked sessions interrupted after an unclean shutdown",
+			observability.Component("app.chat"),
+			slog.Int("count", len(recovery.InterruptedSessions)))
+	}
+
 	router, err := factory.NewRouter(cfg, func(key string) string {
 		return res.Env[key]
 	})
@@ -211,7 +225,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			MaxTokens:     cfg.Model.MaxOutputTokens,
 			Temperature:   &temperature,
 			Logger:        logger,
-			EventSink:     events,
+			EventSink:     &turnStateSink{next: events, store: store, logger: logger},
 			Workspace:     cfg.Agent.Workspace,
 			Home:          res.Paths.Home(),
 			Memory:        memories,
@@ -683,6 +697,18 @@ func resolveChatSession(ctx context.Context, store chatStore, resume, modelSpec 
 		}
 		if session.Status == model.SessionActive {
 			return session.ID, true, nil
+		}
+		if session.Status == model.SessionInterrupted {
+			reactivated, reactivateErr := store.ReactivateSession(ctx, session.ID)
+			if reactivateErr != nil {
+				code := model.CodeOf(reactivateErr)
+				if code == "" || code == model.CodeUnknown {
+					code = model.CodeStore
+				}
+				return "", false, model.WrapErrorf(code, "app.chat.resume", reactivateErr,
+					"session %q is interrupted", resume)
+			}
+			return reactivated.ID, true, nil
 		}
 		// A compressed segment is ended; resumes follow the conversation to
 		// its current active child so the next turn does not fail.

@@ -1,0 +1,1072 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"shelton/internal/agent"
+	agentevent "shelton/internal/agent/event"
+	"shelton/internal/approval"
+	"shelton/internal/config"
+	"shelton/internal/localapi"
+	memorystore "shelton/internal/memory"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+	"shelton/internal/provider"
+	"shelton/internal/provider/factory"
+	"shelton/internal/session"
+	skillstore "shelton/internal/skill"
+	"shelton/internal/store/sqlite"
+	"shelton/internal/tool"
+)
+
+const (
+	// runtimeShutdownTimeout bounds actor and tool shutdown during Close.
+	runtimeShutdownTimeout = 15 * time.Second
+	// runtimeBindTimeout bounds a binding refresh after compression.
+	runtimeBindTimeout = 5 * time.Second
+	// runtimeSessionBuffer is the per-session event buffer. Slow attach
+	// clients lose progress events rather than stalling a turn.
+	runtimeSessionBuffer = 256
+)
+
+// RuntimeOptions configures the resident runtime. Home, Profile and
+// ConfigFile follow config.LoadAndValidate precedence.
+type RuntimeOptions struct {
+	Home       string
+	Profile    string
+	ConfigFile string
+	// Version is recorded in the profile lock for diagnostics.
+	Version string
+}
+
+// Runtime is the resident Shelton runtime: one process per profile that owns
+// SQLite, the agent runners, session actors, approvals and the local API's
+// dependencies. Frontends must use the local API instead of opening the
+// database directly (design.md §2.2).
+type Runtime struct {
+	cfg    *config.Config
+	paths  config.Paths
+	env    map[string]string
+	logger *slog.Logger
+	store  *sqlite.Store
+	router *provider.Router
+	// toolSet is the frozen tool snapshot shared by every session runner.
+	toolSet  *tool.Set
+	memories *memorystore.Manager
+	skills   *skillstore.Manager
+	tools    *chatTools
+	lock     *profileLock
+	logClose io.Closer
+	version  string
+
+	approvals      *approval.Broker
+	approvalEvents *approvalEventRouter
+
+	// createMu serializes session creation so concurrent requests for the same
+	// key cannot create duplicate conversations.
+	createMu sync.Mutex
+
+	mu       sync.Mutex
+	sessions map[string]*runtimeSession
+	closed   bool
+
+	closeOnce sync.Once
+}
+
+// OpenRuntime loads the profile configuration, takes the profile lock and
+// assembles the resident components. The caller must Close the runtime.
+func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) {
+	if ctx == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "app.runtime", "context is nil")
+	}
+	res, err := config.LoadAndValidate(config.Options{
+		Home:       options.Home,
+		Profile:    options.Profile,
+		ConfigFile: options.ConfigFile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	cfg := res.Config
+	if strings.TrimSpace(cfg.Model.Default) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "app.runtime",
+			fmt.Sprintf("model.default is not configured in %s; see config.example.yaml", res.ConfigPath))
+	}
+	if len(cfg.Providers) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "app.runtime",
+			fmt.Sprintf("no providers are configured in %s; see config.example.yaml", res.ConfigPath))
+	}
+	if err := res.Paths.EnsureDirs(); err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+
+	lock, err := acquireProfileLock(res.Paths, options.Version)
+	if err != nil {
+		return nil, err
+	}
+	// Every error path below must release the lock; a successful return hands
+	// it to Runtime.Close.
+	ok := false
+	defer func() {
+		if !ok {
+			_ = lock.Close()
+		}
+	}()
+
+	logger, logClose, err := observability.NewLogger(observability.LoggerOptions{
+		Level:  cfg.Logging.Level,
+		Format: cfg.Logging.Format,
+		File:   cfg.Logging.File,
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+	if logClose != nil {
+		defer func() {
+			if ok {
+				return
+			}
+			_ = logClose.Close()
+		}()
+	}
+
+	store, err := sqlite.Open(ctx, res.Paths.StateDB())
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !ok {
+			_ = store.Close()
+		}
+	}()
+
+	recovery, err := store.Recover(ctx, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if len(recovery.InterruptedSessions) > 0 {
+		logger.Warn("marked sessions interrupted after an unclean shutdown",
+			observability.Component("app.runtime"),
+			slog.Int("count", len(recovery.InterruptedSessions)),
+			slog.String("sessions", strings.Join(recovery.InterruptedSessions, ",")))
+	}
+
+	router, err := factory.NewRouter(cfg, func(key string) string {
+		return res.Env[key]
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	approvalRouter := newApprovalEventRouter(logger)
+	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
+	if mode == "" {
+		mode = approval.ModeManual
+	}
+	approvals, err := approval.New(approval.Options{
+		Mode:      mode,
+		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
+		Allowlist: cfg.Approvals.CommandAllowlist,
+		EventSink: approvalRouter,
+		Logger:    logger,
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.approval", err)
+	}
+
+	memories, err := memorystore.New(memorystore.Options{
+		Dir:         res.Paths.MemoriesDir(),
+		MemoryLimit: cfg.Memory.MemoryLimitChars,
+		UserLimit:   cfg.Memory.UserLimitChars,
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, logger)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !ok {
+			composed.Close()
+		}
+	}()
+
+	skills, err := skillstore.New(skillstore.Options{
+		Dir:              res.Paths.SkillsDir(),
+		ExternalDirs:     cfg.Skills.ExternalDirs,
+		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
+		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
+		Availability:     composed.Availability(),
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+	if err := composed.RegisterSkills(skills); err != nil {
+		return nil, err
+	}
+	availableTools, err := composed.Freeze(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	runtime := &Runtime{
+		cfg:            cfg,
+		paths:          res.Paths,
+		env:            res.Env,
+		logger:         logger,
+		store:          store,
+		router:         router,
+		toolSet:        availableTools,
+		memories:       memories,
+		skills:         skills,
+		tools:          composed,
+		lock:           lock,
+		logClose:       logClose,
+		version:        options.Version,
+		approvals:      approvals,
+		approvalEvents: approvalRouter,
+		sessions:       make(map[string]*runtimeSession),
+	}
+	ok = true
+	return runtime, nil
+}
+
+// Config returns the effective configuration. Callers must not mutate it.
+func (r *Runtime) Config() *config.Config { return r.cfg }
+
+// Paths returns the resolved profile paths.
+func (r *Runtime) Paths() config.Paths { return r.paths }
+
+// Logger returns the runtime logger.
+func (r *Runtime) Logger() *slog.Logger { return r.logger }
+
+// Close stops every session actor, closes tools and the store, and releases
+// the profile lock. It is idempotent.
+func (r *Runtime) Close() error {
+	var closeErr error
+	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		r.closed = true
+		sessions := make([]*runtimeSession, 0, len(r.sessions))
+		for _, managed := range r.sessions {
+			sessions = append(sessions, managed)
+		}
+		r.sessions = make(map[string]*runtimeSession)
+		r.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
+		defer cancel()
+		for _, managed := range sessions {
+			if err := managed.close(ctx); err != nil && closeErr == nil {
+				closeErr = err
+			}
+		}
+
+		if r.tools != nil {
+			r.tools.Close()
+		}
+		if r.store != nil {
+			if err := r.store.Close(); err != nil && closeErr == nil {
+				closeErr = err
+			}
+		}
+		if r.logClose != nil {
+			_ = r.logClose.Close()
+		}
+		if r.lock != nil {
+			if err := r.lock.Close(); err != nil && closeErr == nil {
+				closeErr = err
+			}
+		}
+	})
+	return closeErr
+}
+
+// Submit implements localapi.Runtime.
+func (r *Runtime) Submit(ctx context.Context, key, text string, queue bool) (localapi.Submitted, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return localapi.Submitted{}, err
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+			"message text is empty")
+	}
+	text, err = r.expandSkillCommand(ctx, text)
+	if err != nil {
+		return localapi.Submitted{}, err
+	}
+	var submitErr error
+	if queue {
+		submitErr = managed.actor.SubmitQueued(ctx, text)
+	} else {
+		submitErr = managed.actor.Submit(ctx, text)
+	}
+	if submitErr != nil {
+		return localapi.Submitted{}, submitErr
+	}
+	return localapi.Submitted{
+		Key:       managed.key,
+		SessionID: managed.actor.SessionID(),
+		Queued:    queue,
+	}, nil
+}
+
+// expandSkillCommand turns a /<skill> [args] line into the user message that
+// carries the skill body. Unknown slash text is submitted unchanged, matching
+// the standalone one-shot behavior.
+func (r *Runtime) expandSkillCommand(ctx context.Context, text string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", model.WrapError(model.CodeCanceled, "app.runtime.skill", err)
+	}
+	name, args, ok := splitSlashCommand(text)
+	if !ok || r.skills == nil {
+		return text, nil
+	}
+	expanded, found, err := r.skills.Command(name, args)
+	if err != nil {
+		return "", model.WrapError(model.CodeInternal, "app.runtime.skill", err)
+	}
+	if !found {
+		return text, nil
+	}
+	return expanded, nil
+}
+
+// Subscribe implements localapi.Runtime.
+func (r *Runtime) Subscribe(ctx context.Context, key string) (localapi.EventStream, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return managed.events.Subscribe(), nil
+}
+
+// ResolveApproval implements localapi.Runtime.
+func (r *Runtime) ResolveApproval(ctx context.Context, id, decision string) (localapi.ApprovalResult, error) {
+	id = strings.TrimSpace(id)
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	result := localapi.ApprovalResult{ApprovalID: id}
+	switch decision {
+	case "confirm":
+		err := r.approvals.ConfirmAlways(ctx, id)
+		if err != nil {
+			return result, mapApprovalError(err)
+		}
+		result.Decision = string(approval.DecisionAlways)
+		return result, nil
+	case "once", "session", "deny":
+		if err := r.approvals.Resolve(id, approval.Decision(decision)); err != nil {
+			return result, mapApprovalError(err)
+		}
+		result.Decision = decision
+		return result, nil
+	case "always":
+		err := r.approvals.Resolve(id, approval.DecisionAlways)
+		if err != nil {
+			if errors.Is(err, approval.ErrConfirmationRequired) {
+				result.Decision = decision
+				result.ConfirmationRequired = true
+				return result, nil
+			}
+			return result, mapApprovalError(err)
+		}
+		result.Decision = decision
+		return result, nil
+	default:
+		return result, model.NewError(model.CodeInvalidInput, "app.runtime.approval",
+			fmt.Sprintf("unsupported approval decision %q", decision))
+	}
+}
+
+func mapApprovalError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, approval.ErrUnknownRequest):
+		return model.WrapError(model.CodeNotFound, "app.runtime.approval", err)
+	case errors.Is(err, approval.ErrAlreadyResolved),
+		errors.Is(err, approval.ErrConfirmationPending),
+		errors.Is(err, approval.ErrDuplicateRequest):
+		return model.WrapError(model.CodeConflict, "app.runtime.approval", err)
+	case errors.Is(err, approval.ErrSessionRequired),
+		errors.Is(err, approval.ErrInvalidDecision),
+		errors.Is(err, approval.ErrInvalidRequest):
+		return model.WrapError(model.CodeInvalidInput, "app.runtime.approval", err)
+	default:
+		return model.WrapError(model.CodeInternal, "app.runtime.approval", err)
+	}
+}
+
+// SessionStatus implements localapi.Runtime.
+func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.SessionStatus, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return localapi.SessionStatus{}, err
+	}
+	sessionID := managed.actor.SessionID()
+	status := localapi.SessionStatus{
+		Key:            managed.key,
+		SessionID:      sessionID,
+		ConversationID: managed.conversationID,
+		State:          string(managed.actor.State()),
+		QueueMode:      managed.actor.QueueMode(),
+		Queued:         managed.actor.Pending(),
+		Model:          managed.modelSpec,
+	}
+	stored, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return localapi.SessionStatus{}, err
+	}
+	status.Status = string(stored.Status)
+	status.Messages = stored.MessageCount
+	status.PendingApprovals = managed.pendingApprovals(r.approvals.Pending())
+	return status, nil
+}
+
+// Interrupt implements localapi.Runtime.
+func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return managed.actor.Interrupt(), nil
+}
+
+// NewSession implements localapi.Runtime. Any running turn for the key is
+// canceled and the key is rebound to a fresh conversation.
+func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
+	key = strings.TrimSpace(key)
+	if err := session.ValidateKey(key); err != nil {
+		return "", err
+	}
+
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return "", model.NewError(model.CodeConflict, "app.runtime.new_session", "runtime is shutting down")
+	}
+	old := r.sessions[key]
+	delete(r.sessions, key)
+	r.mu.Unlock()
+	if old != nil {
+		old.beginClose()
+	}
+
+	now := time.Now().UTC()
+	conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "")
+	if err != nil {
+		return "", err
+	}
+	if err := r.store.BindSession(ctx, sqlite.Binding{
+		SessionKey:      key,
+		ConversationID:  conversationID,
+		ActiveSessionID: sessionID,
+		UpdatedAt:       now,
+	}); err != nil {
+		return "", err
+	}
+	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default)
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	r.sessions[key] = managed
+	r.mu.Unlock()
+
+	if old != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
+		defer cancel()
+		if err := old.close(closeCtx); err != nil {
+			r.logger.Warn("close previous session",
+				observability.Component("app.runtime"),
+				observability.SessionID(old.currentSessionID()),
+				observability.Err(err))
+		}
+	}
+	return sessionID, nil
+}
+
+// Messages implements localapi.Runtime.
+func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi.Messages, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return localapi.Messages{}, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	sessionID := managed.actor.SessionID()
+	history, err := r.store.Messages(ctx, sessionID)
+	if err != nil {
+		return localapi.Messages{}, err
+	}
+	displayable := make([]model.Message, 0, len(history))
+	for _, message := range history {
+		if message.Role == model.RoleUser || message.Role == model.RoleAssistant {
+			displayable = append(displayable, message)
+		}
+	}
+	if len(displayable) > limit {
+		displayable = displayable[len(displayable)-limit:]
+	}
+	messages := make([]localapi.Message, 0, len(displayable))
+	for _, message := range displayable {
+		messages = append(messages, localapi.Message{
+			ID:           message.ID,
+			Role:         string(message.Role),
+			Text:         message.Text(),
+			HasToolCalls: message.HasToolCalls(),
+			CreatedAt:    message.CreatedAt,
+		})
+	}
+	return localapi.Messages{Key: managed.key, SessionID: sessionID, Messages: messages}, nil
+}
+
+// session returns the managed session for key, creating it on first use.
+func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, error) {
+	key = strings.TrimSpace(key)
+	if err := session.ValidateKey(key); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	if managed := r.sessions[key]; managed != nil {
+		r.mu.Unlock()
+		return managed, nil
+	}
+	r.mu.Unlock()
+
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	if managed := r.sessions[key]; managed != nil {
+		r.mu.Unlock()
+		return managed, nil
+	}
+	r.mu.Unlock()
+
+	managed, err := r.openManagedSession(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		_ = managed.close(context.Background())
+		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	r.sessions[key] = managed
+	r.mu.Unlock()
+	return managed, nil
+}
+
+// openManagedSession resolves the key's persisted binding or creates a new
+// conversation. Caller must hold createMu.
+func (r *Runtime) openManagedSession(ctx context.Context, key string) (*runtimeSession, error) {
+	binding, err := r.store.Binding(ctx, key)
+	if err != nil {
+		if !model.IsCode(err, model.CodeNotFound) {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "")
+		if err != nil {
+			return nil, err
+		}
+		if err := r.store.BindSession(ctx, sqlite.Binding{
+			SessionKey:      key,
+			ConversationID:  conversationID,
+			ActiveSessionID: sessionID,
+			UpdatedAt:       now,
+		}); err != nil {
+			return nil, err
+		}
+		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default)
+	}
+
+	active, err := r.resolveActiveSegment(ctx, binding)
+	if err != nil {
+		return nil, err
+	}
+	modelSpec := strings.TrimSpace(active.Model)
+	if modelSpec == "" {
+		modelSpec = r.cfg.Model.Default
+	}
+	return r.newRuntimeSession(ctx, key, binding.ConversationID, active.ID, modelSpec)
+}
+
+// resolveActiveSegment follows a binding whose segment was ended by
+// compression, rebinding the key to the conversation's current active child.
+func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Binding) (model.Session, error) {
+	stored, err := r.store.GetSession(ctx, binding.ActiveSessionID)
+	if err == nil {
+		switch stored.Status {
+		case model.SessionActive:
+			return stored, nil
+		case model.SessionInterrupted:
+			// Startup recovery marks crashed turns; reopening keeps the
+			// original segment so attach and --resume see its history.
+			reactivated, reactivateErr := r.store.ReactivateSession(ctx, stored.ID)
+			if reactivateErr != nil {
+				return model.Session{}, reactivateErr
+			}
+			r.logger.Info("reopened interrupted session",
+				observability.Component("app.runtime"),
+				observability.SessionID(reactivated.ID))
+			return reactivated, nil
+		}
+	}
+	if err != nil && !model.IsCode(err, model.CodeNotFound) {
+		return model.Session{}, err
+	}
+
+	active, activeErr := r.store.ActiveSession(ctx, binding.ConversationID)
+	if activeErr == nil {
+		if active.ID == binding.ActiveSessionID {
+			return active, nil
+		}
+		if err := r.store.BindSession(ctx, sqlite.Binding{
+			SessionKey:      binding.SessionKey,
+			ConversationID:  binding.ConversationID,
+			ActiveSessionID: active.ID,
+			UserID:          binding.UserID,
+			UpdatedAt:       time.Now().UTC(),
+		}); err != nil {
+			return model.Session{}, err
+		}
+		return active, nil
+	}
+	if !model.IsCode(activeErr, model.CodeNotFound) {
+		return model.Session{}, activeErr
+	}
+
+	// The whole conversation is closed but its binding survives. Start a new
+	// active segment under the same conversation so history remains linked.
+	parentID := binding.ActiveSessionID
+	now := time.Now().UTC()
+	sessionID, err := newID("sess")
+	if err != nil {
+		return model.Session{}, err
+	}
+	created := model.Session{
+		ID:              sessionID,
+		ConversationID:  binding.ConversationID,
+		ParentSessionID: parentID,
+		Source:          model.SourceCLI,
+		Model:           r.cfg.Model.Default,
+		Status:          model.SessionActive,
+		StartedAt:       now,
+	}
+	if err := r.store.CreateSession(ctx, created); err != nil {
+		return model.Session{}, err
+	}
+	if err := r.store.BindSession(ctx, sqlite.Binding{
+		SessionKey:      binding.SessionKey,
+		ConversationID:  binding.ConversationID,
+		ActiveSessionID: created.ID,
+		UserID:          binding.UserID,
+		UpdatedAt:       now,
+	}); err != nil {
+		return model.Session{}, err
+	}
+	return created, nil
+}
+
+// createConversation creates a CLI conversation and its first active session.
+func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now time.Time, parentSessionID string) (string, string, error) {
+	conversationID, err := newID("conv")
+	if err != nil {
+		return "", "", err
+	}
+	conversation := model.Conversation{
+		ID:        conversationID,
+		Kind:      model.ConversationCLI,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := r.store.CreateConversation(ctx, conversation); err != nil {
+		return "", "", err
+	}
+	sessionID, err := newID("sess")
+	if err != nil {
+		return "", "", err
+	}
+	created := model.Session{
+		ID:              sessionID,
+		ConversationID:  conversationID,
+		ParentSessionID: parentSessionID,
+		Source:          model.SourceCLI,
+		Model:           modelSpec,
+		Status:          model.SessionActive,
+		StartedAt:       now,
+	}
+	if err := r.store.CreateSession(ctx, created); err != nil {
+		return "", "", err
+	}
+	return conversationID, sessionID, nil
+}
+
+// newRuntimeSession builds the per-session runner, event bus and actor.
+func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, sessionID, modelSpec string) (*runtimeSession, error) {
+	events := agentevent.NewBus(agentevent.Options{Buffer: runtimeSessionBuffer})
+	managed := &runtimeSession{
+		runtime:        r,
+		key:            key,
+		conversationID: conversationID,
+		modelSpec:      modelSpec,
+		sessionIDs:     map[string]struct{}{sessionID: {}},
+		current:        sessionID,
+		events:         events,
+		watchDone:      make(chan struct{}),
+	}
+	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession}
+	runner, err := r.buildRunner(modelSpec, &turnStateSink{next: sink, store: r.store, logger: r.logger})
+	if err != nil {
+		events.Close()
+		return nil, err
+	}
+	managed.runner = runner
+	actor, err := session.New(session.Options{
+		SessionID:        sessionID,
+		Key:              key,
+		Runner:           runner,
+		QueueWhenRunning: r.cfg.Agent.InterruptBehavior == "queue",
+		Logger:           r.logger,
+	})
+	if err != nil {
+		events.Close()
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.actor", err)
+	}
+	managed.actor = actor
+	r.approvalEvents.register(sessionID, events)
+	go managed.watch()
+	return managed, nil
+}
+
+func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Runner, error) {
+	target, err := r.router.Resolve(modelSpec)
+	if err != nil {
+		return nil, err
+	}
+	temperature := r.cfg.Model.Temperature
+	return agent.NewRunner(r.store, target, agent.Options{
+		MaxIterations: r.cfg.Agent.MaxIterations,
+		MaxTokens:     r.cfg.Model.MaxOutputTokens,
+		Temperature:   &temperature,
+		Logger:        r.logger,
+		EventSink:     sink,
+		Workspace:     r.cfg.Agent.Workspace,
+		Home:          r.paths.Home(),
+		Memory:        r.memories,
+		Skills:        r.skills,
+
+		ProtectLastN:       r.cfg.Context.ProtectLastN,
+		PreflightThreshold: r.cfg.Context.PreflightThreshold,
+		MicroCompactChars:  r.cfg.Context.MicroCompactChars,
+		ArtifactsDir:       r.paths.ArtifactsDir(),
+		Tools:              r.toolSet,
+	})
+}
+
+// runtimeSession owns one session key's actor, runner and event bus.
+type runtimeSession struct {
+	runtime        *Runtime
+	key            string
+	conversationID string
+	modelSpec      string
+	runner         *agent.Runner
+	actor          *session.Actor
+	events         *agentevent.Bus
+	watchDone      chan struct{}
+
+	mu         sync.Mutex
+	sessionIDs map[string]struct{}
+	current    string
+	closed     bool
+}
+
+func (s *runtimeSession) watch() {
+	defer close(s.watchDone)
+	for outcome := range s.actor.Outcomes() {
+		if outcome.Turn.SessionID != "" {
+			s.adopt(outcome.Turn.SessionID, true)
+		}
+		if outcome.Err != nil && !model.IsCode(outcome.Err, model.CodeCanceled) {
+			s.runtime.logger.Warn("session turn failed",
+				observability.Component("app.runtime"),
+				observability.SessionID(outcome.Turn.SessionID),
+				observability.Err(outcome.Err))
+		}
+	}
+}
+
+// observeEventSession registers a segment id seen in an event. Compression can
+// switch the segment mid-turn; approval events must already be routable before
+// the turn outcome arrives.
+func (s *runtimeSession) observeEventSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if _, known := s.sessionIDs[sessionID]; known {
+		s.mu.Unlock()
+		return
+	}
+	s.sessionIDs[sessionID] = struct{}{}
+	s.current = sessionID
+	s.mu.Unlock()
+	s.runtime.approvalEvents.register(sessionID, s.events)
+}
+
+// adopt records a completed turn's active segment and rebinds the key when the
+// conversation moved to a compressed child.
+func (s *runtimeSession) adopt(sessionID string, rebind bool) {
+	if sessionID == "" {
+		return
+	}
+	s.observeEventSession(sessionID)
+	if !rebind {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || !s.isCurrent() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runtimeBindTimeout)
+	defer cancel()
+	if err := s.runtime.store.BindSession(ctx, sqlite.Binding{
+		SessionKey:      s.key,
+		ConversationID:  s.conversationID,
+		ActiveSessionID: sessionID,
+		UpdatedAt:       time.Now().UTC(),
+	}); err != nil {
+		s.runtime.logger.Warn("refresh session binding",
+			observability.Component("app.runtime"),
+			observability.SessionID(sessionID),
+			observability.Err(err))
+	}
+}
+
+func (s *runtimeSession) isCurrent() bool {
+	s.runtime.mu.Lock()
+	defer s.runtime.mu.Unlock()
+	return !s.runtime.closed && s.runtime.sessions[s.key] == s
+}
+
+func (s *runtimeSession) currentSessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current
+}
+
+// knownSessionIDs returns every segment observed for this session key.
+func (s *runtimeSession) knownSessionIDs() map[string]struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	known := make(map[string]struct{}, len(s.sessionIDs))
+	for id := range s.sessionIDs {
+		known[id] = struct{}{}
+	}
+	return known
+}
+
+func (s *runtimeSession) pendingApprovals(all []approval.Request) []localapi.PendingApproval {
+	known := s.knownSessionIDs()
+	pending := make([]localapi.PendingApproval, 0, len(all))
+	for _, request := range all {
+		if _, ok := known[request.SessionID]; !ok {
+			continue
+		}
+		pending = append(pending, localapi.PendingApproval{
+			ID:       request.ID,
+			ToolName: request.ToolName,
+			Command:  request.Command,
+		})
+	}
+	return pending
+}
+
+// beginClose prevents binding refreshes from a session being replaced.
+func (s *runtimeSession) beginClose() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}
+
+// close stops the actor, then tears down the event bus and approval routes.
+func (s *runtimeSession) close(ctx context.Context) error {
+	s.beginClose()
+	var closeErr error
+	if s.actor != nil {
+		if err := s.actor.Close(ctx); err != nil {
+			closeErr = err
+		}
+	}
+	s.runtime.approvalEvents.unregister(s.knownSessionIDs(), s.events)
+	if s.events != nil {
+		s.events.Close()
+	}
+	select {
+	case <-s.watchDone:
+	case <-ctx.Done():
+	}
+	return closeErr
+}
+
+// sessionEventSink forwards runner events to the session bus and records any
+// new segment ids for approval routing.
+type sessionEventSink struct {
+	bus     *agentevent.Bus
+	observe func(string)
+}
+
+func (s *sessionEventSink) Emit(ctx context.Context, event model.Event) {
+	if s.observe != nil && event.SessionID != "" {
+		s.observe(event.SessionID)
+	}
+	s.bus.Emit(ctx, event)
+}
+
+// approvalEventRouter routes process-wide approval events to the event bus of
+// the session that owns them. Bucket events are emitted without a session id,
+// so the router remembers which bus saw the matching request.
+type approvalEventRouter struct {
+	logger *slog.Logger
+
+	mu         sync.Mutex
+	bySession  map[string]*agentevent.Bus
+	byApproval map[string]*agentevent.Bus
+	all        map[*agentevent.Bus]struct{}
+}
+
+func newApprovalEventRouter(logger *slog.Logger) *approvalEventRouter {
+	return &approvalEventRouter{
+		logger:     logger,
+		bySession:  make(map[string]*agentevent.Bus),
+		byApproval: make(map[string]*agentevent.Bus),
+		all:        make(map[*agentevent.Bus]struct{}),
+	}
+}
+
+func (r *approvalEventRouter) register(sessionID string, bus *agentevent.Bus) {
+	if sessionID == "" || bus == nil {
+		return
+	}
+	r.mu.Lock()
+	r.bySession[sessionID] = bus
+	r.all[bus] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *approvalEventRouter) unregister(sessionIDs map[string]struct{}, bus *agentevent.Bus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range sessionIDs {
+		if r.bySession[id] == bus {
+			delete(r.bySession, id)
+		}
+	}
+	delete(r.all, bus)
+	for id, target := range r.byApproval {
+		if target == bus {
+			delete(r.byApproval, id)
+		}
+	}
+}
+
+// Emit implements approval.EventSink.
+func (r *approvalEventRouter) Emit(ctx context.Context, event model.Event) {
+	approvalID := approvalIDFromEvent(event)
+	switch event.Type {
+	case model.EventApprovalRequested:
+		r.mu.Lock()
+		bus := r.bySession[event.SessionID]
+		if approvalID != "" {
+			if bus != nil {
+				r.byApproval[approvalID] = bus
+			} else {
+				delete(r.byApproval, approvalID)
+			}
+		}
+		buses := r.targetsLocked(bus)
+		r.mu.Unlock()
+		emitToAll(ctx, buses, event)
+	case model.EventApprovalResolved:
+		r.mu.Lock()
+		bus := r.byApproval[approvalID]
+		delete(r.byApproval, approvalID)
+		buses := r.targetsLocked(bus)
+		r.mu.Unlock()
+		emitToAll(ctx, buses, event)
+	default:
+		r.mu.Lock()
+		buses := r.targetsLocked(nil)
+		r.mu.Unlock()
+		emitToAll(ctx, buses, event)
+	}
+}
+
+// targetsLocked returns the preferred bus when known, otherwise every
+// registered bus. Approval events carry no secrets beyond the pending command;
+// an unroutable event is delivered rather than dropped.
+func (r *approvalEventRouter) targetsLocked(preferred *agentevent.Bus) []*agentevent.Bus {
+	if preferred != nil {
+		return []*agentevent.Bus{preferred}
+	}
+	buses := make([]*agentevent.Bus, 0, len(r.all))
+	for bus := range r.all {
+		buses = append(buses, bus)
+	}
+	return buses
+}
+
+func emitToAll(ctx context.Context, buses []*agentevent.Bus, event model.Event) {
+	for _, bus := range buses {
+		bus.Emit(ctx, event)
+	}
+}
+
+func approvalIDFromEvent(event model.Event) string {
+	if len(event.Data) == 0 {
+		return ""
+	}
+	var payload struct {
+		ApprovalID string `json:"approval_id"`
+	}
+	if err := json.Unmarshal(event.Data, &payload); err != nil {
+		return ""
+	}
+	return payload.ApprovalID
+}
