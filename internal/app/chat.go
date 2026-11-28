@@ -19,6 +19,7 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider/factory"
+	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 )
 
@@ -164,6 +165,20 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 
+	// No tools are registered in the M1 chat runtime yet. Skills that require
+	// tools or toolsets are therefore hidden; conditional filtering starts
+	// reflecting live availability when the tool loop is wired in.
+	skills, err := skillstore.New(skillstore.Options{
+		Dir:              res.Paths.SkillsDir(),
+		ExternalDirs:     cfg.Skills.ExternalDirs,
+		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
+		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
+		Availability:     skillstore.Availability{},
+	})
+	if err != nil {
+		return result, model.WrapError(model.CodeInternal, "app.chat", err)
+	}
+
 	temperature := cfg.Model.Temperature
 	runner, err := agent.NewRunner(store, target, agent.Options{
 		MaxIterations: cfg.Agent.MaxIterations,
@@ -174,6 +189,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		Workspace:     cfg.Agent.Workspace,
 		Home:          res.Paths.Home(),
 		Memory:        memories,
+		Skills:        skills,
 	})
 	if err != nil {
 		return result, err
@@ -188,6 +204,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		runner:    runner,
 		store:     store,
 		events:    events,
+		skills:    skills,
 		sessionID: sessionID,
 		modelSpec: cfg.Model.Default,
 		in:        in,
@@ -207,6 +224,7 @@ type chatRuntime struct {
 	runner    *agent.Runner
 	store     chatStore
 	events    *agentevent.Bus
+	skills    *skillstore.Manager
 	sessionID string
 	modelSpec string
 	in        io.Reader
@@ -224,6 +242,12 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 	if text == "" {
 		return result, model.NewError(model.CodeInvalidInput, "app.chat.input",
 			"no input on stdin; pipe a prompt or omit -q for interactive mode")
+	}
+	// A /<skill> invocation is expanded into a normal user message. Unknown
+	// slash text is preserved for backward compatibility in one-shot mode.
+	text, _, err = c.expandSkillCommand(ctx, text)
+	if err != nil {
+		return result, err
 	}
 
 	fmt.Fprintf(c.errOut, "session: %s\n", c.sessionID)
@@ -295,8 +319,19 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 				continue
 			}
 			if strings.HasPrefix(line, "/") {
-				fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", line)
-				continue
+				expanded, found, err := c.expandSkillCommand(ctx, line)
+				if err != nil {
+					if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
+						return result, canceledChatError(ctx, err)
+					}
+					fmt.Fprintf(c.errOut, "error: %v\n", err)
+					continue
+				}
+				if !found {
+					fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", line)
+					continue
+				}
+				line = expanded
 			}
 
 			turn, streamed, err := c.runTurn(ctx, line)
@@ -324,6 +359,42 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 			}
 		}
 	}
+}
+
+// expandSkillCommand turns a /<skill> [args] line into the user message that
+// carries the skill body. Expansion never touches the system prompt, so the
+// prompt cache stays valid across ordinary and skill-invoked turns.
+func (c *chatRuntime) expandSkillCommand(ctx context.Context, line string) (string, bool, error) {
+	name, args, ok := splitSlashCommand(line)
+	if !ok || c.skills == nil {
+		return line, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, canceledChatError(ctx, err)
+	}
+	text, found, err := c.skills.Command(name, args)
+	if err != nil {
+		return "", false, model.WrapError(model.CodeInternal, "app.chat.skill", err)
+	}
+	if !found {
+		return line, false, nil
+	}
+	return text, true, nil
+}
+
+func splitSlashCommand(line string) (name, args string, ok bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "/") {
+		return "", "", false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(line, "/"))
+	if rest == "" {
+		return "", "", false
+	}
+	if index := strings.IndexAny(rest, " \t"); index >= 0 {
+		return rest[:index], strings.TrimSpace(rest[index:]), true
+	}
+	return rest, "", true
 }
 
 func resolveChatSession(ctx context.Context, store chatStore, resume, modelSpec string) (string, bool, error) {
@@ -487,9 +558,10 @@ func writeBanner(w io.Writer, version, profile, home, modelSpec, sessionID strin
 
 func writeHelp(w io.Writer) {
 	fmt.Fprint(w, `Commands:
-  /help  Show this help
-  /new   Start a new conversation session
-  /exit  Quit
+  /help            Show this help
+  /new             Start a new conversation session
+  /<skill> [args]  Apply an installed skill to this request
+  /exit            Quit
 
 Anything else is sent to the agent.
 `)
