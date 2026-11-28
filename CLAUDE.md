@@ -11,7 +11,7 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - SQLite（WAL + FTS5）保存会话/任务/审计；Markdown 文件保存 `SOUL.md`、`MEMORY.md`、`USER.md`、`SKILL.md`。
 - Agent 核心统一服务 CLI、Telegram/Webhook、cron、子 Agent、HTTP。
 
-**当前状态**：M0-05 已完成，仓库中已有 Go 工程骨架、CI、配置、安全日志和 `internal/model` 领域模型/消息不变量。当前二进制还不能对话。下一步是 `PLAN.md` 中的 `M0-06`（SQLite 存储与迁移）。
+**当前状态**：M0 已完成（2026-11-28）。`shelton chat` 可用 OpenAI-compatible 端点连续对话，消息持久化到 SQLite，支持 `-q`、`--resume`、`/help`、`/new`、`/exit` 和 Ctrl-C；工具、流式、常驻 runtime 属于后续里程碑。下一步是 `PLAN.md` 中的 `M1-01`（事件总线与流式输出），开始前先确认 M0 门禁记录。
 
 ## 2. 唯一事实来源
 
@@ -76,17 +76,19 @@ go test -race ./...
 CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
 ```
 
-当前（M0-04）可用：
+当前（M0-11）可用：
 
 ```bash
 go run ./cmd/shelton          # 打印版本
 go run ./cmd/shelton config check --home /tmp/shelton-home --config config.example.yaml
+go run ./cmd/shelton chat     # standalone REPL（需要可用的模型配置与密钥）
+go run ./cmd/shelton chat -q  # 从 stdin 单轮对话
+go run ./cmd/shelton chat --resume <session-id>
 ```
 
 后续里程碑将提供：
 
 ```bash
-shelton chat --standalone
 shelton serve
 shelton doctor
 ```
@@ -308,4 +310,4 @@ cmd/app → agent/gateway/cron/subagent
 - 执行计划与当前任务：[PLAN.md](./PLAN.md)
 - 上游参考：Hermes Agent 官方文档 <https://hermes-agent.nousresearch.com/docs>；仓库 <https://github.com/NousResearch/hermes-agent>
 
-最后更新：2026-11-25（项目初始化，仅设计/计划阶段）
+最后更新：2026-11-28（M0 完成，chat standalone 可用）

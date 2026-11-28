@@ -2,16 +2,20 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：M0-05 领域模型。二进制支持版本输出和 `config check`，尚不能对话。
+> 当前状态：**M0 已完成**（2026-11-28）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，消息写入 SQLite，退出后可用 `--resume` 恢复。工具、流式输出、常驻 gateway、记忆与技能尚未实现。
+>
 > 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)。
 
-## 设计要点
+## M0 能做什么
 
-- 模块化单体：一个二进制同时承载 CLI/TUI、gateway、cron、本地 API。
-- 每个 profile 一个运行时进程；CLI 通过本地 IPC 附着。
-- SQLite（WAL + FTS5）保存会话与状态；Markdown 保存记忆与技能。
-- 模型无关：OpenAI-compatible、OpenAI Responses、Anthropic Messages。
-- 默认安全：gateway 默认拒绝、危险命令审批、硬黑名单、可选容器沙箱。
+- `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
+- `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
+- `shelton chat --resume <session-id>`：恢复已有会话及其历史。
+- 交互命令：`/help`、`/new`、`/exit`；Ctrl-C 取消当前 turn 并以退出码 130 退出。
+- `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
+- 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
+
+M0 只实现 `openai_chat`（OpenAI Chat Completions 兼容）的**非流式** adapter。`openai_responses`、`anthropic_messages` 可以被配置解析，但 adapter 属于后续里程碑。
 
 ## 要求
 
@@ -19,24 +23,136 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 构建不要求 CGO（`CGO_ENABLED=0`）
 - `go test -race` 需要可用的 C 工具链
 
-## 构建与运行
+## 快速开始（约 5 分钟）
+
+### 1. 构建
 
 ```bash
 make build
-./bin/shelton
-./bin/shelton config check --home /tmp/shelton-home --config config.example.yaml
+./bin/shelton version
+
+# 或安装到 $(go env GOBIN)/shelton
+go install ./cmd/shelton
 ```
 
-当前预期输出类似：
+### 2. 创建 home 与配置
+
+```bash
+export SHELTON_HOME=~/.shelton
+mkdir -p "$SHELTON_HOME"
+cp config.example.yaml "$SHELTON_HOME/config.yaml"
+cp .env.example "$SHELTON_HOME/.env"
+chmod 600 "$SHELTON_HOME/.env"
+```
+
+`config.example.yaml` 默认使用 OpenRouter。编辑 `$SHELTON_HOME/.env` 填入：
+
+```bash
+OPENROUTER_API_KEY=你的密钥
+```
+
+也可以直接使用任意 OpenAI-compatible 端点。例如把 `config.yaml` 的 `model` 和 `providers` 替换为：
+
+```yaml
+config_version: 1
+model:
+  default: local/gpt-4o-mini
+  max_output_tokens: 4096
+providers:
+  local:
+    type: openai_chat
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+logging:
+  level: info
+  format: text
+  file: "${SHELTON_HOME}/logs/shelton.log"
+```
+
+并在 `.env` 中写入 `OPENAI_API_KEY=...`。本地端点如果不需要密钥，可以省略 `api_key_env`。
+
+检查配置：
+
+```bash
+./bin/shelton config check
+```
+
+### 3. 首次对话
+
+```bash
+./bin/shelton chat
+```
+
+启动后会显示 profile、home、model 和 session id。直接输入内容即可对话：
 
 ```text
-shelton dev (commit none, built unknown, linux/amd64)
-config:  /home/.../config.example.yaml
-status:  found
-home:    /tmp/shelton-home
+Shelton dev (standalone)
 profile: default
-configuration ok
+home:    /home/you/.shelton
+model:   openrouter/anthropic/claude-sonnet-4.6
+session: sess-...
+Type /help for commands, /exit to quit.
+> 你好，请用三句话介绍你自己。
+...
 ```
+
+`/exit` 退出。记下 session id，之后恢复会话：
+
+```bash
+./bin/shelton chat --resume sess-...
+```
+
+单轮模式：
+
+```bash
+printf '用一句话解释 goroutine。\n' | ./bin/shelton chat -q
+```
+
+`-q` 模式下 assistant 文本写到 stdout，session id 和 usage 提示写到 stderr，方便脚本使用。
+
+## M0 演示与验收
+
+自动化的可重复演示（不需要真实密钥）：
+
+```bash
+go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
+```
+
+该测试会：
+
+1. 在 `t.TempDir()` 中创建全新的 `SHELTON_HOME`、`config.yaml` 和 `.env`。
+2. 构建真实 CLI 二进制，并启动一个本地 OpenAI-compatible fake endpoint。
+3. 启动 CLI 完成第一轮对话，然后 `/exit`。
+4. 以新进程运行 `shelton chat --resume <session> -q`，验证历史消息进入第二次请求。
+5. 检查消息已持久化到 SQLite，并确认模拟 API key 没有出现在日志、数据库或 CLI 输出中。
+
+使用真实端点的验收步骤：
+
+```bash
+export SHELTON_HOME=$(mktemp -d)
+mkdir -p "$SHELTON_HOME"
+cp config.example.yaml "$SHELTON_HOME/config.yaml"
+cp .env.example "$SHELTON_HOME/.env"
+chmod 600 "$SHELTON_HOME/.env"
+# 编辑 config.yaml / .env，填入真实 OpenAI-compatible 端点和密钥
+./bin/shelton config check
+printf '记住数字 42。\n' | ./bin/shelton chat -q
+# 记录 stderr 中的 session id
+printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session-id> -q
+```
+
+最后一条命令应能基于历史回答“42”。
+
+## 已知限制（M0）
+
+- 仅支持非流式 `openai_chat`；`openai_responses`/`anthropic_messages` adapter 尚未实现。
+- 没有工具调用、文件/终端访问、记忆、技能、上下文压缩。
+- 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
+- 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
+- 退出或 `/new` 不写入 session 结束标记；session 状态在 M0 始终为 `active`。
+- 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突。
+- CI 与自动化测试只使用本地 fake endpoint，不访问真实模型；真实端点需要自备密钥手动验证。
+- 数据库以明文保存消息内容（这是 local-first 设计的一部分）；密钥、token 不应出现在消息中。日志会脱敏，但不能替代“不记录密钥”的约定。
 
 ## 开发命令
 
@@ -56,25 +172,67 @@ make check      # fmt-check + vet + test + test-race + build
 make GO=/path/to/go GOFMT=/path/to/gofmt check
 ```
 
-## 项目结构（M0-03 骨架）
+## 项目结构
+
+当前 M0 实现：
 
 ```text
-cmd/shelton/          # 单二进制入口
-internal/app/         # composition root（后续装配 runtime）
-internal/config/      # 配置、home、profile
-internal/model/       # 核心领域类型
-internal/store/       # SQLite 持久化
-internal/provider/    # 模型 provider 抽象
-internal/agent/       # Agent 循环
-internal/prompt/      # prompt 组装
-internal/observability/
-config.example.yaml    # 配置样例
-.env.example           # 环境变量样例（不含真实密钥）
+cmd/shelton/          # 单二进制入口、chat/config CLI
+internal/app/         # composition root、standalone chat、profile 锁
+internal/agent/       # 最小 turn 循环与持久化
+internal/config/      # 配置、home、profile、.env
+internal/ctxmgr/      # token 估算
+internal/model/       # Message/Session/Usage 等纯类型与不变量
+internal/observability/ # slog、脱敏、panic 边界
+internal/prompt/      # 固定 system prompt 与快照
+internal/provider/    # provider 接口、router、fake
+internal/provider/openai_chat/ # OpenAI Chat Completions adapter
+internal/provider/factory/     # 从配置构建 router
+internal/store/sqlite/         # SQLite、迁移、repository
+config.example.yaml   # 配置样例
+.env.example          # 环境变量样例（不含真实密钥）
 Makefile
 design.md
 PLAN.md
 CLAUDE.md
 ```
+
+## 配置与 Profile
+
+默认目录：
+
+- Linux/macOS：`~/.shelton`
+- Windows：`%LOCALAPPDATA%\shelton`
+- 覆盖：`SHELTON_HOME`、`--home`、`--profile`
+
+命名 profile 位于 `<home>/profiles/<name>/`，拥有独立的 config、SQLite、日志和运行目录；`--profile default` 使用根目录。命名 profile 会加载 base `.env` 作为共享密钥，再由自己的 `.env` 覆盖；进程环境变量优先级最高。
+
+配置规则：
+
+- 优先级：CLI flags > 环境变量 > `.env` > `config.yaml` > 内置默认值。
+- `config_version: 1`；未知字段会导致解析失败（严格校验）。
+- 支持 `${VAR}` 环境变量插值；密钥建议只放在 `.env`，使用 `api_key_env` 引用。
+- `.env` 建议权限 `0600`；权限过宽会在 `config check` 中给出警告。
+- `config check` 退出码：`0` 表示无错误（警告不失败），`1` 表示配置错误，`2` 表示参数错误。
+
+`chat` 会按需创建 home 下的目录、SQLite 数据库和日志文件；它不会自动创建 `config.yaml` 或 `.env`。
+
+## 数据与安全
+
+- 会话、消息、usage 保存在 `$SHELTON_HOME/state.db`（SQLite，WAL + FTS5）。
+- 日志写在 `logging.file` 指定的文件，文件权限 `0600`，目录 `0700`；所有日志 message/attrs 经过脱敏 handler。
+- API key 通过 `api_key_env` 从 `.env` 或进程环境读取，不写入数据库；`config check` 会警告直接写在 `config.yaml` 中的密钥。
+- 工具输出、网页、技能、记忆在 M1 起接入；接入后一律视为不可信数据，不拼进 system prompt 作为指令。
+- M0 没有 gateway，因此不存在未授权用户触发 Agent 的路径；gateway 默认拒绝策略在 M2 实现时生效。
+
+## CI
+
+GitHub Actions 工作流：`.github/workflows/ci.yml`
+
+- `test`：Linux/amd64 上执行 `fmt-check`、`vet`、`test`、`test-race`、`CGO_ENABLED=0` 构建和版本输出 smoke test。
+- `cross-build`：交叉编译 Linux amd64/arm64、macOS amd64/arm64、Windows amd64。
+- 本地等价检查：`make check`。
+- CI 不访问真实模型、Telegram 或外部业务服务。
 
 ## 领域模型
 
@@ -89,51 +247,9 @@ CLAUDE.md
 
 - `internal/observability` 提供 `slog` 初始化：text/json、级别过滤、stderr 或文件输出。
 - 文件日志权限 `0600`，目录 `0700`；日志轮转与审计文件后续实现。
-- 所有日志 message 和 attrs 经过 redacting handler；API key、Bearer/Authorization、password/token/secret、私钥块、URL 凭据等会被替换为 `[REDACTED]`。
+- API key、Bearer/Authorization、password/token/secret、私钥块、URL 凭据等会被替换为 `[REDACTED]`。
 - session/tool 边界使用 `observability.Recover(value, logger, component)` 或 `observability.Protect`，panic 转为错误，不拖垮进程。
 - 脱敏是纵深防御的一部分，不能替代“不记录密钥”的编码约定。
-
-## CI
-
-GitHub Actions 工作流：`.github/workflows/ci.yml`
-
-- `test`：Linux/amd64 上执行 `fmt-check`、`vet`、`test`、`test-race`、`CGO_ENABLED=0` 构建和版本输出 smoke test。
-- `cross-build`：交叉编译 Linux amd64/arm64、macOS amd64/arm64、Windows amd64。
-- 本地等价检查：`make check`。
-- CI 不访问真实模型、Telegram 或外部业务服务。
-
-## 配置与 Profile
-
-默认目录：
-
-- Linux/macOS：`~/.shelton`
-- Windows：`%LOCALAPPDATA%\shelton`
-- 覆盖：`SHELTON_HOME`、`--home`、`--profile`
-
-命名 profile 位于 `<home>/profiles/<name>/`，拥有独立的 config、SQLite、记忆、技能、日志和运行目录；`--profile default` 使用根目录。命名 profile 会加载 base `.env` 作为共享密钥，再由自己的 `.env` 覆盖；进程环境变量优先级最高。
-
-首次配置：
-
-```bash
-mkdir -p ~/.shelton
-cp config.example.yaml ~/.shelton/config.yaml
-cp .env.example ~/.shelton/.env
-chmod 600 ~/.shelton/.env
-# 编辑 ~/.shelton/config.yaml 和 ~/.shelton/.env
-
-./bin/shelton config check
-./bin/shelton config check --profile coder
-```
-
-配置规则：
-
-- 优先级：CLI flags > 环境变量 > `.env` > `config.yaml` > 内置默认值。
-- `config_version: 1`；未知字段导致解析失败（严格校验）。
-- 支持 `${VAR}` 环境变量插值；密钥建议只放在 `.env`，使用 `api_key_env` 引用。
-- `.env` 建议权限 `0600`；权限过宽会在 `config check` 中给出警告。
-- `config check` 退出码：`0` 表示无错误（警告不失败），`1` 表示配置错误，`2` 表示参数错误。
-
-当前最小实现尚未创建目录或数据库；`--home` 只影响路径解析。
 
 ## 许可证
 
