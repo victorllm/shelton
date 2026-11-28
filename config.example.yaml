@@ -8,7 +8,12 @@ config_version: 1
 profile: default
 
 server:
+  # `shelton serve` endpoint. The Unix socket is created 0600 inside a 0700 run
+  # directory. `shelton serve --listen tcp://127.0.0.1:PORT` instead requires a
+  # random bearer token, written to <profile>/run/api.token (0600) unless
+  # --token-file is given. Only loopback addresses are accepted.
   socket: "${SHELTON_HOME}/run/shelton.sock"
+  # Reserved: serve is started manually in M2-01. Auto-start is not implemented.
   auto_start: false
 
 model:

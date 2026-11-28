@@ -1,0 +1,338 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"shelton/internal/config"
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+)
+
+const (
+	// serveShutdownTimeout bounds HTTP shutdown before the runtime is closed.
+	serveShutdownTimeout = 10 * time.Second
+	// serveReadHeaderTimeout bounds slow request headers.
+	serveReadHeaderTimeout = 10 * time.Second
+)
+
+// ServeOptions configures the resident runtime frontend.
+type ServeOptions struct {
+	Home       string
+	Profile    string
+	ConfigFile string
+	Version    string
+	// Socket overrides the Unix socket path. Ignored when Listen is set.
+	Socket string
+	// Listen selects the transport. Empty means the Unix socket; otherwise
+	// "unix:/path" or "tcp://127.0.0.1:port". TCP always requires a token.
+	Listen string
+	// TokenFile overrides the TCP token file path. Defaults to
+	// <profile>/run/api.token.
+	TokenFile string
+	// Err defaults to the process standard error stream.
+	Err io.Writer
+}
+
+// Serve runs the resident runtime until ctx is canceled or a signal arrives.
+// It holds the profile lock for its whole lifetime and serves the local API.
+func Serve(parent context.Context, options ServeOptions) error {
+	if parent == nil {
+		return model.NewError(model.CodeInvalidInput, "app.serve", "context is nil")
+	}
+	ctx, stop := signal.NotifyContext(parent, terminationSignals()...)
+	defer stop()
+
+	errOut := options.Err
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+
+	runtime, err := OpenRuntime(ctx, RuntimeOptions{
+		Home:       options.Home,
+		Profile:    options.Profile,
+		ConfigFile: options.ConfigFile,
+		Version:    options.Version,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := runtime.Close(); err != nil {
+			fmt.Fprintf(errOut, "shelton serve: runtime shutdown: %v\n", err)
+		}
+	}()
+
+	endpoint, err := resolveEndpoint(runtime, options.Socket, options.Listen)
+	if err != nil {
+		return err
+	}
+
+	listener, token, tokenFile, err := openEndpoint(runtime, endpoint, options.TokenFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = listener.Close() }()
+
+	api, err := localapi.NewServer(localapi.Options{
+		Runtime: runtime,
+		Token:   token,
+		Version: options.Version,
+		Logger:  runtime.Logger(),
+	})
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve", err)
+	}
+
+	server := &http.Server{
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: serveReadHeaderTimeout,
+		IdleTimeout:       2 * time.Minute,
+		// Request contexts inherit the serve context so SSE handlers exit when
+		// shutdown starts; otherwise Shutdown would wait on live event streams.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+
+	fmt.Fprintf(errOut, "shelton serve: profile %q listening on %s\n",
+		runtime.Paths().Profile, listener.Addr())
+	if tokenFile != "" {
+		fmt.Fprintf(errOut, "shelton serve: TCP token file %s (mode 0600)\n", tokenFile)
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- server.Serve(listener)
+	}()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return model.WrapError(model.CodeInternal, "app.serve", err)
+		}
+		return nil
+	case <-ctx.Done():
+		runtime.Logger().Info("local API shutting down",
+			observability.Component("app.serve"))
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serveShutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return model.WrapError(model.CodeInternal, "app.serve", err)
+		}
+		return nil
+	}
+}
+
+// endpoint describes the resolved local API transport.
+type endpoint struct {
+	network string
+	address string
+}
+
+// resolveEndpoint applies options and config defaults to the listener.
+func resolveEndpoint(runtime *Runtime, socketOverride, listen string) (endpoint, error) {
+	listen = strings.TrimSpace(listen)
+	if listen == "" {
+		socket, err := resolveSocketPath(runtime, socketOverride)
+		if err != nil {
+			return endpoint{}, err
+		}
+		return endpoint{network: "unix", address: socket}, nil
+	}
+	parsed, err := url.Parse(listen)
+	if err != nil {
+		return endpoint{}, model.WrapErrorf(model.CodeInvalidInput, "app.serve.listen", err, "%q", listen)
+	}
+	switch parsed.Scheme {
+	case "unix":
+		if parsed.Host != "" {
+			return endpoint{}, model.NewError(model.CodeInvalidInput, "app.serve.listen",
+				"unix listen address must use unix:/absolute/path")
+		}
+		path := parsed.Path
+		if !strings.HasPrefix(path, "/") {
+			return endpoint{}, model.NewError(model.CodeInvalidInput, "app.serve.listen",
+				"unix listen address must be absolute")
+		}
+		return endpoint{network: "unix", address: path}, nil
+	case "tcp":
+		address := parsed.Host
+		if address == "" {
+			return endpoint{}, model.NewError(model.CodeInvalidInput, "app.serve.listen",
+				"tcp listen address must be host:port")
+		}
+		if err := requireLoopback(address); err != nil {
+			return endpoint{}, err
+		}
+		return endpoint{network: "tcp", address: address}, nil
+	default:
+		return endpoint{}, model.NewError(model.CodeInvalidInput, "app.serve.listen",
+			fmt.Sprintf("unsupported listen scheme %q; use unix:/path or tcp://127.0.0.1:port", parsed.Scheme))
+	}
+}
+
+// resolveSocketPath returns the Unix socket the runtime should use. It must
+// match the path attach derives from the same config.
+func resolveSocketPath(runtime *Runtime, override string) (string, error) {
+	return socketPathFor(runtime.Paths(), runtime.Config(), override)
+}
+
+// socketPathFor applies the shared socket precedence used by serve and attach.
+func socketPathFor(paths config.Paths, cfg *config.Config, override string) (string, error) {
+	path := strings.TrimSpace(override)
+	if path == "" {
+		cfgSocket := ""
+		if cfg != nil {
+			cfgSocket = strings.TrimSpace(cfg.Server.Socket)
+		}
+		if cfgSocket != "" {
+			expanded, err := config.ExpandPath(cfgSocket)
+			if err != nil {
+				return "", model.WrapError(model.CodeInvalidInput, "app.socket", err)
+			}
+			path = expanded
+		} else {
+			path = paths.SocketFile()
+		}
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", model.WrapErrorf(model.CodeInvalidInput, "app.socket", err, "%q", path)
+	}
+	return absolute, nil
+}
+
+// openEndpoint creates the listener and, for TCP, a random bearer token.
+func openEndpoint(runtime *Runtime, resolved endpoint, tokenFileOverride string) (net.Listener, string, string, error) {
+	switch resolved.network {
+	case "unix":
+		listener, err := listenUnix(resolved.address)
+		if err != nil {
+			return nil, "", "", model.WrapErrorf(model.CodeUnavailable, "app.serve.listen", err,
+				"%s", resolved.address)
+		}
+		return listener, "", "", nil
+	case "tcp":
+		listener, err := net.Listen("tcp", resolved.address)
+		if err != nil {
+			return nil, "", "", model.WrapErrorf(model.CodeUnavailable, "app.serve.listen", err,
+				"%s", resolved.address)
+		}
+		token, err := randomToken()
+		if err != nil {
+			_ = listener.Close()
+			return nil, "", "", err
+		}
+		tokenFile := strings.TrimSpace(tokenFileOverride)
+		if tokenFile == "" {
+			tokenFile = filepath.Join(runtime.Paths().RunDir(), "api.token")
+		}
+		if err := writeTokenFile(tokenFile, token); err != nil {
+			_ = listener.Close()
+			return nil, "", "", err
+		}
+		return listener, token, tokenFile, nil
+	default:
+		return nil, "", "", model.NewError(model.CodeInternal, "app.serve.listen",
+			fmt.Sprintf("unsupported network %q", resolved.network))
+	}
+}
+
+func requireLoopback(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return model.WrapError(model.CodeInvalidInput, "app.serve.listen", err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return model.NewError(model.CodeInvalidInput, "app.serve.listen",
+			fmt.Sprintf("tcp host %q must be an IP literal or localhost", host))
+	}
+	if !ip.IsLoopback() {
+		return model.NewError(model.CodeInvalidInput, "app.serve.listen",
+			fmt.Sprintf("tcp host %q is not loopback; refusing to expose the local API", host))
+	}
+	return nil
+}
+
+func randomToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+// writeTokenFile stores the TCP bearer token with 0600 permissions.
+func writeTokenFile(path, token string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return model.NewError(model.CodeInvalidInput, "app.serve.token", "token file path is empty")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".api-token-*")
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		cleanup()
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return model.WrapError(model.CodeInternal, "app.serve.token", err)
+	}
+	return nil
+}
+
+func readTokenFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", model.WrapError(model.CodeInvalidInput, "app.serve.token", err)
+	}
+	token := strings.TrimSpace(string(data))
+	if token == "" {
+		return "", model.NewError(model.CodeInvalidInput, "app.serve.token",
+			"token file is empty")
+	}
+	return token, nil
+}

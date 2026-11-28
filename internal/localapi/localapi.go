@@ -1,0 +1,406 @@
+package localapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"shelton/internal/model"
+)
+
+const (
+	// maxRequestBody bounds one JSON request body.
+	maxRequestBody = 1 << 20
+	// defaultMessageLimit is the default history page size.
+	defaultMessageLimit = 20
+	// maxMessageLimit caps one history page.
+	maxMessageLimit = 200
+	// heartbeatInterval keeps idle SSE streams and intermediaries alive.
+	heartbeatInterval = 15 * time.Second
+)
+
+// EventStream is one live event subscription owned by the runtime. The
+// channel closes when the session ends or the runtime shuts down.
+type EventStream interface {
+	Events() <-chan model.Event
+	Close()
+}
+
+// Runtime is the local API's view of the resident runtime. It is implemented
+// by app.Runtime; the interface is declared here by the consumer.
+type Runtime interface {
+	// Submit accepts one user message for a session key. It returns once the
+	// message is queued, not when the turn finishes.
+	Submit(ctx context.Context, key, text string, queue bool) (Submitted, error)
+	// Subscribe returns the live event stream for a session key, creating the
+	// session if this is its first use.
+	Subscribe(ctx context.Context, key string) (EventStream, error)
+	// ResolveApproval resolves a pending approval. Decision "confirm" is the
+	// second step of the two-step "always" flow.
+	ResolveApproval(ctx context.Context, id, decision string) (ApprovalResult, error)
+	// SessionStatus reports the current session segment and actor state.
+	SessionStatus(ctx context.Context, key string) (SessionStatus, error)
+	// Interrupt cancels the running turn, if any.
+	Interrupt(ctx context.Context, key string) (bool, error)
+	// NewSession starts a fresh conversation for the key and returns its
+	// active session id.
+	NewSession(ctx context.Context, key string) (string, error)
+	// Messages returns a bounded page of user/assistant messages from the
+	// active session segment, oldest first.
+	Messages(ctx context.Context, key string, limit int) (Messages, error)
+}
+
+// Submitted is the response to a message submission.
+type Submitted struct {
+	Key       string `json:"key"`
+	SessionID string `json:"session_id"`
+	Queued    bool   `json:"queued"`
+}
+
+// ApprovalResult reports a resolved approval. ConfirmationRequired is true
+// after the first "always" call: the frontend must call again with "confirm".
+type ApprovalResult struct {
+	ApprovalID           string `json:"approval_id"`
+	Decision             string `json:"decision"`
+	ConfirmationRequired bool   `json:"confirmation_required,omitempty"`
+}
+
+// PendingApproval is one approval waiting for a frontend decision.
+type PendingApproval struct {
+	ID       string `json:"id"`
+	ToolName string `json:"tool_name,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Risk     string `json:"risk,omitempty"`
+}
+
+// SessionStatus is the local API's status snapshot for one session key.
+type SessionStatus struct {
+	Key              string            `json:"key"`
+	SessionID        string            `json:"session_id"`
+	ConversationID   string            `json:"conversation_id"`
+	State            string            `json:"state"`
+	QueueMode        bool              `json:"queue_mode"`
+	Queued           int               `json:"queued"`
+	Model            string            `json:"model"`
+	Status           string            `json:"status"`
+	Messages         int               `json:"messages"`
+	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
+}
+
+// Message is one displayable conversation message. Tool traffic is omitted by
+// the runtime; frontends use the event stream for live tool progress.
+type Message struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	Text string `json:"text"`
+	// HasToolCalls marks an intermediate assistant message that requested
+	// tools. Attach uses it to print only final assistant answers.
+	HasToolCalls bool      `json:"has_tool_calls,omitempty"`
+	CreatedAt    time.Time `json:"created_at,omitempty"`
+}
+
+// Messages is one bounded history page, oldest first.
+type Messages struct {
+	Key       string    `json:"key"`
+	SessionID string    `json:"session_id"`
+	Messages  []Message `json:"messages"`
+}
+
+// Health is the readiness response used by attach.
+type Health struct {
+	Status  string `json:"status"`
+	Version string `json:"version,omitempty"`
+}
+
+// Options configures a Server.
+type Options struct {
+	Runtime Runtime
+	// Token enables bearer authentication when non-empty. Unix socket
+	// listeners rely on file permissions instead.
+	Token   string
+	Version string
+	Logger  *slog.Logger
+}
+
+// Server serves the local runtime API. It is safe for concurrent use.
+type Server struct {
+	runtime Runtime
+	token   string
+	version string
+	logger  *slog.Logger
+	handler http.Handler
+}
+
+// NewServer validates options and builds the HTTP handler.
+func NewServer(options Options) (*Server, error) {
+	if options.Runtime == nil {
+		return nil, errors.New("localapi: runtime is nil")
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	server := &Server{
+		runtime: options.Runtime,
+		token:   strings.TrimSpace(options.Token),
+		version: options.Version,
+		logger:  logger,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /local/health", server.handleHealth)
+	mux.HandleFunc("GET /local/events", server.handleEvents)
+	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
+	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
+	mux.HandleFunc("GET /local/sessions/{key}", server.handleStatus)
+	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
+	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
+	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
+	server.handler = server.withAuth(mux)
+	return server, nil
+}
+
+// Handler returns the HTTP handler, including authentication middleware.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// withAuth enforces the bearer token when one is configured. The comparison is
+// constant-time so a local attacker cannot learn the token byte by byte.
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	if s.token == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		const prefix = "Bearer "
+		if !strings.HasPrefix(header, prefix) ||
+			subtle.ConstantTimeCompare([]byte(strings.TrimSpace(header[len(prefix):])), []byte(s.token)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="shelton"`)
+			writeError(w, &model.Error{Code: model.CodeUnauthorized, Op: "localapi.auth",
+				Message: "missing or invalid bearer token"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, Health{Status: "ok", Version: s.version})
+}
+
+type submitRequest struct {
+	Text  string `json:"text"`
+	Queue bool   `json:"queue,omitempty"`
+}
+
+func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var request submitRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	submitted, err := s.runtime.Submit(r.Context(), key, request.Text, request.Queue)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, submitted)
+}
+
+func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	limit := defaultMessageLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > maxMessageLimit {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.messages",
+				fmt.Sprintf("limit must be between 1 and %d", maxMessageLimit)))
+			return
+		}
+		limit = value
+	}
+	messages, err := s.runtime.Messages(r.Context(), key, limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, messages)
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	stopped, err := s.runtime.Interrupt(r.Context(), r.PathValue("key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
+}
+
+func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, err := s.runtime.NewSession(r.Context(), r.PathValue("key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"session_id": sessionID})
+}
+
+type approvalRequest struct {
+	Decision string `json:"decision"`
+}
+
+func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
+	var request approvalRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.runtime.ResolveApproval(r.Context(), r.PathValue("id"), request.Decision)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if result.ConfirmationRequired {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, result)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.URL.Query().Get("session"))
+	if key == "" {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.events", "session query parameter is required"))
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, model.NewError(model.CodeUnavailable, "localapi.events", "streaming is not supported"))
+		return
+	}
+	stream, err := s.runtime.Subscribe(r.Context(), key)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer stream.Close()
+
+	headers := w.Header()
+	headers.Set("Content-Type", "text/event-stream")
+	headers.Set("Cache-Control", "no-cache")
+	headers.Set("Connection", "keep-alive")
+	headers.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(heartbeatInterval)
+	defer heartbeat.Stop()
+	events := stream.Events()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(event)
+			if err != nil {
+				s.logger.Warn("encode local API event",
+					slog.String("event_type", string(event.Type)),
+					slog.String("error", err.Error()))
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, data); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return model.WrapError(model.CodeInvalidInput, "localapi.decode", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("multiple JSON values")
+		}
+		return model.WrapError(model.CodeInvalidInput, "localapi.decode", err)
+	}
+	return nil
+}
+
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// writeError maps typed model errors to HTTP status codes. The local API is a
+// trusted same-user surface, so the message is returned for debuggability.
+func writeError(w http.ResponseWriter, err error) {
+	code := model.CodeOf(err)
+	if code == "" || code == model.CodeUnknown {
+		code = model.CodeInternal
+	}
+	status := http.StatusInternalServerError
+	switch code {
+	case model.CodeInvalidInput, model.CodeInvalidMessage, model.CodeInvalidSequence:
+		status = http.StatusBadRequest
+	case model.CodeUnauthorized:
+		status = http.StatusUnauthorized
+	case model.CodeForbidden, model.CodeSecurity:
+		status = http.StatusForbidden
+	case model.CodeNotFound:
+		status = http.StatusNotFound
+	case model.CodeConflict:
+		status = http.StatusConflict
+	case model.CodeRateLimited:
+		status = http.StatusTooManyRequests
+	case model.CodeTimeout, model.CodeCanceled:
+		status = http.StatusRequestTimeout
+	case model.CodeUnavailable:
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: string(code), Message: err.Error()}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+}

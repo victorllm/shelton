@@ -2,12 +2,15 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1 已完成，M1 门禁通过**（2026-11-28；下一步 M2-01）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。常驻 gateway 尚未实现。
+> 当前状态：**M0 至 M2-02 已完成**（2026-11-28；下一步 M2-03）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。M2-01 新增常驻运行时与本地 API：`shelton serve` 在单个 profile 内装配 SQLite、provider、审批 Broker 与每个 session key 的 SessionActor，通过 Unix Socket 或回环 TCP 提供 HTTP/JSON + SSE；`shelton attach` 是无 DB 的瘦客户端，流式接收事件、发送消息与审批响应，运行时重启或连接中断后自动重连并保持会话。M2-02 补齐崩溃恢复与退出语义：进程在同一 profile 上串行持有 flock（Windows 独占句柄），冲突时报告 PID 并提示 `shelton attach`；每个 turn 在现有 `state_meta` 写入运行标记（不新增表/列），启动时先 TRUNCATE checkpoint WAL、执行 `quick_check`，再把崩溃时仍在运行的会话段标记为 `interrupted` 并清理标记；`serve`/`chat --resume` 会原 session id 重开该段并保留历史。优雅退出按“停止入口 → 取消并落盘 turn → checkpoint → 释放锁”执行；真实二进制 kill -9 测试验证崩溃后历史可读、无 WAL/锁残留。cron 状态恢复随 M2-05。gateway（Telegram/Webhook）尚未实现。
 >
-> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)，M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)。
+> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)，M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，M2 serve/attach 用法见 [docs/m2-serve-attach.md](./docs/m2-serve-attach.md)。
 
-## 当前能做什么（M0–M1-12）
+## 当前能做什么（M0–M2-02）
 
+- `shelton serve`：常驻运行时，持有 profile 锁、SQLite、provider、审批 Broker 与各 session key 的 Actor；默认监听 `<profile>/run/shelton.sock`（目录 `0700`、socket `0600`），也可 `--listen tcp://127.0.0.1:PORT`（仅回环，随机 bearer token 写入 `0600` token 文件）。
+- `shelton attach`：只通过本地 API 工作的瘦客户端；支持流式回复、`/help`、`/stop`、`/status`、`/queue [msg]`、`/new`、`/approve`、`/deny`、`/exit` 与 `/<skill> [args]`；断线后指数退避重连，同一 session key 的会话与历史保持。
+- 本地 API：`GET /local/health`、`GET /local/events?session=`（SSE）、`POST/GET /local/sessions/{key}/messages`、`GET /local/sessions/{key}`、`POST /local/sessions/{key}/stop|new`、`POST /local/approvals/{id}`；严格 JSON、1 MiB 请求体上限，错误按结构化错误码映射 HTTP 状态。
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
 - `shelton chat --resume <session-id>`：恢复已有会话及其历史。
@@ -18,7 +21,8 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 工具调用：Agent 每轮携带冻结的工具 schema（`terminal`/`process`/`read_file`/`write_file`/`patch`/`search_files`/`memory`/`skills_list`/`skill_view`/`skill_manage`），执行 assistant `tool_calls` 后把结果回传模型继续推理，直到得到最终回答。同一 assistant 消息的多个调用并行执行（默认及上限 8），批内含 interactive 工具时整批串行；tool result 按原始调用顺序分配 id 与落盘。assistant tool-call 消息先持久化，取消时已完成结果和未完成调用的结构化 `CANCELED` 结果仍会落盘，不会写入部分 assistant 文本。
 - 工具结果统一处理：所有结果经脱敏；超过结果上限（默认 50k rune）的输出按 turn scope 原子写入 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`（`0600`，路径组件净化并限制在 artifacts 根内），模型只看到头尾预览与 artifact 路径；artifact 写失败时退化为确定性截断；空错误结果结构化为 `is_error`。
 - `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
-- 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
+- 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime；崩溃退出后锁由内核自动释放，死 Unix socket 会在下次启动时清理。
+- 崩溃恢复：turn 开始时在 `state_meta` 写运行标记，结束时清除；启动时 checkpoint WAL、`quick_check`，把上次异常退出时仍在运行的会话段标记 `interrupted`，再次访问或 `--resume` 时以原 session id 重开并保留历史。正常运行退出/重启保持 active 会话不变。
 - 工具基础设施：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出；`read_file`/`write_file`/`patch`/`search_files` 通过 workspace 路径守卫限制越界、符号链接逃逸与敏感路径，写入使用临时文件 + rename。workspace 由 `agent.workspace` 指定；`terminal.backend` 当前只接受 `local`。
 - 审批引擎：硬黑名单在 `off` 模式、allowlist 和容器后端下仍拒绝；`terminal` 在启动前台或后台进程前执行分类与授权。Broker 支持 `once`/`session`/`always`/`deny`，超时或取消默认拒绝，`session` 授权只在当前会话、当前命令+cwd 生效，`always` 需要第二次显式确认。交互式非 one-shot CLI 会注入审批前端：危险命令在 stderr 显示审批 id 与命令，`/approve`/`/deny` 直接调用 Broker，等待审批期间 REPL 仍可执行 `/status` 等旁路命令；`/approve <id> always` 后还需 `/approve <id> confirm`。管道/`-q` 模式没有交互前端，需要审批的命令保持 fail-closed 返回 `APPROVAL_REQUIRED`；硬黑名单始终拒绝。
 - 分层系统 prompt：identity/SOUL、operating rules、memory snapshot、skills 占位、project context、tool guidance、model guidance、transient，按固定顺序渲染；profile 的 `SOUL.md` 只在 home 内加载；项目上下文从 workspace 向上定位 git 根，按 `.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules` > `.cursor/rules/*.mdc` 只加载根级文件。
@@ -156,7 +160,33 @@ printf '/check auth changes\n' | ./bin/shelton chat -q
 
 技能正文作为 user 消息进入对话，system prompt 不变。
 
-## 演示与验收（M0–M1-12）
+### 5. 常驻运行时与 attach
+
+先在一个终端启动运行时（前台运行，Ctrl-C 优雅退出）：
+
+```bash
+./bin/shelton serve
+```
+
+默认使用 `<profile>/run/shelton.sock`；同名 profile 只能有一个 serve。然后另开一个终端附着：
+
+```bash
+./bin/shelton attach
+```
+
+`attach` 默认 session key 为 `cli:local:default`，可用 `--session cli:local:<user>` 区分不同本地用户；退出 attach 不会结束运行时，再次 attach 会回到同一会话。需要让其他本地进程按 URL 访问时，可改用仅回环的 TCP：
+
+```bash
+# 终端 1：监听 127.0.0.1，token 默认写到 <profile>/run/api.token（0600）
+./bin/shelton serve --listen tcp://127.0.0.1:7788
+
+# 终端 2：默认读取同一个 token 文件
+./bin/shelton attach --server http://127.0.0.1:7788
+```
+
+TCP 只接受 `127.0.0.1`/`::1`/`localhost`；token 不会打印到日志或终端，请通过 `0600` 文件共享。`shelton chat` 仍是 standalone 模式（自己的进程内 runtime），不需要 serve；本地 API 只由 `serve` 提供。
+
+## 演示与验收（M0–M2-02）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -166,9 +196,21 @@ go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 
 # M1：读取项目 → 运行检查 → 修复 → 写记忆 → 建技能 → 重启复用 + 安全回归
 go test ./internal/app -run 'TestM1' -count=1 -v
+
+# M2-01：真实 serve + attach 走 Unix socket 对话、/status、/new、断线重连与运行时重启恢复
+go test ./internal/app -run 'TestServeAttach|TestAttachReconnects|TestRuntime|TestTCPEndpoint|TestWriteTokenFile|TestSocketPath' -count=1 -v
+
+# M2-01：local API 路由、认证、错误映射、SSE 与客户端
+go test ./internal/localapi ./internal/session -count=1 -v
+
+# M2-02：真实二进制 kill -9 崩溃恢复、并发启动拒绝、WAL/死 socket 清理
+go test ./cmd/shelton -run TestServeCrashRecoveryAfterKill9 -count=1 -v
+
+# M2-02：store 启动恢复/WAL、Chat 与 Runtime 的 interrupted 重开、turn 标记
+go test ./internal/store/sqlite ./internal/app -run 'TestMarkAndClearTurnRunning|TestRecover|TestReactivate|TestCheckpoint|TestChatRecoversInterruptedResume|TestRuntimeStartupRecovery|TestTurnStateSink' -count=1 -v
 ```
 
-M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，包含步骤断言、安全语料、门禁证据与工具/记忆/技能/审批用法。
+M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，M2 serve/attach 用法、本地 API、崩溃恢复与安全说明见 [docs/m2-serve-attach.md](./docs/m2-serve-attach.md)。
 
 M1-03 至 M1-12 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆、技能系统、上下文压缩、SessionActor、工具循环与命令系统由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
 
@@ -185,6 +227,8 @@ Prompt 测试覆盖基础/完整分层 golden、字节稳定性、上下文文�
 上下文压缩测试覆盖 token 估算与 usage 校准限幅、preflight 50%/80% 触发、保护尾部从 user 边界开始且不拆 tool 对、单一超长 turn 空计划、摘要请求结构与注入/失败降级、确定性兜底内容与敏感片段替换、`CompactSession` 原子血缘/binding/计数/回滚、trigram 与短查询 FTS 检索旧消息、微压缩 artifact 内容/`0600`/路径净化/头尾预览/持久化全文不变、压缩后继续对话、子段 prompt 快照 resume、`/compact` 手动压缩与 no-op、`--resume` 跟随 active 子段，以及 `context.compressed` 事件。
 
 SessionActor 与工具循环测试覆盖状态机（idle/running/compressing/closing）、有界 mailbox、中断取消当前 turn 并把新消息排队、queue 模式不取消、`SubmitQueued` 显式排队、仅 idle 可 compact、关闭取消并拒绝新消息、并发 submit/interrupt 的 race 检查；工具定义下发与 assistant tool-call 持久化、同批并行上限、interactive 整批串行、逆序完成后仍按原始调用顺序落盘、取消后无部分 assistant 且完成/未完成 tool result 均完整、大输出 artifact（内容、`0600`、路径净化、头尾预览、写失败退化截断）、结果脱敏与空错误结构化；CLI 覆盖 `/stop` 不产生迟到的 assistant、`/queue <msg>` 在当前 turn 之后运行，以及真实 chat 工具调用 E2E（`read_file` 结果回传模型）。命令系统测试覆盖精确名/别名/大小写/唯一前缀/歧义/未知/参数保留，审批等待期间 `/status` 可见待审批且 `/model` 被拒，`/approve` 后命令执行与 `/deny` 后命令不执行，异步 `/new` 取消运行中 turn 并切换 session，`/model` 切换后的请求模型，`/skills reload` 前后 system prompt 的技能索引变化，`/resume` 后继续同一 session 历史，以及顺序 REPL 的 `/status`、`/memory`、`/skills` 输出。
+
+常驻运行时与本地 API 测试覆盖 health、SSE 帧格式与心跳、严格 JSON/未知字段与超限请求拒绝、结构化错误码到 HTTP 状态映射、Unix socket 与 TCP bearer token 认证（错误 token 返回 401）、token 文件与 socket 权限、第二进程 profile 锁冲突、同一 runtime 内不同 session key 隔离、Runtime 重启后 binding 复用、审批 `approval.requested`/`approval.resolved` 往返与 `/approve once` 后的执行；`TestServeAttachConversationOverUnixSocket` 启动真实 `Serve` 并用 `Attach` 完成两轮对话、`/status` 与 `/new`；`TestAttachReconnectsAfterRuntimeRestart` 在首轮后停掉 serve、重启并验证 attach 自动重连、session id 与历史保持。M2-02 的 store 测试覆盖运行标记写入/清除、启动恢复幂等、压缩子段命中、缺失 session 标记清理、`ReactivateSession` 与 WAL checkpoint 零残留；app 测试覆盖 Chat 启动恢复后 resume interrupted、正常 turn 不留下标记、Runtime 启动先在 DB 标记 interrupted 再由状态访问以原 id 重开；`TestServeCrashRecoveryAfterKill9` 构建真实 CLI、用阻塞 fake provider 在 turn 中 kill -9，验证并发启动被拒（提示 `shelton attach`）、崩溃后 WAL 非空、重启替换死 socket、同 session id 与崩溃前消息可读，以及 SIGTERM 优雅退出后 WAL 为 0、socket 移除。
 
 `cmd/shelton` 的端到端测试会：
 
@@ -211,11 +255,11 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-12）
+## 已知限制（M0–M2-02）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- 审批前端只在交互式非 one-shot CLI 中启用：安全命令直接执行；需要审批的命令在 TTY 中等待 `/approve`/`/deny`，超时或取消默认拒绝；管道/`-q` 模式没有前端，需要审批的命令返回 `APPROVAL_REQUIRED` 而不执行，硬黑名单命令始终返回 `COMMAND_BLOCKED`。审批事件与审计持久化（`approvals` 表/JSONL）仍属 M2-09。
+- 审批前端在交互式非 one-shot CLI 与 `shelton attach` 中启用：安全命令直接执行；需要审批的命令等待 `/approve`/`/deny`，超时或取消默认拒绝；attach 通过 SSE 接收 `approval.requested` 并直接调用本地 API 响应。管道/`-q` 模式没有审批前端，需要审批的命令返回 `APPROVAL_REQUIRED` 而不执行，硬黑名单命令始终返回 `COMMAND_BLOCKED`。审批事件与审计持久化（`approvals` 表/JSONL）仍属 M2-09。
 - `terminal.backend` 目前只接受 `local`；配置为 `docker`/`ssh` 会在启动 chat 时直接报错，避免静默回退到宿主机执行。docker/ssh 后端属于 P1。
 - 同批工具并行上限固定为 8（`ToolParallelism` 默认且最大 8），CLI 暂未暴露配置项；interactive 工具按整批串行，而不是只把 interactive 调用单独串行。
 - 上下文压缩在每次模型调用前同步执行，会额外调用一次摘要模型；极长历史可能增加首 token 延迟。gateway 轮次间的 85% 后台压缩随 gateway（M2）接入。摘要默认复用主 provider，独立辅助模型尚未接线。
@@ -234,13 +278,15 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 - `search_files` 目前只使用 Go 遍历/正则回退，未接 ripgrep；超过 2 MiB 的文件由 `read_file`/`patch` 直接拒绝（`FILE_TOO_LARGE`），尚不支持只读大文件片段；修改前备份与 artifact 落盘尚未实现。
 - 工具执行器现在会把超过结果上限（默认 50k rune）的输出直接落 artifact 并返回头尾预览；Runner 的微压缩仍保留，用于已持久化/非标准 provider 返回的 tool 结果。后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
 - 文件工具与 `terminal` 只有 local 后端；docker/ssh 后端与跨后端一致行为属于 P1。Windows 上符号链接相关测试可能跳过，v1 以 Linux/macOS 为主。
-- 进程 Registry 尚未按会话/子 Agent 划分所有权；gateway 的审批与命令适配器随 M2-01 接入，当前 `/approve`/`/deny` 只服务 CLI。审批是纵深防御，不是安全边界：shell 静态匹配可被编码、别名或脚本绕过，必须配合路径守卫、最小权限和容器/远程沙箱。
+- 进程 Registry 尚未按会话/子 Agent 划分所有权；gateway 的审批与命令适配器随 gateway 任务接入，当前 standalone chat 与 attach 各自提供 `/approve`/`/deny`。审批是纵深防御，不是安全边界：shell 静态匹配可被编码、别名或脚本绕过，必须配合路径守卫、最小权限和容器/远程沙箱。
 - `always` 审批目前只保留在进程内（或注入的 `AllowlistStore`），尚未写回 `config.yaml`；`approvals` 表与 JSONL 审计由 M2-09 实现。`smart` 模式暂按 `manual` 处理。
 - Windows 上 `terminal`/`process` 只能终止直接子进程，尚不能清理整个进程树（后续使用 job object）；v1 以 Linux/macOS 为主。
-- 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
+- gateway（Telegram/Webhook）、cron、子 Agent 与 Dashboard 尚未实现；`serve`/`attach` 目前只提供本地 API 与纯文本 REPL，不是 Bubble Tea TUI。Windows 未实现命名管道：Unix socket 在 Windows 构建返回明确错误，请使用 `--listen tcp://127.0.0.1:PORT`；`server.auto_start` 尚未实现。
+- `attach` 只实现 chat 命令子集：`/compact`、`/model`、`/resume`、`/skills`、`/memory` 仍请使用 standalone `shelton chat`；attach 的会话恢复依赖固定 `--session` key 与 serve 的 binding，没有按 session id 的 `/resume`。本地 API 也没有列举 session 的端点。
 - 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
-- 退出或 `/new` 不写入 session 结束标记；只有压缩会把旧段标记为 `ended`（`end_reason=compressed`）。排队消息只保存在当前进程内存中，退出/重启后不会恢复；`agent.interrupt_behavior` 只影响默认提交行为，`/queue <msg>` 始终显式排队。
-- 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突。
+- 退出或 `/new` 不写入 session 结束标记；只有压缩会把旧段标记为 `ended`（`end_reason=compressed`），异常退出时仍在运行的段会标记为 `interrupted` 并在下次访问时重开。排队消息只保存在当前进程内存中，退出/重启后不会恢复；`agent.interrupt_behavior` 只影响默认提交行为，`/queue <msg>` 始终显式排队。
+- 崩溃恢复只恢复落盘历史，不自动重放崩溃前未完成的模型或工具调用；半完成的 tool-call 序列在加载时会按 `model.Repair` 修复，可能丢失未落盘的 assistant 文本或工具结果。cron 状态恢复要等 M2-05 的 cron 实现。
+- 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突并提示使用 `shelton attach`。锁文件本身会保留在 `run/`，这是 flock 的正常行为，不代表锁仍被持有。
 - CI 与自动化测试只使用本地 fake endpoint，不访问真实模型；真实端点需要自备密钥手动验证。
 - 数据库以明文保存消息内容（这是 local-first 设计的一部分）；密钥、token 不应出现在消息中。日志会脱敏，但不能替代“不记录密钥”的约定。
 
@@ -267,8 +313,8 @@ make GO=/path/to/go GOFMT=/path/to/gofmt check
 当前实现：
 
 ```text
-cmd/shelton/          # 单二进制入口、chat/config CLI
-internal/app/         # composition root、standalone chat/工具注册、profile 锁
+cmd/shelton/          # 单二进制入口、chat/serve/attach/config CLI
+internal/app/         # composition root、standalone chat、常驻 Runtime、serve/attach、工具注册、profile 锁
 internal/agent/       # turn 循环、工具循环与并行执行、事件发射与持久化
 internal/agent/event/ # 进程内事件总线（有界 fan-out）
 internal/approval/    # 审批分类器、硬黑名单、Broker、审计边界
@@ -276,6 +322,7 @@ internal/command/     # 斜杠命令注册表、别名/前缀解析、运行策�
 internal/config/      # 配置、home、profile、.env
 internal/ctxmgr/      # token 估算、usage 校准、压缩计划、摘要与微压缩
 internal/env/         # 执行环境契约；local 实现进程组/超时/env 白名单/有界输出
+internal/localapi/    # Unix socket/TCP HTTP+JSON API、SSE 事件流、客户端
 internal/memory/      # MEMORY.md/USER.md、rune 上限、原子写、快照与安全扫描
 internal/model/       # Message/Session/Usage/Event 等纯类型与不变量
 internal/observability/ # slog、脱敏、panic 边界
@@ -284,7 +331,7 @@ internal/provider/    # provider 接口、router、fake
 internal/provider/openai_chat/ # OpenAI Chat Completions adapter（SSE/JSON）
 internal/provider/factory/     # 从配置构建 router
 internal/security/             # 路径守卫、受保护路径、注入扫描
-internal/session/              # SessionActor 状态机、中断/排队、turn 串行
+internal/session/              # SessionActor 状态机、中断/排队、turn 串行、session key
 internal/skill/                # SKILL.md 解析、发现、索引、查看、manage 与只读外部目录
 internal/store/sqlite/         # SQLite、迁移、repository
 internal/tool/                 # Tool 接口、schema 校验、Registry/Toolset、结果脱敏/artifact
@@ -295,7 +342,7 @@ internal/tool/builtin/memory   # memory 工具（add/replace/remove）
 internal/tool/builtin/skills   # skills_list/skill_view/skill_manage
 config.example.yaml   # 配置样例
 .env.example          # 环境变量样例（不含真实密钥）
-docs/                 # M1 demo、测试报告与用法速查
+docs/                 # M1 demo、M2 serve/attach 说明、测试报告与用法速查
 Makefile
 design.md
 PLAN.md
@@ -329,7 +376,8 @@ CLAUDE.md
 - API key 通过 `api_key_env` 从 `.env` 或进程环境读取，不写入数据库；`config check` 会警告直接写在 `config.yaml` 中的密钥。
 - 工具输出、网页、技能与记忆一律视为不可信数据；SOUL/项目上下文/记忆在注入 system prompt 前经过路径约束与注入扫描，技能索引/正文/支持文件同样经过扫描；工具输出接入后按不可信数据包装，不拼进 system prompt 作为指令。
 - `memories/MEMORY.md` 与 `USER.md` 由记忆管理器以 `0600` 原子写入；`skills/<category>/<name>/SKILL.md` 与支持文件由技能管理器以 `0600` 原子写入。人工编辑也应保持 `0600`，且不要放入密钥。
-- 当前没有 gateway，因此不存在未授权用户触发 Agent 的路径；gateway 默认拒绝策略在 M2 实现时生效。
+- `shelton serve` 的本地 API 只监听 Unix socket（目录 `0700`、socket `0600`）或回环 TCP；TCP 使用随机 32 字节 bearer token，写入 `0600` 文件且不打印到日志/终端。API 不做远程认证，也不应暴露到非回环地址。
+- gateway（Telegram/Webhook）尚未实现，因此当前没有远程用户触发 Agent 的路径；gateway 的默认拒绝策略将在对应任务中生效。
 
 ## CI
 
