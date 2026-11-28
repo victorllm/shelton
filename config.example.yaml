@@ -95,6 +95,11 @@ approvals:
 gateway:
   enabled: false
   default_deny: true
+  # Global allowlist entries match a numeric user id or username. Prefix an
+  # entry with "<platform>:" to scope it, or leave it bare to match any adapter.
+  # Prefer numeric ids: usernames can be changed or reclaimed.
+  allowed_users: []
+  allow_all_users: false
   pairing:
     enabled: true
   telegram:
@@ -102,6 +107,8 @@ gateway:
     token_env: TELEGRAM_BOT_TOKEN
     allowed_users: []
     allow_all_users: false
+    # Group chats only answer @mentions and slash commands unless this is false.
+    group_require_mention: true
   webhook:
     enabled: false
     listen: 127.0.0.1:8787

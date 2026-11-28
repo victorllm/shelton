@@ -133,11 +133,17 @@ type ApprovalsConfig struct {
 
 // GatewayConfig controls messaging platform adapters.
 type GatewayConfig struct {
-	Enabled     bool           `yaml:"enabled"`
-	DefaultDeny bool           `yaml:"default_deny"`
-	Pairing     PairingConfig  `yaml:"pairing"`
-	Telegram    TelegramConfig `yaml:"telegram"`
-	Webhook     WebhookConfig  `yaml:"webhook"`
+	Enabled     bool `yaml:"enabled"`
+	DefaultDeny bool `yaml:"default_deny"`
+	// AllowedUsers is the global allowlist. Entries match a numeric user id
+	// or username, either bare (any platform) or prefixed with "<platform>:".
+	AllowedUsers []string `yaml:"allowed_users,omitempty"`
+	// AllowAllUsers authorizes every user on every platform. It is the last
+	// authorization rule and is intended only for trusted deployments.
+	AllowAllUsers bool           `yaml:"allow_all_users"`
+	Pairing       PairingConfig  `yaml:"pairing"`
+	Telegram      TelegramConfig `yaml:"telegram"`
+	Webhook       WebhookConfig  `yaml:"webhook"`
 }
 
 // PairingConfig controls DM pairing authorization.
@@ -151,6 +157,9 @@ type TelegramConfig struct {
 	TokenEnv      string   `yaml:"token_env"`
 	AllowedUsers  []string `yaml:"allowed_users,omitempty"`
 	AllowAllUsers bool     `yaml:"allow_all_users"`
+	// GroupRequireMention limits group chats to @mentions and commands. Set
+	// it to false only for dedicated, access-controlled groups.
+	GroupRequireMention bool `yaml:"group_require_mention"`
 }
 
 // WebhookConfig configures the generic inbound/outbound webhook adapter.
@@ -284,7 +293,8 @@ func Defaults(paths Paths) Config {
 			DefaultDeny: true,
 			Pairing:     PairingConfig{Enabled: true},
 			Telegram: TelegramConfig{
-				TokenEnv: "TELEGRAM_BOT_TOKEN",
+				TokenEnv:            "TELEGRAM_BOT_TOKEN",
+				GroupRequireMention: true,
 			},
 			Webhook: WebhookConfig{
 				Listen:          "127.0.0.1:8787",

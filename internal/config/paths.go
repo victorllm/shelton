@@ -61,6 +61,13 @@ func (p Paths) SkillBundlesDir() string { return filepath.Join(p.HomeDir, "skill
 // ArtifactsDir returns the large tool output/artifact directory.
 func (p Paths) ArtifactsDir() string { return filepath.Join(p.HomeDir, "artifacts") }
 
+// GatewayDir returns the persistent gateway state directory (pairing grants).
+func (p Paths) GatewayDir() string { return filepath.Join(p.HomeDir, "gateway") }
+
+// PairingFile returns the gateway pairing state file. It contains user ids and
+// approved grants, never platform tokens.
+func (p Paths) PairingFile() string { return filepath.Join(p.GatewayDir(), "pairings.json") }
+
 // CacheDir returns the profile cache directory.
 func (p Paths) CacheDir() string { return filepath.Join(p.HomeDir, "cache") }
 

@@ -246,6 +246,9 @@ func (c *Config) Warnings() []string {
 	if c.Gateway.Telegram.AllowAllUsers {
 		add("gateway.telegram.allow_all_users=true allows every Telegram user; prefer allowlists or pairing")
 	}
+	if c.Gateway.AllowAllUsers {
+		add("gateway.allow_all_users=true authorizes every user on every platform; prefer allowlists or pairing")
+	}
 
 	if !c.Security.ScanContextFiles {
 		add("security.scan_context_files=false disables prompt-injection scanning for project files")

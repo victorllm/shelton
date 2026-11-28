@@ -36,6 +36,8 @@ func main() {
 		os.Exit(runServeCommand(os.Args[2:]))
 	case "attach":
 		os.Exit(runAttachCommand(os.Args[2:]))
+	case "pairing":
+		os.Exit(runPairingCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -59,6 +61,7 @@ func printUsage() {
   shelton serve               Start the resident runtime and local API
   shelton attach              Attach to a running resident runtime
   shelton chat                Start a standalone conversation session
+  shelton pairing             Manage gateway DM pairing grants
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -87,6 +90,13 @@ Chat flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME              Named profile (default: default)
   --config FILE               Explicit config.yaml path
+
+Pairing commands:
+  shelton pairing list        Show pending and approved DM pairings
+  shelton pairing approve P CODE
+  shelton pairing revoke P USER
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

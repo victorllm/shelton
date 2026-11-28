@@ -76,6 +76,16 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 	}()
 
+	messaging, err := startGateway(ctx, runtime)
+	if err != nil {
+		return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
+	}
+	defer func() {
+		if err := stopGateway(messaging); err != nil {
+			fmt.Fprintf(errOut, "shelton serve: gateway shutdown: %v\n", err)
+		}
+	}()
+
 	endpoint, err := resolveEndpoint(runtime, options.Socket, options.Listen)
 	if err != nil {
 		return err
@@ -128,6 +138,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 			observability.Component("app.serve"))
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), serveShutdownTimeout)
 		defer cancel()
+		if err := stopGateway(messaging); err != nil {
+			runtime.Logger().Warn("gateway shutdown",
+				observability.Component("app.serve"),
+				observability.Err(err))
+		}
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			_ = server.Close()
 			return model.WrapError(model.CodeInternal, "app.serve", err)

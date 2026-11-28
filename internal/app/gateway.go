@@ -1,0 +1,303 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"shelton/internal/gateway"
+	"shelton/internal/gateway/pairing"
+	"shelton/internal/gateway/platform/telegram"
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+	"shelton/internal/security"
+)
+
+const (
+	// gatewayStopTimeout bounds adapter shutdown during serve shutdown.
+	gatewayStopTimeout = 10 * time.Second
+	// gatewayInboxDir is the workspace-relative attachment inbox. Keeping it
+	// inside the workspace lets the agent read downloads with its file tools.
+	gatewayInboxDir = ".shelton/gateway-inbox"
+)
+
+// gatewayRuntime adapts *Runtime to the gateway's consumer interface. The
+// gateway never opens the database or the provider router directly.
+type gatewayRuntime struct {
+	runtime *Runtime
+}
+
+func (g gatewayRuntime) Submit(ctx context.Context, key, text string, queue bool) (gateway.Submitted, error) {
+	submitted, err := g.runtime.Submit(ctx, key, text, queue)
+	return gateway.Submitted{SessionID: submitted.SessionID, Queued: submitted.Queued}, err
+}
+
+func (g gatewayRuntime) Subscribe(ctx context.Context, key string) (gateway.EventStream, error) {
+	return g.runtime.Subscribe(ctx, key)
+}
+
+func (g gatewayRuntime) Interrupt(ctx context.Context, key string) (bool, error) {
+	return g.runtime.Interrupt(ctx, key)
+}
+
+func (g gatewayRuntime) NewSession(ctx context.Context, key string) (string, error) {
+	return g.runtime.NewSession(ctx, key)
+}
+
+func (g gatewayRuntime) SessionStatus(ctx context.Context, key string) (gateway.SessionStatus, error) {
+	status, err := g.runtime.SessionStatus(ctx, key)
+	if err != nil {
+		return gateway.SessionStatus{}, err
+	}
+	pending := make([]gateway.PendingApproval, 0, len(status.PendingApprovals))
+	for _, item := range status.PendingApprovals {
+		pending = append(pending, gateway.PendingApproval{
+			ID:       item.ID,
+			ToolName: item.ToolName,
+			Command:  item.Command,
+		})
+	}
+	return gateway.SessionStatus{
+		SessionID:        status.SessionID,
+		ConversationID:   status.ConversationID,
+		State:            status.State,
+		Status:           status.Status,
+		Model:            status.Model,
+		QueueMode:        status.QueueMode,
+		Queued:           status.Queued,
+		Messages:         status.Messages,
+		PendingApprovals: pending,
+	}, nil
+}
+
+func (g gatewayRuntime) ResolveApproval(ctx context.Context, id, decision string) (gateway.ApprovalResult, error) {
+	result, err := g.runtime.ResolveApproval(ctx, id, decision)
+	return gateway.ApprovalResult{
+		ApprovalID:           result.ApprovalID,
+		Decision:             result.Decision,
+		ConfirmationRequired: result.ConfirmationRequired,
+	}, err
+}
+
+func (g gatewayRuntime) Messages(ctx context.Context, key string, limit int) (gateway.Messages, error) {
+	page, err := g.runtime.Messages(ctx, key, limit)
+	if err != nil {
+		return gateway.Messages{}, err
+	}
+	return toGatewayMessages(page), nil
+}
+
+func (g gatewayRuntime) MessagesForSession(ctx context.Context, sessionID string, limit int) (gateway.Messages, error) {
+	if err := ctx.Err(); err != nil {
+		return gateway.Messages{}, model.WrapError(model.CodeCanceled, "app.gateway.messages", err)
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return gateway.Messages{}, model.NewError(model.CodeInvalidInput, "app.gateway.messages",
+			"session id is empty")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	history, err := g.runtime.store.Messages(ctx, sessionID)
+	if err != nil {
+		return gateway.Messages{}, err
+	}
+	page := localapi.Messages{SessionID: sessionID}
+	for _, message := range history {
+		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
+			continue
+		}
+		page.Messages = append(page.Messages, localapi.Message{
+			ID:           message.ID,
+			Role:         string(message.Role),
+			Text:         message.Text(),
+			HasToolCalls: message.HasToolCalls(),
+		})
+	}
+	if len(page.Messages) > limit {
+		page.Messages = page.Messages[len(page.Messages)-limit:]
+	}
+	return toGatewayMessages(page), nil
+}
+
+func toGatewayMessages(page localapi.Messages) gateway.Messages {
+	messages := make([]gateway.Message, 0, len(page.Messages))
+	for _, message := range page.Messages {
+		messages = append(messages, gateway.Message{
+			ID:           message.ID,
+			Role:         message.Role,
+			Text:         message.Text,
+			HasToolCalls: message.HasToolCalls,
+		})
+	}
+	return gateway.Messages{SessionID: page.SessionID, Messages: messages}
+}
+
+func (g gatewayRuntime) SkillCommand(ctx context.Context, name, args string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, model.WrapError(model.CodeCanceled, "app.gateway.skill", err)
+	}
+	if g.runtime.skills == nil {
+		return "", false, nil
+	}
+	return g.runtime.skills.Command(name, args)
+}
+
+// gatewayRunner owns a started gateway router for graceful shutdown.
+type gatewayRunner struct {
+	router *gateway.Router
+	logger *slog.Logger
+}
+
+// Stop stops the adapter and closes session subscriptions.
+func (g *gatewayRunner) Stop(ctx context.Context) error {
+	if g == nil || g.router == nil {
+		return nil
+	}
+	return g.router.Stop(ctx)
+}
+
+// startGateway starts the configured messaging adapters. It returns nil without
+// an error when no adapter is enabled. Startup fails fast for an enabled
+// adapter with missing credentials so `shelton serve` does not run half-alive.
+func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error) {
+	if runtime == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "app.gateway", "runtime is nil")
+	}
+	cfg := runtime.Config()
+	if cfg == nil || !cfg.Gateway.Enabled || !cfg.Gateway.Telegram.Enabled {
+		return nil, nil
+	}
+
+	tokenEnv := strings.TrimSpace(cfg.Gateway.Telegram.TokenEnv)
+	token := strings.TrimSpace(runtime.env[tokenEnv])
+	if token == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "app.gateway",
+			fmt.Sprintf("gateway.telegram is enabled but %s is empty; set it in the profile .env", tokenEnv))
+	}
+
+	workspace := strings.TrimSpace(cfg.Agent.Workspace)
+	absoluteWorkspace, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.gateway", err,
+			"agent.workspace %q", workspace)
+	}
+	if info, err := os.Stat(absoluteWorkspace); err != nil || !info.IsDir() {
+		return nil, model.NewError(model.CodeInvalidInput, "app.gateway",
+			fmt.Sprintf("agent.workspace %q is not a directory", cfg.Agent.Workspace))
+	}
+
+	// Media roots intentionally use no extra protected list: containment plus
+	// symlink resolution constrain reads to these exact directories, and the
+	// outbound parser additionally blocks credential-looking file names.
+	workspaceGuard, err := security.NewPathGuard(absoluteWorkspace, []string{})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.gateway.media", err)
+	}
+	artifactsGuard, err := security.NewPathGuard(runtime.Paths().ArtifactsDir(), []string{})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.gateway.media", err)
+	}
+
+	var pairingStore gateway.PairingStore
+	if cfg.Gateway.Pairing.Enabled {
+		store, err := pairing.Open(runtime.Paths().PairingFile())
+		if err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.gateway.pairing", err)
+		}
+		pairingStore = store
+	}
+
+	adapter, err := telegram.New(telegram.Options{
+		Token:               token,
+		GroupRequireMention: cfg.Gateway.Telegram.GroupRequireMention,
+		Logger:              runtime.Logger(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	authorizer := gateway.NewAuthorizer(gateway.AuthOptions{
+		Platform:      string(gateway.PlatformTelegram),
+		AllowAllUsers: cfg.Gateway.Telegram.AllowAllUsers,
+		AllowedUsers:  cfg.Gateway.Telegram.AllowedUsers,
+		// default_deny=false is the documented opt-out from the final deny rule;
+		// the default stays true so an unconfigured gateway rejects everyone.
+		GlobalAllowAllUsers: cfg.Gateway.AllowAllUsers || !cfg.Gateway.DefaultDeny,
+		GlobalAllowedUsers:  cfg.Gateway.AllowedUsers,
+		PairingEnabled:      cfg.Gateway.Pairing.Enabled,
+	}, pairingStore)
+	delivery := gateway.NewDelivery(adapter, runtime.Logger())
+	inboxDir, err := secureInboxDir(absoluteWorkspace)
+	if err != nil {
+		return nil, err
+	}
+	router, err := gateway.NewRouter(gateway.RouterOptions{
+		Platform:   gateway.PlatformTelegram,
+		Adapter:    adapter,
+		Runtime:    gatewayRuntime{runtime: runtime},
+		Authorizer: authorizer,
+		Delivery:   delivery,
+		Logger:     runtime.Logger(),
+		InboxDir:   inboxDir,
+		MediaRoots: []*security.PathGuard{workspaceGuard, artifactsGuard},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := router.Start(ctx); err != nil {
+		router.Close()
+		return nil, err
+	}
+	runtime.Logger().Info("gateway adapter started",
+		observability.Component("app.gateway"),
+		slog.String("platform", string(gateway.PlatformTelegram)))
+	return &gatewayRunner{router: router, logger: runtime.Logger()}, nil
+}
+
+// secureInboxDir creates the workspace attachment inbox and refuses a path
+// that resolves outside the workspace (for example a planted symlink).
+func secureInboxDir(workspace string) (string, error) {
+	resolvedWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", model.WrapError(model.CodeInvalidInput, "app.gateway.inbox", err)
+	}
+	inbox := filepath.Join(resolvedWorkspace, filepath.FromSlash(gatewayInboxDir))
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		return "", model.WrapError(model.CodeInternal, "app.gateway.inbox", err)
+	}
+	resolvedInbox, err := filepath.EvalSymlinks(inbox)
+	if err != nil {
+		return "", model.WrapError(model.CodeInternal, "app.gateway.inbox", err)
+	}
+	relative, err := filepath.Rel(resolvedWorkspace, resolvedInbox)
+	if err != nil || relative == ".." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", model.NewError(model.CodeInvalidInput, "app.gateway.inbox",
+			"gateway inbox resolves outside the workspace")
+	}
+	if err := os.Chmod(resolvedInbox, 0o700); err != nil {
+		return "", model.WrapError(model.CodeInternal, "app.gateway.inbox", err)
+	}
+	return resolvedInbox, nil
+}
+
+// stopGateway stops the gateway within a bounded timeout.
+func stopGateway(runner *gatewayRunner) error {
+	if runner == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayStopTimeout)
+	defer cancel()
+	return runner.Stop(ctx)
+}
+
+var _ gateway.Runtime = gatewayRuntime{}

@@ -101,6 +101,8 @@ func TestWarnings(t *testing.T) {
 	cfg.Model.Default = ""
 	cfg.Approvals.Mode = "off"
 	cfg.Gateway.DefaultDeny = false
+	cfg.Gateway.AllowAllUsers = true
+	cfg.Gateway.Telegram.AllowAllUsers = true
 	cfg.Security.ScanMemory = false
 	cfg.Security.RedactSecrets = false
 	cfg.Providers["local"] = ProviderConfig{
@@ -114,6 +116,8 @@ func TestWarnings(t *testing.T) {
 		"model.default is empty",
 		"approvals.mode=off",
 		"gateway.default_deny=false",
+		"gateway.allow_all_users=true",
+		"gateway.telegram.allow_all_users=true",
 		"security.scan_memory=false",
 		"security.redact_secrets=false",
 		"providers.local.api_key is set",

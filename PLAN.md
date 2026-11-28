@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-02 已完成（2026-11-28；下一步 M2-03）
+- 状态：M2-03 已完成（2026-11-28；下一步 M2-04）
 
 ---
 
@@ -579,7 +579,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-03 Telegram Adapter
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §13
 - 内容：
@@ -591,6 +591,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/gateway/platform/telegram` + auth/pairing + 测试。
 - 验收：未授权用户被拒绝；配对后可用；消息分片/媒体正常；运行中命令符合 design。
 - 预估：3d
+- 完成备注：新增 `internal/gateway`：`PlatformAdapter`（Name/Start/Stop/Send/Capabilities）、规范化 `MessageEvent`、平台无关 `Router`（授权 → 命令 → 运行中守卫 → Submit/事件订阅 → turn 完成投递）、`Authorizer`（平台全放行 → DM 配对 → 平台 allowlist → 全局 allowlist → 全局全放行 → 默认拒绝；群组不配对、未知群组静默）、`Delivery`（rune 分片、围栏代码块保护、Markdown→纯文本降级、指数退避与 `Retry-After`、reply/topic、媒体逐个发送、凭据型文件名阻断）、媒体路径解析（workspace/artifacts PathGuard 内、符号链接解析后普通文件、`[[as_document]]`）与 TTL 去重。新增 `internal/gateway/pairing`：8 位无歧义码、TTL 1h、每用户 10min 限流、每平台 3 pending、5 次错误锁定 1h、`0600` JSON 状态与跨进程文件锁；`shelton pairing list|approve|revoke`（不显示码）。新增 `internal/gateway/platform/telegram`：`getMe` + long polling offset/backoff、私聊/群组/超级群组/forum topic 与文本/caption/photo/document/audio/video 规范化、群组 mention 与 `@otherbot` 过滤、multipart 发送与图片降级文档、`FetchAttachment` 大小限制、`sendChatAction`、token 校验与错误/日志脱敏。`app.startGateway` 只在 `gateway.enabled && gateway.telegram.enabled` 时启动，缺 token 快速失败（仅报环境变量名）；入站附件写入 workspace 内 `.shelton/gateway-inbox`（`0700`/`0600`，拒绝解析到 workspace 外的符号链接）；`Runtime.MessagesForSession` 让 gateway 按 session 取最终 assistant 文本（跳过 tool-call 与取消 turn）。命令支持 `/new`、`/stop`、`/status`、`/queue [msg]`、`/approve [id] [once|session|always|confirm]`、`/deny [id]`、`/help`、`/<skill>`；运行中普通消息默认中断、queue 模式排队，审批/停止/状态旁路，`/model`、`/compact` 等 idle-only 命令运行中拒绝。`gateway.default_deny: false` 作为文档化 opt-out 映射到全局全放行，默认仍拒绝。测试覆盖 httptest 长轮询/发送/下载、授权顺序、配对限流/锁定/权限、命令与审批、分片/降级/重试、媒体与敏感文件、app 装配与 inbox 逃逸、pairing CLI；`make check`、未缓存 test+race、五平台交叉编译通过。限制：Webhook 留 M2-04；`/skills`、`/memory`、`/compact`、`/resume` 仍用 standalone chat；语音发送、消息编辑、轮次间后台压缩未实现。
 
 #### M2-04 通用 Webhook Adapter
 
@@ -1082,6 +1083,7 @@ make check
 | 2026-11-28 | M1 | M1-12 M1 集成、安全回归与门禁 | done | `internal/app/m1_demo_test.go`：脚本化 fake provider 的完整 demo（读取→运行检查→patch→复检→写记忆→建技能→新会话复用）+ 安全回归（硬黑名单 manual/off、危险命令 fail-closed、路径穿越、注入记忆、超限记忆、审批超时）+ `-race`；`docs/m1-demo.md` 记录 demo/测试报告/门禁表/用法；README/PLAN 同步；`make check` exit 0、证据测试与五平台交叉编译通过；**M1 门禁通过，下一步 M2-01** |
 | 2026-11-28 | M2 | M2-01 常驻运行时、本地 API 与 attach 客户端 | done | `internal/localapi` HTTP/JSON+SSE server/client（Unix socket、TCP bearer token、错误映射、有界请求/响应）；`app.Runtime` 常驻装配（profile 锁、SQLite、provider、审批事件路由、memory/skills/工具冻结、per-key Actor+事件总线+binding 恢复/压缩跟随）；`shelton serve`（Unix `0600`、TCP loopback+`0600` token 文件、优雅退出）、`shelton attach`（事件流、审批、`/status`/`/stop`/`/queue`/`/new`、断线重连、不打开 DB）；`session` key 构建器；serve+attach 真实 Unix socket E2E、Runtime 重启恢复、session 隔离、审批端到端、TCP token 与 socket 权限测试；`make check`/未缓存 race/五平台交叉编译通过；Windows 命名管道与 `server.auto_start` 留后续，attach 高级命令仍用 standalone chat；下一步 M2-02 |
 | 2026-11-28 | M2 | M2-02 运行时锁、恢复与优雅退出 | done | 复用 flock/独占句柄锁并改进冲突提示；用 `state_meta` 运行标记弥补 schema 无 `running` 状态，`Store.Recover` 启动 checkpoint/quick_check/标记 interrupted/清标记，Runtime 与 Chat 接入并在恢复后原 id 重开；优雅退出顺序为停入口→取消/落盘→checkpoint→释放锁；新增 store/app/turnstate 测试与真实二进制 kill -9 E2E（并发拒绝、历史可读、死 socket 替换、无 WAL/锁残留）；cron 状态恢复推迟到 M2-05；`make check`/未缓存 race/五平台交叉编译通过；下一步 M2-03 |
+| 2026-11-28 | M2 | M2-03 Telegram Adapter | done | `internal/gateway`：`PlatformAdapter`/规范化事件/`Router`/`Authorizer`/`Delivery`/媒体路径与去重；`internal/gateway/pairing`：8 位码、1h TTL、10min 限流、3 pending、5 次锁定 1h、`0600` 跨进程状态；`internal/gateway/platform/telegram`：`getMe`+long polling、私聊/群组/topic/caption/附件规范化、mention/`@otherbot` 过滤、multipart 发送/图片降级文档/下载限制、token 脱敏；`app.startGateway` 装配与 `.shelton/gateway-inbox`（`0700`/`0600`、符号链接逃逸拒绝）；`Runtime.MessagesForSession`；`shelton pairing list|approve|revoke`；命令 `/new`/`/stop`/`/status`/`/queue [msg]`/`/approve`/`/deny`/`/help`/`/<skill>`，运行中默认中断、queue 排队、审批旁路、idle-only 拒绝；分片/Markdown 降级/429 Retry-After/媒体/敏感文件名阻断；授权顺序与默认拒绝、`default_deny=false` opt-out；`docs/m2-telegram-gateway.md`；`make check`/未缓存 test+race/五平台交叉编译通过；Webhook 留 M2-04，gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-04 |
 
 ---
 
