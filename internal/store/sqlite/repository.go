@@ -391,42 +391,53 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages [
 
 	var stored []model.Message
 	err := s.withWriteTx(ctx, "store.append_messages", func(ctx context.Context, tx *sql.Tx) error {
-		var conversationID string
-		err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM sessions WHERE id = ?`, sessionID).Scan(&conversationID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return notFound("store.append_messages", "session", sessionID)
-		}
-		if err != nil {
-			return classifyError("store.append_messages", err)
-		}
-
-		var seq int64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?`, sessionID,
-		).Scan(&seq); err != nil {
-			return classifyError("store.append_messages", err)
-		}
-
-		stored, err = insertPreparedMessages(ctx, tx, conversationID, sessionID, seq, prepared)
-		if err != nil {
-			return err
-		}
-
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE sessions
-			SET message_count = message_count + ?, tool_call_count = tool_call_count + ?
-			WHERE id = ?`, len(prepared), toolCallCount, sessionID); err != nil {
-			return classifyError("store.append_messages", err)
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?`,
-			newest, conversationID); err != nil {
-			return classifyError("store.append_messages", err)
-		}
-		return nil
+		var err error
+		stored, err = appendPreparedMessagesTx(ctx, tx, "store.append_messages", sessionID, prepared, toolCallCount, newest)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	return stored, nil
+}
+
+// appendPreparedMessagesTx inserts prepared messages for one session and
+// updates the session/conversation counters. It runs inside the caller's write
+// transaction so specialized writes (such as subagent delivery) can append
+// messages and their bookkeeping atomically.
+func appendPreparedMessagesTx(ctx context.Context, tx *sql.Tx, op, sessionID string,
+	prepared []preparedMessage, toolCallCount int, newest int64) ([]model.Message, error) {
+	var conversationID string
+	err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM sessions WHERE id = ?`, sessionID).Scan(&conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound(op, "session", sessionID)
+	}
+	if err != nil {
+		return nil, classifyError(op, err)
+	}
+
+	var seq int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?`, sessionID,
+	).Scan(&seq); err != nil {
+		return nil, classifyError(op, err)
+	}
+
+	stored, err := insertPreparedMessages(ctx, tx, conversationID, sessionID, seq, prepared)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions
+		SET message_count = message_count + ?, tool_call_count = tool_call_count + ?
+		WHERE id = ?`, len(prepared), toolCallCount, sessionID); err != nil {
+		return nil, classifyError(op, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?`,
+		newest, conversationID); err != nil {
+		return nil, classifyError(op, err)
 	}
 	return stored, nil
 }

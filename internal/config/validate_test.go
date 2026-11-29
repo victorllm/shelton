@@ -67,6 +67,53 @@ func TestValidationErrors(t *testing.T) {
 			c.Gateway.Webhook.Enabled = true
 			c.Gateway.Webhook.SharedSecretEnv = ""
 		}},
+		{"webhook listen", "gateway.webhook.listen", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Listen = ""
+		}},
+		{"webhook routes", "gateway.webhook.routes", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+		}},
+		{"webhook path", "gateway.webhook.routes[0].path", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{{Path: "hooks/build", ChatID: "ci"}}
+		}},
+		{"webhook duplicate path", "gateway.webhook.routes[1].path duplicates", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{
+				{Path: "/hooks/build", ChatID: "a"},
+				{Path: "/hooks/build", ChatID: "b"},
+			}
+		}},
+		{"webhook chat id", "gateway.webhook.routes[0].chat_id", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci/../x"}}
+		}},
+		{"webhook chat type", "gateway.webhook.routes[0].chat_type", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci", ChatType: "forum"}}
+		}},
+		{"webhook duplicate chat", "gateway.webhook.routes[1] duplicates", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{
+				{Path: "/hooks/build", ChatID: "ci", ThreadID: "t1"},
+				{Path: "/hooks/deploy", ChatID: "ci", ThreadID: "t1"},
+			}
+		}},
+		{"webhook callback", "gateway.webhook.routes[0].callback_url", func(c *Config) {
+			c.Gateway.Enabled = true
+			c.Gateway.Webhook.Enabled = true
+			c.Gateway.Webhook.Routes = []WebhookRouteConfig{{
+				Path: "/hooks/build", ChatID: "ci", CallbackURL: "https://example.com/cb#frag",
+			}}
+		}},
 		{"cron concurrency", "cron.max_parallel_jobs", func(c *Config) { c.Cron.MaxParallelJobs = 0 }},
 		{"delegation concurrency", "delegation.max_concurrent_children", func(c *Config) {
 			c.Delegation.MaxConcurrentChildren = 0
@@ -78,6 +125,25 @@ func TestValidationErrors(t *testing.T) {
 		}},
 		{"mcp command", "mcp.servers.local.command", func(c *Config) {
 			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
+		}},
+		{"mcp name", "mcp.servers.Bad Name", func(c *Config) {
+			c.MCP.Servers["Bad Name"] = MCPServerConfig{Enabled: true, Command: "server"}
+		}},
+		{"mcp timeout", "mcp.servers.local.timeout_seconds", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true, Command: "server", TimeoutSeconds: 3601}
+		}},
+		{"mcp env name", "mcp.servers.local.env", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{
+				Enabled: true, Command: "server", Env: map[string]string{"BAD=NAME": "x"},
+			}
+		}},
+		{"mcp arg NUL", "mcp.servers.local.args", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true, Command: "server", Args: []string{"a\x00b"}}
+		}},
+		{"mcp env NUL", "mcp.servers.local.env.VALUE", func(c *Config) {
+			c.MCP.Servers["local"] = MCPServerConfig{
+				Enabled: true, Command: "server", Env: map[string]string{"VALUE": "a\x00b"},
+			}
 		}},
 	}
 
@@ -101,6 +167,9 @@ func TestWarnings(t *testing.T) {
 	cfg.Model.Default = ""
 	cfg.Approvals.Mode = "off"
 	cfg.Gateway.DefaultDeny = false
+	cfg.Gateway.AllowAllUsers = true
+	cfg.Gateway.Telegram.AllowAllUsers = true
+	cfg.Gateway.Webhook.Enabled = true
 	cfg.Security.ScanMemory = false
 	cfg.Security.RedactSecrets = false
 	cfg.Providers["local"] = ProviderConfig{
@@ -114,6 +183,9 @@ func TestWarnings(t *testing.T) {
 		"model.default is empty",
 		"approvals.mode=off",
 		"gateway.default_deny=false",
+		"gateway.allow_all_users=true",
+		"gateway.telegram.allow_all_users=true",
+		"gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists",
 		"security.scan_memory=false",
 		"security.redact_secrets=false",
 		"providers.local.api_key is set",

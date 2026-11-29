@@ -11,13 +11,16 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/env/local"
+	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/tool"
+	cronjobtools "shelton/internal/tool/builtin/cronjob"
 	filetools "shelton/internal/tool/builtin/file"
 	memorytools "shelton/internal/tool/builtin/memory"
 	processtools "shelton/internal/tool/builtin/process"
+	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
 	skilltools "shelton/internal/tool/builtin/skills"
 	terminaltools "shelton/internal/tool/builtin/terminal"
 )
@@ -29,13 +32,17 @@ import (
 type chatTools struct {
 	registry     *tool.Registry
 	processes    *processtools.Manager
+	mcp          *mcpclient.Manager
 	availability skillstore.Availability
 }
 
 // newChatTools builds the local execution environment and registers every
 // built-in tool except the skills tools. Dangerous terminal commands use the
-// optional interactive approval broker; without one they fail closed.
-func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager, approvals *approval.Broker, logger *slog.Logger) (*chatTools, error) {
+// optional interactive approval broker; without one they fail closed. A nil
+// cronManager omits the cronjob tool.
+func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
+	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
+	profileEnv map[string]string, version string, logger *slog.Logger) (*chatTools, error) {
 	backend := strings.TrimSpace(cfg.Terminal.Backend)
 	if backend != "" && backend != "local" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.tools",
@@ -81,9 +88,34 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	if err := memorytools.Register(registry, memorytools.Options{Manager: memories}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
+	if searcher != nil {
+		if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: searcher}); err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+		}
+	}
+	if cronManager != nil {
+		if err := cronjobtools.Register(registry, cronjobtools.Options{Manager: cronManager}); err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+		}
+	}
+	mcpManager, err := setupMCP(ctx, cfg, profileEnv, version, logger)
+	if err != nil {
+		_ = processes.Close(context.Background())
+		return nil, err
+	}
+	if mcpManager != nil {
+		if _, err := mcpManager.RegisterTools(registry, approvals); err != nil {
+			mcpManager.Close()
+			_ = processes.Close(context.Background())
+			return nil, model.WrapError(model.CodeInternal, "app.tools.mcp", err)
+		}
+	}
 
 	probe, err := registry.Freeze(ctx, "cli")
 	if err != nil {
+		if mcpManager != nil {
+			mcpManager.Close()
+		}
 		_ = processes.Close(context.Background())
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
@@ -107,8 +139,17 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	return &chatTools{
 		registry:     registry,
 		processes:    processes,
+		mcp:          mcpManager,
 		availability: availability,
 	}, nil
+}
+
+// MCP returns the process-wide MCP manager, or nil when no server is enabled.
+func (c *chatTools) MCP() *mcpclient.Manager {
+	if c == nil {
+		return nil
+	}
+	return c.mcp
 }
 
 // Availability returns a copy of the probed tool availability for skill
@@ -137,9 +178,15 @@ func (c *chatTools) Freeze(ctx context.Context) (*tool.Set, error) {
 	return set, nil
 }
 
-// Close kills background processes and stops their watchers.
+// Close stops MCP servers and kills background processes.
 func (c *chatTools) Close() {
-	if c == nil || c.processes == nil {
+	if c == nil {
+		return
+	}
+	if c.mcp != nil {
+		c.mcp.Close()
+	}
+	if c.processes == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

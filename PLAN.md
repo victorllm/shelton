@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M1-12 已完成，M1 门禁通过（2026-11-28；下一步 M2-01）
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）
 
 ---
 
@@ -550,7 +550,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-01 常驻运行时、本地 API 与 attach 客户端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M1-10、M1-11
 - 设计依据：design.md §2.2、§13
 - 内容：
@@ -561,11 +561,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - Windows 命名管道/回环地址的构建标签（可先 Linux/macOS）。
 - 产出：`internal/app` 完整装配 + `internal/localapi` + attach 客户端。
 - 验收：serve + attach 可对话；CLI 不直接写 DB；断开重连不丢会话。
-- 预估：2.5d
+- 完成备注：新增 `internal/localapi`：`GET /local/health`、`GET /local/events?session=`（SSE，含 heartbeat）、`POST/GET /local/sessions/{key}/messages`、`GET /local/sessions/{key}`、`POST /local/sessions/{key}/stop|new`、`POST /local/approvals/{id}`；请求体/响应有界、严格 JSON、按 `model.ErrorCode` 映射 HTTP 状态；TCP bearer token 使用常量时间比较，Unix Socket 依赖 `0600` 权限。`internal/app.Runtime` 是唯一拥有 SQLite/runner/actor/审批的常驻装配：profile 锁、provider router、审批 Broker + 按 session/approval 路由事件、memory/skills 冻结工具快照；每个 key 一个 `runtimeSession`（Actor + 事件总线 + binding），启动/重启时从 `session_bindings` 恢复 active 段并跟随压缩子段，turn 结束刷新 binding；`Submit` 在服务端展开 `/<skill>`，`Subscribe/ResolveApproval/SessionStatus/Interrupt/NewSession/Messages` 实现 local API 契约。`shelton serve` 支持 `--socket`/`--listen unix:/path|tcp://loopback:port`/`--token-file`，Unix socket 目录 `0700`、文件 `0600`、仅清理死 socket；TCP 仅 loopback + 随机 32 字节 token 写入 `0600` 文件（不打印 token）；`BaseContext` 使 SSE 在 SIGINT/SIGTERM 优雅退出。`shelton attach` 只经过 local API：`/help`、`/exit`、`/stop`、`/status`、`/approve`、`/deny`、`/queue [msg]`、`/new`，未知斜杠转交运行时做技能展开；事件流按 turn 渲染，turn 结束用 Messages 补最终 assistant（避免非流式丢失/重复），断线指数退避重连并保持 session key。新增 `session.BuildKey/ValidateKey/LocalCLIKey` 统一 `cli:local:<user>` 等 key 格式。`shelton chat --standalone` 保持原样。测试覆盖 localapi 路由/认证/错误映射/SSE/Unix 客户端、Runtime 对话与重启恢复、session key 隔离、审批 approve 端到端、第二进程锁冲突、TCP token 文件 `0600`；`TestServeAttachConversationOverUnixSocket` 用真实 `Serve` + `Attach` 完成对话、`/status`、`/new`；`TestAttachReconnectsAfterRuntimeRestart` 停掉 serve 后重启，attach 自动重连并验证同一 session id 与历史；`make check`、未缓存 test+race、linux/amd64+arm64、darwin/amd64+arm64、windows/amd64 交叉编译通过。限制/后续：Windows 未实现命名管道，Unix socket 构建返回明确错误并引导 `--listen tcp://127.0.0.1:PORT`（TCP 代码跨平台可用）；`server.auto_start` 仍未实现；attach 暂不提供 `/compact`、`/model`、`/resume`、`/skills`、`/memory`（继续用 standalone chat），gateway 命令适配器随后续 gateway 任务接入；审批 `always` 持久化与 approvals 表仍属 M2-09；TCP 仅由 endpoint/token 单测覆盖，主 E2E 使用 Unix socket。
 
 #### M2-02 运行时锁、恢复与优雅退出
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §4.3、§18.5
 - 内容：
@@ -575,11 +575,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 崩溃恢复测试：kill -9 后重启。
 - 产出：锁/恢复/退出实现 + 测试。
 - 验收：并发启动被拒绝；崩溃重启后历史可读；无 WAL 泄露/锁残留。
-- 预估：1.5d
+- 完成备注：profile 锁复用 M2-01 的 Unix `flock` / Windows 独占句柄，冲突消息统一提示 PID 与 `shelton attach`。SQLite schema 只有 `active|ended|interrupted`、没有 design §4.3 字面提到的 `running`，因此不新增表/列：每个 turn 在 `state_meta` 写入 `runtime.running_turn.<turnID>`（值=起始 session）作为运行标记，`turn.started` 同步写入、`turn.finished`（含取消/失败）清除；`Store.Recover` 启动时先 `PRAGMA wal_checkpoint(TRUNCATE)`、`PRAGMA quick_check(1)`，再把标记所属 conversation 的当前 active 段设为 `interrupted`（`ended_at`/`end_reason=interrupted`）并清空标记，因此 turn 中发生压缩时也能命中 active 子段；`Runtime` 与 standalone `Chat` 启动均执行恢复，访问 binding 或 `--resume` 到 interrupted 段时原子 `ReactivateSession` 回原 session（保留 id/history），干净退出的正常 turn 不留下标记。优雅退出沿用 Serve `Shutdown` → Actor 取消/落盘 → tools close → `Store.Close`（内部 TRUNCATE checkpoint）→ 释放锁的顺序。测试新增 `internal/store/sqlite/recovery_test.go`（标记生命周期、恢复/幂等、压缩子段、缺失 session、reactivate、WAL 零残留）、`internal/app/recovery_test.go`（Chat 启动恢复 + interrupted resume，Runtime 启动先在 DB 标记再由状态访问重开）、`turnstate_test.go`，以及 `cmd/shelton/crash_recovery_test.go` 真实二进制 kill -9：并发启动被拒、崩溃后 WAL 非空、死 socket 被替换、重启后同 session id/历史可读、SIGTERM 优雅退出后 WAL 为 0 且 socket 移除。cron 状态恢复推迟到 M2-05（当前无 `internal/cron`/cron 状态可恢复）；未改 schema、未新增依赖；`make check`、未缓存 test+race、五平台交叉编译通过。
 
 #### M2-03 Telegram Adapter
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §13
 - 内容：
@@ -591,10 +591,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/gateway/platform/telegram` + auth/pairing + 测试。
 - 验收：未授权用户被拒绝；配对后可用；消息分片/媒体正常；运行中命令符合 design。
 - 预估：3d
+- 完成备注：新增 `internal/gateway`：`PlatformAdapter`（Name/Start/Stop/Send/Capabilities）、规范化 `MessageEvent`、平台无关 `Router`（授权 → 命令 → 运行中守卫 → Submit/事件订阅 → turn 完成投递）、`Authorizer`（平台全放行 → DM 配对 → 平台 allowlist → 全局 allowlist → 全局全放行 → 默认拒绝；群组不配对、未知群组静默）、`Delivery`（rune 分片、围栏代码块保护、Markdown→纯文本降级、指数退避与 `Retry-After`、reply/topic、媒体逐个发送、凭据型文件名阻断）、媒体路径解析（workspace/artifacts PathGuard 内、符号链接解析后普通文件、`[[as_document]]`）与 TTL 去重。新增 `internal/gateway/pairing`：8 位无歧义码、TTL 1h、每用户 10min 限流、每平台 3 pending、5 次错误锁定 1h、`0600` JSON 状态与跨进程文件锁；`shelton pairing list|approve|revoke`（不显示码）。新增 `internal/gateway/platform/telegram`：`getMe` + long polling offset/backoff、私聊/群组/超级群组/forum topic 与文本/caption/photo/document/audio/video 规范化、群组 mention 与 `@otherbot` 过滤、multipart 发送与图片降级文档、`FetchAttachment` 大小限制、`sendChatAction`、token 校验与错误/日志脱敏。`app.startGateway` 只在 `gateway.enabled && gateway.telegram.enabled` 时启动，缺 token 快速失败（仅报环境变量名）；入站附件写入 workspace 内 `.shelton/gateway-inbox`（`0700`/`0600`，拒绝解析到 workspace 外的符号链接）；`Runtime.MessagesForSession` 让 gateway 按 session 取最终 assistant 文本（跳过 tool-call 与取消 turn）。命令支持 `/new`、`/stop`、`/status`、`/queue [msg]`、`/approve [id] [once|session|always|confirm]`、`/deny [id]`、`/help`、`/<skill>`；运行中普通消息默认中断、queue 模式排队，审批/停止/状态旁路，`/model`、`/compact` 等 idle-only 命令运行中拒绝。`gateway.default_deny: false` 作为文档化 opt-out 映射到全局全放行，默认仍拒绝。测试覆盖 httptest 长轮询/发送/下载、授权顺序、配对限流/锁定/权限、命令与审批、分片/降级/重试、媒体与敏感文件、app 装配与 inbox 逃逸、pairing CLI；`make check`、未缓存 test+race、五平台交叉编译通过。限制：Webhook 留 M2-04；`/skills`、`/memory`、`/compact`、`/resume` 仍用 standalone chat；语音发送、消息编辑、轮次间后台压缩未实现。
 
 #### M2-04 通用 Webhook Adapter
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-11-28）
 - 依赖：M2-01
 - 设计依据：design.md §13.7
 - 内容：
@@ -604,10 +605,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/gateway/platform/webhook` + 测试。
 - 验收：错误签名被拒绝；重放/超大请求被限制；出站重试有界。
 - 预估：1d
+- 完成备注：新增 `internal/gateway/platform/webhook`：`POST application/json` 路由，共享密钥对 `timestamp\nrequest-uri\nbody` 做 HMAC-SHA256（`X-Shelton-Timestamp` ±5 分钟、`X-Shelton-Signature: sha256=<hex>`，常量时间比较）；默认 64 KiB 请求体上限（`Content-Length` + 流式双重限制）、严格 JSON（未知字段/尾部内容拒绝）、按 route+`message_id` 10 分钟幂等；route 固定映射 `gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`（`chat_type` 默认 private，路径/标识/回调 URL 启动时校验，路径与 chat+thread 唯一）；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件），2xx 可回传 `message_id`，429/408/5xx/网络错误映射为 `gateway.RetryableError` 并由 `gateway.Delivery` 有界重试（默认 3 次，尊重 `Retry-After`），4xx 不重试；错误信息不含回调 URL。`app.startGateway` 拆为 `startTelegramGateway`/`startWebhookGateway`，`gatewayRunner.routers` 统一启停并在部分启动失败时清理；webhook Authorizer 用 `AllowAllUsers`（HMAC 即凭证，绕过用户 allowlist/配对），不配置 inbox/media roots。共享密钥只从 profile `.env` 读取（≥16 字节，缺失/过短只报环境变量名，不写日志）；`config.validate` 校验 route 路径/`chat_id`/`thread_id`/`chat_type`/`callback_url` 与重复项，并输出受信任集成警告。测试覆盖固定签名向量、错误/篡改/缺失/畸形签名、过去与未来时间戳、两种超限路径、重放与跨 route 隔离、严格 JSON/字段/超长 id、404/405/415、sink panic、Start/Stop/重启、回调签名与 query 绑定/不回执/重定向/错误分类/三次重试上界；config 解析/校验与 app 缺密钥/router 启停。`make check`、未缓存 test+race 与五平台交叉编译通过。
 
 #### M2-05 Cron
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M2-01、M1-08
 - 设计依据：design.md §14
 - 内容：
@@ -616,13 +618,15 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 运行：独立会话、skills 注入、workdir、禁用 cron 工具、投递。
   - 脚本模式（无 LLM）。
   - `cronjob` 工具 + CLI `shelton cron ...`。
+  - 启动恢复：复用 M2-02 的 `Store.Recover` 入口，恢复被打断的 run 状态并重算 next_run。
 - 产出：`internal/cron` + 工具 + 测试。
 - 验收：定时任务按预期触发；重启后 next_run 正确；重叠不堆积；脚本模式 stdout 投递。
 - 预估：3d
+- 完成备注：新增 `internal/cron`：五段 cron（`*`/列表/范围/步长/月份与星期名称、周 7→0、Vixie DOM/DOW OR）+ `every <n>s|m|h|d`（1m–365d）+ `every <n>d at HH:MM` + RFC3339 `at`，IANA 时区，`Next` 严格大于当前时间；`cron_jobs`/`cron_runs` 迁移（删除 job 时 run 保留历史）、Store CRUD/JSON 列损坏检测、due 过滤排序、`ClaimCronRun` 条件更新（`paused=0 AND next_run_at=?`、一次性置空）、`FinishCronRun` 仅 running→终态、`SetCronJobResult`、恢复遗留 running 为 `interrupted`；Engine 1s tick、同 job 重叠 `skipped_overlap`、全局 `max_parallel_jobs`、单次超时、grace（至少 2 tick）内补跑一次、超 grace `missed`、无效 schedule 清 next、Start/Stop 取消与有界等待、输出/错误截断；Service 校验名称唯一性、prompt 与 script 互斥、skills 存在、workdir 绝对且存在、delivery platform/chat、暂停一次性时间规则，提供 list/show/pause/resume/run-now/delete/runs；`app` executor 创建独立 `conversation(kind=cron)` + `session(source=cron)`、按序注入技能正文（`<skill>` + `Task:`）、固定 workdir、仅 local 后端、cron 工具预设排除 `cronjob`/`memory`、脚本模式绕过模型、stdout 作为输出、gateway 投递；无头审批 `approvals.cron_mode=deny|allow_safe`（硬黑名单优先）；`cronjob` 工具（create/list/show/pause/resume/run/delete/runs、隐藏脚本正文）与 `shelton cron ...` 离线 CLI；启动复用 `Store.Recover`；`docs/m2-cron.md`；`config.example.yaml` 增 `cron.*` 与 `approvals.cron_mode`。测试覆盖 parser/engine/service/store/恢复/headless 审批/工具/executor/投递/CLI；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：默认回原会话投递（缺 origin）、失败重试、跨 profile/事件触发未实现；CLI 需停止 serve；`run` 会取消暂停；一次性任务完成后保持 active 且无 next。下一步 M2-06。
 
 #### M2-06 子 Agent（Delegation）
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-10、M2-01
 - 设计依据：design.md §15
 - 内容：
@@ -632,10 +636,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/subagent` + delegate 工具 + 测试。
 - 验收：子 Agent 只回 summary；父上下文不被工具输出污染；并发限制生效；取消后无孤儿进程。
 - 预估：2.5d
+- 完成备注：新增 `internal/subagent.Manager`：有界任务队列 + 固定 worker pool（默认 3）、单批最多 10 个任务、`goal` 4000 rune / `context` 20000 rune 上限；`subagent_jobs` 增 `batch_id`/`task_index` 列（迁移 0003）与索引，`CreateSubagentJobs` 原子建批、`StartSubagentJob`/`FinishSubagentJob` 条件更新、`CancelQueuedSubagentJobs`、`PendingSubagentBatch`（整批终态且未投递的最老批次）、`DeliverSubagentBatch`（追加通知+合成 assistant 确认并写 `delivered_at`，同事务校验归属/状态）、启动恢复遗留 queued/running 为 unknown。`delegate_task` 支持 `goal/context` 或 `tasks` 二选一，返回 batch/job handle 与固定提示，错误映射 `DELEGATION_INVALID_REQUEST`/`DELEGATION_BUSY`/`DELEGATION_UNAVAILABLE`。app executor 为每个子 Agent 新建 `conversation(kind=subagent)` + `session(source=subagent,parent_session_id)`，无父历史；继承父当轮冻结工具并扣除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，只重建本地 terminal/process/文件/技能工具；独立 local environment 与 process manager，结束时关闭；项目上下文注入、SOUL 不加载、记忆快照只读；迭代预算 `delegation.max_iterations`（默认 50），模型优先级 `delegation.model` → 请求模型 → 父 session → 默认；无交互前端，审批统一使用 cron 的无头策略（默认 deny、`allow_safe` 放行 allowlist、硬黑名单优先）。Runner 新增 `NoticeProvider`，每个父 turn 在构建 prompt 前投递最多一个已完成批次并重载历史；`/stop`、`/new`、`/resume`、Runtime `Interrupt`/`NewSession`/`Close` 均取消对应父 conversation 的子批次。新增 `docs/m2-subagent.md`、README/config 样例与 PLAN/CLAUDE 状态。测试覆盖 manager 并发峰值/批量顺序/通知排序截断/取消/关闭，store 生命周期/恢复/原子投递，delegate 工具 schema 与错误映射，app 真实 Chat 的隔离/摘要投递/禁用工具/子会话，以及 `/stop` 后 job 在退出前 cancelled 且真实 `sleep` 进程消失；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：固定深度 1（`max_spawn_depth` 预留 P2）；MCP 工具继承随 M2-07；通知仅在父会话下一轮开始时投递；无子 Agent 列表 UI/CLI；子会话保持 active 供审计。下一步 M2-07。
 
 #### M2-07 MCP Client（stdio）
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-02
 - 设计依据：design.md §16
 - 内容：
@@ -646,10 +651,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/mcp` + 动态工具注册 + 测试。
 - 验收：服务器崩溃可恢复；工具列表过滤正确；env 不泄漏；调用超时有错误。
 - 预估：2d
+- 完成备注：新增 `internal/mcp`（stdio JSON-RPC 2.0，协议 `2024-11-05`；懒启动、initialize/initialized、分页 tools/list、tools/call、JSON-RPC id 多路复用、进程组清理）；工具命名 `mcp__<server>__<tool>`、toolset `mcp:<server>`、include/exclude 精确过滤、非法名称/超长/schema 不符/注入描述跳过；schema 递归关闭 `additionalProperties`；env 仅安全基线 + 显式条目 + `PWD`，不继承父环境；每次调用独立超时（`MCP_TIMEOUT`），崩溃/启动失败后指数退避（250ms→30s 上限）按需重启（`MCP_UNAVAILABLE`），并发启动串行；结果包装为 `untrusted:true` JSON envelope，文本 100k/结构化 32k rune 上限，二进制只留 MIME/长度摘要；新增 `approval.ToolRequest`/`Broker.RequestTool` 非 shell 审批路径（manual/smart 每次审批、`off` 放行、无前端 `APPROVAL_REQUIRED`、headless deny 全拒、allow_safe 仅放行 readOnly 注解工具、`always` 只存内存不写 shell allowlist）；`app.setupMCP` 装配配置并注册到父 Agent/子 Agent/cron 注册表，Runtime/chat 关闭时统一清理；新增 `docs/m2-mcp.md`、`config.example.yaml` 示例。测试覆盖真实子进程崩溃恢复、超时、env 隔离、分页/过滤、非法工具、审批路径、结果截断与并发；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：仅 stdio（HTTP/SSE 为 P1）、仅 tools 能力、工具列表不热刷新、协议版本不匹配仅记日志、Windows 不杀子进程树。下一步 M2-08。
 
 #### M2-08 `session_search` 与 FTS 查询
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-06
 - 设计依据：design.md §9.4、§10.5
 - 内容：
@@ -659,10 +665,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：搜索实现 + 工具 + 测试。
 - 验收：CJK 查询可命中；特殊字符不导致 SQL 错误；结果不含其他 profile 数据。
 - 预估：1d
+- 完成备注：`internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化检索，纯 ASCII 走 `messages_fts`（unicode61），含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`（转义 `\`/`%`/`_`）；查询解析为短语/词/前缀（`"..."`、`""`、`\"`、尾 `*`）后逐词加引号，FTS 运算符按字面量处理；支持 `after`（含）/`before`（不含）/`source`/`session_id` 过滤、同 session 前后文窗口、固定最新优先、`limit+1` 探测 hasMore，以及 base64url 不透明双向 scroll 游标（消息 id keyset + 查询/过滤指纹，指纹不含 limit）；`session_search` 工具（toolset `memory`，封闭 schema，`context` 用 `*int` 区分省略与显式 0，错误码 `INVALID_QUERY`/`INVALID_FILTER`/`INVALID_SCROLL`/`SEARCH_FAILED`）接入父 Agent、子 Agent（只读继承）与 cron（按工具名排除 memory，检索仍可用）；`app.SessionSearchCLI` 与 `shelton session search`（`--limit`/`--context`/`--before`/`--after`/`--source`/`--session`/`--scroll`/`--json`，持有 profile 锁需先停止 serve）；新增 `docs/m2-session-search.md`。测试覆盖 FTS/trigram/LIKE 路由、CJK 与特殊字符不产生 SQL 错误、时间/来源/会话过滤、前后文、双向游标与指纹校验、参数校验、工具 schema/错误映射、CLI 参数与 profile 隔离，以及 cron/子 Agent 工具集可见性；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：CLI 需停 serve；每页最多 50 条；短 CJK 词走 LIKE 扫描；FTS `content` 列为消息 JSON，按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不匹配；无 `session list/show/delete` 与正则/布尔查询。下一步 M2-09。
 
 #### M2-09 用量、成本、审计与 doctor
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-04、M0-06
 - 设计依据：design.md §19
 - 内容：
@@ -673,10 +680,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：可观测性闭环 + 命令 + 测试。
 - 验收：每个工具调用可追溯；doctor 能发现错误权限/损坏 DB；成本统计与 provider usage 一致。
 - 预估：1.5d
+- 完成备注：迁移 0004 新增 `usage_events`、`approvals`、`tool_audit`，`approvals` 含 `turn_id`/`tool_call_id`，`tool_audit` 含 `turn_id`；`internal/model` 新增 `UsageRecord/UsageFilter/UsageSummary/UsageGroup`、`ToolAuditRecord`、`ApprovalRecord`；`internal/provider` 新增按百万 token 的 `Pricing`/`Estimate`/`Validate` 与 `ModelInfo.EstimateCost`，`model.pricing` 经 factory 解析注册到 router，可计费 input = input − cache read − cache write（下限 0），成本按 micro-dollar 取舍；`Store.RecordUsage` 在同一事务更新 `sessions` 聚合并插入 `usage_events`（压缩摘要调用同样记录），`QueryUsage` 支持 since/until/session/model 过滤和按 model/session/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 保存脱敏截断摘要，审批先插入 pending 行再 upsert 决定；新增只读 `OpenReadOnly`（`mode=ro` + `query_only` + WAL reader）、`Inspect`（`quick_check`、schema 版本/大小/WAL）、`Ping`、`SchemaVersion`、`LatestSchemaVersion`；Runner 通过可选 `UsageRecorder` 记录每次模型调用（含压缩）并在每个工具调用后写 `ToolAuditSink`（turn/tool call、参数/结果摘要、状态、耗时、审批 id），无记录器时回退 `AddSessionUsage`；`app.auditSink` 同时实现 `approval.AuditSink`、`agent.ToolAuditSink`、`gateway.AuditSink`，按 `logging.audit_file` 的目录/前缀输出每日 `audit-YYYY-MM-DD.jsonl`（默认 `logs/`，`0700`/`0600`、Detail 再脱敏并截至 2000 rune），事件含 `session.start`/`turn.start`/`turn.end`/`tool.call`/`approval.request`/`approval.decision`/`context.compressed`/`session.error`/`cron.run.*`/`subagent.completed`/`gateway.denied`，写入 best-effort（2s 超时、失败仅 warn）；`shelton usage`（`--today`/`--session`/`--model`/`--since`/`--until`/`--json`，退出码 0/1/2）只读聚合，可在 serve 运行时执行；`shelton doctor` 检查 profile 目录、config、`.env` 权限、DB 完整性/schema/大小、迁移、profile 锁（被占用报信息性 ok + PID/版本）、磁盘（Unix statfs；Windows skip）、可选 `--connectivity` 极小请求，退出码 0/1/2，`--json` 输出 `DoctorReport`；localapi 新增认证之外的 `GET /healthz`（`{status,version,checks[]}`，检查 DB/迁移、profile 锁、gateway、cron；仅总体 `error` 返回 503，`degraded` 仍 200）；新增 `docs/m2-observability.md`、`config.example.yaml` 定价示例。测试覆盖 usage 聚合/过滤/只读 WAL 可见性、审计 JSONL/脱敏/审批 upsert、Runner 逐调用用量与工具审计、pricing 估算/校验、doctor 权限/损坏 DB/锁/配置错误、healthz 认证旁路与状态码、CLI JSON/文本/退出码；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：`/metrics`（P1）与预算预警/停止未实现；JSONL 不自动轮转；doctor 的 Windows 磁盘检查为 skip、未单独校验 gateway token；成本依赖 `model.pricing`，未配置时为 0；审计 best-effort，磁盘满时可能丢失。下一步 M2-10。
 
 #### M2-10 M2 集成、Soak 与 MVP 门禁
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M2-01..M2-09
 - 设计依据：design.md §24 Phase 2
 - 内容：
@@ -691,8 +699,9 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 子 Agent 并行不污染父上下文。
   - `make check` 全绿。
 - 预估：1.5d
+- 完成备注：`cmd/shelton/m2_demo_test.go` 新增 `TestM2MVPDemo`：真实二进制 + 脚本化 OpenAI-compatible provider + 回环 webhook，覆盖 serve/local API/`write_file`/一次性 `cronjob`/HMAC 入站与签名回调/`/healthz`/SIGINT，退出后离线校验 `usage --json`、`cron runs`、`doctor --json` 与每日审计 JSONL；`cmd/shelton/m2_soak_test.go` 新增 opt-in `TestM2ServeSoak`：真实 serve + 可配 workers/interval + `every 1m` cron，采样 `/proc` RSS/线程/FD、SQLite/WAL 与 `/healthz` runtime goroutine gauge，断言健康、预热后资源趋势、每 turn DB 增长、SIGTERM 0、WAL checkpoint、usage≥turn 与 cron 无失败，可写 JSON 报告；新增 `make soak`/`scripts/soak.sh`、`make mvp-demo`/`scripts/mvp-demo.sh`；`internal/app/m2_gate_test.go` 覆盖 provider 429、连接中断后恢复、并行子 Agent 隔离与审计写失败 best-effort；`/healthz` 新增 runtime goroutine gauge（`localapi.Client.HealthReport`）；doctor 磁盘检查支持注入 free-space probe；修复 `openai_chat` 在 cancel request context 后分类传输错误导致断网误报 `canceled` 的 bug；新增 `docs/m2-mvp-demo.md`、`docs/m2-soak-report.md`。已执行 10 分钟缩放 soak（3 workers/1s、1783 turns、0 失败、1793 usage calls、10 cron runs、退出后 WAL 0、RSS 27.1 MiB/goroutines 23/FD 17）；`make check`、未缓存 test+race、五平台交叉编译与 `make mvp-demo` 通过。偏差：未执行字面 72h soak（环境限制；harness 与 72h 命令已就绪），真实 Telegram 端到端仍为发布前手工门禁；soak 不驱动 gateway。下一步 M3-01。
 
-**M2 门禁 = MVP 达成**。之后进入 M3 强化。
+**M2 门禁 = MVP 达成**（自动化验收与 10 分钟缩放 soak 通过；72h soak 与真实 Telegram 端到端为发布前门禁，完成前不得宣布 MVP 发布）。之后进入 M3 强化。
 
 ---
 
@@ -1079,6 +1088,16 @@ make check
 | 2026-11-28 | M1 | M1-10 中断、排队、并行工具与结果处理 | done | `internal/session.Actor` 状态机/有界 mailbox/单 turn 串行/中断取消/queue 模式/`SubmitQueued`/仅 idle compact/关闭与 panic 边界；Runner 工具循环（工具定义进入 prompt tool guidance/schema 哈希并下发给 provider、tool_calls 执行后继续、取消时先落 assistant tool-call 与 `CANCELED` 结果、无部分 assistant）；同批工具并行上限 8、`Interactive` 整批串行、按原始顺序落盘；`internal/tool` 统一脱敏/artifact（0600、路径净化、containment）/头尾预览/失败截断/空错误结构化；`app` 本地环境+进程管理器+artifacts 组合，probe-freeze 技能可用性，危险命令无审批前端时 `APPROVAL_REQUIRED`；异步 TTY REPL 新增 `/stop`、`/queue`、`/queue <msg>`、`/new` 语义，管道输入保持顺序；测试覆盖 Actor、并行/串行/顺序、取消、artifact/脱敏、CLI `/stop`/`/queue` 与工具调用 E2E；`make check`/未缓存 test+race/5 平台交叉编译通过；`/approve`/`/deny` 前端与命令注册表留 M1-11，docker/ssh、gateway Actor、排队持久化留后续；下一步 M1-11 |
 | 2026-11-28 | M1 | M1-11 CLI 命令系统与斜杠命令 | done | `internal/command` 集中注册表（规范名/别名/唯一前缀/歧义与未知错误/RawArgs/bypass·interrupt·idle-only 策略）；CLI 接入 `/new`、`/reset`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills`、`/skills reload`、`/memory`、`/compact`、`/resume`、`/help`、`/exit`；未知斜杠先尝试技能展开后提示且不进模型；运行中 idle-only 拒绝、`/new` 取消并重建 Actor、`/model` 重建 Runner、`/skills reload` 经 `Runner.ReloadPrompt` 重建持久化快照；交互式 CLI 注入审批 Broker，审批事件渲染，`/approve`/`/deny` 直连 Broker 不阻塞 Actor；测试覆盖解析/前缀/歧义、审批期间 `/status` 与 idle-only、approve/deny 执行语义、模型切换、skills reload prompt、resume 继续历史与 race；`make check`/未缓存 test+race/5 平台交叉编译通过；`/cron` 随 cron 里程碑、gateway 命令适配器随 M2、`/reload` 与审批持久化留后续；下一步 M1-12 |
 | 2026-11-28 | M1 | M1-12 M1 集成、安全回归与门禁 | done | `internal/app/m1_demo_test.go`：脚本化 fake provider 的完整 demo（读取→运行检查→patch→复检→写记忆→建技能→新会话复用）+ 安全回归（硬黑名单 manual/off、危险命令 fail-closed、路径穿越、注入记忆、超限记忆、审批超时）+ `-race`；`docs/m1-demo.md` 记录 demo/测试报告/门禁表/用法；README/PLAN 同步；`make check` exit 0、证据测试与五平台交叉编译通过；**M1 门禁通过，下一步 M2-01** |
+| 2026-11-28 | M2 | M2-01 常驻运行时、本地 API 与 attach 客户端 | done | `internal/localapi` HTTP/JSON+SSE server/client（Unix socket、TCP bearer token、错误映射、有界请求/响应）；`app.Runtime` 常驻装配（profile 锁、SQLite、provider、审批事件路由、memory/skills/工具冻结、per-key Actor+事件总线+binding 恢复/压缩跟随）；`shelton serve`（Unix `0600`、TCP loopback+`0600` token 文件、优雅退出）、`shelton attach`（事件流、审批、`/status`/`/stop`/`/queue`/`/new`、断线重连、不打开 DB）；`session` key 构建器；serve+attach 真实 Unix socket E2E、Runtime 重启恢复、session 隔离、审批端到端、TCP token 与 socket 权限测试；`make check`/未缓存 race/五平台交叉编译通过；Windows 命名管道与 `server.auto_start` 留后续，attach 高级命令仍用 standalone chat；下一步 M2-02 |
+| 2026-11-28 | M2 | M2-02 运行时锁、恢复与优雅退出 | done | 复用 flock/独占句柄锁并改进冲突提示；用 `state_meta` 运行标记弥补 schema 无 `running` 状态，`Store.Recover` 启动 checkpoint/quick_check/标记 interrupted/清标记，Runtime 与 Chat 接入并在恢复后原 id 重开；优雅退出顺序为停入口→取消/落盘→checkpoint→释放锁；新增 store/app/turnstate 测试与真实二进制 kill -9 E2E（并发拒绝、历史可读、死 socket 替换、无 WAL/锁残留）；cron 状态恢复推迟到 M2-05；`make check`/未缓存 race/五平台交叉编译通过；下一步 M2-03 |
+| 2026-11-28 | M2 | M2-03 Telegram Adapter | done | `internal/gateway`：`PlatformAdapter`/规范化事件/`Router`/`Authorizer`/`Delivery`/媒体路径与去重；`internal/gateway/pairing`：8 位码、1h TTL、10min 限流、3 pending、5 次锁定 1h、`0600` 跨进程状态；`internal/gateway/platform/telegram`：`getMe`+long polling、私聊/群组/topic/caption/附件规范化、mention/`@otherbot` 过滤、multipart 发送/图片降级文档/下载限制、token 脱敏；`app.startGateway` 装配与 `.shelton/gateway-inbox`（`0700`/`0600`、符号链接逃逸拒绝）；`Runtime.MessagesForSession`；`shelton pairing list|approve|revoke`；命令 `/new`/`/stop`/`/status`/`/queue [msg]`/`/approve`/`/deny`/`/help`/`/<skill>`，运行中默认中断、queue 排队、审批旁路、idle-only 拒绝；分片/Markdown 降级/429 Retry-After/媒体/敏感文件名阻断；授权顺序与默认拒绝、`default_deny=false` opt-out；`docs/m2-telegram-gateway.md`；`make check`/未缓存 test+race/五平台交叉编译通过；Webhook 留 M2-04，gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-04 |
+| 2026-11-28 | M2 | M2-04 通用 Webhook Adapter | done | `internal/gateway/platform/webhook`：`POST application/json` HMAC-SHA256（`timestamp\nrequest-uri\nbody`，±5 分钟、常量时间比较）、64 KiB 上限（Content-Length+流式）、严格 JSON、route+message_id 10 分钟幂等、route→`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`、启动时校验路径/标识/回调与重复；出站签名 POST 到 `callback_url`（query 参与签名、不跟随重定向、拒绝附件、2xx 可选 `message_id` 回执），429/408/5xx/网络错误映射 `RetryableError` 并由 `Delivery` 有界重试（3 次、尊重 Retry-After），4xx 不重试；`app.startGateway` 拆 telegram/webhook 并用 `gatewayRunner.routers` 统一启停与失败清理，webhook `AllowAllUsers`（HMAC 即凭证）且无 inbox/media roots；密钥仅 `.env`（≥16 字节、错误只报变量名）；`config.validate` route 校验与受信任集成警告；`docs/m2-webhook-gateway.md`；测试覆盖固定签名向量、错误/篡改/时间窗、两种超限、重放/跨 route、严格 JSON、回调签名/重定向/重试上界、config 与 app 装配；`make check`/未缓存 test+race/五平台交叉编译通过；gateway 高级命令/语音/编辑/后台压缩留后续；下一步 M2-05 |
+| 2026-11-28 | M2 | M2-05 Cron | done | `internal/cron`：五段 cron（列表/范围/步长/名称、周 7→0、Vixie DOM/DOW OR）、`every`（1m–365d）、`every Nd at`、RFC3339 `at` 与 IANA 时区；新增 `cron_jobs`/`cron_runs` 迁移与 Store CRUD/due/原子 `ClaimCronRun`（旧 next、暂停、一次性置空）/`FinishCronRun`/`SetCronJobResult`，`Store.Recover` 把遗留 running 标 interrupted；Engine 1s tick、重叠 `skipped_overlap`、全局并发、超时、grace 内补跑一次/超 grace `missed`、无效 schedule 清理、取消与有界停止；Service 校验并管理任务；executor 独立 `conversation(kind=cron)`+`session(source=cron)`、技能正文注入、固定 workdir、cron 工具排除 `cronjob`/`memory`、脚本模式、gateway 投递；无头审批 `deny|allow_safe`；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete`；启动恢复不重跑被抢占的一次性任务；`docs/m2-cron.md`；测试覆盖 parser/engine/service/store/恢复/headless/工具/executor/投递/CLI；`make check`/未缓存 test+race/五平台交叉编译通过；默认回原会话投递/失败重试/跨 profile/事件触发留后续；下一步 M2-06 |
+| 2026-11-29 | M2 | M2-06 子 Agent（Delegation） | done | `subagent_jobs` 增 `batch_id`/`task_index` 与索引（迁移 0003），Store 原子建批/条件抢占与完成/排队取消/整批选择/原子投递/恢复 unknown；`internal/subagent.Manager` 有界队列 + 固定 worker（默认 3）、批量 ≤10、rune 上限、按 `task_index` 汇总结算；`delegate_task` 单任务/批量、结构化错误；app executor 新建 subagent conversation/session（无父历史、SOUL 不加载、项目上下文/记忆快照/技能可用），继承父冻结工具并排除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，独立环境与进程管理器、无头审批、`delegation.model`；Runner `NoticeProvider` 下一轮投递摘要并重载历史；`/stop`/`/new`/`/resume`/Runtime 中断与关闭取消子批次；`docs/m2-subagent.md`；测试覆盖 manager/store/工具/app 隔离投递与 `/stop` 无孤儿进程；`make check`/未缓存 test+race/五平台交叉编译通过；深度 1/MCP/列表 UI 留后续；下一步 M2-07 |
+| 2026-11-29 | M2 | M2-07 MCP Client（stdio） | done | `internal/mcp`：stdio JSON-RPC 2.0（`2024-11-05`）懒启动、initialize/initialized、分页 tools/list、tools/call、按 id 多路复用、进程组清理；`mcp__<server>__<tool>`/toolset `mcp:<server>`、include/exclude、非法名称/schema/注入描述跳过、schema 递归关闭 `additionalProperties`；env 仅安全基线+显式条目+PWD；单请求超时 `MCP_TIMEOUT`、崩溃/启动失败 250ms→30s 指数退避后按需重启、串行启动；结果 `untrusted:true` envelope、文本 100k/结构化 32k 上限、二进制仅摘要；新增 `approval.ToolRequest`/`Broker.RequestTool`（manual/smart 每次审批、off 放行、无前端 fail-closed、headless deny 全拒、allow_safe 仅 readOnly、always 不写 shell allowlist）；`app.setupMCP` 接入父 Agent/subagent/cron，Runtime/chat 关闭清理；`docs/m2-mcp.md`、config 示例；测试覆盖崩溃恢复/超时/env 隔离/分页过滤/审批/截断/并发；`make check`/未缓存 test+race/五平台交叉编译通过；stdio-only、无 list 热刷新、HTTP P1、Windows 子进程树限制；下一步 M2-08 |
+| 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
+| 2026-11-29 | M2 | M2-09 用量、成本、审计与 doctor | done | 迁移 0004 新增 `usage_events`/`approvals`/`tool_audit`（`tool_audit` 含 turn/tool call，`approvals` 含调用方提供的 tool call 关联）；`model` 新增 usage/audit 记录与过滤器；`provider` 按百万 token 定价并在 factory 注册，缓存 token 从 input 费率中扣除；`Store.RecordUsage` 原子更新会话聚合并写逐次事件，`QueryUsage` 支持时间/session/model 过滤与按模型/会话/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 只存脱敏摘要，审批请求先插入、决定后 upsert；只读 `OpenReadOnly`/`Inspect`（quick_check/schema/大小/WAL）支持 serve 运行时诊断；Runner 记录每次模型调用（含压缩）和每个工具调用的 turn/tool call 审计；`app.auditSink` 输出每日 JSONL（`0700`/`0600`、Detail 脱敏截断）并镜像 turn/压缩/错误/审批/cron/子 Agent/gateway 拒绝事件，best-effort 不阻塞 turn；`shelton usage`（today/session/model/since/until/json，退出码 0/1/2）；`shelton doctor`（profile/config/.env/DB/迁移/锁/磁盘/可选 provider 连通性，退出码 0/1/2，JSON）；`GET /healthz` 认证旁路，DB/profile 锁/gateway/cron 检查，仅 error 返回 503；`docs/m2-observability.md` 与定价示例；`make check`/未缓存 test+race/五平台交叉编译通过；限制：无 `/metrics`、预算停止、JSONL 轮转，Windows 磁盘检查 skip，成本依赖配置定价；下一步 M2-10 |
+| 2026-11-29 | M2 | M2-10 M2 集成、Soak 与 MVP 门禁 | done | `TestM2MVPDemo` 真实二进制 demo（serve/local API/write_file/cronjob/HMAC webhook/healthz/SIGINT + usage/cron/audit/doctor 离线校验）；`TestM2ServeSoak` opt-in soak harness（真实 serve、多 local API 会话、`every 1m` cron、`/proc` RSS/线程/FD、DB/WAL、healthz goroutine、资源趋势/退出/WAL/usage/cron 断言、JSON 报告，`make soak`/`scripts/soak.sh`）；`m2_gate_test` 覆盖 429/断网恢复、并行子 Agent 隔离、审计写失败 best-effort；healthz runtime gauge + `Client.HealthReport`；doctor 磁盘 probe 注入；修复 `openai_chat` 断网误判 canceled；10m 缩放 soak 1783 turns/0 失败/10 cron runs/退出后 WAL 0；`make check`/未缓存 test+race/五平台/`make mvp-demo` 通过；偏差：72h 与真实 Telegram 手工留发布前；下一步 M3-01 |
 
 ---
 

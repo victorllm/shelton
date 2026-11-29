@@ -8,7 +8,12 @@ config_version: 1
 profile: default
 
 server:
+  # `shelton serve` endpoint. The Unix socket is created 0600 inside a 0700 run
+  # directory. `shelton serve --listen tcp://127.0.0.1:PORT` instead requires a
+  # random bearer token, written to <profile>/run/api.token (0600) unless
+  # --token-file is given. Only loopback addresses are accepted.
   socket: "${SHELTON_HOME}/run/shelton.sock"
+  # Reserved: serve is started manually in M2-01. Auto-start is not implemented.
   auto_start: false
 
 model:
@@ -17,6 +22,20 @@ model:
     - openrouter/deepseek/deepseek-chat
   max_output_tokens: 8192
   temperature: 0.7
+  # Optional USD prices per million tokens, keyed by the same model spec used
+  # in default/fallbacks. `shelton usage` and the audit trail use them for cost
+  # estimates; unpriced models still record tokens with zero cost. Provider
+  # input totals already include cached tokens, so cache reads/writes are
+  # subtracted from the input rate and billed at their own rates.
+  pricing:
+    openrouter/anthropic/claude-sonnet-4.6:
+      input_per_million: 3
+      output_per_million: 15
+      cache_read_per_million: 0.30
+      cache_write_per_million: 3.75
+    openrouter/deepseek/deepseek-chat:
+      input_per_million: 0.28
+      output_per_million: 0.42
 
 providers:
   # Only type: openai_chat is implemented (SSE streaming with JSON fallback).
@@ -85,11 +104,21 @@ approvals:
   # the hard blacklist. smart: reserved; currently behaves like manual.
   mode: manual
   timeout_seconds: 300
+  # Headless cron approvals. deny rejects every command that would prompt;
+  # allow_safe also permits commands on command_allowlist. Safe commands run in
+  # both modes and the hard blacklist always applies. There is no prompt in a
+  # cron run, so this must not be loosened casually.
+  cron_mode: deny
   command_allowlist: []
 
 gateway:
   enabled: false
   default_deny: true
+  # Global allowlist entries match a numeric user id or username. Prefix an
+  # entry with "<platform>:" to scope it, or leave it bare to match any adapter.
+  # Prefer numeric ids: usernames can be changed or reclaimed.
+  allowed_users: []
+  allow_all_users: false
   pairing:
     enabled: true
   telegram:
@@ -97,10 +126,28 @@ gateway:
     token_env: TELEGRAM_BOT_TOKEN
     allowed_users: []
     allow_all_users: false
+    # Group chats only answer @mentions and slash commands unless this is false.
+    group_require_mention: true
   webhook:
     enabled: false
+    # Bind a loopback address. Put TLS and public exposure behind a reverse proxy.
     listen: 127.0.0.1:8787
+    # Shared secret for inbound HMAC signatures and outbound callbacks. Set the
+    # value in the profile .env; it must be at least 16 bytes. Treat it as a
+    # trusted integration credential: signed routes bypass user allowlists.
     shared_secret_env: WEBHOOK_SECRET
+    # One route per integration. The path is matched exactly; chat_id identifies
+    # the session key gw:webhook:<chat_type>:<chat_id>[:<thread_id>]. Set
+    # callback_url to receive assistant replies (POST, signed with the same
+    # secret). Routes must have unique paths and unique chat_id/thread_id pairs.
+    routes: []
+    #  - path: /hooks/ci
+    #    chat_id: ci
+    #    chat_type: group        # private (default), group or channel
+    #    thread_id: builds       # optional
+    #    user_id: ci-bot         # optional identity defaults
+    #    user_name: CI Bot
+    #    callback_url: https://ci.example.com/shelton/callback
 
 cron:
   enabled: true
@@ -110,13 +157,39 @@ cron:
 
 delegation:
   enabled: true
-  max_concurrent_children: 3
-  max_iterations: 50
-  max_spawn_depth: 1
-  model: ""
+  max_concurrent_children: 3   # process-wide child worker pool
+  max_iterations: 50           # per-child turn budget
+  max_spawn_depth: 1           # depth 1 only until orchestrator children (P2)
+  model: ""                    # empty inherits the parent session model
+  # Child commands without a safe/allowlisted classification are denied by
+  # approvals.cron_mode; the hard blacklist cannot be bypassed.
 
 mcp:
+  # stdio MCP servers. Disabled by default: adding a server grants its tools to
+  # the agent (still subject to approval) and starts a child process.
+  #
+  # Server names must match ^[a-z0-9][a-z0-9_-]{0,23}$. Tools are registered as
+  # mcp__<server>__<tool> in toolset mcp:<server>. The child receives only the
+  # baseline environment (PATH/HOME/temp/locale) plus the explicit env map below;
+  # it never inherits Shelton's full environment. Reference secrets with
+  # ${VAR} in env values; unresolved names become empty strings.
+  #
+  # Every call requires approval. In headless contexts (cron/subagent),
+  # approvals.cron_mode=deny rejects all MCP calls; allow_safe permits only
+  # tools whose server annotation says readOnlyHint=true. Annotations are
+  # advisory and cannot bypass the approval policy.
   servers: {}
+  #  filesystem:
+  #    enabled: false
+  #    command: npx
+  #    args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
+  #    env:
+  #      MCP_LOG_LEVEL: info
+  #    timeout_seconds: 60        # per request; 0 uses the 60s default
+  #    tools:
+  #      include: []              # empty exposes every discovered tool
+  #      exclude: []              # exclude wins over include
+
 
 security:
   scan_context_files: true
@@ -137,4 +210,6 @@ logging:
   level: info
   format: text
   file: "${SHELTON_HOME}/logs/shelton.log"
+  # Base path for the JSONL audit trail. The directory and file-name prefix are
+  # used for daily files: logs/audit.jsonl -> logs/audit-YYYY-MM-DD.jsonl.
   audit_file: "${SHELTON_HOME}/logs/audit.jsonl"

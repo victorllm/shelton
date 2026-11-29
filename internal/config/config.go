@@ -47,6 +47,18 @@ type ModelConfig struct {
 	Fallbacks       []string `yaml:"fallbacks,omitempty"`
 	MaxOutputTokens int      `yaml:"max_output_tokens"`
 	Temperature     float64  `yaml:"temperature"`
+	// Pricing maps a model spec ("provider/model", a bare model id, or an
+	// alias) to per-million-token prices. Unpriced models report zero cost.
+	Pricing map[string]ModelPricing `yaml:"pricing,omitempty"`
+}
+
+// ModelPricing is one model's per-million-token price table. Cache prices are
+// optional; a zero cache price means cached tokens are not charged.
+type ModelPricing struct {
+	InputPerMillion      float64 `yaml:"input_per_million"`
+	OutputPerMillion     float64 `yaml:"output_per_million"`
+	CacheReadPerMillion  float64 `yaml:"cache_read_per_million,omitempty"`
+	CacheWritePerMillion float64 `yaml:"cache_write_per_million,omitempty"`
 }
 
 // ProviderConfig describes one model provider endpoint.
@@ -126,18 +138,29 @@ type SSHConfig struct {
 
 // ApprovalsConfig controls dangerous-command approval.
 type ApprovalsConfig struct {
-	Mode             string   `yaml:"mode"`
-	TimeoutSeconds   int      `yaml:"timeout_seconds"`
+	Mode           string `yaml:"mode"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	// CronMode controls headless cron approvals. deny rejects every command
+	// that would require a prompt; allow_safe permits commands the classifier
+	// considers safe and commands on command_allowlist. The hard blacklist is
+	// always enforced.
+	CronMode         string   `yaml:"cron_mode"`
 	CommandAllowlist []string `yaml:"command_allowlist,omitempty"`
 }
 
 // GatewayConfig controls messaging platform adapters.
 type GatewayConfig struct {
-	Enabled     bool           `yaml:"enabled"`
-	DefaultDeny bool           `yaml:"default_deny"`
-	Pairing     PairingConfig  `yaml:"pairing"`
-	Telegram    TelegramConfig `yaml:"telegram"`
-	Webhook     WebhookConfig  `yaml:"webhook"`
+	Enabled     bool `yaml:"enabled"`
+	DefaultDeny bool `yaml:"default_deny"`
+	// AllowedUsers is the global allowlist. Entries match a numeric user id
+	// or username, either bare (any platform) or prefixed with "<platform>:".
+	AllowedUsers []string `yaml:"allowed_users,omitempty"`
+	// AllowAllUsers authorizes every user on every platform. It is the last
+	// authorization rule and is intended only for trusted deployments.
+	AllowAllUsers bool           `yaml:"allow_all_users"`
+	Pairing       PairingConfig  `yaml:"pairing"`
+	Telegram      TelegramConfig `yaml:"telegram"`
+	Webhook       WebhookConfig  `yaml:"webhook"`
 }
 
 // PairingConfig controls DM pairing authorization.
@@ -151,6 +174,9 @@ type TelegramConfig struct {
 	TokenEnv      string   `yaml:"token_env"`
 	AllowedUsers  []string `yaml:"allowed_users,omitempty"`
 	AllowAllUsers bool     `yaml:"allow_all_users"`
+	// GroupRequireMention limits group chats to @mentions and commands. Set
+	// it to false only for dedicated, access-controlled groups.
+	GroupRequireMention bool `yaml:"group_require_mention"`
 }
 
 // WebhookConfig configures the generic inbound/outbound webhook adapter.
@@ -158,6 +184,22 @@ type WebhookConfig struct {
 	Enabled         bool   `yaml:"enabled"`
 	Listen          string `yaml:"listen"`
 	SharedSecretEnv string `yaml:"shared_secret_env"`
+	// Routes maps an inbound URL path to a fixed gateway session key. Each
+	// route authenticates with the shared secret and can call back to one
+	// configured HTTP endpoint.
+	Routes []WebhookRouteConfig `yaml:"routes,omitempty"`
+}
+
+// WebhookRouteConfig is one inbound webhook route.
+type WebhookRouteConfig struct {
+	Path     string `yaml:"path"`
+	ChatID   string `yaml:"chat_id"`
+	ChatType string `yaml:"chat_type,omitempty"`
+	ThreadID string `yaml:"thread_id,omitempty"`
+	// UserID and UserName are defaults; signed payloads may override them.
+	UserID      string `yaml:"user_id,omitempty"`
+	UserName    string `yaml:"user_name,omitempty"`
+	CallbackURL string `yaml:"callback_url,omitempty"`
 }
 
 // CronConfig controls the scheduler.
@@ -184,11 +226,16 @@ type MCPConfig struct {
 
 // MCPServerConfig describes one MCP server.
 type MCPServerConfig struct {
-	Enabled bool              `yaml:"enabled"`
-	Command string            `yaml:"command"`
-	Args    []string          `yaml:"args,omitempty"`
-	Env     map[string]string `yaml:"env,omitempty"`
-	Tools   MCPToolFilter     `yaml:"tools"`
+	Enabled bool     `yaml:"enabled"`
+	Command string   `yaml:"command"`
+	Args    []string `yaml:"args,omitempty"`
+	// Env is an explicit allowlist of variables passed to the server. The
+	// process does not inherit the rest of Shelton's environment. Values may
+	// reference ${VAR}; config loading resolves those references before YAML.
+	Env map[string]string `yaml:"env,omitempty"`
+	// TimeoutSeconds bounds one MCP request. Zero uses the built-in default.
+	TimeoutSeconds int           `yaml:"timeout_seconds,omitempty"`
+	Tools          MCPToolFilter `yaml:"tools"`
 }
 
 // MCPToolFilter restricts the tools imported from one MCP server.
@@ -278,13 +325,15 @@ func Defaults(paths Paths) Config {
 		Approvals: ApprovalsConfig{
 			Mode:           "manual",
 			TimeoutSeconds: 300,
+			CronMode:       "deny",
 		},
 		Gateway: GatewayConfig{
 			Enabled:     true,
 			DefaultDeny: true,
 			Pairing:     PairingConfig{Enabled: true},
 			Telegram: TelegramConfig{
-				TokenEnv: "TELEGRAM_BOT_TOKEN",
+				TokenEnv:            "TELEGRAM_BOT_TOKEN",
+				GroupRequireMention: true,
 			},
 			Webhook: WebhookConfig{
 				Listen:          "127.0.0.1:8787",

@@ -1,0 +1,501 @@
+package localapi_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+)
+
+type submitCall struct {
+	key   string
+	text  string
+	queue bool
+}
+
+type approvalCall struct {
+	id       string
+	decision string
+}
+
+type fakeRuntime struct {
+	mu sync.Mutex
+
+	submissions []submitCall
+	approvals   []approvalCall
+	newKeys     []string
+	status      localapi.SessionStatus
+	messages    localapi.Messages
+	submitErr   error
+	streams     []*fakeStream
+}
+
+func newFakeRuntime() *fakeRuntime {
+	return &fakeRuntime{
+		status: localapi.SessionStatus{
+			Key: "cli:local:test", SessionID: "sess-1", State: "idle",
+			Model: "test-model", Status: "active", Messages: 2,
+		},
+		messages: localapi.Messages{
+			Key: "cli:local:test", SessionID: "sess-1",
+			Messages: []localapi.Message{
+				{ID: "m1", Role: "user", Text: "hello"},
+				{ID: "m2", Role: "assistant", Text: "reply"},
+			},
+		},
+	}
+}
+
+func (f *fakeRuntime) Submit(_ context.Context, key, text string, queue bool) (localapi.Submitted, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.submitErr != nil {
+		return localapi.Submitted{}, f.submitErr
+	}
+	f.submissions = append(f.submissions, submitCall{key: key, text: text, queue: queue})
+	return localapi.Submitted{Key: key, SessionID: "sess-1", Queued: queue}, nil
+}
+
+func (f *fakeRuntime) Subscribe(_ context.Context, key string) (localapi.EventStream, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	stream := &fakeStream{key: key, events: make(chan model.Event, 8), done: make(chan struct{})}
+	f.streams = append(f.streams, stream)
+	return stream, nil
+}
+
+func (f *fakeRuntime) ResolveApproval(_ context.Context, id, decision string) (localapi.ApprovalResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.approvals = append(f.approvals, approvalCall{id: id, decision: decision})
+	result := localapi.ApprovalResult{ApprovalID: id, Decision: decision}
+	if decision == "always" {
+		result.ConfirmationRequired = true
+	}
+	return result, nil
+}
+
+func (f *fakeRuntime) SessionStatus(_ context.Context, key string) (localapi.SessionStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	status := f.status
+	status.Key = key
+	return status, nil
+}
+
+func (f *fakeRuntime) Interrupt(_ context.Context, key string) (bool, error) {
+	return key == "cli:local:test", nil
+}
+
+func (f *fakeRuntime) NewSession(_ context.Context, key string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.newKeys = append(f.newKeys, key)
+	return "sess-2", nil
+}
+
+func (f *fakeRuntime) Messages(_ context.Context, key string, limit int) (localapi.Messages, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	page := f.messages
+	page.Key = key
+	if limit > 0 && len(page.Messages) > limit {
+		page.Messages = page.Messages[len(page.Messages)-limit:]
+	}
+	return page, nil
+}
+
+func (f *fakeRuntime) lastStream(t *testing.T) *fakeStream {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.streams) == 0 {
+		t.Fatal("runtime has no subscriber")
+	}
+	return f.streams[len(f.streams)-1]
+}
+
+type fakeStream struct {
+	key    string
+	events chan model.Event
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (s *fakeStream) Events() <-chan model.Event { return s.events }
+
+func (s *fakeStream) Close() {
+	s.once.Do(func() { close(s.done) })
+}
+
+func (s *fakeStream) finish() {
+	s.once.Do(func() {
+		close(s.events)
+		close(s.done)
+	})
+}
+
+type fakeHealth struct {
+	report localapi.HealthReport
+}
+
+func (f fakeHealth) Health(context.Context) localapi.HealthReport { return f.report }
+
+func TestHealthzIsUnauthenticatedAndReportsReadiness(t *testing.T) {
+	tests := []struct {
+		name       string
+		reporter   localapi.HealthReporter
+		wantStatus int
+		wantState  string
+	}{
+		{
+			name:       "no reporter",
+			reporter:   nil,
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthOK,
+		},
+		{
+			name:       "healthy with token configured",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthOK, Checks: []localapi.HealthCheck{{Name: "database", Status: localapi.HealthOK}}}},
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthOK,
+		},
+		{
+			name:       "degraded stays ready",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthDegraded}},
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthDegraded,
+		},
+		{
+			name:       "database error is unhealthy",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthError}},
+			wantStatus: http.StatusServiceUnavailable,
+			wantState:  localapi.HealthError,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server, err := localapi.NewServer(localapi.Options{
+				Runtime: newFakeRuntime(),
+				Token:   "secret-token",
+				Version: "test",
+				Health:  test.reporter,
+			})
+			if err != nil {
+				t.Fatalf("NewServer() error = %v", err)
+			}
+			httpServer := httptest.NewServer(server.Handler())
+			defer httpServer.Close()
+
+			// No Authorization header: /healthz must bypass bearer auth.
+			response, err := http.Get(httpServer.URL + "/healthz")
+			if err != nil {
+				t.Fatalf("GET /healthz: %v", err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.StatusCode, test.wantStatus)
+			}
+			var report localapi.HealthReport
+			if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+				t.Fatalf("decode health report: %v", err)
+			}
+			if report.Status != test.wantState {
+				t.Errorf("health status = %q, want %q", report.Status, test.wantState)
+			}
+			if report.Version != "test" {
+				t.Errorf("health version = %q, want test", report.Version)
+			}
+		})
+	}
+}
+
+func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response, err := http.Get(httpServer.URL + "/local/health")
+	if err != nil {
+		t.Fatalf("unauthenticated health: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", response.StatusCode)
+	}
+
+	client, err := localapi.NewTCPClient(httpServer.URL, "secret-token")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	health, err := client.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health() error = %v", err)
+	}
+	if health.Status != "ok" || health.Version != "test" {
+		t.Errorf("health = %+v, want ok/test", health)
+	}
+
+	submitted, err := client.Submit(context.Background(), "cli:local:test", "hello", true)
+	if err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+	if submitted.SessionID != "sess-1" || !submitted.Queued {
+		t.Errorf("submitted = %+v", submitted)
+	}
+	runtime.mu.Lock()
+	got := runtime.submissions
+	runtime.mu.Unlock()
+	if len(got) != 1 || got[0].key != "cli:local:test" || got[0].text != "hello" || !got[0].queue {
+		t.Errorf("submit call = %+v", got)
+	}
+
+	status, err := client.SessionStatus(context.Background(), "cli:local:test")
+	if err != nil {
+		t.Fatalf("SessionStatus() error = %v", err)
+	}
+	if status.SessionID != "sess-1" || status.State != "idle" {
+		t.Errorf("status = %+v", status)
+	}
+
+	page, err := client.Messages(context.Background(), "cli:local:test", 1)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(page.Messages) != 1 || page.Messages[0].Text != "reply" {
+		t.Errorf("messages = %+v", page.Messages)
+	}
+
+	stopped, err := client.Interrupt(context.Background(), "cli:local:test")
+	if err != nil || !stopped {
+		t.Errorf("Interrupt() = %v, %v; want true, nil", stopped, err)
+	}
+	sessionID, err := client.NewSession(context.Background(), "cli:local:test")
+	if err != nil || sessionID != "sess-2" {
+		t.Errorf("NewSession() = %q, %v", sessionID, err)
+	}
+
+	// Unknown JSON fields are rejected rather than silently ignored.
+	request, _ := http.NewRequest(http.MethodPost,
+		httpServer.URL+"/local/sessions/cli:local:test/messages",
+		strings.NewReader(`{"text":"hello","extra":true}`))
+	request.Header.Set("Authorization", "Bearer secret-token")
+	request.Header.Set("Content-Type", "application/json")
+	bad, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("bad request: %v", err)
+	}
+	defer bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown field status = %d, want 400", bad.StatusCode)
+	}
+	var body struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if err := json.NewDecoder(bad.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if body.Error.Code != string(model.CodeInvalidInput) {
+		t.Errorf("error code = %q", body.Error.Code)
+	}
+
+	// A bad limit is rejected before reaching the runtime.
+	badLimit, err := http.NewRequest(http.MethodGet,
+		httpServer.URL+"/local/sessions/cli:local:test/messages?limit=0", nil)
+	if err != nil {
+		t.Fatalf("build limit request: %v", err)
+	}
+	badLimit.Header.Set("Authorization", "Bearer secret-token")
+	limitResponse, err := http.DefaultClient.Do(badLimit)
+	if err != nil {
+		t.Fatalf("limit request: %v", err)
+	}
+	defer limitResponse.Body.Close()
+	if limitResponse.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad limit status = %d, want 400", limitResponse.StatusCode)
+	}
+
+	// A typed runtime error maps to its HTTP status.
+	runtime.mu.Lock()
+	runtime.submitErr = model.NewError(model.CodeInvalidInput, "test", "empty message")
+	runtime.mu.Unlock()
+	_, err = client.Submit(context.Background(), "cli:local:test", "", false)
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok {
+		t.Fatalf("Submit() error = %T %v, want *localapi.APIError", err, err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != string(model.CodeInvalidInput) {
+		t.Errorf("APIError = %+v", apiErr)
+	}
+}
+
+func TestServerApprovalConfirmationUsesAccepted(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+
+	result, err := client.ResolveApproval(context.Background(), "ap-1", "always")
+	if err != nil {
+		t.Fatalf("ResolveApproval() error = %v", err)
+	}
+	if !result.ConfirmationRequired {
+		t.Errorf("result = %+v, want confirmation required", result)
+	}
+	runtime.mu.Lock()
+	calls := append([]approvalCall(nil), runtime.approvals...)
+	runtime.mu.Unlock()
+	if len(calls) != 1 || calls[0].id != "ap-1" || calls[0].decision != "always" {
+		t.Errorf("approval calls = %+v", calls)
+	}
+}
+
+func TestServerSSEFramesEvents(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response, err := http.Get(httpServer.URL + "/local/events?session=cli:local:test")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("subscribe status = %d", response.StatusCode)
+	}
+	if contentType := response.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
+		t.Errorf("Content-Type = %q", contentType)
+	}
+	reader := bufio.NewReader(response.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read preamble: %v", err)
+	}
+	if line != ": connected\n" {
+		t.Fatalf("preamble = %q", line)
+	}
+
+	stream := runtime.lastStream(t)
+	stream.events <- model.Event{Type: model.EventTurnStarted, SessionID: "sess-1", TurnID: "turn-1"}
+
+	var eventLine, dataLine string
+	for i := 0; i < 4; i++ {
+		line, err = reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read event: %v", err)
+		}
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			eventLine = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			dataLine = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+	}
+	if eventLine != string(model.EventTurnStarted) {
+		t.Errorf("event line = %q", eventLine)
+	}
+	var event model.Event
+	if err := json.Unmarshal([]byte(dataLine), &event); err != nil {
+		t.Fatalf("decode event data: %v", err)
+	}
+	if event.Type != model.EventTurnStarted || event.TurnID != "turn-1" {
+		t.Errorf("event = %+v", event)
+	}
+	stream.finish()
+	_ = response.Body.Close()
+}
+
+func TestUnixClientAndRequestValidation(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	socket := filepath.Join(t.TempDir(), "local.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	httpServer := &http.Server{Handler: server.Handler()}
+	go func() { _ = httpServer.Serve(listener) }()
+	t.Cleanup(func() { _ = httpServer.Close() })
+
+	client, err := localapi.NewUnixClient(socket)
+	if err != nil {
+		t.Fatalf("NewUnixClient() error = %v", err)
+	}
+	if _, err := client.Health(context.Background()); err != nil {
+		t.Fatalf("Health() error = %v", err)
+	}
+	if _, err := client.Submit(context.Background(), "cli:local:test", "over unix", false); err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+}
+
+func TestClientSubscriptionDecodesSSE(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/local/events" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		_, _ = io.WriteString(w, ": connected\n\n")
+		flusher.Flush()
+		payload, _ := json.Marshal(model.Event{Type: model.EventTurnFinished, TurnID: "turn-1", Status: "completed"})
+		_, _ = fmt.Fprintf(w, "event: turn.finished\ndata: %s\n\n", payload)
+		flusher.Flush()
+	}))
+	defer server.Close()
+
+	client, err := localapi.NewTCPClient(server.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := client.Subscribe(ctx, "cli:local:test")
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	defer stream.Close()
+	select {
+	case event, ok := <-stream.Events():
+		if !ok {
+			t.Fatal("event channel closed before an event")
+		}
+		if event.Type != model.EventTurnFinished || event.TurnID != "turn-1" {
+			t.Errorf("event = %+v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the event")
+	}
+}

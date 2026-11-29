@@ -26,9 +26,10 @@ const (
 
 // Store is a SQLite-backed persistence store.
 type Store struct {
-	db      *sql.DB
-	path    string
-	writeMu sync.Mutex
+	db       *sql.DB
+	path     string
+	readOnly bool
+	writeMu  sync.Mutex
 }
 
 // Open opens or creates the SQLite database at path, applies pending
@@ -72,12 +73,54 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return store, nil
 }
 
+// OpenReadOnly opens an existing database without creating it, applying
+// migrations or taking the write path. It is used by offline reporting and
+// diagnostics so they can run while a serve process owns the profile.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.open_readonly", "database path is empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, model.WrapErrorf(model.CodeInvalidInput, "store.open_readonly", err, "resolve %q", path)
+	}
+	if _, err := os.Stat(abs); err != nil {
+		if os.IsNotExist(err) {
+			return nil, model.NewError(model.CodeNotFound, "store.open_readonly",
+				fmt.Sprintf("database %q does not exist", abs))
+		}
+		return nil, model.WrapErrorf(model.CodeStore, "store.open_readonly", err, "%s", abs)
+	}
+
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	values := u.Query()
+	values.Set("mode", "ro")
+	values.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
+	values.Add("_pragma", "query_only(1)")
+	u.RawQuery = values.Encode()
+
+	db, err := sql.Open(driverName, u.String())
+	if err != nil {
+		return nil, model.WrapError(model.CodeStore, "store.open_readonly", err)
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, model.WrapError(model.CodeStore, "store.open_readonly", err)
+	}
+	return &Store{db: db, path: abs, readOnly: true}, nil
+}
+
 // Close checkpoints the WAL and closes the database. A failing checkpoint is
-// not reported because SQLite automatically recovers a non-empty WAL.
+// not reported because SQLite automatically recovers a non-empty WAL. A
+// read-only store never checkpoints because it must not write.
 func (s *Store) Close() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	if !s.readOnly {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
 	if err := s.db.Close(); err != nil {
 		return model.WrapError(model.CodeStore, "store.close", err)
 	}

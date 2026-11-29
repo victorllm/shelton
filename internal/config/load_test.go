@@ -39,6 +39,19 @@ func TestLoadMissingConfigUsesDefaults(t *testing.T) {
 	if err := res.Config.Validate(); err != nil {
 		t.Fatalf("default config should validate, got: %v", err)
 	}
+	if !res.Config.Gateway.DefaultDeny {
+		t.Error("Gateway.DefaultDeny = false, want true")
+	}
+	if !res.Config.Gateway.Pairing.Enabled {
+		t.Error("Gateway.Pairing.Enabled = false, want true")
+	}
+	if !res.Config.Gateway.Telegram.GroupRequireMention {
+		t.Error("Gateway.Telegram.GroupRequireMention = false, want true")
+	}
+	if len(res.Config.Gateway.AllowedUsers) != 0 || res.Config.Gateway.AllowAllUsers {
+		t.Errorf("global gateway allowlist defaults = %v/%v, want empty/false",
+			res.Config.Gateway.AllowedUsers, res.Config.Gateway.AllowAllUsers)
+	}
 }
 
 func TestDefaultsProtectSensitivePaths(t *testing.T) {
@@ -108,6 +121,129 @@ providers:
 	}
 	if err := res.Config.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestLoadGatewayAuthorizationConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: TEST_API_KEY
+gateway:
+  enabled: true
+  default_deny: false
+  allowed_users:
+    - 42
+    - telegram:alice
+  allow_all_users: true
+  telegram:
+    enabled: true
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users:
+      - "123"
+    allow_all_users: true
+    group_require_mention: false
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	gateway := res.Config.Gateway
+	if !gateway.Enabled || gateway.DefaultDeny {
+		t.Errorf("gateway enabled/default_deny = %v/%v, want true/false", gateway.Enabled, gateway.DefaultDeny)
+	}
+	if !gateway.AllowAllUsers {
+		t.Error("Gateway.AllowAllUsers = false, want true")
+	}
+	if got := strings.Join(gateway.AllowedUsers, ","); got != "42,telegram:alice" {
+		t.Errorf("Gateway.AllowedUsers = %q", got)
+	}
+	if !gateway.Telegram.AllowAllUsers {
+		t.Error("Gateway.Telegram.AllowAllUsers = false, want true")
+	}
+	if gateway.Telegram.GroupRequireMention {
+		t.Error("Gateway.Telegram.GroupRequireMention = true, want false")
+	}
+	if got := strings.Join(gateway.Telegram.AllowedUsers, ","); got != "123" {
+		t.Errorf("Gateway.Telegram.AllowedUsers = %q", got)
+	}
+
+	warnings := strings.Join(res.Config.Warnings(), "\n")
+	for _, want := range []string{
+		"gateway.default_deny=false",
+		"gateway.allow_all_users=true",
+		"gateway.telegram.allow_all_users=true",
+	} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warnings missing %q:\n%s", want, warnings)
+		}
+	}
+}
+
+func TestLoadWebhookGatewayConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: TEST_API_KEY
+gateway:
+  enabled: true
+  webhook:
+    enabled: true
+    listen: 127.0.0.1:0
+    shared_secret_env: WEBHOOK_SECRET
+    routes:
+      - path: /hooks/build
+        chat_id: ci
+        chat_type: group
+        user_id: deploy-bot
+        user_name: Deploy Bot
+        callback_url: https://example.com/shelton/callback
+      - path: /hooks/deploy
+        chat_id: deploy
+        thread_id: release
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	webhook := res.Config.Gateway.Webhook
+	if !webhook.Enabled || webhook.Listen != "127.0.0.1:0" || webhook.SharedSecretEnv != "WEBHOOK_SECRET" {
+		t.Fatalf("webhook config = %+v", webhook)
+	}
+	if len(webhook.Routes) != 2 {
+		t.Fatalf("routes = %d, want 2", len(webhook.Routes))
+	}
+	first := webhook.Routes[0]
+	if first.Path != "/hooks/build" || first.ChatID != "ci" || first.ChatType != "group" ||
+		first.UserID != "deploy-bot" || first.UserName != "Deploy Bot" ||
+		first.CallbackURL != "https://example.com/shelton/callback" {
+		t.Fatalf("first route = %+v", first)
+	}
+	second := webhook.Routes[1]
+	if second.Path != "/hooks/deploy" || second.ChatID != "deploy" || second.ThreadID != "release" ||
+		second.ChatType != "" || second.CallbackURL != "" {
+		t.Fatalf("second route = %+v", second)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	warnings := strings.Join(res.Config.Warnings(), "\n")
+	if !strings.Contains(warnings, "gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists") {
+		t.Errorf("warnings missing webhook trust warning:\n%s", warnings)
 	}
 }
 

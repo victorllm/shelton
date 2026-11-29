@@ -9,12 +9,20 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
+# Soak knobs. `make soak` defaults to a short local run; the MVP gate uses
+# `make soak SOAK_DURATION=72h`.
+SOAK_DURATION ?= 10m
+SOAK_INTERVAL ?= 5s
+SOAK_WORKERS  ?= 2
+SOAK_TIMEOUT  ?= 100h
+SOAK_REPORT   ?= soak-report.json
+
 LDFLAGS := -s -w \
 	-X main.version=$(VERSION) \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean
+.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo soak
 
 all: check
 
@@ -50,6 +58,14 @@ build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
 
 check: fmt-check vet test test-race build
+
+mvp-demo:
+	bash scripts/mvp-demo.sh
+
+soak:
+	SOAK_DURATION="$(SOAK_DURATION)" SOAK_INTERVAL="$(SOAK_INTERVAL)" \
+	SOAK_WORKERS="$(SOAK_WORKERS)" SOAK_TIMEOUT="$(SOAK_TIMEOUT)" \
+	SOAK_REPORT="$(SOAK_REPORT)" bash scripts/soak.sh
 
 run:
 	$(GO) run $(PKG)

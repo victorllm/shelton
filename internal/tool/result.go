@@ -45,6 +45,36 @@ func resultScopeFromContext(ctx context.Context) resultScope {
 	return scope
 }
 
+// ConversationFromContext returns the conversation attached by
+// WithResultScope, or "" outside an agent tool call. Tools that create child
+// sessions use it to find the parent conversation.
+func ConversationFromContext(ctx context.Context) string {
+	return resultScopeFromContext(ctx).conversationID
+}
+
+type availableToolsKey struct{}
+
+// WithAvailableTools attaches the names in the frozen tool snapshot used for
+// the current turn. A delegating tool passes this list to child sessions so
+// children inherit their parent's tools instead of the whole registry.
+func WithAvailableTools(ctx context.Context, names []string) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	copied := append([]string(nil), names...)
+	return context.WithValue(ctx, availableToolsKey{}, copied)
+}
+
+// AvailableToolsFromContext returns the frozen tool names attached by
+// WithAvailableTools. It returns nil outside an agent tool call.
+func AvailableToolsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	names, _ := ctx.Value(availableToolsKey{}).([]string)
+	return append([]string(nil), names...)
+}
+
 // finalizeResult applies the unified result policy: redact secrets, spill
 // oversized output to an artifact with a head/tail preview, bound everything
 // else, and guarantee structured content for errors. Artifact failures degrade

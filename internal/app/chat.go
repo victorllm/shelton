@@ -25,6 +25,7 @@ import (
 	"shelton/internal/session"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
+	"shelton/internal/subagent"
 )
 
 const (
@@ -73,6 +74,10 @@ type chatStore interface {
 	CreateSession(ctx context.Context, session model.Session) error
 	GetSession(ctx context.Context, id string) (model.Session, error)
 	ActiveSession(ctx context.Context, conversationID string) (model.Session, error)
+	Recover(ctx context.Context, now time.Time) (sqlite.Recovery, error)
+	ReactivateSession(ctx context.Context, sessionID string) (model.Session, error)
+	MarkTurnRunning(ctx context.Context, turnID, sessionID string) error
+	ClearTurnRunning(ctx context.Context, turnID string) error
 }
 
 // Chat runs the standalone chat frontend. It holds the profile runtime lock,
@@ -153,6 +158,16 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		}
 	}()
 
+	recovery, err := store.Recover(ctx, time.Now().UTC())
+	if err != nil {
+		return result, err
+	}
+	if len(recovery.InterruptedSessions) > 0 {
+		logger.Warn("marked sessions interrupted after an unclean shutdown",
+			observability.Component("app.chat"),
+			slog.Int("count", len(recovery.InterruptedSessions)))
+	}
+
 	router, err := factory.NewRouter(cfg, func(key string) string {
 		return res.Env[key]
 	})
@@ -162,7 +177,12 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
 	defer events.Close()
 
-	approvals, err := newChatApprovalBroker(cfg, events, logger, interactive && !opts.OneShot)
+	audit, err := newAuditSink(cfg.Logging.AuditFile, res.Paths, store, logger)
+	if err != nil {
+		return result, err
+	}
+	approvalSink := &auditEventSink{next: events, audit: audit}
+	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit, logger, interactive && !opts.OneShot)
 	if err != nil {
 		return result, err
 	}
@@ -176,7 +196,13 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, logger)
+	cronService, err := newCronService(store)
+	if err != nil {
+		return result, err
+	}
+
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
+		res.Env, opts.Version, logger)
 	if err != nil {
 		return result, err
 	}
@@ -195,6 +221,21 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err := composed.RegisterSkills(skills); err != nil {
 		return result, err
 	}
+	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
+		logger, composed.registry, composed.MCP(), audit)
+	if err != nil {
+		return result, err
+	}
+	if subagents != nil {
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), subagentToolCleanupTimeout)
+			defer cancel()
+			if closeErr := subagents.Close(closeCtx); closeErr != nil {
+				logger.Warn("close subagent manager",
+					observability.Component("app.chat"), observability.Err(closeErr))
+			}
+		}()
+	}
 	availableTools, err := composed.Freeze(ctx)
 	if err != nil {
 		return result, err
@@ -211,17 +252,19 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			MaxTokens:     cfg.Model.MaxOutputTokens,
 			Temperature:   &temperature,
 			Logger:        logger,
-			EventSink:     events,
+			EventSink:     &auditEventSink{next: &turnStateSink{next: events, store: store, logger: logger}, audit: audit},
 			Workspace:     cfg.Agent.Workspace,
 			Home:          res.Paths.Home(),
 			Memory:        memories,
 			Skills:        skills,
+			Notices:       subagents,
 
 			ProtectLastN:       cfg.Context.ProtectLastN,
 			PreflightThreshold: cfg.Context.PreflightThreshold,
 			MicroCompactChars:  cfg.Context.MicroCompactChars,
 			ArtifactsDir:       res.Paths.ArtifactsDir(),
 			Tools:              availableTools,
+			ToolAudit:          audit,
 		})
 	}
 	runner, err := buildRunner(cfg.Model.Default)
@@ -234,12 +277,19 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 	result.SessionID = sessionID
+	if !resumed {
+		if session, sessionErr := store.GetSession(ctx, sessionID); sessionErr == nil {
+			audit.SessionStarted(session)
+		}
+	}
 	runtime := &chatRuntime{
 		runner:    runner,
 		store:     store,
 		events:    events,
+		audit:     audit,
 		skills:    skills,
 		memories:  memories,
+		subagents: subagents,
 		broker:    approvals,
 		commands:  command.Default(),
 		newRunner: buildRunner,
@@ -265,8 +315,10 @@ type chatRuntime struct {
 	runner    *agent.Runner
 	store     chatStore
 	events    *agentevent.Bus
+	audit     *auditSink
 	skills    *skillstore.Manager
 	memories  *memorystore.Manager
+	subagents *subagent.Manager
 	broker    *approval.Broker
 	commands  *command.Registry
 	newRunner func(modelSpec string) (*agent.Runner, error)
@@ -336,7 +388,8 @@ func (c *chatRuntime) runInteractive(ctx context.Context) (ChatResult, error) {
 func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult, error) {
 	result := ChatResult{SessionID: c.sessionID}
 	lines := readLines(ctx, c.in)
-	switchSession := func(_ context.Context, sessionID string) error {
+	switchSession := func(sessionCtx context.Context, sessionID string) error {
+		c.cancelSubagents(sessionCtx, c.sessionID)
 		c.clearApprovalSession(c.sessionID)
 		c.clearApprovalSession(sessionID)
 		c.sessionID = sessionID
@@ -428,6 +481,7 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 	defer func() { _ = closeActive() }()
 
 	switchSession := func(sessionCtx context.Context, sessionID string) error {
+		c.cancelSubagents(sessionCtx, c.sessionID)
 		if err := closeActive(); err != nil {
 			return err
 		}
@@ -683,6 +737,18 @@ func resolveChatSession(ctx context.Context, store chatStore, resume, modelSpec 
 		}
 		if session.Status == model.SessionActive {
 			return session.ID, true, nil
+		}
+		if session.Status == model.SessionInterrupted {
+			reactivated, reactivateErr := store.ReactivateSession(ctx, session.ID)
+			if reactivateErr != nil {
+				code := model.CodeOf(reactivateErr)
+				if code == "" || code == model.CodeUnknown {
+					code = model.CodeStore
+				}
+				return "", false, model.WrapErrorf(code, "app.chat.resume", reactivateErr,
+					"session %q is interrupted", resume)
+			}
+			return reactivated.ID, true, nil
 		}
 		// A compressed segment is ended; resumes follow the conversation to
 		// its current active child so the next turn does not fail.

@@ -58,6 +58,9 @@ const (
 	ReasonPrivilege         ReasonCode = "privilege_escalation"
 	ReasonSelfTermination   ReasonCode = "self_termination"
 	ReasonBackgroundGateway ReasonCode = "background_gateway"
+	// ReasonToolApproval marks a non-shell tool call, such as an MCP tool,
+	// that always needs an explicit policy decision.
+	ReasonToolApproval ReasonCode = "tool_approval"
 )
 
 // Reason is one human-readable explanation for a risk assessment.
@@ -161,6 +164,23 @@ type Outcome struct {
 	Allowed  bool
 	Decision Decision
 	Reason   string
+}
+
+// ToolRequest describes one non-shell operation that needs an approval
+// decision, such as an MCP tool call. The broker never executes it; the caller
+// runs the operation only when Outcome.Allowed is true. ToolName must be a
+// short, secret-free label, because frontends and audit records display it.
+type ToolRequest struct {
+	ID         string
+	SessionID  string
+	TurnID     string
+	ToolCallID string
+	ToolName   string
+	// ReadOnly reports the server's readOnlyHint annotation. It is advisory:
+	// headless allow_safe mode may permit a read-only tool, while interactive
+	// modes still prompt. A server can lie, so this never bypasses the hard
+	// blacklist or shell classification (which do not apply to tool calls).
+	ReadOnly bool
 }
 
 // Record is one approval audit event. CommandSummary is redacted and bounded;

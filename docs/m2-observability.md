@@ -1,0 +1,210 @@
+# M2-09 用量、成本、审计与 doctor
+
+本文说明 Shelton M2-09 的可观测性闭环：逐次调用的用量与成本记录、`shelton usage`、
+JSONL + SQLite 审计、`/healthz` 健康检查，以及 `shelton doctor` 离线诊断。
+
+## 1. 能力概览
+
+- 每次模型调用（包括压缩摘要调用）写入一行 `usage_events`，同事务更新 `sessions`
+  聚合；token 与成本逐次可查。
+- 成本由 `config.yaml` 的 `model.pricing` 估算，按 model spec 匹配；未配置价格的
+  模型仍记录 token，成本为 0。
+- `shelton usage` 以只读方式聚合用量，可在 `shelton serve` 运行时执行。
+- 工具调用与审批同时写入 SQLite（`tool_audit`、`approvals`）和每日 JSONL 审计
+  （`logs/audit-YYYY-MM-DD.jsonl`）；参数与命令只保存脱敏、截断摘要。
+- `/healthz` 返回运行时、数据库、profile 锁、gateway、cron 状态；不需要 token。
+- `shelton doctor` 检查配置、权限、数据库完整性、迁移、锁、磁盘和可选 provider
+  连通性；不启动运行时。
+
+## 2. `shelton usage`
+
+```bash
+shelton usage
+shelton usage --today
+shelton usage --session sess-abc123
+shelton usage --model claude-sonnet-4.6
+shelton usage --since 2026-11-01 --until 2026-12-01
+shelton usage --json > usage.json
+shelton usage help
+```
+
+参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--today` | 只统计今天 00:00 UTC 之后的事件；不能与 `--since` 同用 |
+| `--session ID` | 只统计一个 session 段（压缩后子段需单独指定） |
+| `--model NAME` | 只统计一个模型 id |
+| `--since TIME` | 下界（含）：RFC3339、`YYYY-MM-DD` 或 Unix 秒 |
+| `--until TIME` | 上界（不含），格式同上，必须晚于 `--since` |
+| `--json` | 输出完整 `model.UsageSummary` JSON |
+| `--home` / `--profile` / `--config` | 选择 profile 与配置文件 |
+
+文本输出包含总调用数、各类 token、估算成本，以及按模型、按 UTC 日期的分组表。
+`--json` 输出同样的聚合结构，便于脚本处理。
+
+退出码：`0` 成功（含无记录），`1` 运行/配置/数据库错误，`2` 参数错误。
+
+数据库不存在时返回退出码 1，并提示 `state.db does not exist`；先运行一次
+`shelton chat`/`shelton serve` 或 `shelton doctor` 查看配置。
+
+## 3. 定价配置
+
+在 profile `config.yaml` 中按 model spec 配置每百万 token 的价格（USD）：
+
+```yaml
+model:
+  default: openrouter/anthropic/claude-sonnet-4.6
+  pricing:
+    openrouter/anthropic/claude-sonnet-4.6:
+      input_per_million: 3
+      output_per_million: 15
+      cache_read_per_million: 0.30
+      cache_write_per_million: 3.75
+```
+
+规则：
+
+- key 必须与 `model.default`、`fallbacks`、`auxiliary.*.model` 或 provider 请求里使用的
+  model spec 一致；`factory` 启动时解析并注册到 router，未知 spec 会报配置错误。
+- provider 返回的 input token 总数已包含缓存 token，因此可计费 input =
+  `input - cache_read - cache_write`（不小于 0）；缓存读写按各自费率计费，避免重复计费。
+- 成本是估算值，按 micro-dollar（6 位小数）取舍；provider 账单仍是最终依据。
+- 成本在调用时写入 `usage_events`，之后修改 `model.pricing` 只影响新调用，不会重算历史。
+- 未配置价格的模型成本为 0，但 token 仍会计入聚合。
+
+每次模型调用记录 provider、model、input/output/cache read/cache write/reasoning
+tokens、成本、延迟和 UTC 时间。压缩摘要调用同样记录，因此 `usage` 总量与 provider
+请求次数一致。
+
+## 4. 审计
+
+### 4.1 JSONL
+
+审计日志路径由 `logging.audit_file` 决定：默认 `${SHELTON_HOME}/logs/audit.jsonl`，
+实际写入同一目录下 `<前缀>-YYYY-MM-DD.jsonl`（默认即
+`<profile>/logs/audit-YYYY-MM-DD.jsonl`）：
+
+- 目录 `0700`，文件 `0600`；按事件时间（UTC）分日，追加写。
+- 每行一个 JSON 对象，字段包括 `time`、`type`、`session_id`、`conversation_id`、
+  `turn_id`、`tool_call_id`、`tool_name`、`approval_id`、`decision`、`status`、
+  `job_id`、`platform`、`duration_ms`、`detail`。
+- `detail` 会再次脱敏并截至 2000 rune；命令/参数原文不会写入。
+- 写入是 best-effort：失败只记 warn，不阻塞 turn；磁盘满时可能丢失审计行，需通过
+  监控日志或 doctor 的磁盘检查发现。
+
+事件类型：
+
+| type | 来源 |
+|---|---|
+| `session.start` | 新 session 段创建（含压缩子段与恢复段） |
+| `turn.start` / `turn.end` | 每轮开始/结束；`turn.end` 的 detail 含 token 与成本 |
+| `tool.call` | 每次工具调用（含状态、耗时、关联审批 id） |
+| `approval.request` / `approval.decision` | 审批请求与最终决定（含 risk/reasons） |
+| `context.compressed` | 上下文压缩 |
+| `session.error` | 会话错误（含 error_code） |
+| `cron.run.start` / `cron.run.end` | cron 执行 |
+| `subagent.completed` | 子 Agent 批次完成 |
+| `gateway.denied` | gateway 授权拒绝（不含消息正文） |
+
+### 4.2 SQLite
+
+- `tool_audit`：每个执行的工具调用一行，保存 `session_id`、`turn_id`、
+  `tool_call_id`、`tool_name`、脱敏参数摘要、结果摘要、状态、耗时与时间；可据此
+  把 turn → tool call 串起来。`approval_id` 字段保留给能提供审批 id 的调用方。
+- `approvals`：请求时插入 pending 行（含调用方提供的 turn/tool call），决定后用
+  同一 id upsert，保存 command 摘要、risk、decision、created_at/resolved_at。
+  当前 shell/MCP 工具审批至少带 `tool_call_id`（`turn_id` 通常为空），可与
+  `tool_audit` 按 `tool_call_id` 关联。
+- 审计写入不改变工具执行结果；数据库或磁盘错误只产生 warn 日志。
+
+## 5. `/healthz`
+
+`GET /healthz` 不需要认证，用于本地探针或 systemd/容器健康检查：
+
+```bash
+curl --unix-socket ~/.shelton/run/shelton.sock http://localhost/healthz
+# TCP 模式（假设 --listen tcp://127.0.0.1:8788；healthz 不需 bearer token）
+curl http://127.0.0.1:8788/healthz
+```
+
+响应示例：
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "checks": [
+    {"name": "database", "status": "ok", "detail": "schema version 4"},
+    {"name": "profile_lock", "status": "ok", "detail": "held"},
+    {"name": "gateway", "status": "disabled", "detail": "no adapters enabled"},
+    {"name": "cron", "status": "ok", "detail": "scheduler running"}
+  ]
+}
+```
+
+状态语义：
+
+- 单检查：`ok`、`degraded`、`error`、`disabled`。
+- 总体：取最严重项；`disabled` 不影响总体状态。
+- HTTP 状态：仅总体为 `error` 时返回 `503`；`degraded` 仍返回 `200`，便于探针区分
+  “可服务但需关注”。
+- 检查内容：数据库 ping 与 schema 版本、profile 锁是否持有、gateway 适配器数量、
+  cron scheduler 是否运行。响应不包含 profile 路径或凭据。
+
+超时为 3 秒，避免数据库卡死拖住探针。
+
+## 6. `shelton doctor`
+
+```bash
+shelton doctor
+shelton doctor --json
+shelton doctor --connectivity
+shelton doctor help
+```
+
+检查项（按输出顺序）：
+
+| 名称 | 内容 | 失败/告警 |
+|---|---|---|
+| `profile` | profile 目录存在且权限 `0700` | 不存在为 warn；权限过宽为 warn |
+| `config` | `config.yaml` 可解析、`Validate`、warnings | 解析/校验失败为 error，warnings 为 warn |
+| `secrets` | `.env` 存在且权限 `0600`（不读取内容） | 权限过宽为 error |
+| `database` | `state.db` 存在、`quick_check`、schema 版本、WAL 大小 | 损坏/不可读为 error；不存在为 warn |
+| `migrations` | schema 版本与内嵌最新版本比较 | 落后为 warn，超前为 error |
+| `lock` | profile 锁是否被活跃运行时持有 | 读不了 lock 为 error；被持有报信息性 `ok`（含 PID/版本） |
+| `disk` | profile 所在文件系统剩余空间 | <1 GiB 为 warn，<100 MiB 为 error |
+| `provider` | `--connectivity` 时对默认模型发一次极小请求 | 失败为 error；未启用为 skip |
+
+退出码：`0` 无 error（允许 warn/skip），`1` 存在 error 或运行失败，`2` 参数错误。
+
+doctor 以只读方式打开数据库，不会触发迁移，也不启动运行时；因此可以在 `serve`
+运行时诊断。锁被持有是正常状态，doctor 只报告占用进程信息。`--connectivity` 会
+消耗少量 token，默认关闭。
+
+## 7. 限制与后续
+
+- `/metrics`（Prometheus）尚未实现（design.md 标记为 P1）。
+- 预算预警与自动停止尚未接入；当前仅记录成本。
+- 成本依赖用户配置的 `model.pricing`，未配置时为 0；缓存 token 的计费规则以
+  provider 返回的 input 总数包含缓存为前提，若某些 provider 语义不同，需要调整
+  定价配置或后续引入 provider 级计费策略。
+- JSONL 审计目前不自动轮转/压缩/删除；长期运行需外部日志轮转或定期清理。
+- doctor 的磁盘检查在 Windows 上返回 skip；gateway token/凭据有效性检查尚未单独
+  实现（仅检查 `.env` 权限）。
+- `usage` 只按时间/session/model 聚合，没有导出 CSV 或按 conversation 聚合。
+- 审计写入 best-effort，磁盘满或 SQLite 不可写时可能丢失；关键合规场景需配合
+  SQLite 备份与外部日志收集。
+
+## 8. 验证
+
+```bash
+go test ./internal/app -run 'TestUsage|TestDoctor|TestHealth|TestAudit' -count=1
+go test ./internal/store/sqlite -run 'TestUsage|TestToolAudit|TestInspect' -count=1
+go test ./cmd/shelton -run 'TestRunUsage|TestRunDoctor' -count=1
+go test ./... -count=1
+go test -race ./... -count=1
+make check
+```
+
+测试全部使用临时 `SHELTON_HOME`；不会读取真实 `~/.shelton`、真实密钥或真实模型。

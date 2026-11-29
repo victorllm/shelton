@@ -1,0 +1,370 @@
+package localapi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+
+	"shelton/internal/model"
+)
+
+const (
+	// maxJSONResponse bounds one non-streaming response body.
+	maxJSONResponse = 1 << 20
+	// maxSSELine bounds one EventSource line.
+	maxSSELine = 1 << 20
+)
+
+// APIError is a non-2xx local API response.
+type APIError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("local API: HTTP %d: %s", e.StatusCode, e.Message)
+	}
+	if e.Message == "" {
+		return fmt.Sprintf("local API: HTTP %d: %s", e.StatusCode, e.Code)
+	}
+	return fmt.Sprintf("local API: HTTP %d: %s: %s", e.StatusCode, e.Code, e.Message)
+}
+
+// Client talks to a local runtime over a Unix socket or TCP.
+type Client struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+// NewUnixClient connects to the runtime's Unix domain socket. The dialer uses
+// the socket path directly, so the URL host is a placeholder.
+func NewUnixClient(socketPath string) (*Client, error) {
+	socketPath = strings.TrimSpace(socketPath)
+	if socketPath == "" {
+		return nil, errors.New("localapi: socket path is empty")
+	}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", socketPath)
+		},
+	}
+	return &Client{
+		baseURL: "http://unix",
+		http:    &http.Client{Transport: transport},
+	}, nil
+}
+
+// NewTCPClient connects to a token-protected TCP endpoint. The caller should
+// pass a loopback URL; the runtime refuses to listen on non-loopback
+// addresses unless explicitly overridden.
+func NewTCPClient(baseURL, token string) (*Client, error) {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return nil, fmt.Errorf("localapi: invalid base URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("localapi: unsupported base URL scheme %q", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return nil, errors.New("localapi: base URL has no host")
+	}
+	return &Client{
+		baseURL: strings.TrimRight(parsed.String(), "/"),
+		token:   strings.TrimSpace(token),
+		http:    &http.Client{},
+	}, nil
+}
+
+// CloseIdleConnections releases pooled connections.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
+// Health verifies that the runtime is reachable.
+func (c *Client) Health(ctx context.Context) (Health, error) {
+	var health Health
+	err := c.doJSON(ctx, http.MethodGet, "/local/health", nil, &health)
+	return health, err
+}
+
+// HealthReport fetches the unauthenticated /healthz report, including the
+// per-subsystem checks and the runtime goroutine gauge.
+func (c *Client) HealthReport(ctx context.Context) (HealthReport, error) {
+	var report HealthReport
+	err := c.doJSON(ctx, http.MethodGet, "/healthz", nil, &report)
+	return report, err
+}
+
+// Submit sends one user message. It returns once the runtime has queued the
+// message; assistant output arrives on the event stream.
+func (c *Client) Submit(ctx context.Context, key, text string, queue bool) (Submitted, error) {
+	var submitted Submitted
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/messages"),
+		submitRequest{Text: text, Queue: queue}, &submitted)
+	return submitted, err
+}
+
+// SessionStatus returns the runtime's status snapshot for a session key.
+func (c *Client) SessionStatus(ctx context.Context, key string) (SessionStatus, error) {
+	var status SessionStatus
+	err := c.doJSON(ctx, http.MethodGet, sessionPath(key, ""), nil, &status)
+	return status, err
+}
+
+// Messages returns a bounded page of displayable history.
+func (c *Client) Messages(ctx context.Context, key string, limit int) (Messages, error) {
+	if limit <= 0 {
+		limit = defaultMessageLimit
+	}
+	path := sessionPath(key, "/messages") + "?limit=" + url.QueryEscape(fmt.Sprintf("%d", limit))
+	var messages Messages
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &messages)
+	return messages, err
+}
+
+// Interrupt cancels the running turn for the key.
+func (c *Client) Interrupt(ctx context.Context, key string) (bool, error) {
+	var response struct {
+		Stopped bool `json:"stopped"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/stop"), struct{}{}, &response)
+	return response.Stopped, err
+}
+
+// NewSession starts a fresh conversation for the key.
+func (c *Client) NewSession(ctx context.Context, key string) (string, error) {
+	var response struct {
+		SessionID string `json:"session_id"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/new"), struct{}{}, &response)
+	return response.SessionID, err
+}
+
+// ResolveApproval resolves a pending approval. Decision is one of "once",
+// "session", "deny", "always" or "confirm". The first "always" call returns
+// ConfirmationRequired; call again with "confirm".
+func (c *Client) ResolveApproval(ctx context.Context, id, decision string) (ApprovalResult, error) {
+	var result ApprovalResult
+	err := c.doJSON(ctx, http.MethodPost, "/local/approvals/"+url.PathEscape(id),
+		approvalRequest{Decision: decision}, &result)
+	return result, err
+}
+
+// Subscribe opens the live event stream for a session key. The returned
+// stream stays open until Close or until the runtime closes it.
+func (c *Client) Subscribe(ctx context.Context, key string) (*Subscription, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	path := "/local/events?session=" + url.QueryEscape(key)
+	request, err := http.NewRequestWithContext(streamCtx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("localapi: build event request: %w", err)
+	}
+	request.Header.Set("Accept", "text/event-stream")
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("localapi: subscribe: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		defer response.Body.Close()
+		apiErr := decodeAPIError(response)
+		cancel()
+		return nil, apiErr
+	}
+	stream := &Subscription{
+		body:   response.Body,
+		cancel: cancel,
+		events: make(chan model.Event, 64),
+		done:   make(chan struct{}),
+		stop:   make(chan struct{}),
+	}
+	go stream.read()
+	return stream, nil
+}
+
+// Subscription is a client-side SSE subscription.
+type Subscription struct {
+	body   io.ReadCloser
+	cancel context.CancelFunc
+	events chan model.Event
+	done   chan struct{}
+	stop   chan struct{}
+
+	closeOnce sync.Once
+	errMu     sync.Mutex
+	err       error
+}
+
+// Events returns the decoded event channel. It closes when the stream ends.
+func (s *Subscription) Events() <-chan model.Event { return s.events }
+
+// Done closes when the reader goroutine has exited.
+func (s *Subscription) Done() <-chan struct{} { return s.done }
+
+// Err reports the terminal read error, if any. A normal server-side close is
+// not an error.
+func (s *Subscription) Err() error {
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
+	return s.err
+}
+
+// Close cancels the stream and closes the underlying response body.
+func (s *Subscription) Close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		close(s.stop)
+		s.cancel()
+		_ = s.body.Close()
+	})
+}
+
+func (s *Subscription) read() {
+	defer close(s.done)
+	defer close(s.events)
+	defer s.body.Close()
+
+	scanner := bufio.NewScanner(s.body)
+	scanner.Buffer(make([]byte, 64*1024), maxSSELine)
+	var data bytes.Buffer
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case line == "":
+			if data.Len() == 0 {
+				continue
+			}
+			event, err := decodeEvent(data.Bytes())
+			data.Reset()
+			if err != nil {
+				s.setErr(err)
+				return
+			}
+			if event.Type == "" {
+				continue
+			}
+			select {
+			case s.events <- event:
+			case <-s.stop:
+				return
+			}
+		case strings.HasPrefix(line, "data:"):
+			value := strings.TrimPrefix(line, "data:")
+			value = strings.TrimPrefix(value, " ")
+			if data.Len() > 0 {
+				data.WriteByte('\n')
+			}
+			data.WriteString(value)
+		case strings.HasPrefix(line, ":"):
+			// Comment/heartbeat.
+		default:
+			// event:, id:, retry: and unknown fields are ignored; the JSON
+			// payload carries the canonical event type.
+		}
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		s.setErr(err)
+	}
+}
+
+func (s *Subscription) setErr(err error) {
+	s.errMu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.errMu.Unlock()
+}
+
+func decodeEvent(data []byte) (model.Event, error) {
+	var event model.Event
+	if err := json.Unmarshal(data, &event); err != nil {
+		return model.Event{}, fmt.Errorf("localapi: decode event: %w", err)
+	}
+	return event, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("localapi: encode request: %w", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return fmt.Errorf("localapi: build request: %w", err)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return fmt.Errorf("localapi: request %s %s: %w", method, path, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return decodeAPIError(response)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxJSONResponse))
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse))
+	if err != nil {
+		return fmt.Errorf("localapi: read response: %w", err)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("localapi: decode response: %w", err)
+	}
+	return nil
+}
+
+func decodeAPIError(response *http.Response) *APIError {
+	apiErr := &APIError{StatusCode: response.StatusCode}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse))
+	if err != nil {
+		apiErr.Message = response.Status
+		return apiErr
+	}
+	var body errorBody
+	if err := json.Unmarshal(data, &body); err != nil || body.Error.Code == "" {
+		apiErr.Message = strings.TrimSpace(string(data))
+		if apiErr.Message == "" {
+			apiErr.Message = response.Status
+		}
+		return apiErr
+	}
+	apiErr.Code = body.Error.Code
+	apiErr.Message = body.Error.Message
+	return apiErr
+}
+
+func sessionPath(key, suffix string) string {
+	return "/local/sessions/" + url.PathEscape(strings.TrimSpace(key)) + suffix
+}

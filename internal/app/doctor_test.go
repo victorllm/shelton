@@ -1,0 +1,229 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"shelton/internal/config"
+	"shelton/internal/store/sqlite"
+)
+
+func doctorProfile(t *testing.T) (string, config.Paths) {
+	t.Helper()
+	home := t.TempDir()
+	paths, err := config.ResolvePaths(config.PathOptions{Home: home})
+	if err != nil {
+		t.Fatalf("resolve paths: %v", err)
+	}
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("ensure dirs: %v", err)
+	}
+	return home, paths
+}
+
+func findDoctorCheck(t *testing.T, report DoctorReport, name string) DoctorCheck {
+	t.Helper()
+	for _, check := range report.Checks {
+		if check.Name == name {
+			return check
+		}
+	}
+	t.Fatalf("doctor check %q not found in %+v", name, report.Checks)
+	return DoctorCheck{}
+}
+
+func TestRunDoctorHealthyProfile(t *testing.T) {
+	home, paths := doctorProfile(t)
+	store, err := sqlite.Open(context.Background(), paths.StateDB())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	if report.Profile != "default" {
+		t.Errorf("profile = %q, want default", report.Profile)
+	}
+	for _, name := range []string{"profile", "config", "secrets", "database", "migrations", "lock", "disk", "provider"} {
+		_ = findDoctorCheck(t, report, name)
+	}
+	if check := findDoctorCheck(t, report, "database"); check.Status != DoctorOK {
+		t.Errorf("database check = %+v, want ok", check)
+	}
+	if check := findDoctorCheck(t, report, "migrations"); check.Status != DoctorOK {
+		t.Errorf("migrations check = %+v, want ok", check)
+	}
+	if check := findDoctorCheck(t, report, "lock"); check.Status != DoctorOK {
+		t.Errorf("lock check = %+v, want ok", check)
+	}
+	if report.HasErrors() {
+		t.Errorf("healthy profile has errors: %+v", report.Checks)
+	}
+}
+
+func TestRunDoctorFlagsInsecureEnvPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not report Unix permission bits")
+	}
+	home, paths := doctorProfile(t)
+	store, err := sqlite.Open(context.Background(), paths.StateDB())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	if err := os.WriteFile(paths.EnvFile(), []byte("TELEGRAM_BOT_TOKEN=fake\n"), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if err := os.Chmod(paths.EnvFile(), 0o644); err != nil {
+		t.Fatalf("chmod .env: %v", err)
+	}
+
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "secrets")
+	if check.Status != DoctorError || !strings.Contains(check.Detail, "0600") {
+		t.Errorf("secrets check = %+v, want an 0600 error", check)
+	}
+	if !report.HasErrors() {
+		t.Error("insecure .env did not fail the report")
+	}
+}
+
+func TestRunDoctorDetectsCorruptDatabase(t *testing.T) {
+	home, paths := doctorProfile(t)
+	if err := os.WriteFile(paths.StateDB(), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatalf("write corrupt database: %v", err)
+	}
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "database")
+	if check.Status != DoctorError || !strings.Contains(check.Detail, "integrity") {
+		t.Errorf("database check = %+v, want integrity error", check)
+	}
+	if !report.HasErrors() {
+		t.Error("corrupt database did not fail the report")
+	}
+	for _, candidate := range report.Checks {
+		if candidate.Name == "migrations" {
+			t.Errorf("migrations check should be skipped for a corrupt database: %+v", candidate)
+		}
+	}
+}
+
+func TestRunDoctorMissingDatabaseIsWarning(t *testing.T) {
+	home, _ := doctorProfile(t)
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "database")
+	if check.Status != DoctorWarn {
+		t.Errorf("database check = %+v, want warn", check)
+	}
+	if report.HasErrors() {
+		t.Errorf("missing fresh database should not fail: %+v", report.Checks)
+	}
+}
+
+func TestRunDoctorReportsRunningLock(t *testing.T) {
+	home, paths := doctorProfile(t)
+	lock, err := acquireProfileLock(paths, "test")
+	if err != nil {
+		t.Fatalf("acquire lock: %v", err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "lock")
+	if check.Status != DoctorOK || !strings.Contains(check.Detail, "pid") {
+		t.Errorf("lock check = %+v, want running pid", check)
+	}
+}
+
+func TestRunDoctorContinuesAfterConfigError(t *testing.T) {
+	home, paths := doctorProfile(t)
+	store, err := sqlite.Open(context.Background(), paths.StateDB())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte("model: [\n"), 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	if check := findDoctorCheck(t, report, "config"); check.Status != DoctorError {
+		t.Errorf("config check = %+v, want error", check)
+	}
+	if check := findDoctorCheck(t, report, "database"); check.Status != DoctorOK {
+		t.Errorf("database check = %+v, want ok despite config error", check)
+	}
+}
+
+func TestRunDoctorDiskThresholdsWithInjectedFreeSpace(t *testing.T) {
+	home, _ := doctorProfile(t)
+	cases := []struct {
+		name   string
+		free   int64
+		status string
+	}{
+		{name: "error", free: doctorDiskErrorBytes - 1, status: DoctorError},
+		{name: "warn", free: doctorDiskWarnBytes - 1, status: DoctorWarn},
+		{name: "ok", free: doctorDiskWarnBytes, status: DoctorOK},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			report, err := RunDoctor(context.Background(), DoctorOptions{
+				Home: home,
+				diskFree: func(string) (int64, error) {
+					return test.free, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("RunDoctor() error = %v", err)
+			}
+			check := findDoctorCheck(t, report, "disk")
+			if check.Status != test.status {
+				t.Errorf("disk check = %+v, want %s", check, test.status)
+			}
+		})
+	}
+}
+
+func TestRunDoctorDiskProbeFailureSkips(t *testing.T) {
+	home, _ := doctorProfile(t)
+	report, err := RunDoctor(context.Background(), DoctorOptions{
+		Home: home,
+		diskFree: func(string) (int64, error) {
+			return 0, os.ErrPermission
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	if check := findDoctorCheck(t, report, "disk"); check.Status != DoctorSkip {
+		t.Errorf("disk check = %+v, want skip", check)
+	}
+}

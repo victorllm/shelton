@@ -2,8 +2,17 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"net/url"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
+)
+
+var (
+	mcpServerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
+	mcpEnvName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var (
@@ -16,6 +25,10 @@ var (
 		"manual": true,
 		"smart":  true,
 		"off":    true,
+	}
+	cronApprovalModes = map[string]bool{
+		"deny":       true,
+		"allow_safe": true,
 	}
 	interruptBehaviors = map[string]bool{
 		"interrupt": true,
@@ -62,6 +75,25 @@ func (c *Config) Validate() error {
 	}
 	if c.Model.Temperature < 0 || c.Model.Temperature > 2 {
 		add("model.temperature must be between 0 and 2")
+	}
+	for _, spec := range sortedKeys(c.Model.Pricing) {
+		if spec != strings.TrimSpace(spec) || spec == "" {
+			add("model.pricing keys must be non-empty model specs without surrounding whitespace")
+			continue
+		}
+		pricing := c.Model.Pricing[spec]
+		values := map[string]float64{
+			"input_per_million":       pricing.InputPerMillion,
+			"output_per_million":      pricing.OutputPerMillion,
+			"cache_read_per_million":  pricing.CacheReadPerMillion,
+			"cache_write_per_million": pricing.CacheWritePerMillion,
+		}
+		for _, field := range []string{"input_per_million", "output_per_million", "cache_read_per_million", "cache_write_per_million"} {
+			value := values[field]
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				add("model.pricing[%s].%s must be a non-negative finite number", spec, field)
+			}
+		}
 	}
 
 	for _, name := range sortedKeys(c.Providers) {
@@ -145,6 +177,9 @@ func (c *Config) Validate() error {
 	if c.Approvals.TimeoutSeconds <= 0 {
 		add("approvals.timeout_seconds must be > 0")
 	}
+	if !cronApprovalModes[c.Approvals.CronMode] {
+		add("approvals.cron_mode must be deny or allow_safe")
+	}
 	if c.Gateway.Enabled && c.Gateway.Telegram.Enabled && strings.TrimSpace(c.Gateway.Telegram.TokenEnv) == "" {
 		add("gateway.telegram.token_env must not be empty when Telegram is enabled")
 	}
@@ -155,6 +190,7 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.Gateway.Webhook.SharedSecretEnv) == "" {
 			add("gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
 		}
+		addWebhookRouteProblems(c.Gateway.Webhook.Routes, add)
 	}
 
 	if c.Cron.MaxParallelJobs <= 0 {
@@ -179,11 +215,31 @@ func (c *Config) Validate() error {
 
 	for _, name := range sortedKeys(c.MCP.Servers) {
 		server := c.MCP.Servers[name]
-		if strings.TrimSpace(name) == "" {
-			add("mcp.servers: server name must not be empty")
+		if !mcpServerName.MatchString(name) {
+			add("mcp.servers.%s: server name must match %s", name, mcpServerName.String())
 		}
 		if server.Enabled && strings.TrimSpace(server.Command) == "" {
 			add("mcp.servers.%s.command must not be empty when enabled", name)
+		}
+		if strings.ContainsRune(server.Command, '\x00') {
+			add("mcp.servers.%s.command must not contain NUL", name)
+		}
+		if server.TimeoutSeconds < 0 || server.TimeoutSeconds > 3600 {
+			add("mcp.servers.%s.timeout_seconds must be between 0 and 3600", name)
+		}
+		for _, raw := range server.Args {
+			if strings.ContainsRune(raw, '\x00') {
+				add("mcp.servers.%s.args must not contain NUL", name)
+				break
+			}
+		}
+		for envName, envValue := range server.Env {
+			if !mcpEnvName.MatchString(envName) {
+				add("mcp.servers.%s.env contains invalid variable name %q", name, envName)
+			}
+			if strings.ContainsRune(envValue, '\x00') {
+				add("mcp.servers.%s.env.%s must not contain NUL", name, envName)
+			}
 		}
 	}
 
@@ -246,6 +302,12 @@ func (c *Config) Warnings() []string {
 	if c.Gateway.Telegram.AllowAllUsers {
 		add("gateway.telegram.allow_all_users=true allows every Telegram user; prefer allowlists or pairing")
 	}
+	if c.Gateway.AllowAllUsers {
+		add("gateway.allow_all_users=true authorizes every user on every platform; prefer allowlists or pairing")
+	}
+	if c.Gateway.Enabled && c.Gateway.Webhook.Enabled {
+		add("gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists and run as trusted integrations")
+	}
 
 	if !c.Security.ScanContextFiles {
 		add("security.scan_context_files=false disables prompt-injection scanning for project files")
@@ -264,6 +326,91 @@ func (c *Config) Warnings() []string {
 	}
 
 	return warnings
+}
+
+func addWebhookRouteProblems(routes []WebhookRouteConfig, add func(string, ...any)) {
+	if len(routes) == 0 {
+		add("gateway.webhook.routes must contain at least one route when the webhook adapter is enabled")
+		return
+	}
+	paths := make(map[string]bool, len(routes))
+	sessions := make(map[string]bool, len(routes))
+	for index, route := range routes {
+		label := fmt.Sprintf("gateway.webhook.routes[%d]", index)
+		if !validWebhookPath(route.Path) {
+			add(label + ".path must be a clean absolute path without a query or fragment")
+		} else if paths[route.Path] {
+			add(label + ".path duplicates another webhook route")
+		}
+		paths[route.Path] = true
+		if !validRouteIdentifier(route.ChatID) {
+			add(label + ".chat_id must be 1-128 characters from A-Z, a-z, 0-9, '.', '_' or '-'")
+		}
+		switch strings.TrimSpace(route.ChatType) {
+		case "", "private", "group", "channel":
+		default:
+			add(label + ".chat_type must be private, group or channel")
+		}
+		if route.ThreadID != "" && !validRouteIdentifier(route.ThreadID) {
+			add(label + ".thread_id must be 1-128 characters from A-Z, a-z, 0-9, '.', '_' or '-'")
+		}
+		if route.UserID != "" && !validRouteText(route.UserID, 128) {
+			add(label + ".user_id must be 1-128 printable characters")
+		}
+		if route.UserName != "" && !validRouteText(route.UserName, 128) {
+			add(label + ".user_name must be 1-128 printable characters")
+		}
+		if route.CallbackURL != "" {
+			parsed, err := url.Parse(route.CallbackURL)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+				parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+				add(label + ".callback_url must be an absolute http(s) URL without credentials or a fragment")
+			}
+		}
+		key := route.ChatID + "\x00" + route.ThreadID
+		if sessions[key] {
+			add(label + " duplicates another webhook route's chat_id/thread_id")
+		}
+		sessions[key] = true
+	}
+}
+
+func validWebhookPath(value string) bool {
+	if value == "" || len(value) > 256 || !strings.HasPrefix(value, "/") {
+		return false
+	}
+	if strings.ContainsAny(value, "?#") {
+		return false
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return false
+	}
+	return path.Clean(value) == value
+}
+
+func validRouteIdentifier(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validRouteText(value string, limit int) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > limit {
+		return false
+	}
+	return strings.IndexFunc(value, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0
 }
 
 func sortedKeys[V any](m map[string]V) []string {

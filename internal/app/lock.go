@@ -67,7 +67,7 @@ func (l *profileLock) writeLockInfo(version string) error {
 // and build version when the existing lock file is readable.
 func lockConflictError(path string) error {
 	message := "profile is already served by another Shelton process; " +
-		"stop it before starting standalone chat"
+		"use `shelton attach` to connect to it or stop it before starting another runtime"
 	data, err := os.ReadFile(path)
 	if err == nil {
 		var info lockInfo
@@ -80,7 +80,7 @@ func lockConflictError(path string) error {
 				}
 				message += ")"
 			}
-			message += "; stop that process before starting standalone chat"
+			message += "; use `shelton attach` to connect to it or stop that process"
 		}
 	}
 	return model.NewError(model.CodeConflict, "app.lock", message)

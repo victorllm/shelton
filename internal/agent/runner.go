@@ -39,7 +39,11 @@ const (
 	compactionReasonManual    = "manual"
 
 	toolArgsPreviewRunes     = 256
+	toolResultSummaryRunes   = 512
 	toolResultPersistTimeout = 10 * time.Second
+	// toolAuditTimeout bounds an audit write so a slow disk cannot stall a
+	// turn. Audit failures are logged and never fail the turn.
+	toolAuditTimeout = 2 * time.Second
 )
 
 // Store is the persistence subset used by the agent loop. It is declared here
@@ -51,6 +55,21 @@ type Store interface {
 	AddSessionUsage(ctx context.Context, sessionID string, usage model.Usage) error
 	GetSession(ctx context.Context, id string) (model.Session, error)
 	CompactSession(ctx context.Context, parentSessionID string, child model.Session, tail []model.Message) ([]model.Message, error)
+}
+
+// UsageRecorder is the optional per-call usage persistence used when a store
+// can atomically update session totals and append a usage event. A store that
+// does not implement it falls back to AddSessionUsage without per-call rows.
+type UsageRecorder interface {
+	RecordUsage(ctx context.Context, record model.UsageRecord) error
+}
+
+// ToolAuditSink persists or forwards one redacted tool-call audit record.
+// Implementations must be safe for concurrent use and should bound their own
+// work; the runner supplies a short deadline and never fails a turn on audit
+// errors.
+type ToolAuditSink interface {
+	RecordTool(ctx context.Context, record model.ToolAuditRecord)
 }
 
 // PromptSnapshotStore is the optional persistence used to freeze a session's
@@ -75,6 +94,13 @@ type MemorySnapshotProvider interface {
 // during a session appear in the next new session.
 type SkillsIndexProvider interface {
 	SkillsIndex() (string, error)
+}
+
+// NoticeProvider delivers background results (such as subagent summaries)
+// into a session before its next turn. DeliverPending appends the notice to
+// the store atomically and returns true when history changed.
+type NoticeProvider interface {
+	DeliverPending(ctx context.Context, sessionID string) (bool, error)
 }
 
 // TurnStatus is the terminal state of one turn. A session is idle before the
@@ -149,6 +175,9 @@ type Options struct {
 	// Skills supplies the budgeted skills index for new session prompts. Nil
 	// disables the skills layer.
 	Skills SkillsIndexProvider
+	// Notices delivers background completion notices before each turn. Nil
+	// disables notice delivery.
+	Notices NoticeProvider
 	// ProtectLastN is the number of recent messages kept verbatim when the
 	// conversation is compacted. Zero means ctxmgr.DefaultProtectLastN.
 	ProtectLastN int
@@ -171,6 +200,9 @@ type Options struct {
 	// ToolParallelism caps concurrent tool calls in one batch. Zero means
 	// DefaultToolParallelism, which is also the maximum accepted value.
 	ToolParallelism int
+	// ToolAudit receives one redacted record per executed tool call. Nil
+	// disables tool audit persistence.
+	ToolAudit ToolAuditSink
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -191,6 +223,7 @@ type Runner struct {
 	home          string
 	memory        MemorySnapshotProvider
 	skills        SkillsIndexProvider
+	notices       NoticeProvider
 
 	protectLastN       int
 	preflightThreshold float64
@@ -199,7 +232,9 @@ type Runner struct {
 
 	tools           *tool.Set
 	toolDefinitions []provider.ToolDefinition
+	toolNames       []string
 	toolParallelism int
+	toolAudit       ToolAuditSink
 
 	mu     sync.Mutex
 	active map[string]string
@@ -304,6 +339,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 			fmt.Sprintf("tool parallelism must be between 1 and %d", DefaultToolParallelism))
 	}
 	var toolDefinitions []provider.ToolDefinition
+	var toolNames []string
 	if options.Tools != nil {
 		for _, definition := range options.Tools.Definitions() {
 			toolDefinitions = append(toolDefinitions, provider.ToolDefinition{
@@ -312,6 +348,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 				Parameters:  definition.Parameters,
 			})
 		}
+		toolNames = options.Tools.Names()
 	}
 
 	promptModel := target.Info
@@ -331,13 +368,16 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		home:               options.Home,
 		memory:             options.Memory,
 		skills:             options.Skills,
+		notices:            options.Notices,
 		protectLastN:       protectLastN,
 		preflightThreshold: preflight,
 		micro:              micro,
 		calibrator:         &ctxmgr.Calibrator{},
 		tools:              options.Tools,
 		toolDefinitions:    toolDefinitions,
+		toolNames:          toolNames,
 		toolParallelism:    toolParallelism,
+		toolAudit:          options.ToolAudit,
 		active:             make(map[string]string),
 		snapshots:          make(map[string]prompt.Snapshot),
 	}, nil
@@ -591,12 +631,14 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 		return compactionOutcome{}, model.WrapError(model.CodeCanceled, "agent.compact", err)
 	}
 
-	summaryText, summaryFallback, summaryUsage, err := r.summarize(ctx, plan.Middle)
+	summaryText, summaryFallback, summaryUsage, summaryLatency, err := r.summarize(ctx, plan.Middle)
 	if err != nil {
 		return compactionOutcome{}, err
 	}
 	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
-		if err := r.store.AddSessionUsage(ctx, parent.ID, summaryUsage); err != nil {
+		summaryUsage.CostUSD = r.target.Info.EstimateCost(summaryUsage)
+		if err := r.recordUsage(ctx,
+			agentUsageRecord(parent.ID, r.target, summaryUsage, summaryLatency)); err != nil {
 			return compactionOutcome{}, err
 		}
 	}
@@ -658,10 +700,10 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 	}, nil
 }
 
-func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string, bool, model.Usage, error) {
+func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string, bool, model.Usage, time.Duration, error) {
 	maxSummary, inputBudget := r.summaryBudget()
 	if inputBudget <= 0 || maxSummary <= 0 {
-		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, nil
+		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, 0, nil
 	}
 	summarizer, err := ctxmgr.NewSummarizer(ctxmgr.SummarizerOptions{
 		Provider:         r.target.Provider,
@@ -675,12 +717,14 @@ func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string,
 		r.logger.Warn("summarizer unavailable; using deterministic summary",
 			observability.Component("agent"),
 			observability.Err(err))
-		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, nil
+		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, 0, nil
 	}
+	started := time.Now()
 	result := summarizer.Summarize(ctx, middle)
+	latency := time.Since(started)
 	if result.Err != nil {
 		if ctx.Err() != nil || model.IsCode(result.Err, model.CodeCanceled) {
-			return "", false, model.Usage{}, model.WrapError(model.CodeCanceled,
+			return "", false, model.Usage{}, latency, model.WrapError(model.CodeCanceled,
 				"agent.compact.summary", result.Err)
 		}
 		r.logger.Warn("summary provider failed; using deterministic summary",
@@ -688,9 +732,9 @@ func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string,
 			observability.Err(result.Err))
 	}
 	if strings.TrimSpace(result.Text) == "" {
-		return ctxmgr.DeterministicSummary(middle), true, result.Usage, nil
+		return ctxmgr.DeterministicSummary(middle), true, result.Usage, latency, nil
 	}
-	return result.Text, result.Fallback, result.Usage, nil
+	return result.Text, result.Fallback, result.Usage, latency, nil
 }
 
 // summaryBudget reserves enough room for the summary call itself. The caps keep
@@ -858,6 +902,26 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 	if err != nil {
 		return turnFailure(result, err)
 	}
+	if r.notices != nil {
+		delivered, noticeErr := r.notices.DeliverPending(ctx, sessionID)
+		switch {
+		case noticeErr != nil && (ctx.Err() != nil || model.IsCode(noticeErr, model.CodeCanceled)):
+			return turnFailure(result, noticeErr)
+		case noticeErr != nil:
+			// A background notice is best-effort; the turn still runs and the
+			// undelivered batch is retried at the next turn.
+			r.logger.Warn("background notice delivery failed",
+				observability.Component("agent"),
+				observability.SessionID(sessionID),
+				observability.TurnID(turnID),
+				observability.Err(noticeErr))
+		case delivered:
+			history, err = r.store.Messages(ctx, sessionID)
+			if err != nil {
+				return turnFailure(result, err)
+			}
+		}
+	}
 	snapshot, err := r.snapshotFor(ctx, sessionID)
 	if err != nil {
 		return turnFailure(result, err)
@@ -918,6 +982,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			CacheKey:    snapshot.ContentHash,
 		}
 		r.emitEvent(ctx, newEvent(model.EventModelStarted))
+		modelStarted := time.Now()
 		events, err := r.target.Provider.Stream(ctx, request)
 		if err != nil {
 			return turnFailure(result, err)
@@ -951,12 +1016,14 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		if err != nil {
 			return turnFailure(result, err)
 		}
+		latency := time.Since(modelStarted)
+		response.Usage.CostUSD = r.target.Info.EstimateCost(response.Usage)
 		totalUsage.Add(response.Usage)
 		result.Usage = totalUsage
 		if r.calibrator != nil {
 			r.calibrator.Observe(requestEstimate, response.Usage.InputTokens)
 		}
-		if err := r.store.AddSessionUsage(ctx, sessionID, response.Usage); err != nil {
+		if err := r.recordUsage(ctx, agentUsageRecord(sessionID, r.target, response.Usage, latency)); err != nil {
 			return turnFailure(result, err)
 		}
 
@@ -1235,6 +1302,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 	default:
 		toolCtx := approval.WithSession(ctx, session.ID)
 		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
+		toolCtx = tool.WithAvailableTools(toolCtx, r.toolNames)
 		executed, err := r.tools.Execute(toolCtx, call)
 		switch {
 		case err != nil && ctx.Err() != nil:
@@ -1261,6 +1329,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		status = "error"
 	}
 	duration := time.Since(startedAt)
+	r.recordToolAudit(ctx, session, turnID, call, result, status, startedAt)
 	r.logger.Debug("tool call finished",
 		observability.Component("agent"),
 		observability.SessionID(session.ID),
@@ -1277,6 +1346,72 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		Artifacts:  result.Artifacts,
 	})
 	return result
+}
+
+// agentUsageRecord builds the per-call usage row shared by normal model calls
+// and compaction summaries.
+func agentUsageRecord(sessionID string, target provider.Target, usage model.Usage, latency time.Duration) model.UsageRecord {
+	return model.UsageRecord{
+		SessionID: sessionID,
+		Provider:  target.ProviderName,
+		Model:     target.Model,
+		Usage:     usage,
+		LatencyMS: latency.Milliseconds(),
+		CreatedAt: time.Now().UTC(),
+	}
+}
+
+// recordUsage prefers the store's atomic session+event recorder and falls
+// back to session-only totals for simpler stores.
+func (r *Runner) recordUsage(ctx context.Context, record model.UsageRecord) error {
+	if recorder, ok := r.store.(UsageRecorder); ok {
+		return recorder.RecordUsage(ctx, record)
+	}
+	return r.store.AddSessionUsage(ctx, record.SessionID, record.Usage)
+}
+
+// recordToolAudit writes one redacted audit record with a short deadline.
+// Audit persistence is best-effort: a failure is logged and never changes the
+// tool result or turn outcome.
+func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, turnID string, call model.ToolCall, result model.ToolResult, status string, startedAt time.Time) {
+	if r.toolAudit == nil {
+		return
+	}
+	record := model.ToolAuditRecord{
+		SessionID:     session.ID,
+		TurnID:        turnID,
+		ToolCallID:    call.ID,
+		ToolName:      call.Name,
+		ArgsRedacted:  toolArgumentsPreview(call.Arguments),
+		ResultSummary: toolResultAuditSummary(result),
+		Status:        status,
+		DurationMS:    time.Since(startedAt).Milliseconds(),
+		CreatedAt:     startedAt.UTC(),
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			r.logger.Warn("tool audit sink panicked",
+				observability.Component("agent"),
+				observability.SessionID(session.ID),
+				observability.TurnID(turnID),
+				observability.ToolName(call.Name),
+				slog.Any("panic", value))
+		}
+	}()
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolAuditTimeout)
+	defer cancel()
+	r.toolAudit.RecordTool(auditCtx, record)
+}
+
+func toolResultAuditSummary(result model.ToolResult) string {
+	summary := strings.TrimSpace(observability.RedactString(result.Content))
+	if summary == "" && len(result.Artifacts) > 0 {
+		summary = fmt.Sprintf("%d artifact(s) persisted", len(result.Artifacts))
+	}
+	if utf8.RuneCountInString(summary) <= toolResultSummaryRunes {
+		return summary
+	}
+	return string([]rune(summary)[:toolResultSummaryRunes]) + "..."
 }
 
 func (r *Runner) emitToolEvent(ctx context.Context, eventType model.EventType, session model.Session, turnID string, call model.ToolCall, text, status string, data any) {

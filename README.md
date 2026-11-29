@@ -2,12 +2,25 @@
 
 Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二进制 personal agent**，使用 Go 实现。
 
-> 当前状态：**M0 与 M1 已完成，M1 门禁通过**（2026-11-28；下一步 M2-01）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。常驻 gateway 尚未实现。
+> 当前状态：**M0 至 M2-10 已完成，M2 MVP 功能与自动化验证达成**（2026-11-29）。`shelton chat` 已能与 OpenAI-compatible 模型连续对话，assistant 文本实时流式显示，消息写入 SQLite，退出后可用 `--resume` 恢复。系统 prompt 已按 8 层固定顺序组装，支持 `SOUL.md`、项目根上下文文件、真实 `MEMORY.md`/`USER.md` 与技能索引冻结快照、注入扫描、截断与快照持久化；`/<skill>` 斜杠命令可把 `SKILL.md` 作为 user 消息注入而不改变 system prompt。上下文预检会在接近窗口上限时把中间历史压缩为结构化摘要并创建子 session 段，保留最后 N 条与工具调用对，摘要失败使用确定性兜底；大工具结果可落 artifacts 并仅发送头尾预览；`/compact` 支持手动压缩，旧消息保留且可全文检索。工具循环已接入 Agent：`terminal`/`process`、`read_file`/`write_file`/`patch`/`search_files`、`memory` 与 `skills_list`/`skill_view`/`skill_manage` 可直接从 chat 调用；同一 assistant 消息的多个工具调用并行执行（上限 8，interactive 工具整批串行），结果按原始顺序落盘，取消时不产生部分 assistant。集中命令注册表统一解析别名与唯一前缀，支持 `/new`、`/stop`、`/status`、`/model`、`/queue`、`/approve`、`/deny`、`/skills reload`、`/memory`、`/compact`、`/resume` 等；交互式 TTY 会显示待审批命令，`/approve`/`/deny` 由 REPL 直连审批 Broker，不阻塞运行中的 Actor。M2-01 新增常驻运行时与本地 API：`shelton serve` 在单个 profile 内装配 SQLite、provider、审批 Broker 与每个 session key 的 SessionActor，通过 Unix Socket 或回环 TCP 提供 HTTP/JSON + SSE；`shelton attach` 是无 DB 的瘦客户端，流式接收事件、发送消息与审批响应，运行时重启或连接中断后自动重连并保持会话。M2-02 补齐崩溃恢复与退出语义：进程在同一 profile 上串行持有 flock（Windows 独占句柄），冲突时报告 PID 并提示 `shelton attach`；每个 turn 在现有 `state_meta` 写入运行标记（不新增表/列），启动时先 TRUNCATE checkpoint WAL、执行 `quick_check`，再把崩溃时仍在运行的会话段标记为 `interrupted` 并清理标记；`serve`/`chat --resume` 会原 session id 重开该段并保留历史。优雅退出按“停止入口 → 取消并落盘 turn → checkpoint → 释放锁”执行；真实二进制 kill -9 测试验证崩溃后历史可读、无 WAL/锁残留。cron 状态恢复由 M2-05 完成。M2-03 接入 Telegram gateway：`shelton serve` 可长轮询 Telegram、规范化私聊/群组/forum topic 消息，按“平台全放行 → DM 配对 → 平台 allowlist → 全局 allowlist → 全局全放行”授权并默认拒绝；未知私聊用户收到一次性 8 位配对码，管理员用 `shelton pairing approve|list|revoke` 管理（1 小时过期、每用户 10 分钟限流、每平台 3 个 pending、5 次错误锁定 1 小时，配对文件 `0600`）。Telegram 命令支持 `/new`、`/stop`、`/status`、`/queue`、`/approve`、`/deny`、`/help` 与 `/<skill>`；运行中普通消息默认中断、queue 模式排队，审批命令旁路 Broker。投递按 UTF-16 安全上限分片、Markdown 失败降级纯文本、识别 workspace/artifacts 媒体路径、保留 reply/topic、429 遵循 Retry-After；入站附件写入 workspace 内 `0600` inbox 并明确标注为不可信。token 只从 `.env` 读取，API/传输/下载错误脱敏，日志与配对 CLI 不输出 token/配对码。M2-04 接入通用 Webhook gateway：`gateway.webhook` 在回环地址监听 `POST` 路由，用共享密钥对 `timestamp\nrequest-uri\nbody` 做 HMAC-SHA256 签名校验（±5 分钟时间窗）、64 KiB 请求上限、按 route+message_id 幂等去重；配置化 route 固定映射到 `gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`，助手回复签名 POST 到路由 `callback_url`，不跟随重定向，429/408/5xx 由 `Delivery` 有界重试（默认 3 次）。HMAC 通过即视为受信任集成，因此 webhook 路由绕过用户 allowlist/配对；共享密钥只从 `.env` 读取，错误与日志不输出密钥或回调 URL。M2-05 实现本地 Cron：新增 `cron_jobs`/`cron_runs` 表与 cron（五段）/`every`/`at` 解析器；`shelton serve` 内每秒 tick 原子抢占任务并推进 `next_run_at`，同一任务重叠记 `skipped_overlap`，全局并发受 `cron.max_parallel_jobs` 限制，单次默认 30 分钟超时，启动/延迟超过 1 小时 grace 的任务记 `missed`；Agent 任务创建独立 `cron` 会话、按序注入技能、固定 workdir，并在排除 `cronjob`/`memory` 的无头工具集中运行（需要审批的命令默认拒绝，`approvals.cron_mode=allow_safe` 可放行 `command_allowlist`，硬黑名单始终生效）；脚本任务绕过模型直接执行并以 stdout 作为结果；run 写入历史并可按 job 投递 Telegram/Webhook；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete` 提供管理；启动恢复把遗留 `running` run 标为 `interrupted`，清理暂停任务并重算缺失的 `next_run_at`。M2-06 实现后台子 Agent：`delegate_task` 支持单任务或最多 10 个任务的批量调用，立即返回 batch/job handle；进程级固定 worker pool 默认并发 3，子 Agent 在新建 `subagent` conversation/session 中运行，没有父对话历史，只继承父 Agent 当轮冻结工具并扣除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，迭代预算默认 50，模型可由 `delegation.model` 指定。子 Agent 使用独立 local environment/process manager，结束或取消时清理自己的后台进程；无交互前端，审批沿用 cron 的无头策略（默认 deny，`allow_safe` 放行 allowlist，硬黑名单优先）。完成后整批按 `task_index` 汇总为一条完成通知，在父会话下一轮开始时原子写入（`delivered_at` 标记），父上下文只看到摘要，不包含子 Agent 的工具输出；`/stop`、`/new`、`/resume`、Runtime 中断/关闭均取消对应子批次。M2-07 接入 stdio MCP Client：`mcp.servers` 配置的 server 在启动时完成 initialize/分页 tools/list，工具注册为 `mcp__<server>__<tool>`（toolset `mcp:<server>`），支持 include/exclude、非法名称/schema/注入描述过滤；子进程只接收 PATH/HOME/temp/locale 基线与显式 `env`，不继承父环境；每次调用独立超时，崩溃或启动失败后按 250ms→30s 指数退避按需重启；结果以 `untrusted:true` JSON envelope 返回，文本 100k/结构化 32k rune 上限，二进制只保留 MIME 与长度摘要。MCP 调用新增非 shell 审批路径：交互模式每次询问，`approvals.mode=off` 放行，无前端 fail-closed；cron/subagent 的 headless 模式默认拒绝，`allow_safe` 仅放行 server 标注 read-only 的工具，注解不替代审批策略。M2-08 完成会话检索：新增 `session_search` 工具与 `shelton session search` 离线 CLI，跨会话搜索原始消息；ASCII 查询走 `messages_fts`，CJK/子串走 `messages_fts_trigram`，短 CJK 词回退有界 `LIKE`；用户输入全部按字面量加引号，支持短语、英文前缀、时间/来源/会话过滤、前后文窗口与基于消息 id 的不透明双向 scroll 游标；结果固定最新优先、返回真实消息不摘要，每个 profile 独立数据库因此不会跨 profile 泄漏。M2-09 完成可观测性：每次模型调用（含压缩摘要）写入 `usage_events` 并原子更新会话聚合，`model.pricing` 按百万 token 估算成本（扣除 cache read/write），`shelton usage` 可按 today/session/model/since/until 聚合且支持 `--json`，只读数据库因此可在 `serve` 运行时执行；工具调用与审批写入 `tool_audit`/`approvals`（`tool_audit` 含 turn/tool call，审批按 `tool_call_id` 关联，只存脱敏截断摘要）并追加到按 `logging.audit_file` 前缀分日的 JSONL；`GET /healthz` 无需认证，报告 DB/迁移、profile 锁、gateway 与 cron 状态；`shelton doctor` 检查配置、权限、DB 完整性、迁移、锁、磁盘和可选 provider 连通性，支持 `--json` 与 0/1/2 退出码。M2-10 完成 M2 集成、Soak 与 MVP 门禁：新增真实二进制的自动化 MVP demo（`make mvp-demo`：serve + local API + `write_file` + 一次性 cron + Webhook 签名入站/回调 + `/healthz` + 优雅退出，再离线校验 usage/cron/audit/doctor）；新增可重复 soak harness（`make soak`，默认 10m，`SOAK_DURATION=72h` 为发布门禁），用多个 local API 会话持续对话并采样 RSS、线程、goroutine、文件描述符、DB/WAL 与 `/healthz`，断言资源趋势、SIGTERM 退出码与 WAL checkpoint；`/healthz` 增加不含用户数据的 runtime goroutine gauge；新增 provider 429/连接中断恢复、并行子 Agent 隔离、审计写失败 best-effort 与 doctor 磁盘阈值注入测试；修复 provider 传输错误在 request context cancel 后被误判为调用方取消的 bug；新增 `scripts/mvp-demo.sh`、`scripts/soak.sh`、`docs/m2-mvp-demo.md` 与 `docs/m2-soak-report.md`。限制：本次执行 10 分钟缩放 soak（3 workers/1s，1783 turns、0 失败、10 次 cron run，退出后 WAL 0），72 小时长稳与真实 Telegram 手工清单列为发布前门禁。
 >
-> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)，M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)。
+> 架构见 [design.md](./design.md)，执行计划见 [PLAN.md](./PLAN.md)，Claude Code 工作约定见 [CLAUDE.md](./CLAUDE.md)，M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，M2 serve/attach 用法见 [docs/m2-serve-attach.md](./docs/m2-serve-attach.md)，Telegram gateway 配置、配对与验收见 [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md)，通用 Webhook 配置、签名与回调见 [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md)，Cron 配置、调度语义、CLI/工具与限制见 [docs/m2-cron.md](./docs/m2-cron.md)，子 Agent 工具、隔离、结果回传与取消见 [docs/m2-subagent.md](./docs/m2-subagent.md)，MCP server 配置、环境隔离、审批与限制见 [docs/m2-mcp.md](./docs/m2-mcp.md)，会话检索语法、过滤、游标与限制见 [docs/m2-session-search.md](./docs/m2-session-search.md)，用量/定价/审计/healthz/doctor 见 [docs/m2-observability.md](./docs/m2-observability.md)，MVP demo 与手工验收见 [docs/m2-mvp-demo.md](./docs/m2-mvp-demo.md)，soak 方法、结果与已知问题见 [docs/m2-soak-report.md](./docs/m2-soak-report.md)。
 
-## 当前能做什么（M0–M1-12）
+## 当前能做什么（M0–M2-10）
 
+- `shelton serve`：常驻运行时，持有 profile 锁、SQLite、provider、审批 Broker 与各 session key 的 Actor；默认监听 `<profile>/run/shelton.sock`（目录 `0700`、socket `0600`），也可 `--listen tcp://127.0.0.1:PORT`（仅回环，随机 bearer token 写入 `0600` token 文件）。
+- `shelton attach`：只通过本地 API 工作的瘦客户端；支持流式回复、`/help`、`/stop`、`/status`、`/queue [msg]`、`/new`、`/approve`、`/deny`、`/exit` 与 `/<skill> [args]`；断线后指数退避重连，同一 session key 的会话与历史保持。
+- 本地 API：`GET /local/health`、`GET /local/events?session=`（SSE）、`POST/GET /local/sessions/{key}/messages`、`GET /local/sessions/{key}`、`POST /local/sessions/{key}/stop|new`、`POST /local/approvals/{id}`；严格 JSON、1 MiB 请求体上限，错误按结构化错误码映射 HTTP 状态。
+- Telegram gateway：`gateway.enabled` + `gateway.telegram.enabled` 后由 `serve` 启动长轮询，支持私聊、群组、forum topic、文本与图片/文档/音频/视频；默认拒绝并支持 allowlist 与 DM 配对码。`shelton pairing list|approve|revoke` 在本机管理配对（状态 `<profile>/gateway/pairings.json`，`0600`）。Telegram 命令：`/new`、`/stop`、`/status`、`/queue [msg]`、`/approve`、`/deny`、`/help`、`/<skill> [args]`；`/model`、`/compact`、`/resume` 等仍提示使用 standalone chat。
+- Webhook gateway：`gateway.webhook.enabled` 后由 `serve` 在 `listen`（默认 `127.0.0.1:8787`）提供 HMAC-SHA256 签名的 `POST` 路由；`routes` 把路径固定映射到 session key，入站校验时间窗/大小/严格 JSON 并按 `message_id` 幂等去重，出站回复签名 POST 到 `callback_url`（不跟随重定向、失败有界重试）。共享密钥只从 `.env` 读取且至少 16 字节；HMAC 即凭证，webhook 路由绕过用户 allowlist/配对，应仅通过反向代理暴露。
+- Cron：`shelton serve` 从 SQLite 调度 cron（五段）/`every`/`at` 任务，原子抢占并推进 next run；同一任务运行中再次到期记 `skipped_overlap`，全局并发默认 2，单次默认超时 30 分钟，错过超过 grace 默认 1 小时记 `missed`。Agent 任务在新 `cron` 会话中运行（无历史），按顺序注入技能并固定 workdir；cron 会话的工具集排除 `cronjob` 与 `memory`，需要审批的命令无头 fail-closed（`approvals.cron_mode=deny` 默认；`allow_safe` 额外放行 `command_allowlist`，硬黑名单始终生效）。脚本任务直接执行且不调用模型。结果写入 run 历史，可按 job 投递 Telegram/Webhook。`cronjob` 工具支持 create/list/show/pause/resume/run/delete/runs；CLI 为 `shelton cron list|show|add|pause|resume|run|runs|delete`（离线管理需先停止 `serve`）。完整用法见 [docs/m2-cron.md](./docs/m2-cron.md)。
+- 子 Agent（Delegation）：`delegate_task` 支持 `goal`/`context` 单任务或 `tasks` 批量（≤10），调用立即返回 `batch_id` 与 job handle，不阻塞父对话。进程级 worker pool 默认并发 3；子 Agent 在独立 `subagent` conversation/session 中运行，系统 prompt 含项目上下文但不含 `SOUL.md`，只继承父当轮冻结工具并排除 `delegate_task`、`clarify`、`send_message`、`cronjob`、`code_execution`、`memory`、`skill_manage`；迭代上限默认 50，`delegation.model` 可指定更便宜的模型。子 Agent 拥有独立 local environment/process manager，结束或取消时清理自己的后台进程；审批使用无头策略（默认拒绝需审批命令，`approvals.cron_mode=allow_safe` 可放行 allowlist）。整批完成后按 `task_index` 生成一条完成通知，写入 `subagent_jobs` 并在父会话下一轮开始时原子投递（`delivered_at`）；父上下文只看到摘要，子 Agent 的工具输出不会进入父历史。`/stop`、`/new`、`/resume`、Runtime 中断/关闭会取消对应子批次。完整用法见 [docs/m2-subagent.md](./docs/m2-subagent.md)。
+- MCP Client（stdio）：`mcp.servers` 中启用的 server 在启动时执行 `initialize` 与分页 `tools/list`，工具注册为 `mcp__<server>__<tool>`、toolset `mcp:<server>`；`tools.include`/`exclude` 按远程工具名精确过滤，非法名称、未闭合 schema 与命中注入扫描的描述会被跳过。子进程只接收安全基线 + 显式 `env` + `PWD`，不继承 Shelton 的完整环境。每次 `tools/call` 独立超时（默认 60s），崩溃/启动失败按指数退避重启；结果包装为不可信 JSON envelope，二进制不返回模型。交互模式每次调用都需审批；无前端 fail-closed；cron/subagent 默认拒绝，`allow_safe` 只放行 read-only 注解工具。完整用法见 [docs/m2-mcp.md](./docs/m2-mcp.md)。
+- 会话检索：`session_search` 工具与 `shelton session search` 可跨会话搜索当前 profile 的原始消息。英文走 FTS5 unicode61，CJK/子串走 trigram，短 CJK 词回退有界 LIKE；输入按字面量加引号（`"短语"`、英文前缀 `term*`），支持 `before`/`after`、`source`、`session_id` 过滤、前后文窗口和 `next_scroll`/`prev_scroll` 双向翻页。结果固定最新优先且不摘要；CLI 离线执行需先停止 `serve` 并持有 profile 锁。完整用法见 [docs/m2-session-search.md](./docs/m2-session-search.md)。
+- 用量与成本：每次模型调用（包括压缩摘要）写一行 `usage_events`，同事务更新 `sessions` 聚合。`model.pricing` 可按 model spec 配置每百万 token 的 input/output/cache read/cache write 价格；可计费 input 会扣除缓存 token，成本按 micro-dollar 估算。`shelton usage` 支持 `--today`、`--session`、`--model`、`--since`、`--until` 与 `--json`，以只读方式访问数据库，可在 `serve` 运行时执行。完整用法见 [docs/m2-observability.md](./docs/m2-observability.md)。
+- 审计：工具调用与审批写入 `tool_audit`/`approvals`（`tool_audit` 含 `turn_id`/`tool_call_id`，审批至少带 `tool_call_id` 可关联；`approval_id` 为预留字段），同时按 `logging.audit_file` 的目录与文件名前缀追加每日 JSONL（默认 `logs/audit-YYYY-MM-DD.jsonl`，`0600`）。事件覆盖 session/turn、工具、审批、压缩、错误、cron、子 Agent 完成与 gateway 授权拒绝；Detail 再脱敏并截断，写入 best-effort 不阻塞 turn。
+- 健康检查与诊断：`GET /healthz` 无需认证，返回 `{status,version,checks[]}`（DB/迁移、profile 锁、gateway、cron、runtime goroutine gauge），仅总体 `error` 返回 503；`shelton doctor` 离线检查 profile 目录、config、`.env` 权限、DB 完整性/schema、迁移、profile 锁、磁盘与可选 `--connectivity` provider 探测，支持 `--json`，退出码 0/1/2，可在 `serve` 运行时执行。
+- MVP demo 与 soak：`make mvp-demo` 构建真实二进制，在回环 fake provider/webhook 上跑通 serve、工具、cron、gateway、优雅退出与离线 usage/cron/audit/doctor 校验；`make soak` 运行可配置的常驻 soak（默认 10m；发布门禁用 `SOAK_DURATION=72h`），采样 RSS/goroutine/线程/FD/DB/WAL 与 `/healthz` 并生成 JSON 报告。用法见 [docs/m2-mvp-demo.md](./docs/m2-mvp-demo.md) 与 [docs/m2-soak-report.md](./docs/m2-soak-report.md)。
 - `shelton chat`：standalone REPL，读取 stdin，每轮调用模型并落盘。
 - `shelton chat -q`：从 stdin 读取全部输入，执行单轮对话后退出，适合脚本/管道。
 - `shelton chat --resume <session-id>`：恢复已有会话及其历史。
@@ -18,7 +31,8 @@ Shelton 是一个仿 Hermes Agent 架构的**本地优先、自托管、单二�
 - 工具调用：Agent 每轮携带冻结的工具 schema（`terminal`/`process`/`read_file`/`write_file`/`patch`/`search_files`/`memory`/`skills_list`/`skill_view`/`skill_manage`），执行 assistant `tool_calls` 后把结果回传模型继续推理，直到得到最终回答。同一 assistant 消息的多个调用并行执行（默认及上限 8），批内含 interactive 工具时整批串行；tool result 按原始调用顺序分配 id 与落盘。assistant tool-call 消息先持久化，取消时已完成结果和未完成调用的结构化 `CANCELED` 结果仍会落盘，不会写入部分 assistant 文本。
 - 工具结果统一处理：所有结果经脱敏；超过结果上限（默认 50k rune）的输出按 turn scope 原子写入 `artifacts/<conversation>/<turn>/<tool_call_id>.txt`（`0600`，路径组件净化并限制在 artifacts 根内），模型只看到头尾预览与 artifact 路径；artifact 写失败时退化为确定性截断；空错误结果结构化为 `is_error`。
 - `shelton config check`：校验配置、home/profile 解析与 provider 配置（不联网，不校验密钥有效性）。
-- 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime。
+- 每个 profile 持有运行时锁，防止同一 profile 同时启动两个 runtime；崩溃退出后锁由内核自动释放，死 Unix socket 会在下次启动时清理。
+- 崩溃恢复：turn 开始时在 `state_meta` 写运行标记，结束时清除；启动时 checkpoint WAL、`quick_check`，把上次异常退出时仍在运行的会话段标记 `interrupted`，再次访问或 `--resume` 时以原 session id 重开并保留历史。正常运行退出/重启保持 active 会话不变。
 - 工具基础设施：本地 `Environment` 带进程组清理、超时、cwd 与 env 白名单；`terminal` 支持前台/后台命令；`process` 支持 list/poll/wait/log/kill 与有界后台输出；`read_file`/`write_file`/`patch`/`search_files` 通过 workspace 路径守卫限制越界、符号链接逃逸与敏感路径，写入使用临时文件 + rename。workspace 由 `agent.workspace` 指定；`terminal.backend` 当前只接受 `local`。
 - 审批引擎：硬黑名单在 `off` 模式、allowlist 和容器后端下仍拒绝；`terminal` 在启动前台或后台进程前执行分类与授权。Broker 支持 `once`/`session`/`always`/`deny`，超时或取消默认拒绝，`session` 授权只在当前会话、当前命令+cwd 生效，`always` 需要第二次显式确认。交互式非 one-shot CLI 会注入审批前端：危险命令在 stderr 显示审批 id 与命令，`/approve`/`/deny` 直接调用 Broker，等待审批期间 REPL 仍可执行 `/status` 等旁路命令；`/approve <id> always` 后还需 `/approve <id> confirm`。管道/`-q` 模式没有交互前端，需要审批的命令保持 fail-closed 返回 `APPROVAL_REQUIRED`；硬黑名单始终拒绝。
 - 分层系统 prompt：identity/SOUL、operating rules、memory snapshot、skills 占位、project context、tool guidance、model guidance、transient，按固定顺序渲染；profile 的 `SOUL.md` 只在 home 内加载；项目上下文从 workspace 向上定位 git 根，按 `.shelton.md` > `.hermes.md` > `AGENTS.md` > `CLAUDE.md` > `.cursorrules` > `.cursor/rules/*.mdc` 只加载根级文件。
@@ -156,7 +170,97 @@ printf '/check auth changes\n' | ./bin/shelton chat -q
 
 技能正文作为 user 消息进入对话，system prompt 不变。
 
-## 演示与验收（M0–M1-12）
+### 5. 常驻运行时与 attach
+
+先在一个终端启动运行时（前台运行，Ctrl-C 优雅退出）：
+
+```bash
+./bin/shelton serve
+```
+
+默认使用 `<profile>/run/shelton.sock`；同名 profile 只能有一个 serve。然后另开一个终端附着：
+
+```bash
+./bin/shelton attach
+```
+
+`attach` 默认 session key 为 `cli:local:default`，可用 `--session cli:local:<user>` 区分不同本地用户；退出 attach 不会结束运行时，再次 attach 会回到同一会话。需要让其他本地进程按 URL 访问时，可改用仅回环的 TCP：
+
+```bash
+# 终端 1：监听 127.0.0.1，token 默认写到 <profile>/run/api.token（0600）
+./bin/shelton serve --listen tcp://127.0.0.1:7788
+
+# 终端 2：默认读取同一个 token 文件
+./bin/shelton attach --server http://127.0.0.1:7788
+```
+
+TCP 只接受 `127.0.0.1`/`::1`/`localhost`；token 不会打印到日志或终端，请通过 `0600` 文件共享。`shelton chat` 仍是 standalone 模式（自己的进程内 runtime），不需要 serve；本地 API 只由 `serve` 提供。
+
+### 6. Telegram gateway
+
+在 profile 的 `.env` 中设置 `TELEGRAM_BOT_TOKEN`，然后在 `config.yaml` 启用：
+
+```yaml
+gateway:
+  enabled: true
+  default_deny: true
+  pairing:
+    enabled: true
+  telegram:
+    enabled: true
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users: []
+    group_require_mention: true
+```
+
+启动 `./bin/shelton serve` 后，Telegram 私聊/群组消息会进入同一常驻运行时。未授权私聊会返回配对码，管理员在本机执行：
+
+```bash
+./bin/shelton pairing list
+./bin/shelton pairing approve telegram <code>
+./bin/shelton pairing revoke telegram <user-id>
+```
+
+配对码 1 小时过期、每用户 10 分钟限流、每平台最多 3 个 pending、5 次错误锁定 1 小时；配对状态文件为 `0600`，`pairing list` 不显示码。群组默认只响应 @bot 和斜杠命令；未知群组消息静默丢弃。完整配置、命令、投递与安全说明见 [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md)。
+
+### 7. Webhook gateway
+
+在 profile 的 `.env` 中设置至少 16 字节的 `WEBHOOK_SECRET`，然后在 `config.yaml` 启用：
+
+```yaml
+gateway:
+  enabled: true
+  webhook:
+    enabled: true
+    listen: 127.0.0.1:8787
+    shared_secret_env: WEBHOOK_SECRET
+    routes:
+      - path: /hooks/ci
+        chat_id: ci
+        chat_type: group
+        callback_url: https://ci.example.com/shelton/callback
+```
+
+启动 `./bin/shelton serve` 后，外部系统用以下签名发送消息：
+
+```bash
+TS=$(date +%s)
+BODY='{"message_id":"evt-1","text":"build failed"}'
+SIG=$(printf '%s\n%s\n%s' "$TS" "/hooks/ci" "$BODY" \
+  | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $NF}')
+curl -sS http://127.0.0.1:8787/hooks/ci \
+  -H 'Content-Type: application/json' \
+  -H "X-Shelton-Timestamp: $TS" \
+  -H "X-Shelton-Signature: sha256=$SIG" \
+  --data-binary "$BODY"
+```
+
+- 时间戳必须落在 ±5 分钟内；请求体上限 64 KiB；严格 JSON；同一 route 的同一 `message_id` 在 10 分钟内只投递一次。
+- 回复会签名 POST 到 `callback_url`，签名算法相同（`timestamp\nrequest-uri\nbody`）；不跟随重定向，429/408/5xx 由 `Delivery` 有界重试（默认 3 次）。
+- HMAC 通过即视为受信任集成，webhook 路由**不使用**用户 allowlist/配对；共享密钥只从 `.env` 读取，应只监听回环地址并通过反向代理提供 TLS。
+- 不支持附件、编辑、typing 或 Markdown。完整配置、签名算法、状态码与安全说明见 [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md)。
+
+## 演示与验收（M0–M2-10）
 
 自动化的可重复演示（不需要真实密钥）：
 
@@ -166,9 +270,81 @@ go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
 
 # M1：读取项目 → 运行检查 → 修复 → 写记忆 → 建技能 → 重启复用 + 安全回归
 go test ./internal/app -run 'TestM1' -count=1 -v
+
+# M2-01：真实 serve + attach 走 Unix socket 对话、/status、/new、断线重连与运行时重启恢复
+go test ./internal/app -run 'TestServeAttach|TestAttachReconnects|TestRuntime|TestTCPEndpoint|TestWriteTokenFile|TestSocketPath' -count=1 -v
+
+# M2-01：local API 路由、认证、错误映射、SSE 与客户端
+go test ./internal/localapi ./internal/session -count=1 -v
+
+# M2-02：真实二进制 kill -9 崩溃恢复、并发启动拒绝、WAL/死 socket 清理
+go test ./cmd/shelton -run TestServeCrashRecoveryAfterKill9 -count=1 -v
+
+# M2-02：store 启动恢复/WAL、Chat 与 Runtime 的 interrupted 重开、turn 标记
+go test ./internal/store/sqlite ./internal/app -run 'TestMarkAndClearTurnRunning|TestRecover|TestReactivate|TestCheckpoint|TestChatRecoversInterruptedResume|TestRuntimeStartupRecovery|TestTurnStateSink' -count=1 -v
+
+# M2-03：Telegram 规范化/授权/配对/命令/分片/媒体/重试与 token 脱敏
+go test ./internal/gateway/... -count=1 -v
+go test -race ./internal/gateway/... -count=1
+
+# M2-03：pairing CLI（临时 home，不接触真实 ~/.shelton）
+go test ./cmd/shelton -run TestRunPairing -count=1 -v
+
+# M2-04：webhook 签名/时间窗/重放/大小限制/回调签名与有界重试
+go test ./internal/gateway/platform/webhook -count=1 -v
+go test -race ./internal/gateway/platform/webhook ./internal/app ./internal/config -count=1
+
+# M2-04：应用装配（缺密钥只报环境变量名、router 启动/停止）
+go test ./internal/app -run 'TestStartGateway|TestStartWebhook|TestWebhookRoutes' -count=1 -v
+
+# M2-05：schedule/engine/service、store claim/恢复、headless 审批、cronjob 工具、执行器与 CLI
+go test ./internal/cron -count=1 -v
+go test ./internal/store/sqlite -run 'Cron|RecoverMarksInterruptedCron' -count=1 -v
+go test ./internal/tool/builtin/cronjob ./internal/approval -count=1 -v
+go test ./internal/app ./cmd/shelton -run 'Cron' -count=1 -v
+go test -race ./internal/cron ./internal/app ./internal/store/sqlite -count=1
+
+# M2-06：manager 并发/顺序/取消、store 原子生命周期、delegate 工具、Chat 隔离投递与 /stop 无孤儿进程
+go test ./internal/subagent ./internal/tool/builtin/delegate -count=1 -v
+go test ./internal/store/sqlite -run 'Subagent|Recover' -count=1 -v
+go test ./internal/app -run 'Subagent|Delegat|Child' -count=1 -v
+go test -race ./internal/subagent ./internal/tool/builtin/delegate ./internal/app -count=1
+
+# M2-07：stdio MCP 发现/分页/过滤、崩溃恢复、超时、env 隔离、审批与结果截断
+go test ./internal/mcp/... -count=1 -v
+go test ./internal/approval -run RequestTool -count=1 -v
+go test ./internal/app -run MCP -count=1 -v
+go test -race ./internal/mcp ./internal/approval ./internal/app -count=1
+
+# M2-08：FTS/trigram/LIKE 路由、CJK 与特殊字符、过滤、上下文、双向游标、工具与 CLI/profile 隔离
+go test ./internal/store/sqlite -run SearchSessionMessages -count=1 -v
+go test ./internal/tool/builtin/sessionsearch -count=1 -v
+go test ./cmd/shelton -run Session -count=1 -v
+go test ./internal/app -run 'CronExecutorBuildTools|InheritedSubagentTools' -count=1 -v
+go test -race ./internal/store/sqlite ./internal/tool/builtin/sessionsearch ./cmd/shelton -count=1
+
+# M2-09：usage 聚合/过滤、审计 JSONL/审批 upsert、Runner 用量与工具审计、pricing、doctor、healthz、CLI
+go test ./internal/store/sqlite -run 'Usage|ToolAudit|Approval|Inspect' -count=1 -v
+go test ./internal/agent -run 'Usage|Audit' -count=1 -v
+go test ./internal/app -run 'Audit|Usage|Doctor|Health' -count=1 -v
+go test ./cmd/shelton -run 'Usage|Doctor' -count=1 -v
+go test ./internal/provider -run Pricing -count=1 -v
+go test -race ./internal/store/sqlite ./internal/agent ./internal/app ./cmd/shelton -count=1
+
+# M2-10：真实二进制 MVP demo（serve + 工具 + cron + 签名 webhook + usage/audit/doctor）
+make mvp-demo
+
+# M2-10：opt-in soak（真实 serve + 多会话 + cron；脚本默认 72h，make 默认 10m）
+SHELTON_SOAK_DURATION=15s SHELTON_SOAK_INTERVAL=1s SHELTON_SOAK_WORKERS=2 \
+  SHELTON_SOAK_REPORT=/tmp/shelton-soak-15s.json \
+  go test ./cmd/shelton -run '^TestM2ServeSoak$' -count=1 -v -timeout 5m
+
+# 发布门禁（需要很长的机器时间；报告写入 SOAK_REPORT）
+make soak SOAK_DURATION=72h SOAK_INTERVAL=5s SOAK_WORKERS=2 \
+  SOAK_REPORT=/var/tmp/shelton-soak-72h.json
 ```
 
-M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，包含步骤断言、安全语料、门禁证据与工具/记忆/技能/审批用法。
+M1 演示与测试报告见 [docs/m1-demo.md](./docs/m1-demo.md)，M2 serve/attach 用法、本地 API、崩溃恢复与安全说明见 [docs/m2-serve-attach.md](./docs/m2-serve-attach.md)，Telegram gateway 见 [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md)，Webhook gateway 见 [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md)，Cron 见 [docs/m2-cron.md](./docs/m2-cron.md)，子 Agent 见 [docs/m2-subagent.md](./docs/m2-subagent.md)，MCP 见 [docs/m2-mcp.md](./docs/m2-mcp.md)，会话检索见 [docs/m2-session-search.md](./docs/m2-session-search.md)，用量/价格/审计/healthz/doctor 见 [docs/m2-observability.md](./docs/m2-observability.md)，MVP demo 与 Telegram 手工清单见 [docs/m2-mvp-demo.md](./docs/m2-mvp-demo.md)，soak 方法、结果与已知问题见 [docs/m2-soak-report.md](./docs/m2-soak-report.md)。
 
 M1-03 至 M1-12 的执行环境、文件工具、路径安全、审批引擎、prompt 组装、文件记忆、技能系统、上下文压缩、SessionActor、工具循环与命令系统由包内测试覆盖（使用真实本地 shell、临时 workspace 与临时 home，不访问真实模型或用户目录）：
 
@@ -185,6 +361,14 @@ Prompt 测试覆盖基础/完整分层 golden、字节稳定性、上下文文�
 上下文压缩测试覆盖 token 估算与 usage 校准限幅、preflight 50%/80% 触发、保护尾部从 user 边界开始且不拆 tool 对、单一超长 turn 空计划、摘要请求结构与注入/失败降级、确定性兜底内容与敏感片段替换、`CompactSession` 原子血缘/binding/计数/回滚、trigram 与短查询 FTS 检索旧消息、微压缩 artifact 内容/`0600`/路径净化/头尾预览/持久化全文不变、压缩后继续对话、子段 prompt 快照 resume、`/compact` 手动压缩与 no-op、`--resume` 跟随 active 子段，以及 `context.compressed` 事件。
 
 SessionActor 与工具循环测试覆盖状态机（idle/running/compressing/closing）、有界 mailbox、中断取消当前 turn 并把新消息排队、queue 模式不取消、`SubmitQueued` 显式排队、仅 idle 可 compact、关闭取消并拒绝新消息、并发 submit/interrupt 的 race 检查；工具定义下发与 assistant tool-call 持久化、同批并行上限、interactive 整批串行、逆序完成后仍按原始调用顺序落盘、取消后无部分 assistant 且完成/未完成 tool result 均完整、大输出 artifact（内容、`0600`、路径净化、头尾预览、写失败退化截断）、结果脱敏与空错误结构化；CLI 覆盖 `/stop` 不产生迟到的 assistant、`/queue <msg>` 在当前 turn 之后运行，以及真实 chat 工具调用 E2E（`read_file` 结果回传模型）。命令系统测试覆盖精确名/别名/大小写/唯一前缀/歧义/未知/参数保留，审批等待期间 `/status` 可见待审批且 `/model` 被拒，`/approve` 后命令执行与 `/deny` 后命令不执行，异步 `/new` 取消运行中 turn 并切换 session，`/model` 切换后的请求模型，`/skills reload` 前后 system prompt 的技能索引变化，`/resume` 后继续同一 session 历史，以及顺序 REPL 的 `/status`、`/memory`、`/skills` 输出。
+
+常驻运行时与本地 API 测试覆盖 health、SSE 帧格式与心跳、严格 JSON/未知字段与超限请求拒绝、结构化错误码到 HTTP 状态映射、Unix socket 与 TCP bearer token 认证（错误 token 返回 401）、token 文件与 socket 权限、第二进程 profile 锁冲突、同一 runtime 内不同 session key 隔离、Runtime 重启后 binding 复用、审批 `approval.requested`/`approval.resolved` 往返与 `/approve once` 后的执行；`TestServeAttachConversationOverUnixSocket` 启动真实 `Serve` 并用 `Attach` 完成两轮对话、`/status` 与 `/new`；`TestAttachReconnectsAfterRuntimeRestart` 在首轮后停掉 serve、重启并验证 attach 自动重连、session id 与历史保持。M2-02 的 store 测试覆盖运行标记写入/清除、启动恢复幂等、压缩子段命中、缺失 session 标记清理、`ReactivateSession` 与 WAL checkpoint 零残留；app 测试覆盖 Chat 启动恢复后 resume interrupted、正常 turn 不留下标记、Runtime 启动先在 DB 标记 interrupted 再由状态访问以原 id 重开；`TestServeCrashRecoveryAfterKill9` 构建真实 CLI、用阻塞 fake provider 在 turn 中 kill -9，验证并发启动被拒（提示 `shelton attach`）、崩溃后 WAL 非空、重启替换死 socket、同 session id 与崩溃前消息可读，以及 SIGTERM 优雅退出后 WAL 为 0、socket 移除。
+
+Telegram gateway 测试覆盖长轮询 offset/timeout、`getMe`/轮询/下载错误的 token 脱敏、私聊/群组/超级群组/forum topic 与 caption 附件规范化、群组 mention 与 `@otherbot` 命令过滤、授权顺序与默认拒绝、未授权私聊提示/群组静默、配对码回复与限流/过期/锁定/pending 上限、跨进程配对文件与 `0600`、命令路由与运行中 idle-only 拒绝、`/stop`/`/status`/`/queue`/`/new`/`/approve`/`/deny`、技能展开、分片/代码围栏/Markdown 降级/Retry-After/指数退避、媒体路径识别与敏感文件名阻断、入站附件 inbox 含符号链接逃逸测试、Telegram multipart 文本/图片/文档与图片降级文档，以及 `shelton pairing list|approve|revoke` 的退出码与码不回显。测试使用 `httptest`、临时 `SHELTON_HOME` 与临时 workspace，不访问真实 Telegram。
+
+Webhook gateway 测试覆盖固定签名向量、错误密钥/篡改 body/缺失或畸形签名、过去与未来时间戳、`Content-Length` 与流式读取两种超限路径、严格 JSON（未知字段/尾部对象/缺失字段/超长 `message_id`）、未知路径/方法/Content-Type 状态码、按 route+message_id 幂等与跨 route 隔离、sink panic 捕获、Start/Stop/重启生命周期；出站覆盖回调签名与 query 绑定、`message_id` 回执、附件拒绝、无回调路由、不跟随重定向、4xx 不重试、429 的 `Retry-After`、5xx/网络错误可重试，以及 `Delivery` 三次尝试上界。config 测试覆盖 webhook route 解析与重复路径/chat/非法回调校验；app 测试覆盖密钥缺失/过短只报告环境变量名与 router 启动/优雅停止。全部使用 `httptest` 与回环临时端口。
+
+Cron 测试覆盖五段 cron 的列表/范围/步长/月份与星期名称、`every` 最小/最大边界与 `every 1d at HH:MM`、RFC3339 一次性任务、时区、Vixie 的日/周 OR 语义与闰日；engine 的原子抢占重置、同 job 重叠跳过、全局并发上限、超时、输出截断、grace 内补跑一次、grace 外 `missed`、无效 schedule 清理、Start/Stop 取消与重复启动；service 的名称/提示词/脚本/技能/workdir/delivery 校验、重复名称冲突、暂停/恢复/run-now/删除保留 run、一次性任务边界与上下文取消；store 的 CRUD/JSON 损坏、due 过滤与排序、原子 claim（旧 next/暂停/错误 job）、finish 幂等与状态、删除保留历史、启动恢复把 `running` run 标为 `interrupted`；headless 审批的默认拒绝、`allow_safe` allowlist、安全命令与硬黑名单优先级；`cronjob` 工具的 schema/错误码/列表/run 历史/脚本正文隐藏；app 的脚本 stdout/workdir/非零退出/取消、Agent cron 会话与 conversation kind、技能包装注入、缺失技能不建会话、工具集排除 `cronjob`/`memory`、非 local 后端拒绝、真实 `startCron` 脚本运行与 gateway 投递、禁用时不启动；CLI 的 list/show/add/pause/resume/run/runs/delete、flag 前后顺序、prompt/script 文件、互斥校验与退出码。测试使用临时 home/workspace、fake provider 与本地 shell，不访问真实模型或用户目录。
 
 `cmd/shelton` 的端到端测试会：
 
@@ -211,16 +395,17 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 
 最后一条命令应能基于历史回答“42”。
 
-## 已知限制（M0–M1-12）
+## 已知限制（M0–M2-10）
 
 - 仅实现 `openai_chat` adapter（支持 SSE 与 JSON 降级）；`openai_responses`/`anthropic_messages` 尚未实现。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时尚未实现。
-- 审批前端只在交互式非 one-shot CLI 中启用：安全命令直接执行；需要审批的命令在 TTY 中等待 `/approve`/`/deny`，超时或取消默认拒绝；管道/`-q` 模式没有前端，需要审批的命令返回 `APPROVAL_REQUIRED` 而不执行，硬黑名单命令始终返回 `COMMAND_BLOCKED`。审批事件与审计持久化（`approvals` 表/JSONL）仍属 M2-09。
+- 审批前端在交互式非 one-shot CLI 与 `shelton attach` 中启用：安全命令直接执行；需要审批的命令等待 `/approve`/`/deny`，超时或取消默认拒绝；attach 通过 SSE 接收 `approval.requested` 并直接调用本地 API 响应。管道/`-q` 模式没有审批前端，需要审批的命令返回 `APPROVAL_REQUIRED` 而不执行，硬黑名单命令始终返回 `COMMAND_BLOCKED`。审批请求与决定已写入 `approvals` 表与 JSONL 审计（M2-09）。
 - `terminal.backend` 目前只接受 `local`；配置为 `docker`/`ssh` 会在启动 chat 时直接报错，避免静默回退到宿主机执行。docker/ssh 后端属于 P1。
 - 同批工具并行上限固定为 8（`ToolParallelism` 默认且最大 8），CLI 暂未暴露配置项；interactive 工具按整批串行，而不是只把 interactive 调用单独串行。
-- 上下文压缩在每次模型调用前同步执行，会额外调用一次摘要模型；极长历史可能增加首 token 延迟。gateway 轮次间的 85% 后台压缩随 gateway（M2）接入。摘要默认复用主 provider，独立辅助模型尚未接线。
+- 上下文压缩在每次模型调用前同步执行，会额外调用一次摘要模型；极长历史可能增加首 token 延迟。gateway 轮次间的 85% 后台压缩尚未接入。摘要默认复用主 provider，独立辅助模型尚未接线。
 - 压缩仍保护最后 N 条消息；短会话或单个超长 turn 没有可压缩的中间段时不会创建新 session。artifact TTL 清理（`context.artifact_ttl_days`）尚未实现，微压缩产物会持续累积。
-- 旧消息保留在 SQLite 与 FTS 中，但 CLI 暂无检索命令；`Store.SearchMessages` 已可用（≥3 字符走 trigram，短查询回退 LIKE）。
+- 会话检索已可用（`session_search` 工具 + `shelton session search`）：固定最新优先，CLI 与工具每页最多 50 条；CLI 持有 profile 锁，需先停止 `serve`。短 CJK 词回退 `LIKE` 扫描，数据量大时可能变慢；FTS 的 `content` 列是消息 JSON，按 `<`/`>`/`&` 等会被 JSON 转义的标点检索可能不匹配。不提供 `session list/show/delete`、结果高亮或正则/布尔查询。详见 [docs/m2-session-search.md](./docs/m2-session-search.md)。
+- 可观测性：`/metrics`（Prometheus）与预算预警/硬停止尚未实现；成本依赖 `model.pricing`，未配置价格的模型记 0 成本，修改价格只影响后续调用；JSONL 审计不自动轮转/清理，长期运行需外部日志轮转；审计写入 best-effort，磁盘满或数据库不可写时可能丢失；doctor 的磁盘检查在 Windows 返回 skip，尚未单独验证 gateway token 有效性。详见 [docs/m2-observability.md](./docs/m2-observability.md)。
 - 系统 prompt 的 memory 与 skills 层均已接入真实快照；Anthropic 显式 `cache_control` 断点尚未接入（OpenAI-compatible 依赖自动前缀缓存）。
 - 项目上下文只加载 git 根级最高优先级文件；子目录 `AGENTS.md` 的 `SubdirectoryHintTracker` 工具结果提示尚未实现。会话期间修改 `SOUL.md`/上下文文件不会改变当前会话的冻结 prompt；`/new` 会创建新会话并重建快照。独立的 `/reload` 尚未实现；技能索引可用 `/skills reload` 显式刷新，SOUL/项目上下文需新会话。
 - Prompt 快照会写入 `sessions.prompt_snapshot`（SQLite 明文），用于恢复与审计；其中可能包含项目指令与记忆原文，不要在其中写入密钥。
@@ -234,14 +419,22 @@ printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session
 - `search_files` 目前只使用 Go 遍历/正则回退，未接 ripgrep；超过 2 MiB 的文件由 `read_file`/`patch` 直接拒绝（`FILE_TOO_LARGE`），尚不支持只读大文件片段；修改前备份与 artifact 落盘尚未实现。
 - 工具执行器现在会把超过结果上限（默认 50k rune）的输出直接落 artifact 并返回头尾预览；Runner 的微压缩仍保留，用于已持久化/非标准 provider 返回的 tool 结果。后台进程仅保存在内存，重启后不能恢复；PTY 与 `process write` 尚未实现。
 - 文件工具与 `terminal` 只有 local 后端；docker/ssh 后端与跨后端一致行为属于 P1。Windows 上符号链接相关测试可能跳过，v1 以 Linux/macOS 为主。
-- 进程 Registry 尚未按会话/子 Agent 划分所有权；gateway 的审批与命令适配器随 M2-01 接入，当前 `/approve`/`/deny` 只服务 CLI。审批是纵深防御，不是安全边界：shell 静态匹配可被编码、别名或脚本绕过，必须配合路径守卫、最小权限和容器/远程沙箱。
-- `always` 审批目前只保留在进程内（或注入的 `AllowlistStore`），尚未写回 `config.yaml`；`approvals` 表与 JSONL 审计由 M2-09 实现。`smart` 模式暂按 `manual` 处理。
+- 父会话的进程 Registry 尚未按会话划分所有权（子 Agent 已使用独立 process manager 并在结束时清理）；Telegram gateway 已接入审批命令（`/approve`/`/deny` 直连 Broker），standalone chat 与 attach 各自提供同类命令。审批是纵深防御，不是安全边界：shell 静态匹配可被编码、别名或脚本绕过，必须配合路径守卫、最小权限和容器/远程沙箱。
+- `always` 审批目前只保留在进程内（或注入的 `AllowlistStore`），尚未写回 `config.yaml`；审批请求/决定会写入 `approvals` 与 JSONL 审计。`smart` 模式暂按 `manual` 处理。
 - Windows 上 `terminal`/`process` 只能终止直接子进程，尚不能清理整个进程树（后续使用 job object）；v1 以 Linux/macOS 为主。
-- 只有 standalone CLI；`serve`、本地 API、TUI attach、gateway、cron、子 Agent 均未实现。
+- Dashboard 尚未实现；子 Agent 已可用（见下方限制与 [docs/m2-subagent.md](./docs/m2-subagent.md)）；Cron 已可用（见下方限制）；Telegram 与 Webhook gateway 已可用，但 gateway 的 `/skills`、`/memory`、`/compact`、`/resume` 仍需 standalone chat，轮次间后台压缩、语音发送与消息编辑未实现。Webhook 不接收/发送媒体、不支持 Markdown，监听端口需自行用反向代理提供 TLS。`serve`/`attach` 目前只提供本地 API 与纯文本 REPL，不是 Bubble Tea TUI。Windows 未实现命名管道：Unix socket 在 Windows 构建返回明确错误，请使用 `--listen tcp://127.0.0.1:PORT`；`server.auto_start` 尚未实现。
+- `attach` 与 Telegram 只实现 chat 命令子集：`/compact`、`/model`、`/resume`、`/skills`、`/memory` 仍请使用 standalone `shelton chat`；attach 的会话恢复依赖固定 `--session` key 与 serve 的 binding，没有按 session id 的 `/resume`。本地 API 也没有列举 session 的端点。
 - 不支持 `shelton session list/show`；`--resume` 只接受显式 session id。
-- 退出或 `/new` 不写入 session 结束标记；只有压缩会把旧段标记为 `ended`（`end_reason=compressed`）。排队消息只保存在当前进程内存中，退出/重启后不会恢复；`agent.interrupt_behavior` 只影响默认提交行为，`/queue <msg>` 始终显式排队。
-- 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突。
+- 退出或 `/new` 不写入 session 结束标记；只有压缩会把旧段标记为 `ended`（`end_reason=compressed`），异常退出时仍在运行的段会标记为 `interrupted` 并在下次访问时重开。排队消息只保存在当前进程内存中，退出/重启后不会恢复；`agent.interrupt_behavior` 只影响默认提交行为，`/queue <msg>` 始终显式排队。
+- 崩溃恢复只恢复落盘历史，不自动重放崩溃前未完成的模型或工具调用；半完成的 tool-call 序列在加载时会按 `model.Repair` 修复，可能丢失未落盘的 assistant 文本或工具结果。
+- Cron 默认“回原会话投递”未实现：`design.md` §14.1 要求未配置 delivery 时回任务创建来源，但当前 schema/工具调用没有 origin 信息；未显式配置 delivery 的任务只写 `cron_runs`。失败自动重试（可配置最多 1 次）也未实现，当前失败不重试以避免重复副作用。
+- Cron 管理 CLI 直接打开 profile 数据库并持有 profile 锁，必须先在运行中的 `serve` 停止后使用，或改用 agent 的 `cronjob` 工具/`attach`。`run` 会把暂停任务恢复为 active；一次性任务触发后保持 active 且 `next_run_at` 为空，不会自动转为 paused。
+- Cron 脚本只能由用户在 CLI 创建（`cronjob` 工具不接受 script/workdir）；cron 投递依赖对应 gateway 在启动时可用，未启用时只记录警告。跨 profile 调度、webhook/事件触发任务仍未实现。
+- 子 Agent 当前固定深度 1，不能继续委派；`delegation.max_spawn_depth` 预留给 P2 编排型子 Agent，暂不改变行为。子 Agent 会继承父 turn 冻结工具名中的 MCP 工具，但使用自己的无头审批 Broker：默认拒绝 MCP 调用，`allow_safe` 仅放行 read-only 注解工具。完成通知只在父会话下一次 turn 开始时投递，用户不继续对话时结果停在 `subagent_jobs`；没有子 Agent 列表 UI/CLI，可用 SQLite 或后续 Dashboard 查看。一次 batch 最多 10 个任务；worker pool 是进程级全局上限，worker 忙时任务先排队，只有队列满或 manager 关闭时 `delegate_task` 才返回 `DELEGATION_BUSY`。子 session 保留为 active 以便审计。
+- MCP Client 目前只支持 stdio；Streamable HTTP/SSE、prompts/resources、sampling/roots 与 `tools/list_changed` 热刷新均未实现，新增/删除工具需重启。协议版本固定为 `2024-11-05`，server 返回其他版本时只记录日志。MCP server 是任意可执行程序，必须自行保证来源可信；环境隔离只传递 PATH/HOME/temp/locale 基线与显式 `env`，不是沙箱。headless 场景默认拒绝所有 MCP 调用；readOnly/destructive 注解仅作参考。Windows 只终止直接 server 进程，不保证清理其子进程树。
+- 同一 profile 同时只能运行一个 runtime；第二个进程会报锁冲突并提示使用 `shelton attach`。锁文件本身会保留在 `run/`，这是 flock 的正常行为，不代表锁仍被持有。
 - CI 与自动化测试只使用本地 fake endpoint，不访问真实模型；真实端点需要自备密钥手动验证。
+- M2-10 的 MVP demo 与 soak harness 可在无外部依赖的机器上重复运行；仓库只记录 10 分钟缩放 soak 结果，72 小时长稳和真实 Telegram 端到端必须在发布前按 [docs/m2-soak-report.md](./docs/m2-soak-report.md) 与 [docs/m2-mvp-demo.md](./docs/m2-mvp-demo.md) 手工执行。
 - 数据库以明文保存消息内容（这是 local-first 设计的一部分）；密钥、token 不应出现在消息中。日志会脱敏，但不能替代“不记录密钥”的约定。
 
 ## 开发命令
@@ -267,15 +460,21 @@ make GO=/path/to/go GOFMT=/path/to/gofmt check
 当前实现：
 
 ```text
-cmd/shelton/          # 单二进制入口、chat/config CLI
-internal/app/         # composition root、standalone chat/工具注册、profile 锁
+cmd/shelton/          # 单二进制入口、chat/serve/attach/config/pairing/cron/session CLI
+internal/app/         # composition root、standalone chat、常驻 Runtime、serve/attach、gateway 装配、工具注册、profile 锁
 internal/agent/       # turn 循环、工具循环与并行执行、事件发射与持久化
 internal/agent/event/ # 进程内事件总线（有界 fan-out）
 internal/approval/    # 审批分类器、硬黑名单、Broker、审计边界
 internal/command/     # 斜杠命令注册表、别名/前缀解析、运行策略
 internal/config/      # 配置、home、profile、.env
+internal/cron/        # schedule parser、调度引擎、service、启动恢复
 internal/ctxmgr/      # token 估算、usage 校准、压缩计划、摘要与微压缩
 internal/env/         # 执行环境契约；local 实现进程组/超时/env 白名单/有界输出
+internal/gateway/     # 平台适配接口、路由/授权/配对/投递/分片/媒体
+internal/gateway/pairing/          # DM 配对码、限流、锁定与跨进程状态文件
+internal/gateway/platform/telegram # Telegram 长轮询、规范化与发送
+internal/gateway/platform/webhook # HMAC 入站路由与签名回调
+internal/localapi/    # Unix socket/TCP HTTP+JSON API、SSE 事件流、客户端
 internal/memory/      # MEMORY.md/USER.md、rune 上限、原子写、快照与安全扫描
 internal/model/       # Message/Session/Usage/Event 等纯类型与不变量
 internal/observability/ # slog、脱敏、panic 边界
@@ -284,7 +483,7 @@ internal/provider/    # provider 接口、router、fake
 internal/provider/openai_chat/ # OpenAI Chat Completions adapter（SSE/JSON）
 internal/provider/factory/     # 从配置构建 router
 internal/security/             # 路径守卫、受保护路径、注入扫描
-internal/session/              # SessionActor 状态机、中断/排队、turn 串行
+internal/session/              # SessionActor 状态机、中断/排队、turn 串行、session key
 internal/skill/                # SKILL.md 解析、发现、索引、查看、manage 与只读外部目录
 internal/store/sqlite/         # SQLite、迁移、repository
 internal/tool/                 # Tool 接口、schema 校验、Registry/Toolset、结果脱敏/artifact
@@ -292,10 +491,12 @@ internal/tool/builtin/terminal # terminal 工具
 internal/tool/builtin/process  # process 工具与内存进程 Registry
 internal/tool/builtin/file     # read_file/write_file/patch/search_files
 internal/tool/builtin/memory   # memory 工具（add/replace/remove）
+internal/tool/builtin/sessionsearch # session_search 工具（FTS/trigram/LIKE、过滤、上下文与游标）
 internal/tool/builtin/skills   # skills_list/skill_view/skill_manage
+internal/tool/builtin/cronjob  # cronjob 工具（create/list/show/pause/resume/run/delete/runs）
 config.example.yaml   # 配置样例
 .env.example          # 环境变量样例（不含真实密钥）
-docs/                 # M1 demo、测试报告与用法速查
+docs/                 # M1 demo、M2 serve/attach、Telegram/Webhook gateway、Cron 说明、测试报告与用法速查
 Makefile
 design.md
 PLAN.md
@@ -329,7 +530,9 @@ CLAUDE.md
 - API key 通过 `api_key_env` 从 `.env` 或进程环境读取，不写入数据库；`config check` 会警告直接写在 `config.yaml` 中的密钥。
 - 工具输出、网页、技能与记忆一律视为不可信数据；SOUL/项目上下文/记忆在注入 system prompt 前经过路径约束与注入扫描，技能索引/正文/支持文件同样经过扫描；工具输出接入后按不可信数据包装，不拼进 system prompt 作为指令。
 - `memories/MEMORY.md` 与 `USER.md` 由记忆管理器以 `0600` 原子写入；`skills/<category>/<name>/SKILL.md` 与支持文件由技能管理器以 `0600` 原子写入。人工编辑也应保持 `0600`，且不要放入密钥。
-- 当前没有 gateway，因此不存在未授权用户触发 Agent 的路径；gateway 默认拒绝策略在 M2 实现时生效。
+- `shelton serve` 的本地 API 只监听 Unix socket（目录 `0700`、socket `0600`）或回环 TCP；TCP 使用随机 32 字节 bearer token，写入 `0600` 文件且不打印到日志/终端。API 不做远程认证，也不应暴露到非回环地址。
+- Telegram gateway 默认拒绝未知用户：私聊需 allowlist 或配对，群组需显式 allowlist；`gateway.default_deny: false` 或 `allow_all_users: true` 会放开未知用户，仅用于完全可信的部署。未知群组消息静默丢弃；token 只从 `.env` 读取且不写日志。
+- Webhook 的 HMAC 共享密钥是唯一凭证：签名有效即授权，不进入用户 allowlist/配对；密钥至少 16 字节、只从 `.env` 读取，泄露后应立即轮换。默认只监听 `127.0.0.1`，公网暴露必须经反向代理终止 TLS；时间窗、请求大小、幂等与回调重试均有上界。
 
 ## CI
 
@@ -338,7 +541,7 @@ GitHub Actions 工作流：`.github/workflows/ci.yml`
 - `test`：Linux/amd64 上执行 `fmt-check`、`vet`、`test`、`test-race`、`CGO_ENABLED=0` 构建和版本输出 smoke test。
 - `cross-build`：交叉编译 Linux amd64/arm64、macOS amd64/arm64、Windows amd64。
 - 本地等价检查：`make check`。
-- CI 不访问真实模型、Telegram 或外部业务服务。
+- CI 不访问真实模型、Telegram 或外部 Webhook 服务；webhook 测试只使用 `httptest` 回环端口。
 
 ## 领域模型
 

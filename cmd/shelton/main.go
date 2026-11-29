@@ -1,7 +1,9 @@
 // Command shelton is the single binary entry point for the Shelton agent.
 //
-// M0 provides version output, config check, and the standalone chat frontend.
-// The resident runtime, gateway and scheduler are wired in later milestones.
+// M2 provides version output, config check, the resident runtime with its
+// local API, and the attach client. The standalone chat frontend remains
+// available for compatibility. The gateway and scheduler are wired in later
+// milestones.
 package main
 
 import (
@@ -30,6 +32,20 @@ func main() {
 		os.Exit(runConfigCommand(os.Args[2:]))
 	case "chat":
 		os.Exit(runChatCommand(os.Args[2:]))
+	case "serve":
+		os.Exit(runServeCommand(os.Args[2:]))
+	case "attach":
+		os.Exit(runAttachCommand(os.Args[2:]))
+	case "pairing":
+		os.Exit(runPairingCommand(os.Args[2:]))
+	case "cron":
+		os.Exit(runCronCommand(os.Args[2:]))
+	case "session":
+		os.Exit(runSessionCommand(os.Args[2:]))
+	case "usage":
+		os.Exit(runUsageCommand(os.Args[2:]))
+	case "doctor":
+		os.Exit(runDoctorCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -50,9 +66,34 @@ func printUsage() {
 	fmt.Print(`Usage:
   shelton                     Print version
   shelton version             Print version
+  shelton serve               Start the resident runtime and local API
+  shelton attach              Attach to a running resident runtime
   shelton chat                Start a standalone conversation session
+  shelton pairing             Manage gateway DM pairing grants
+  shelton cron                Manage scheduled jobs
+  shelton session search      Search past messages in the profile database
+  shelton usage               Aggregate token usage and estimated cost
+  shelton doctor              Check config, permissions, database and disk
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
+
+Serve flags:
+  --socket PATH               Unix socket path override
+  --listen ADDR               unix:/path or tcp://127.0.0.1:port
+  --token-file PATH           TCP bearer token file
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE               Explicit config.yaml path
+
+Attach flags:
+  --session KEY               Session key or local user (default: cli:local:default)
+  --socket PATH               Unix socket path override
+  --server URL                TCP local API base URL (loopback only)
+  --token TOKEN               TCP bearer token
+  --token-file PATH           TCP bearer token file
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE               Explicit config.yaml path
 
 Chat flags:
   -q                          Read all stdin, run one turn and exit
@@ -61,6 +102,34 @@ Chat flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME              Named profile (default: default)
   --config FILE               Explicit config.yaml path
+
+Pairing commands:
+  shelton pairing list        Show pending and approved DM pairings
+  shelton pairing approve P CODE
+  shelton pairing revoke P USER
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+
+Cron commands:
+  shelton cron list|show|add|pause|resume|run|delete|runs
+  Run "shelton cron help" for schedule, prompt, script and delivery flags.
+  The profile lock is held, so stop "shelton serve" first.
+
+Session commands:
+  shelton session search [flags] <query>
+  Search raw messages with time/source/session filters and scroll cursors.
+  Run "shelton session help" for flags. The profile lock is held, so stop
+  "shelton serve" first.
+
+Usage commands:
+  shelton usage [flags]
+  Aggregate model calls, tokens and estimated cost. The database is opened
+  read-only, so it works while serve is active. Run "shelton usage help".
+
+Doctor commands:
+  shelton doctor [flags]
+  Check config, permissions, database integrity, migrations, lock and disk.
+  Add --connectivity to probe the default model. Run "shelton doctor help".
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

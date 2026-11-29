@@ -198,7 +198,7 @@ func TestFreezeResolvesToolsetsAndPresets(t *testing.T) {
 			"memory", "read_file", "skill_manage", "terminal", "web_search", "write_file",
 		}},
 		{"cron", []string{
-			"code_execution", "delegate_task", "echo", "mcp_fs",
+			"code_execution", "echo", "mcp_fs",
 			"read_file", "skill_manage", "terminal", "web_search", "write_file",
 		}},
 		{"subagent", []string{
@@ -351,6 +351,62 @@ func TestEchoIntegrationProducesValidToolHistory(t *testing.T) {
 	history := []model.Message{model.UserMessage("say hello"), assistant, result.Message()}
 	if err := model.ValidateSequence(history); err != nil {
 		t.Fatalf("ValidateSequence() error = %v", err)
+	}
+}
+
+func TestFreezeNamesIntersectsKnownAvailableTools(t *testing.T) {
+	registry := tool.NewRegistry(tool.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	unavailable := newFakeTool("unavailable", "core")
+	unavailable.unavailable = true
+	registerAll(t, registry,
+		newFakeTool("read_file", "core"),
+		newFakeTool("terminal", "core"),
+		newFakeTool("gone", "core"),
+		unavailable,
+	)
+
+	set, err := registry.FreezeNames(context.Background(),
+		[]string{"terminal", "read_file", "missing", "unavailable", "terminal"})
+	if err != nil {
+		t.Fatalf("FreezeNames() error = %v", err)
+	}
+	assertNames(t, set, "read_file", "terminal")
+
+	empty, err := registry.FreezeNames(context.Background(), []string{"missing"})
+	if err != nil {
+		t.Fatalf("FreezeNames(missing) error = %v", err)
+	}
+	if len(empty.Names()) != 0 {
+		t.Errorf("missing-only names = %v", empty.Names())
+	}
+
+	if _, err := registry.FreezeNames(context.Background(), nil); err == nil {
+		t.Fatal("FreezeNames(nil) = nil, want error")
+	}
+	if _, err := registry.FreezeNames(nil, []string{"terminal"}); err == nil {
+		t.Fatal("FreezeNames(nil ctx) = nil, want error")
+	}
+	if _, err := registry.FreezeNames(context.Background(), []string{"terminal", " "}); err == nil {
+		t.Fatal("FreezeNames(empty name) = nil, want error")
+	}
+}
+
+func TestSubagentExcludedToolsIsACopy(t *testing.T) {
+	excluded := tool.SubagentExcludedTools()
+	seen := make(map[string]bool, len(excluded))
+	for _, name := range excluded {
+		seen[name] = true
+	}
+	for _, name := range []string{"cronjob", "delegate_task", "memory", "skill_manage"} {
+		if !seen[name] {
+			t.Errorf("excluded tools missing %q: %v", name, excluded)
+		}
+	}
+	if len(excluded) > 0 {
+		excluded[0] = "mutated"
+	}
+	if tool.SubagentExcludedTools()[0] == "mutated" {
+		t.Fatal("SubagentExcludedTools returned shared state")
 	}
 }
 
