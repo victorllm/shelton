@@ -181,3 +181,49 @@ func TestRunDoctorContinuesAfterConfigError(t *testing.T) {
 		t.Errorf("database check = %+v, want ok despite config error", check)
 	}
 }
+
+func TestRunDoctorDiskThresholdsWithInjectedFreeSpace(t *testing.T) {
+	home, _ := doctorProfile(t)
+	cases := []struct {
+		name   string
+		free   int64
+		status string
+	}{
+		{name: "error", free: doctorDiskErrorBytes - 1, status: DoctorError},
+		{name: "warn", free: doctorDiskWarnBytes - 1, status: DoctorWarn},
+		{name: "ok", free: doctorDiskWarnBytes, status: DoctorOK},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			report, err := RunDoctor(context.Background(), DoctorOptions{
+				Home: home,
+				diskFree: func(string) (int64, error) {
+					return test.free, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("RunDoctor() error = %v", err)
+			}
+			check := findDoctorCheck(t, report, "disk")
+			if check.Status != test.status {
+				t.Errorf("disk check = %+v, want %s", check, test.status)
+			}
+		})
+	}
+}
+
+func TestRunDoctorDiskProbeFailureSkips(t *testing.T) {
+	home, _ := doctorProfile(t)
+	report, err := RunDoctor(context.Background(), DoctorOptions{
+		Home: home,
+		diskFree: func(string) (int64, error) {
+			return 0, os.ErrPermission
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	if check := findDoctorCheck(t, report, "disk"); check.Status != DoctorSkip {
+		t.Errorf("disk check = %+v, want skip", check)
+	}
+}

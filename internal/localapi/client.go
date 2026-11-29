@@ -102,6 +102,14 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	return health, err
 }
 
+// HealthReport fetches the unauthenticated /healthz report, including the
+// per-subsystem checks and the runtime goroutine gauge.
+func (c *Client) HealthReport(ctx context.Context) (HealthReport, error) {
+	var report HealthReport
+	err := c.doJSON(ctx, http.MethodGet, "/healthz", nil, &report)
+	return report, err
+}
+
 // Submit sends one user message. It returns once the runtime has queued the
 // message; assistant output arrives on the event stream.
 func (c *Client) Submit(ctx context.Context, key, text string, queue bool) (Submitted, error) {

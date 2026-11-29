@@ -372,6 +372,38 @@ func TestStreamTimeout(t *testing.T) {
 	}
 }
 
+func TestStreamTransportDropIsUnavailableNotCanceled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server cannot hijack connections")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	client, err := New(Options{BaseURL: server.URL, APIKey: testAPIKey})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	_, err = client.Stream(context.Background(), minimalRequest())
+	if model.IsCode(err, model.CodeCanceled) {
+		t.Fatalf("network drop was reported as caller cancellation: %v", err)
+	}
+	if !model.IsCode(err, model.CodeUnavailable) {
+		t.Fatalf("Stream() = %v, want unavailable", err)
+	}
+	if !model.IsRetryable(err) {
+		t.Error("transport failure should be retryable")
+	}
+}
+
 func TestStreamCanceledBeforeRequest(t *testing.T) {
 	client, err := New(Options{BaseURL: "http://127.0.0.1:1", APIKey: testAPIKey})
 	if err != nil {

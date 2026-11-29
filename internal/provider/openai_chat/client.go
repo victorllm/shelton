@@ -225,8 +225,12 @@ func (c *Client) doRequest(ctx context.Context, request provider.Request, stream
 
 	response, err := c.httpClient.Do(httpRequest)
 	if err != nil {
+		// Classify before canceling requestCtx: classifyTransportError treats a
+		// canceled request context as caller cancellation, and canceling first
+		// would misreport network failures as canceled turns.
+		classified := classifyTransportError(ctx, requestCtx, err)
 		cancel()
-		return nil, nil, nil, classifyTransportError(ctx, requestCtx, err)
+		return nil, nil, nil, classified
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		err := c.httpError(response)

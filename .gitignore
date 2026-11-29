@@ -20,6 +20,9 @@
 coverage.out
 *.test
 
+# Soak reports are generated artifacts
+soak-report*.json
+
 # Editors / OS
 .DS_Store
 .idea/

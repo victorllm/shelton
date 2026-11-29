@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"time"
 
 	"shelton/internal/cron"
@@ -28,7 +29,7 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 
-	report := localapi.HealthReport{Checks: make([]localapi.HealthCheck, 0, 4)}
+	report := localapi.HealthReport{Checks: make([]localapi.HealthCheck, 0, 5)}
 	add := func(name, status, detail string) {
 		report.Checks = append(report.Checks, localapi.HealthCheck{Name: name, Status: status, Detail: detail})
 	}
@@ -68,6 +69,10 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 	} else {
 		add("cron", localapi.HealthOK, "scheduler running")
 	}
+
+	// The goroutine count is a cheap leak signal for long-running deployments
+	// and is what the M2 soak samples; it carries no user data.
+	add("runtime", localapi.HealthOK, fmt.Sprintf("goroutines %d", runtime.NumGoroutine()))
 
 	report.Status = overallHealth(report.Checks)
 	return report

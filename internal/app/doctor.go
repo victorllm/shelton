@@ -43,6 +43,9 @@ type DoctorOptions struct {
 	Profile      string
 	ConfigFile   string
 	Connectivity bool
+	// diskFree overrides the filesystem free-space probe. Tests use it to
+	// exercise warning/error thresholds without filling a real disk.
+	diskFree func(string) (int64, error)
 }
 
 // DoctorCheck is one diagnostic result.
@@ -122,7 +125,7 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		checkMigrations(snapshot, add)
 	}
 	checkLock(paths, add)
-	checkDisk(paths, add)
+	checkDisk(paths, add, options.diskFree)
 
 	if options.Connectivity {
 		if !loadDone || loadErr != nil || res == nil || res.Config == nil {
@@ -272,8 +275,12 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 }
 
 // checkDisk reports free space on the filesystem that holds the profile.
-func checkDisk(paths config.Paths, add func(string, string, string)) {
-	free, err := diskFreeBytes(existingAncestor(paths.Home()))
+func checkDisk(paths config.Paths, add func(string, string, string),
+	probe func(string) (int64, error)) {
+	if probe == nil {
+		probe = diskFreeBytes
+	}
+	free, err := probe(existingAncestor(paths.Home()))
 	if err != nil {
 		add("disk", DoctorSkip, "free-space check unavailable: "+err.Error())
 		return

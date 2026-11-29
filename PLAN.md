@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-09 已完成（2026-11-29；下一步 M2-10）
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）
 
 ---
 
@@ -684,7 +684,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-10 M2 集成、Soak 与 MVP 门禁
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M2-01..M2-09
 - 设计依据：design.md §24 Phase 2
 - 内容：
@@ -699,8 +699,9 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - 子 Agent 并行不污染父上下文。
   - `make check` 全绿。
 - 预估：1.5d
+- 完成备注：`cmd/shelton/m2_demo_test.go` 新增 `TestM2MVPDemo`：真实二进制 + 脚本化 OpenAI-compatible provider + 回环 webhook，覆盖 serve/local API/`write_file`/一次性 `cronjob`/HMAC 入站与签名回调/`/healthz`/SIGINT，退出后离线校验 `usage --json`、`cron runs`、`doctor --json` 与每日审计 JSONL；`cmd/shelton/m2_soak_test.go` 新增 opt-in `TestM2ServeSoak`：真实 serve + 可配 workers/interval + `every 1m` cron，采样 `/proc` RSS/线程/FD、SQLite/WAL 与 `/healthz` runtime goroutine gauge，断言健康、预热后资源趋势、每 turn DB 增长、SIGTERM 0、WAL checkpoint、usage≥turn 与 cron 无失败，可写 JSON 报告；新增 `make soak`/`scripts/soak.sh`、`make mvp-demo`/`scripts/mvp-demo.sh`；`internal/app/m2_gate_test.go` 覆盖 provider 429、连接中断后恢复、并行子 Agent 隔离与审计写失败 best-effort；`/healthz` 新增 runtime goroutine gauge（`localapi.Client.HealthReport`）；doctor 磁盘检查支持注入 free-space probe；修复 `openai_chat` 在 cancel request context 后分类传输错误导致断网误报 `canceled` 的 bug；新增 `docs/m2-mvp-demo.md`、`docs/m2-soak-report.md`。已执行 10 分钟缩放 soak（3 workers/1s、1783 turns、0 失败、1793 usage calls、10 cron runs、退出后 WAL 0、RSS 27.1 MiB/goroutines 23/FD 17）；`make check`、未缓存 test+race、五平台交叉编译与 `make mvp-demo` 通过。偏差：未执行字面 72h soak（环境限制；harness 与 72h 命令已就绪），真实 Telegram 端到端仍为发布前手工门禁；soak 不驱动 gateway。下一步 M3-01。
 
-**M2 门禁 = MVP 达成**。之后进入 M3 强化。
+**M2 门禁 = MVP 达成**（自动化验收与 10 分钟缩放 soak 通过；72h soak 与真实 Telegram 端到端为发布前门禁，完成前不得宣布 MVP 发布）。之后进入 M3 强化。
 
 ---
 
@@ -1096,6 +1097,7 @@ make check
 | 2026-11-29 | M2 | M2-07 MCP Client（stdio） | done | `internal/mcp`：stdio JSON-RPC 2.0（`2024-11-05`）懒启动、initialize/initialized、分页 tools/list、tools/call、按 id 多路复用、进程组清理；`mcp__<server>__<tool>`/toolset `mcp:<server>`、include/exclude、非法名称/schema/注入描述跳过、schema 递归关闭 `additionalProperties`；env 仅安全基线+显式条目+PWD；单请求超时 `MCP_TIMEOUT`、崩溃/启动失败 250ms→30s 指数退避后按需重启、串行启动；结果 `untrusted:true` envelope、文本 100k/结构化 32k 上限、二进制仅摘要；新增 `approval.ToolRequest`/`Broker.RequestTool`（manual/smart 每次审批、off 放行、无前端 fail-closed、headless deny 全拒、allow_safe 仅 readOnly、always 不写 shell allowlist）；`app.setupMCP` 接入父 Agent/subagent/cron，Runtime/chat 关闭清理；`docs/m2-mcp.md`、config 示例；测试覆盖崩溃恢复/超时/env 隔离/分页过滤/审批/截断/并发；`make check`/未缓存 test+race/五平台交叉编译通过；stdio-only、无 list 热刷新、HTTP P1、Windows 子进程树限制；下一步 M2-08 |
 | 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
 | 2026-11-29 | M2 | M2-09 用量、成本、审计与 doctor | done | 迁移 0004 新增 `usage_events`/`approvals`/`tool_audit`（`tool_audit` 含 turn/tool call，`approvals` 含调用方提供的 tool call 关联）；`model` 新增 usage/audit 记录与过滤器；`provider` 按百万 token 定价并在 factory 注册，缓存 token 从 input 费率中扣除；`Store.RecordUsage` 原子更新会话聚合并写逐次事件，`QueryUsage` 支持时间/session/model 过滤与按模型/会话/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 只存脱敏摘要，审批请求先插入、决定后 upsert；只读 `OpenReadOnly`/`Inspect`（quick_check/schema/大小/WAL）支持 serve 运行时诊断；Runner 记录每次模型调用（含压缩）和每个工具调用的 turn/tool call 审计；`app.auditSink` 输出每日 JSONL（`0700`/`0600`、Detail 脱敏截断）并镜像 turn/压缩/错误/审批/cron/子 Agent/gateway 拒绝事件，best-effort 不阻塞 turn；`shelton usage`（today/session/model/since/until/json，退出码 0/1/2）；`shelton doctor`（profile/config/.env/DB/迁移/锁/磁盘/可选 provider 连通性，退出码 0/1/2，JSON）；`GET /healthz` 认证旁路，DB/profile 锁/gateway/cron 检查，仅 error 返回 503；`docs/m2-observability.md` 与定价示例；`make check`/未缓存 test+race/五平台交叉编译通过；限制：无 `/metrics`、预算停止、JSONL 轮转，Windows 磁盘检查 skip，成本依赖配置定价；下一步 M2-10 |
+| 2026-11-29 | M2 | M2-10 M2 集成、Soak 与 MVP 门禁 | done | `TestM2MVPDemo` 真实二进制 demo（serve/local API/write_file/cronjob/HMAC webhook/healthz/SIGINT + usage/cron/audit/doctor 离线校验）；`TestM2ServeSoak` opt-in soak harness（真实 serve、多 local API 会话、`every 1m` cron、`/proc` RSS/线程/FD、DB/WAL、healthz goroutine、资源趋势/退出/WAL/usage/cron 断言、JSON 报告，`make soak`/`scripts/soak.sh`）；`m2_gate_test` 覆盖 429/断网恢复、并行子 Agent 隔离、审计写失败 best-effort；healthz runtime gauge + `Client.HealthReport`；doctor 磁盘 probe 注入；修复 `openai_chat` 断网误判 canceled；10m 缩放 soak 1783 turns/0 失败/10 cron runs/退出后 WAL 0；`make check`/未缓存 test+race/五平台/`make mvp-demo` 通过；偏差：72h 与真实 Telegram 手工留发布前；下一步 M3-01 |
 
 ---
 

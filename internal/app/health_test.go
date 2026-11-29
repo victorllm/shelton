@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"shelton/internal/config"
@@ -46,6 +47,10 @@ func TestHealthReporterReportsDatabaseAndDisabledSubsystems(t *testing.T) {
 	}
 	if check := checks["cron"]; check.Status != localapi.HealthDisabled {
 		t.Errorf("cron = %+v, want disabled", check)
+	}
+	check := checks["runtime"]
+	if check.Status != localapi.HealthOK || !strings.HasPrefix(check.Detail, "goroutines ") {
+		t.Errorf("runtime = %+v, want an ok goroutine gauge", check)
 	}
 }
 
