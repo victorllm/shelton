@@ -177,7 +177,12 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	events := agentevent.NewBus(agentevent.Options{Buffer: 256})
 	defer events.Close()
 
-	approvals, err := newChatApprovalBroker(cfg, events, logger, interactive && !opts.OneShot)
+	audit, err := newAuditSink(cfg.Logging.AuditFile, res.Paths, store, logger)
+	if err != nil {
+		return result, err
+	}
+	approvalSink := &auditEventSink{next: events, audit: audit}
+	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit, logger, interactive && !opts.OneShot)
 	if err != nil {
 		return result, err
 	}
@@ -217,7 +222,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP())
+		logger, composed.registry, composed.MCP(), audit)
 	if err != nil {
 		return result, err
 	}
@@ -247,7 +252,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			MaxTokens:     cfg.Model.MaxOutputTokens,
 			Temperature:   &temperature,
 			Logger:        logger,
-			EventSink:     &turnStateSink{next: events, store: store, logger: logger},
+			EventSink:     &auditEventSink{next: &turnStateSink{next: events, store: store, logger: logger}, audit: audit},
 			Workspace:     cfg.Agent.Workspace,
 			Home:          res.Paths.Home(),
 			Memory:        memories,
@@ -259,6 +264,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			MicroCompactChars:  cfg.Context.MicroCompactChars,
 			ArtifactsDir:       res.Paths.ArtifactsDir(),
 			Tools:              availableTools,
+			ToolAudit:          audit,
 		})
 	}
 	runner, err := buildRunner(cfg.Model.Default)
@@ -271,10 +277,16 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 	result.SessionID = sessionID
+	if !resumed {
+		if session, sessionErr := store.GetSession(ctx, sessionID); sessionErr == nil {
+			audit.SessionStarted(session)
+		}
+	}
 	runtime := &chatRuntime{
 		runner:    runner,
 		store:     store,
 		events:    events,
+		audit:     audit,
 		skills:    skills,
 		memories:  memories,
 		subagents: subagents,
@@ -303,6 +315,7 @@ type chatRuntime struct {
 	runner    *agent.Runner
 	store     chatStore
 	events    *agentevent.Bus
+	audit     *auditSink
 	skills    *skillstore.Manager
 	memories  *memorystore.Manager
 	subagents *subagent.Manager

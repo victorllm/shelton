@@ -147,6 +147,81 @@ func (s *fakeStream) finish() {
 	})
 }
 
+type fakeHealth struct {
+	report localapi.HealthReport
+}
+
+func (f fakeHealth) Health(context.Context) localapi.HealthReport { return f.report }
+
+func TestHealthzIsUnauthenticatedAndReportsReadiness(t *testing.T) {
+	tests := []struct {
+		name       string
+		reporter   localapi.HealthReporter
+		wantStatus int
+		wantState  string
+	}{
+		{
+			name:       "no reporter",
+			reporter:   nil,
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthOK,
+		},
+		{
+			name:       "healthy with token configured",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthOK, Checks: []localapi.HealthCheck{{Name: "database", Status: localapi.HealthOK}}}},
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthOK,
+		},
+		{
+			name:       "degraded stays ready",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthDegraded}},
+			wantStatus: http.StatusOK,
+			wantState:  localapi.HealthDegraded,
+		},
+		{
+			name:       "database error is unhealthy",
+			reporter:   fakeHealth{report: localapi.HealthReport{Status: localapi.HealthError}},
+			wantStatus: http.StatusServiceUnavailable,
+			wantState:  localapi.HealthError,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server, err := localapi.NewServer(localapi.Options{
+				Runtime: newFakeRuntime(),
+				Token:   "secret-token",
+				Version: "test",
+				Health:  test.reporter,
+			})
+			if err != nil {
+				t.Fatalf("NewServer() error = %v", err)
+			}
+			httpServer := httptest.NewServer(server.Handler())
+			defer httpServer.Close()
+
+			// No Authorization header: /healthz must bypass bearer auth.
+			response, err := http.Get(httpServer.URL + "/healthz")
+			if err != nil {
+				t.Fatalf("GET /healthz: %v", err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.StatusCode, test.wantStatus)
+			}
+			var report localapi.HealthReport
+			if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+				t.Fatalf("decode health report: %v", err)
+			}
+			if report.Status != test.wantState {
+				t.Errorf("health status = %q, want %q", report.Status, test.wantState)
+			}
+			if report.Version != "test" {
+				t.Errorf("health version = %q, want test", report.Version)
+			}
+		})
+	}
+}
+
 func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
 	runtime := newFakeRuntime()
 	server, err := localapi.NewServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})

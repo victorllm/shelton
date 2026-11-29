@@ -67,6 +67,8 @@ type Runtime struct {
 	skills   *skillstore.Manager
 	tools    *chatTools
 	mcp      *mcpclient.Manager
+	// audit persists tool/approval audit rows and the daily JSONL log.
+	audit *auditSink
 	// cronService backs the cronjob tool; cronApprovals is the headless broker
 	// used by command tools inside cron runs.
 	cronService   *cron.Service
@@ -181,6 +183,11 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 
+	audit, err := newAuditSink(cfg.Logging.AuditFile, res.Paths, store, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	approvalRouter := newApprovalEventRouter(logger)
 	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
 	if mode == "" {
@@ -190,7 +197,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		Mode:      mode,
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
-		EventSink: approvalRouter,
+		EventSink: &auditEventSink{next: approvalRouter, audit: audit},
+		Audit:     audit,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -210,7 +218,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
-	cronApprovals, err := newCronApprovalBroker(cfg, logger)
+	cronApprovals, err := newCronApprovalBroker(cfg, logger, audit)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +248,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP())
+		logger, composed.registry, composed.MCP(), audit)
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +277,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		skills:         skills,
 		tools:          composed,
 		mcp:            composed.MCP(),
+		audit:          audit,
 		cronService:    cronService,
 		cronApprovals:  cronApprovals,
 		subagents:      subagents,
@@ -740,6 +749,7 @@ func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Bindi
 	if err := r.store.CreateSession(ctx, created); err != nil {
 		return model.Session{}, err
 	}
+	r.audit.SessionStarted(created)
 	if err := r.store.BindSession(ctx, sqlite.Binding{
 		SessionKey:      binding.SessionKey,
 		ConversationID:  binding.ConversationID,
@@ -783,6 +793,7 @@ func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now 
 	if err := r.store.CreateSession(ctx, created); err != nil {
 		return "", "", err
 	}
+	r.audit.SessionStarted(created)
 	return conversationID, sessionID, nil
 }
 
@@ -834,7 +845,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		MaxTokens:     r.cfg.Model.MaxOutputTokens,
 		Temperature:   &temperature,
 		Logger:        r.logger,
-		EventSink:     sink,
+		EventSink:     &auditEventSink{next: sink, audit: r.audit},
 		Workspace:     r.cfg.Agent.Workspace,
 		Home:          r.paths.Home(),
 		Memory:        r.memories,
@@ -846,6 +857,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		MicroCompactChars:  r.cfg.Context.MicroCompactChars,
 		ArtifactsDir:       r.paths.ArtifactsDir(),
 		Tools:              r.toolSet,
+		ToolAudit:          r.audit,
 	})
 }
 

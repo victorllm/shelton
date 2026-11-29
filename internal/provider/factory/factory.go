@@ -68,7 +68,33 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 	if err := applyDefaultModel(router, cfg.Model.Default); err != nil {
 		return nil, err
 	}
+	if err := applyPricing(router, cfg.Model.Pricing); err != nil {
+		return nil, err
+	}
 	return router, nil
+}
+
+// applyPricing resolves each configured spec after providers and aliases are
+// registered, then attaches the price table to the concrete target.
+func applyPricing(router *provider.Router, pricing map[string]config.ModelPricing) error {
+	specs := make([]string, 0, len(pricing))
+	for spec := range pricing {
+		specs = append(specs, spec)
+	}
+	sort.Strings(specs)
+	for _, spec := range specs {
+		value := pricing[spec]
+		if err := router.SetPricing(spec, provider.Pricing{
+			InputPerMillion:      value.InputPerMillion,
+			OutputPerMillion:     value.OutputPerMillion,
+			CacheReadPerMillion:  value.CacheReadPerMillion,
+			CacheWritePerMillion: value.CacheWritePerMillion,
+		}); err != nil {
+			return model.WrapErrorf(model.CodeInvalidInput, "factory.pricing", err,
+				"model.pricing[%s]", spec)
+		}
+	}
+	return nil
 }
 
 func openaichatOptions(name string, cfg config.ProviderConfig, apiKey string) openaichat.Options {

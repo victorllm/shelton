@@ -15,20 +15,30 @@ const (
 )
 
 // ModelInfo is the provider-independent metadata the agent needs for prompt
-// budgeting and capability checks. Pricing and tokenizer family are added in a
-// later milestone when usage accounting is implemented.
+// budgeting, capability checks and cost estimation. Pricing is optional; a
+// model without a price table reports zero cost.
 type ModelInfo struct {
-	ID                string `json:"id"`
-	Provider          string `json:"provider,omitempty"`
-	ContextWindow     int    `json:"context_window"`
-	MaxOutputTokens   int    `json:"max_output_tokens"`
-	SupportsTools     bool   `json:"supports_tools"`
-	SupportsVision    bool   `json:"supports_vision"`
-	SupportsReasoning bool   `json:"supports_reasoning"`
-	SupportsStreaming bool   `json:"supports_streaming"`
+	ID                string   `json:"id"`
+	Provider          string   `json:"provider,omitempty"`
+	ContextWindow     int      `json:"context_window"`
+	MaxOutputTokens   int      `json:"max_output_tokens"`
+	SupportsTools     bool     `json:"supports_tools"`
+	SupportsVision    bool     `json:"supports_vision"`
+	SupportsReasoning bool     `json:"supports_reasoning"`
+	SupportsStreaming bool     `json:"supports_streaming"`
+	Pricing           *Pricing `json:"pricing,omitempty"`
 	// Known is false when the values came from ConservativeModelInfo rather
 	// than an explicit catalog entry.
 	Known bool `json:"known"`
+}
+
+// EstimateCost returns the estimated USD cost for usage under this model's
+// price table. It returns zero when no pricing is configured.
+func (m ModelInfo) EstimateCost(usage model.Usage) float64 {
+	if m.Pricing == nil {
+		return 0
+	}
+	return m.Pricing.Estimate(usage)
 }
 
 // Validate checks the metadata needed for context planning.
@@ -52,6 +62,12 @@ func (m ModelInfo) Validate() error {
 	if m.MaxOutputTokens > m.ContextWindow {
 		return model.NewError(model.CodeInvalidInput, "model_info.validate",
 			fmt.Sprintf("model %q max output tokens exceed its context window", m.ID))
+	}
+	if m.Pricing != nil {
+		if err := m.Pricing.Validate(); err != nil {
+			return model.WrapErrorf(model.CodeInvalidInput, "model_info.validate", err,
+				"model %q pricing", m.ID)
+		}
 	}
 	return nil
 }

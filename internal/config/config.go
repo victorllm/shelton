@@ -47,6 +47,18 @@ type ModelConfig struct {
 	Fallbacks       []string `yaml:"fallbacks,omitempty"`
 	MaxOutputTokens int      `yaml:"max_output_tokens"`
 	Temperature     float64  `yaml:"temperature"`
+	// Pricing maps a model spec ("provider/model", a bare model id, or an
+	// alias) to per-million-token prices. Unpriced models report zero cost.
+	Pricing map[string]ModelPricing `yaml:"pricing,omitempty"`
+}
+
+// ModelPricing is one model's per-million-token price table. Cache prices are
+// optional; a zero cache price means cached tokens are not charged.
+type ModelPricing struct {
+	InputPerMillion      float64 `yaml:"input_per_million"`
+	OutputPerMillion     float64 `yaml:"output_per_million"`
+	CacheReadPerMillion  float64 `yaml:"cache_read_per_million,omitempty"`
+	CacheWritePerMillion float64 `yaml:"cache_write_per_million,omitempty"`
 }
 
 // ProviderConfig describes one model provider endpoint.

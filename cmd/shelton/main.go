@@ -42,6 +42,10 @@ func main() {
 		os.Exit(runCronCommand(os.Args[2:]))
 	case "session":
 		os.Exit(runSessionCommand(os.Args[2:]))
+	case "usage":
+		os.Exit(runUsageCommand(os.Args[2:]))
+	case "doctor":
+		os.Exit(runDoctorCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -68,6 +72,8 @@ func printUsage() {
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
   shelton session search      Search past messages in the profile database
+  shelton usage               Aggregate token usage and estimated cost
+  shelton doctor              Check config, permissions, database and disk
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -114,6 +120,16 @@ Session commands:
   Search raw messages with time/source/session filters and scroll cursors.
   Run "shelton session help" for flags. The profile lock is held, so stop
   "shelton serve" first.
+
+Usage commands:
+  shelton usage [flags]
+  Aggregate model calls, tokens and estimated cost. The database is opened
+  read-only, so it works while serve is active. Run "shelton usage help".
+
+Doctor commands:
+  shelton doctor [flags]
+  Check config, permissions, database integrity, migrations, lock and disk.
+  Add --connectivity to probe the default model. Run "shelton doctor help".
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

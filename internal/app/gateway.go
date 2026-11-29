@@ -311,6 +311,7 @@ func startTelegramGateway(ctx context.Context, runtime *Runtime) (*gateway.Route
 		Logger:     runtime.Logger(),
 		InboxDir:   inboxDir,
 		MediaRoots: []*security.PathGuard{workspaceGuard, artifactsGuard},
+		Audit:      runtime.audit,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -367,6 +368,7 @@ func startWebhookGateway(ctx context.Context, runtime *Runtime) (*gateway.Router
 		Logger:     runtime.Logger(),
 		// No inbox and no media roots: webhook callbacks carry JSON text and
 		// must never receive local files or absolute paths.
+		Audit: runtime.audit,
 	})
 	if err != nil {
 		return nil, nil, err

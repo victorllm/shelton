@@ -888,8 +888,19 @@ pairings(
   PRIMARY KEY(platform, user_id)
 );
 
+usage_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  provider TEXT, model TEXT,
+  input_tokens INTEGER, output_tokens INTEGER,
+  cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+  reasoning_tokens INTEGER, cost_usd REAL,
+  latency_ms INTEGER, created_at INTEGER NOT NULL
+);
+
 approvals(
   id TEXT PRIMARY KEY, session_id TEXT,
+  turn_id TEXT, tool_call_id TEXT,
   tool_name TEXT, command TEXT, risk TEXT,
   decision TEXT,                    -- once|session|always|deny|timeout
   created_at INTEGER, resolved_at INTEGER
@@ -897,7 +908,7 @@ approvals(
 
 tool_audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT, tool_call_id TEXT, tool_name TEXT,
+  session_id TEXT, turn_id TEXT, tool_call_id TEXT, tool_name TEXT,
   args_redacted TEXT, result_summary TEXT,
   status TEXT, duration_ms INTEGER,
   approval_id TEXT, created_at INTEGER
@@ -908,7 +919,7 @@ attachments(id TEXT PRIMARY KEY, message_id INTEGER, kind TEXT,
             path TEXT, mime TEXT, size INTEGER, sha256 TEXT);
 ```
 
-**索引**：`messages(session_id, seq)`、`messages(conversation_id, created_at)`、`sessions(conversation_id)`、`sessions(parent_session_id)`、`cron_jobs(next_run_at) WHERE paused=0`、`subagent_jobs(status)`、`subagent_jobs(parent_conversation_id, delivered_at)`、`subagent_jobs(batch_id, task_index)`、`pairings(platform, status)`。
+**索引**：`messages(session_id, seq)`、`messages(conversation_id, created_at)`、`sessions(conversation_id)`、`sessions(parent_session_id)`、`usage_events(created_at)`、`usage_events(session_id, created_at)`、`usage_events(model, created_at)`、`approvals(session_id, created_at)`、`approvals(created_at)`、`tool_audit(session_id, created_at)`、`tool_audit(tool_call_id)`、`cron_jobs(next_run_at) WHERE paused=0`、`subagent_jobs(status)`、`subagent_jobs(parent_conversation_id, delivered_at)`、`subagent_jobs(batch_id, task_index)`、`pairings(platform, status)`。
 
 ### 9.4 FTS 与检索
 
@@ -1758,21 +1769,24 @@ CLI flags > 环境变量 > .env > config.yaml > 内置默认值
 ### 19.2 用量与成本
 
 - 每次模型调用记录：input/output/cache read/cache write/reasoning tokens、provider、model、latency、估算成本。
-- 会话聚合到 `sessions`；日/周/月聚合可查询。
-- `shelton usage [--today|--session|--model]` 输出表格。
+- 每次调用写一行 `usage_events`（包括压缩摘要调用）；同一事务更新 `sessions` 聚合，保证逐次事件与会话总计一致。
+- 定价来自 `model.pricing`（按 model spec，单位 USD / 1M tokens）。provider 的 input 总数已包含 cache tokens，因此可计费 input = input − cache read − cache write（不小于 0），缓存读写按各自费率计费；未配置价格的模型仍记录 token，成本为 0。成本为估算值，按 micro-dollar 取舍。
+- `usage_events` 支持按时间、session、model 聚合；`shelton usage [--today|--session|--model|--since|--until] [--json]` 输出表格或 JSON。CLI 以只读方式打开数据库，可在 `serve` 运行时查询。
 - 预算预警与停止。
 - 不把 token 数放进 system prompt（避免缓存失效）。
 
 ### 19.3 指标与健康
 
 - 本地 `/metrics`（Prometheus 文本格式，P1）：进程 goroutine、内存、活跃 session、工具调用计数/延迟、provider 错误、cron 运行、SQLite 写延迟。
-- `/healthz`：运行时、DB、adapters、scheduler 状态。
-- `shelton doctor`：检查 config、目录权限、DB 完整性、迁移版本、provider 连通性（可选）、gateway token、磁盘空间、锁状态。
+- `/healthz`：运行时、DB、adapters、scheduler 状态。该端点不需认证（便于本地探针），返回 `{status, version, checks[]}`；单个检查状态为 `ok|degraded|error|disabled`，总体状态取最严重项，只有 `error` 返回 HTTP 503。检查包括 DB ping 与迁移版本、profile 锁、gateway 适配器、cron scheduler。
+- `shelton doctor`：检查 config、profile/`.env` 权限、DB 完整性（`quick_check` 与 schema 版本）、迁移版本、磁盘空间、锁状态、provider 连通性（可选 `--connectivity`）。检查以只读方式读取数据库，可在 `serve` 运行时执行；发现锁被活跃运行时持有时报信息性 `ok` 而不是失败。退出码 0=无错误，1=存在 error，2=参数错误；`--json` 输出结构化报告。
 
 ### 19.4 审计与事件
 
 - 事件总线用于 UI 实时展示；审计日志用于事后追查。
 - 关键事件：session 开始/结束、turn 开始/结束、工具开始/结束、审批请求/决定、压缩、cron 运行、子 Agent 完成、gateway 授权拒绝。
+- JSONL 审计路径由 `logging.audit_file`（默认 `<home>/logs/audit.jsonl`）的目录与前缀决定，实际写入 `<前缀>-YYYY-MM-DD.jsonl`（目录 `0700`、文件 `0600`，按事件时间 UTC 分日）。每行一个 `AuditEvent`，Detail 再次脱敏并截至 2000 rune；事件类型包括 `session.start`、`turn.start`、`turn.end`、`tool.call`、`approval.request`、`approval.decision`、`context.compressed`、`session.error`、`cron.run.start`、`cron.run.end`、`subagent.completed`、`gateway.denied`。
+- SQLite 同步保存结构化审计：`tool_audit` 记录每次工具调用的 `session_id`/`turn_id`/`tool_call_id`/`tool_name`、脱敏参数摘要、结果摘要、状态与耗时，并保留 `approval_id` 字段供调用方回填；`approvals` 在请求时插入调用方提供的 `turn_id`/`tool_call_id`，在决定后 upsert 结果，当前 shell/MCP 工具审批至少带 `tool_call_id`，可与 `tool_audit` 按该字段关联。审计写入是 best-effort：失败只记 warn，不阻塞 turn，且不会保存命令/参数原文或密钥。
 - 可选 OpenTelemetry trace（P2）：每个 turn 一个 span，模型调用/工具调用为子 span；默认关闭，避免外部依赖。
 
 ### 19.5 调试

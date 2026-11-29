@@ -107,7 +107,7 @@ func TestChatWithoutDelegationDoesNotAdvertiseDelegateTask(t *testing.T) {
 func TestSetupSubagentDelegationDisabled(t *testing.T) {
 	manager, err := setupSubagentDelegation(&config.Config{Delegation: config.DelegationConfig{Enabled: false}},
 		config.Paths{}, &sqlite.Store{}, &provider.Router{}, nil, nil, nil,
-		tool.NewRegistry(tool.Options{}), nil)
+		tool.NewRegistry(tool.Options{}), nil, nil)
 	if err != nil {
 		t.Fatalf("setupSubagentDelegation() error = %v", err)
 	}

@@ -51,7 +51,7 @@ func newCronService(store *sqlite.Store) (*cron.Service, error) {
 // cron sessions. Safe commands and the configured command allowlist are
 // handled by the broker; everything else is denied without waiting for a
 // frontend. The hard blacklist still applies first.
-func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger) (*approval.Broker, error) {
+func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Broker, error) {
 	mode := approval.HeadlessMode(strings.ToLower(strings.TrimSpace(cfg.Approvals.CronMode)))
 	if mode == "" {
 		mode = approval.HeadlessDeny
@@ -61,6 +61,7 @@ func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger) (*approval.B
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
 		Headless:  mode,
+		Audit:     audit,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -80,10 +81,11 @@ type cronExecutor struct {
 	approvals *approval.Broker
 	mcp       *mcpclient.Manager
 	logger    *slog.Logger
+	audit     *auditSink
 }
 
 // Execute implements cron.Executor.
-func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID string) (cron.Execution, error) {
+func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID string) (execution cron.Execution, err error) {
 	if e == nil {
 		return cron.Execution{}, model.NewError(model.CodeInternal, "app.cron", "executor is nil")
 	}
@@ -93,6 +95,17 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 	if err := ctx.Err(); err != nil {
 		return cron.Execution{}, model.WrapError(model.CodeCanceled, "app.cron", err)
 	}
+	e.audit.CronEvent("cron.run.start", job.ID, runID, "", "running", "schedule="+string(job.ScheduleKind))
+	defer func() {
+		status := "completed"
+		if err != nil {
+			status = "failed"
+			if model.IsCode(err, model.CodeCanceled) || ctx.Err() != nil {
+				status = "canceled"
+			}
+		}
+		e.audit.CronEvent("cron.run.end", job.ID, runID, execution.SessionID, status, "")
+	}()
 	workdir, err := e.resolveWorkdir(job)
 	if err != nil {
 		return cron.Execution{}, err
@@ -190,8 +203,9 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		MaxTokens:     e.cfg.Model.MaxOutputTokens,
 		Temperature:   &temperature,
 		Logger:        e.logger,
-		// Cron turns are headless: no event sink, no shared memory writes, and
-		// no parent history. The skills index is still frozen per session.
+		// Cron turns are headless: no frontend event sink, no shared memory
+		// writes, and no parent history. Turn events still go to the audit log.
+		EventSink: &auditEventSink{audit: e.audit},
 		Workspace: workdir,
 		Home:      e.paths.Home(),
 		Memory:    nil,
@@ -202,6 +216,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		MicroCompactChars:  e.cfg.Context.MicroCompactChars,
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
+		ToolAudit:          e.audit,
 	})
 	if err != nil {
 		return execution, err
@@ -326,6 +341,7 @@ func (e *cronExecutor) createSession(ctx context.Context) (string, string, error
 	if err := e.store.CreateSession(ctx, created); err != nil {
 		return "", "", err
 	}
+	e.audit.SessionStarted(created)
 	return conversationID, sessionID, nil
 }
 
@@ -380,6 +396,7 @@ func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) 
 		approvals: runtime.cronApprovals,
 		mcp:       runtime.mcp,
 		logger:    runtime.Logger(),
+		audit:     runtime.audit,
 	}
 	engine, err := cron.NewEngine(cron.EngineOptions{
 		Store:       runtime.store,

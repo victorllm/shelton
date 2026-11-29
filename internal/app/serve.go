@@ -119,6 +119,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 		Token:   token,
 		Version: options.Version,
 		Logger:  runtime.Logger(),
+		Health:  healthReporter{runtime: runtime, gateway: messaging, scheduler: scheduler},
 	})
 	if err != nil {
 		return model.WrapError(model.CodeInternal, "app.serve", err)

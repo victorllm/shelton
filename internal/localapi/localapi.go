@@ -120,6 +120,35 @@ type Health struct {
 	Version string `json:"version,omitempty"`
 }
 
+// Health status values.
+const (
+	HealthOK       = "ok"
+	HealthDegraded = "degraded"
+	HealthError    = "error"
+	HealthDisabled = "disabled"
+)
+
+// HealthCheck is one subsystem's contribution to the health report.
+type HealthCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// HealthReport is the unauthenticated /healthz response. Overall status is
+// "error" when any check errors; only then does the endpoint return 503.
+type HealthReport struct {
+	Status  string        `json:"status"`
+	Version string        `json:"version,omitempty"`
+	Checks  []HealthCheck `json:"checks,omitempty"`
+}
+
+// HealthReporter is implemented by the composition root so /healthz can cover
+// the database, gateway adapters and the cron scheduler.
+type HealthReporter interface {
+	Health(ctx context.Context) HealthReport
+}
+
 // Options configures a Server.
 type Options struct {
 	Runtime Runtime
@@ -128,6 +157,10 @@ type Options struct {
 	Token   string
 	Version string
 	Logger  *slog.Logger
+	// Health, when set, backs the unauthenticated /healthz endpoint. The
+	// endpoint stays outside bearer authentication so local supervisors and
+	// container probes can use it without reading the token file.
+	Health HealthReporter
 }
 
 // Server serves the local runtime API. It is safe for concurrent use.
@@ -136,6 +169,7 @@ type Server struct {
 	token   string
 	version string
 	logger  *slog.Logger
+	health  HealthReporter
 	handler http.Handler
 }
 
@@ -153,6 +187,7 @@ func NewServer(options Options) (*Server, error) {
 		token:   strings.TrimSpace(options.Token),
 		version: options.Version,
 		logger:  logger,
+		health:  options.Health,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", server.handleHealth)
@@ -163,7 +198,13 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
-	server.handler = server.withAuth(mux)
+
+	// /healthz is deliberately outside withAuth; every other path goes through
+	// the bearer token when one is configured.
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", server.handleHealthz)
+	root.Handle("/", server.withAuth(mux))
+	server.handler = root
 	return server, nil
 }
 
@@ -192,6 +233,26 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, Health{Status: "ok", Version: s.version})
+}
+
+// handleHealthz reports readiness. A database failure or another hard error
+// makes the endpoint return 503 so supervisors can restart or hold traffic.
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	report := HealthReport{Status: HealthOK, Version: s.version}
+	if s.health != nil {
+		report = s.health.Health(r.Context())
+		if report.Status == "" {
+			report.Status = HealthOK
+		}
+		if report.Version == "" {
+			report.Version = s.version
+		}
+	}
+	status := http.StatusOK
+	if report.Status == HealthError {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, report)
 }
 
 type submitRequest struct {

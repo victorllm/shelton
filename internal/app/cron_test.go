@@ -20,7 +20,7 @@ import (
 
 func newTestCronExecutor(t *testing.T, runtime *Runtime) *cronExecutor {
 	t.Helper()
-	broker, err := newCronApprovalBroker(runtime.Config(), runtime.Logger())
+	broker, err := newCronApprovalBroker(runtime.Config(), runtime.Logger(), nil)
 	if err != nil {
 		t.Fatalf("newCronApprovalBroker() error = %v", err)
 	}
@@ -239,7 +239,7 @@ func TestNewCronApprovalBroker(t *testing.T) {
 		CronMode:         "",
 		CommandAllowlist: []string{"chmod 777 file"},
 	}}
-	broker, err := newCronApprovalBroker(cfg, logger)
+	broker, err := newCronApprovalBroker(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("newCronApprovalBroker() error = %v", err)
 	}
@@ -255,7 +255,7 @@ func TestNewCronApprovalBroker(t *testing.T) {
 	}
 
 	cfg.Approvals.CronMode = "allow_safe"
-	broker, err = newCronApprovalBroker(cfg, logger)
+	broker, err = newCronApprovalBroker(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("allow_safe broker error = %v", err)
 	}
@@ -265,7 +265,7 @@ func TestNewCronApprovalBroker(t *testing.T) {
 	}
 
 	cfg.Approvals.CronMode = "invalid"
-	if _, err := newCronApprovalBroker(cfg, logger); err == nil {
+	if _, err := newCronApprovalBroker(cfg, logger, nil); err == nil {
 		t.Fatal("invalid cron approval mode was accepted")
 	}
 }

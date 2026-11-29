@@ -67,8 +67,12 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if version != 3 {
-		t.Errorf("schema version = %d, want 3", version)
+	latest, err := LatestSchemaVersion()
+	if err != nil {
+		t.Fatalf("latest schema version: %v", err)
+	}
+	if version != latest {
+		t.Errorf("schema version = %d, want %d", version, latest)
 	}
 	loaded, err := second.GetConversation(ctx, "conv-1")
 	if err != nil {

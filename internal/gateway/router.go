@@ -119,6 +119,15 @@ type RouterOptions struct {
 	DocumentBytes   int64
 	DownloadTimeout time.Duration
 	Dedupe          *Dedupe
+	// Audit receives authorization denials. Nil disables audit forwarding.
+	Audit AuditSink
+}
+
+// AuditSink records gateway authorization denials for the audit trail. The
+// event text is intentionally not part of the interface: denial audit records
+// routing metadata only.
+type AuditSink interface {
+	GatewayDenied(ctx context.Context, event MessageEvent, reason string)
 }
 
 // Router applies authorization, session keys, commands, running guards and
@@ -131,6 +140,7 @@ type Router struct {
 	delivery   *Delivery
 	logger     *slog.Logger
 	dedupe     *Dedupe
+	audit      AuditSink
 
 	inboxDir        string
 	fetcher         AttachmentFetcher
@@ -185,6 +195,7 @@ func NewRouter(options RouterOptions) (*Router, error) {
 		delivery:        delivery,
 		logger:          logger,
 		dedupe:          options.Dedupe,
+		audit:           options.Audit,
 		inboxDir:        strings.TrimSpace(options.InboxDir),
 		mediaRoots:      append([]*security.PathGuard(nil), options.MediaRoots...),
 		maxInboundRunes: options.MaxInboundRunes,
@@ -316,6 +327,7 @@ func (r *Router) Handle(ctx context.Context, event MessageEvent) {
 			observability.Err(decision.Cause))
 	}
 	if !decision.Allowed {
+		r.recordDenial(ctx, event, decision.Reason)
 		if decision.Reply != "" {
 			r.reply(ctx, event, decision.Reply, false)
 		}
@@ -639,6 +651,22 @@ func containsApproval(pending []PendingApproval, id string) bool {
 
 func busy(status SessionStatus) bool {
 	return status.State != "" && status.State != "idle" || status.Queued > 0
+}
+
+// recordDenial forwards one denial to the audit sink without letting a faulty
+// sink break message routing.
+func (r *Router) recordDenial(ctx context.Context, event MessageEvent, reason string) {
+	if r.audit == nil {
+		return
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			r.logger.Warn("gateway audit sink panicked",
+				observability.Component("gateway.router"),
+				slog.Any("panic", value))
+		}
+	}()
+	r.audit.GatewayDenied(context.WithoutCancel(ctx), event, reason)
 }
 
 func (r *Router) reply(ctx context.Context, event MessageEvent, text string, markdown bool) {

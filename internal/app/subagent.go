@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +36,8 @@ const subagentToolCleanupTimeout = 5 * time.Second
 // registers delegate_task. It returns nil when delegation is disabled.
 func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
-	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager) (*subagent.Manager, error) {
+	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager,
+	audit *auditSink) (*subagent.Manager, error) {
 	if cfg == nil || store == nil || router == nil || registry == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.subagent", "incomplete dependencies")
 	}
@@ -46,7 +48,7 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 	// same headless approval policy as cron: safe commands and (with
 	// allow_safe) the command allowlist are permitted; everything else is
 	// denied, and the hard blacklist always wins.
-	headless, err := newCronApprovalBroker(cfg, logger)
+	headless, err := newCronApprovalBroker(cfg, logger, audit)
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.subagent.approval", err)
 	}
@@ -60,6 +62,7 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		approvals: headless,
 		mcp:       mcpManager,
 		logger:    logger,
+		audit:     audit,
 	}
 	manager, err := subagent.NewManager(subagent.Options{
 		Store:         store,
@@ -92,10 +95,11 @@ type subagentExecutor struct {
 	approvals *approval.Broker
 	mcp       *mcpclient.Manager
 	logger    *slog.Logger
+	audit     *auditSink
 }
 
 // Execute implements subagent.Executor.
-func (e *subagentExecutor) Execute(ctx context.Context, request subagent.ExecutorRequest) (subagent.Execution, error) {
+func (e *subagentExecutor) Execute(ctx context.Context, request subagent.ExecutorRequest) (execution subagent.Execution, err error) {
 	if e == nil {
 		return subagent.Execution{}, model.NewError(model.CodeInternal, "app.subagent", "executor is nil")
 	}
@@ -119,7 +123,19 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	if err != nil {
 		return subagent.Execution{}, err
 	}
-	execution := subagent.Execution{ChildConversationID: conversationID}
+	execution = subagent.Execution{ChildConversationID: conversationID}
+	defer func() {
+		status := "completed"
+		if err != nil {
+			status = "failed"
+			if model.IsCode(err, model.CodeCanceled) || ctx.Err() != nil {
+				status = "canceled"
+			}
+		}
+		e.audit.SubagentEvent("subagent.completed", request.JobID,
+			request.ParentConversationID, sessionID, status,
+			"task_index="+strconv.Itoa(request.TaskIndex))
+	}()
 
 	target, err := e.router.Resolve(modelSpec)
 	if err != nil {
@@ -133,7 +149,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		Logger:        e.logger,
 		// Child turns are headless: no parent event stream. The turn marker is
 		// still written so an unclean shutdown marks the child session.
-		EventSink:          &turnStateSink{store: e.store, logger: e.logger},
+		EventSink:          &auditEventSink{next: &turnStateSink{store: e.store, logger: e.logger}, audit: e.audit},
 		Workspace:          e.cfg.Agent.Workspace,
 		Home:               "", // children never load SOUL.md
 		Memory:             e.memories,
@@ -143,6 +159,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		MicroCompactChars:  e.cfg.Context.MicroCompactChars,
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
+		ToolAudit:          e.audit,
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)
@@ -214,7 +231,7 @@ func (e *subagentExecutor) createSession(ctx context.Context, request subagent.E
 	if err != nil {
 		return "", "", err
 	}
-	if err := e.store.CreateSession(ctx, model.Session{
+	created := model.Session{
 		ID:              sessionID,
 		ConversationID:  conversationID,
 		ParentSessionID: strings.TrimSpace(request.ParentSessionID),
@@ -222,9 +239,11 @@ func (e *subagentExecutor) createSession(ctx context.Context, request subagent.E
 		Model:           modelSpec,
 		Status:          model.SessionActive,
 		StartedAt:       now,
-	}); err != nil {
+	}
+	if err := e.store.CreateSession(ctx, created); err != nil {
 		return "", "", err
 	}
+	e.audit.SessionStarted(created)
 	return conversationID, sessionID, nil
 }
 

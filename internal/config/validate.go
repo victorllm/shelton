@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"regexp"
@@ -74,6 +75,25 @@ func (c *Config) Validate() error {
 	}
 	if c.Model.Temperature < 0 || c.Model.Temperature > 2 {
 		add("model.temperature must be between 0 and 2")
+	}
+	for _, spec := range sortedKeys(c.Model.Pricing) {
+		if spec != strings.TrimSpace(spec) || spec == "" {
+			add("model.pricing keys must be non-empty model specs without surrounding whitespace")
+			continue
+		}
+		pricing := c.Model.Pricing[spec]
+		values := map[string]float64{
+			"input_per_million":       pricing.InputPerMillion,
+			"output_per_million":      pricing.OutputPerMillion,
+			"cache_read_per_million":  pricing.CacheReadPerMillion,
+			"cache_write_per_million": pricing.CacheWritePerMillion,
+		}
+		for _, field := range []string{"input_per_million", "output_per_million", "cache_read_per_million", "cache_write_per_million"} {
+			value := values[field]
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				add("model.pricing[%s].%s must be a non-negative finite number", spec, field)
+			}
+		}
 	}
 
 	for _, name := range sortedKeys(c.Providers) {

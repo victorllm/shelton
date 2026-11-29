@@ -24,6 +24,7 @@ type Router struct {
 	unavailable     map[string]string
 	aliases         map[string]string
 	models          map[string]ModelInfo
+	pricing         map[string]Pricing
 	defaultProvider string
 }
 
@@ -44,6 +45,7 @@ func NewRouter() *Router {
 		unavailable: make(map[string]string),
 		aliases:     make(map[string]string),
 		models:      BuiltinModels(),
+		pricing:     make(map[string]Pricing),
 	}
 }
 
@@ -158,6 +160,29 @@ func (r *Router) RegisterModel(info ModelInfo) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.models[key] = info
+	return nil
+}
+
+// SetPricing attaches a per-million-token price table to the concrete
+// provider/model target that modelSpec resolves to. It must be called after
+// the provider and any alias are registered.
+func (r *Router) SetPricing(modelSpec string, pricing Pricing) error {
+	spec := strings.TrimSpace(modelSpec)
+	if spec == "" {
+		return model.NewError(model.CodeInvalidInput, "router.pricing", "model spec is empty")
+	}
+	if err := pricing.Validate(); err != nil {
+		return err
+	}
+	target, err := r.Resolve(spec)
+	if err != nil {
+		return model.WrapErrorf(model.CodeInvalidInput, "router.pricing", err,
+			"model spec %q", spec)
+	}
+	key := target.ProviderName + "/" + target.Model
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pricing[key] = pricing
 	return nil
 }
 
@@ -283,15 +308,22 @@ func (r *Router) target(providerName, modelID string) Target {
 // modelInfo prefers a provider-specific catalog entry, then a bare entry, then
 // conservative defaults. The caller must hold at least a read lock.
 func (r *Router) modelInfo(providerName, modelID string) ModelInfo {
-	if info, ok := r.models[providerName+"/"+modelID]; ok {
-		return info
+	info, ok := r.models[providerName+"/"+modelID]
+	if !ok {
+		if catalog, found := r.models[modelID]; found {
+			info = catalog
+			info.Provider = providerName
+			ok = true
+		}
 	}
-	if info, ok := r.models[modelID]; ok {
+	if !ok {
+		info = ConservativeModelInfo(modelID)
 		info.Provider = providerName
-		return info
 	}
-	info := ConservativeModelInfo(modelID)
-	info.Provider = providerName
+	if pricing, priced := r.pricing[providerName+"/"+modelID]; priced {
+		value := pricing
+		info.Pricing = &value
+	}
 	return info
 }
 

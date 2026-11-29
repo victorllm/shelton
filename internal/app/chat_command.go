@@ -41,7 +41,7 @@ type commandResult struct {
 // newChatApprovalBroker constructs the interactive approval frontend. Piped
 // and one-shot modes without approvals.mode=off keep a nil broker so dangerous
 // commands fail closed instead of waiting for a decision nobody can provide.
-func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, logger *slog.Logger, interactive bool) (*approval.Broker, error) {
+func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit approval.AuditSink, logger *slog.Logger, interactive bool) (*approval.Broker, error) {
 	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
 	if mode == "" {
 		mode = approval.ModeManual
@@ -54,6 +54,7 @@ func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, logger *
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
 		EventSink: sink,
+		Audit:     audit,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -440,6 +441,11 @@ func (c *chatRuntime) commandNew(ctx context.Context, invocation command.Invocat
 	sessionID, err := newChatSession(ctx, c.store, c.modelSpec)
 	if err != nil {
 		return commandResult{}, c.printCommandError(ctx, err)
+	}
+	if c.audit != nil {
+		if session, sessionErr := c.store.GetSession(ctx, sessionID); sessionErr == nil {
+			c.audit.SessionStarted(session)
+		}
 	}
 	if err := switchSession(ctx, sessionID); err != nil {
 		return commandResult{}, err

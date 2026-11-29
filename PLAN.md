@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-08 已完成（2026-11-29；下一步 M2-09）
+- 状态：M2-09 已完成（2026-11-29；下一步 M2-10）
 
 ---
 
@@ -669,7 +669,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-09 用量、成本、审计与 doctor
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-04、M0-06
 - 设计依据：design.md §19
 - 内容：
@@ -680,6 +680,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：可观测性闭环 + 命令 + 测试。
 - 验收：每个工具调用可追溯；doctor 能发现错误权限/损坏 DB；成本统计与 provider usage 一致。
 - 预估：1.5d
+- 完成备注：迁移 0004 新增 `usage_events`、`approvals`、`tool_audit`，`approvals` 含 `turn_id`/`tool_call_id`，`tool_audit` 含 `turn_id`；`internal/model` 新增 `UsageRecord/UsageFilter/UsageSummary/UsageGroup`、`ToolAuditRecord`、`ApprovalRecord`；`internal/provider` 新增按百万 token 的 `Pricing`/`Estimate`/`Validate` 与 `ModelInfo.EstimateCost`，`model.pricing` 经 factory 解析注册到 router，可计费 input = input − cache read − cache write（下限 0），成本按 micro-dollar 取舍；`Store.RecordUsage` 在同一事务更新 `sessions` 聚合并插入 `usage_events`（压缩摘要调用同样记录），`QueryUsage` 支持 since/until/session/model 过滤和按 model/session/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 保存脱敏截断摘要，审批先插入 pending 行再 upsert 决定；新增只读 `OpenReadOnly`（`mode=ro` + `query_only` + WAL reader）、`Inspect`（`quick_check`、schema 版本/大小/WAL）、`Ping`、`SchemaVersion`、`LatestSchemaVersion`；Runner 通过可选 `UsageRecorder` 记录每次模型调用（含压缩）并在每个工具调用后写 `ToolAuditSink`（turn/tool call、参数/结果摘要、状态、耗时、审批 id），无记录器时回退 `AddSessionUsage`；`app.auditSink` 同时实现 `approval.AuditSink`、`agent.ToolAuditSink`、`gateway.AuditSink`，按 `logging.audit_file` 的目录/前缀输出每日 `audit-YYYY-MM-DD.jsonl`（默认 `logs/`，`0700`/`0600`、Detail 再脱敏并截至 2000 rune），事件含 `session.start`/`turn.start`/`turn.end`/`tool.call`/`approval.request`/`approval.decision`/`context.compressed`/`session.error`/`cron.run.*`/`subagent.completed`/`gateway.denied`，写入 best-effort（2s 超时、失败仅 warn）；`shelton usage`（`--today`/`--session`/`--model`/`--since`/`--until`/`--json`，退出码 0/1/2）只读聚合，可在 serve 运行时执行；`shelton doctor` 检查 profile 目录、config、`.env` 权限、DB 完整性/schema/大小、迁移、profile 锁（被占用报信息性 ok + PID/版本）、磁盘（Unix statfs；Windows skip）、可选 `--connectivity` 极小请求，退出码 0/1/2，`--json` 输出 `DoctorReport`；localapi 新增认证之外的 `GET /healthz`（`{status,version,checks[]}`，检查 DB/迁移、profile 锁、gateway、cron；仅总体 `error` 返回 503，`degraded` 仍 200）；新增 `docs/m2-observability.md`、`config.example.yaml` 定价示例。测试覆盖 usage 聚合/过滤/只读 WAL 可见性、审计 JSONL/脱敏/审批 upsert、Runner 逐调用用量与工具审计、pricing 估算/校验、doctor 权限/损坏 DB/锁/配置错误、healthz 认证旁路与状态码、CLI JSON/文本/退出码；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：`/metrics`（P1）与预算预警/停止未实现；JSONL 不自动轮转；doctor 的 Windows 磁盘检查为 skip、未单独校验 gateway token；成本依赖 `model.pricing`，未配置时为 0；审计 best-effort，磁盘满时可能丢失。下一步 M2-10。
 
 #### M2-10 M2 集成、Soak 与 MVP 门禁
 
@@ -1094,6 +1095,7 @@ make check
 | 2026-11-29 | M2 | M2-06 子 Agent（Delegation） | done | `subagent_jobs` 增 `batch_id`/`task_index` 与索引（迁移 0003），Store 原子建批/条件抢占与完成/排队取消/整批选择/原子投递/恢复 unknown；`internal/subagent.Manager` 有界队列 + 固定 worker（默认 3）、批量 ≤10、rune 上限、按 `task_index` 汇总结算；`delegate_task` 单任务/批量、结构化错误；app executor 新建 subagent conversation/session（无父历史、SOUL 不加载、项目上下文/记忆快照/技能可用），继承父冻结工具并排除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，独立环境与进程管理器、无头审批、`delegation.model`；Runner `NoticeProvider` 下一轮投递摘要并重载历史；`/stop`/`/new`/`/resume`/Runtime 中断与关闭取消子批次；`docs/m2-subagent.md`；测试覆盖 manager/store/工具/app 隔离投递与 `/stop` 无孤儿进程；`make check`/未缓存 test+race/五平台交叉编译通过；深度 1/MCP/列表 UI 留后续；下一步 M2-07 |
 | 2026-11-29 | M2 | M2-07 MCP Client（stdio） | done | `internal/mcp`：stdio JSON-RPC 2.0（`2024-11-05`）懒启动、initialize/initialized、分页 tools/list、tools/call、按 id 多路复用、进程组清理；`mcp__<server>__<tool>`/toolset `mcp:<server>`、include/exclude、非法名称/schema/注入描述跳过、schema 递归关闭 `additionalProperties`；env 仅安全基线+显式条目+PWD；单请求超时 `MCP_TIMEOUT`、崩溃/启动失败 250ms→30s 指数退避后按需重启、串行启动；结果 `untrusted:true` envelope、文本 100k/结构化 32k 上限、二进制仅摘要；新增 `approval.ToolRequest`/`Broker.RequestTool`（manual/smart 每次审批、off 放行、无前端 fail-closed、headless deny 全拒、allow_safe 仅 readOnly、always 不写 shell allowlist）；`app.setupMCP` 接入父 Agent/subagent/cron，Runtime/chat 关闭清理；`docs/m2-mcp.md`、config 示例；测试覆盖崩溃恢复/超时/env 隔离/分页过滤/审批/截断/并发；`make check`/未缓存 test+race/五平台交叉编译通过；stdio-only、无 list 热刷新、HTTP P1、Windows 子进程树限制；下一步 M2-08 |
 | 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
+| 2026-11-29 | M2 | M2-09 用量、成本、审计与 doctor | done | 迁移 0004 新增 `usage_events`/`approvals`/`tool_audit`（`tool_audit` 含 turn/tool call，`approvals` 含调用方提供的 tool call 关联）；`model` 新增 usage/audit 记录与过滤器；`provider` 按百万 token 定价并在 factory 注册，缓存 token 从 input 费率中扣除；`Store.RecordUsage` 原子更新会话聚合并写逐次事件，`QueryUsage` 支持时间/session/model 过滤与按模型/会话/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 只存脱敏摘要，审批请求先插入、决定后 upsert；只读 `OpenReadOnly`/`Inspect`（quick_check/schema/大小/WAL）支持 serve 运行时诊断；Runner 记录每次模型调用（含压缩）和每个工具调用的 turn/tool call 审计；`app.auditSink` 输出每日 JSONL（`0700`/`0600`、Detail 脱敏截断）并镜像 turn/压缩/错误/审批/cron/子 Agent/gateway 拒绝事件，best-effort 不阻塞 turn；`shelton usage`（today/session/model/since/until/json，退出码 0/1/2）；`shelton doctor`（profile/config/.env/DB/迁移/锁/磁盘/可选 provider 连通性，退出码 0/1/2，JSON）；`GET /healthz` 认证旁路，DB/profile 锁/gateway/cron 检查，仅 error 返回 503；`docs/m2-observability.md` 与定价示例；`make check`/未缓存 test+race/五平台交叉编译通过；限制：无 `/metrics`、预算停止、JSONL 轮转，Windows 磁盘检查 skip，成本依赖配置定价；下一步 M2-10 |
 
 ---
 
