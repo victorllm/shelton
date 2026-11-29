@@ -5,7 +5,7 @@
 - 日期：2026-11-25
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-07 已完成（2026-11-29；下一步 M2-08）
+- 状态：M2-08 已完成（2026-11-29；下一步 M2-09）
 
 ---
 
@@ -655,7 +655,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M2-08 `session_search` 与 FTS 查询
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M0-06
 - 设计依据：design.md §9.4、§10.5
 - 内容：
@@ -665,6 +665,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：搜索实现 + 工具 + 测试。
 - 验收：CJK 查询可命中；特殊字符不导致 SQL 错误；结果不含其他 profile 数据。
 - 预估：1d
+- 完成备注：`internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化检索，纯 ASCII 走 `messages_fts`（unicode61），含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`（转义 `\`/`%`/`_`）；查询解析为短语/词/前缀（`"..."`、`""`、`\"`、尾 `*`）后逐词加引号，FTS 运算符按字面量处理；支持 `after`（含）/`before`（不含）/`source`/`session_id` 过滤、同 session 前后文窗口、固定最新优先、`limit+1` 探测 hasMore，以及 base64url 不透明双向 scroll 游标（消息 id keyset + 查询/过滤指纹，指纹不含 limit）；`session_search` 工具（toolset `memory`，封闭 schema，`context` 用 `*int` 区分省略与显式 0，错误码 `INVALID_QUERY`/`INVALID_FILTER`/`INVALID_SCROLL`/`SEARCH_FAILED`）接入父 Agent、子 Agent（只读继承）与 cron（按工具名排除 memory，检索仍可用）；`app.SessionSearchCLI` 与 `shelton session search`（`--limit`/`--context`/`--before`/`--after`/`--source`/`--session`/`--scroll`/`--json`，持有 profile 锁需先停止 serve）；新增 `docs/m2-session-search.md`。测试覆盖 FTS/trigram/LIKE 路由、CJK 与特殊字符不产生 SQL 错误、时间/来源/会话过滤、前后文、双向游标与指纹校验、参数校验、工具 schema/错误映射、CLI 参数与 profile 隔离，以及 cron/子 Agent 工具集可见性；`make check`、未缓存 test+race 与五平台交叉编译通过。限制：CLI 需停 serve；每页最多 50 条；短 CJK 词走 LIKE 扫描；FTS `content` 列为消息 JSON，按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不匹配；无 `session list/show/delete` 与正则/布尔查询。下一步 M2-09。
 
 #### M2-09 用量、成本、审计与 doctor
 
@@ -1092,6 +1093,7 @@ make check
 | 2026-11-28 | M2 | M2-05 Cron | done | `internal/cron`：五段 cron（列表/范围/步长/名称、周 7→0、Vixie DOM/DOW OR）、`every`（1m–365d）、`every Nd at`、RFC3339 `at` 与 IANA 时区；新增 `cron_jobs`/`cron_runs` 迁移与 Store CRUD/due/原子 `ClaimCronRun`（旧 next、暂停、一次性置空）/`FinishCronRun`/`SetCronJobResult`，`Store.Recover` 把遗留 running 标 interrupted；Engine 1s tick、重叠 `skipped_overlap`、全局并发、超时、grace 内补跑一次/超 grace `missed`、无效 schedule 清理、取消与有界停止；Service 校验并管理任务；executor 独立 `conversation(kind=cron)`+`session(source=cron)`、技能正文注入、固定 workdir、cron 工具排除 `cronjob`/`memory`、脚本模式、gateway 投递；无头审批 `deny|allow_safe`；`cronjob` 工具与 `shelton cron list/show/add/pause/resume/run/runs/delete`；启动恢复不重跑被抢占的一次性任务；`docs/m2-cron.md`；测试覆盖 parser/engine/service/store/恢复/headless/工具/executor/投递/CLI；`make check`/未缓存 test+race/五平台交叉编译通过；默认回原会话投递/失败重试/跨 profile/事件触发留后续；下一步 M2-06 |
 | 2026-11-29 | M2 | M2-06 子 Agent（Delegation） | done | `subagent_jobs` 增 `batch_id`/`task_index` 与索引（迁移 0003），Store 原子建批/条件抢占与完成/排队取消/整批选择/原子投递/恢复 unknown；`internal/subagent.Manager` 有界队列 + 固定 worker（默认 3）、批量 ≤10、rune 上限、按 `task_index` 汇总结算；`delegate_task` 单任务/批量、结构化错误；app executor 新建 subagent conversation/session（无父历史、SOUL 不加载、项目上下文/记忆快照/技能可用），继承父冻结工具并排除 `delegate_task`/`clarify`/`send_message`/`cronjob`/`code_execution`/`memory`/`skill_manage`，独立环境与进程管理器、无头审批、`delegation.model`；Runner `NoticeProvider` 下一轮投递摘要并重载历史；`/stop`/`/new`/`/resume`/Runtime 中断与关闭取消子批次；`docs/m2-subagent.md`；测试覆盖 manager/store/工具/app 隔离投递与 `/stop` 无孤儿进程；`make check`/未缓存 test+race/五平台交叉编译通过；深度 1/MCP/列表 UI 留后续；下一步 M2-07 |
 | 2026-11-29 | M2 | M2-07 MCP Client（stdio） | done | `internal/mcp`：stdio JSON-RPC 2.0（`2024-11-05`）懒启动、initialize/initialized、分页 tools/list、tools/call、按 id 多路复用、进程组清理；`mcp__<server>__<tool>`/toolset `mcp:<server>`、include/exclude、非法名称/schema/注入描述跳过、schema 递归关闭 `additionalProperties`；env 仅安全基线+显式条目+PWD；单请求超时 `MCP_TIMEOUT`、崩溃/启动失败 250ms→30s 指数退避后按需重启、串行启动；结果 `untrusted:true` envelope、文本 100k/结构化 32k 上限、二进制仅摘要；新增 `approval.ToolRequest`/`Broker.RequestTool`（manual/smart 每次审批、off 放行、无前端 fail-closed、headless deny 全拒、allow_safe 仅 readOnly、always 不写 shell allowlist）；`app.setupMCP` 接入父 Agent/subagent/cron，Runtime/chat 关闭清理；`docs/m2-mcp.md`、config 示例；测试覆盖崩溃恢复/超时/env 隔离/分页过滤/审批/截断/并发；`make check`/未缓存 test+race/五平台交叉编译通过；stdio-only、无 list 热刷新、HTTP P1、Windows 子进程树限制；下一步 M2-08 |
+| 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
 
 ---
 

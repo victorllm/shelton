@@ -215,7 +215,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService,
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
 		res.Env, options.Version, logger)
 	if err != nil {
 		return nil, err

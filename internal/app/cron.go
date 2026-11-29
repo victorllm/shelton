@@ -25,6 +25,7 @@ import (
 	"shelton/internal/tool"
 	filetools "shelton/internal/tool/builtin/file"
 	processtools "shelton/internal/tool/builtin/process"
+	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
 	skilltools "shelton/internal/tool/builtin/skills"
 	terminaltools "shelton/internal/tool/builtin/terminal"
 )
@@ -269,6 +270,11 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
 	}); err != nil {
+		return fail(err)
+	}
+	// Cron jobs may search past conversations; the "memory" tool itself stays
+	// excluded by the cron preset.
+	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.store}); err != nil {
 		return fail(err)
 	}
 	if e.mcp != nil {

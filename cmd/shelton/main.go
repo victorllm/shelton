@@ -40,6 +40,8 @@ func main() {
 		os.Exit(runPairingCommand(os.Args[2:]))
 	case "cron":
 		os.Exit(runCronCommand(os.Args[2:]))
+	case "session":
+		os.Exit(runSessionCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -65,6 +67,7 @@ func printUsage() {
   shelton chat                Start a standalone conversation session
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
+  shelton session search      Search past messages in the profile database
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -105,6 +108,12 @@ Cron commands:
   shelton cron list|show|add|pause|resume|run|delete|runs
   Run "shelton cron help" for schedule, prompt, script and delivery flags.
   The profile lock is held, so stop "shelton serve" first.
+
+Session commands:
+  shelton session search [flags] <query>
+  Search raw messages with time/source/session filters and scroll cursors.
+  Run "shelton session help" for flags. The profile lock is held, so stop
+  "shelton serve" first.
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

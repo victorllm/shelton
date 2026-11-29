@@ -68,6 +68,25 @@ func waitTurnFinished(t *testing.T, stream *localapi.Subscription, timeout time.
 	}
 }
 
+// waitSessionIdle tolerates the short window between the runner publishing
+// turn.finished and the actor processing the outcome. The event stream is the
+// authoritative turn result; the observable state flips to idle immediately
+// afterwards.
+func waitSessionIdle(t *testing.T, client *localapi.Client, key string) localapi.SessionStatus {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		status, err := client.SessionStatus(context.Background(), key)
+		if err != nil {
+			t.Fatalf("SessionStatus() error = %v", err)
+		}
+		if status.State == "idle" || time.Now().After(deadline) {
+			return status
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func eventTypes(events []model.Event) []model.EventType {
 	types := make([]model.EventType, 0, len(events))
 	for _, event := range events {
@@ -121,10 +140,7 @@ func TestRuntimeLocalAPIConversationAndRestartReuse(t *testing.T) {
 		t.Errorf("first event = %s, want turn.started", first)
 	}
 
-	status, err := client.SessionStatus(ctx, runtimeTestKey)
-	if err != nil {
-		t.Fatalf("SessionStatus() error = %v", err)
-	}
+	status := waitSessionIdle(t, client, runtimeTestKey)
 	if status.SessionID != submitted.SessionID {
 		t.Errorf("status session = %q, want %q", status.SessionID, submitted.SessionID)
 	}

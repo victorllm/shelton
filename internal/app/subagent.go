@@ -24,6 +24,7 @@ import (
 	delegatetools "shelton/internal/tool/builtin/delegate"
 	filetools "shelton/internal/tool/builtin/file"
 	processtools "shelton/internal/tool/builtin/process"
+	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
 	skilltools "shelton/internal/tool/builtin/skills"
 	terminaltools "shelton/internal/tool/builtin/terminal"
 )
@@ -284,6 +285,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
 	}); err != nil {
+		return fail(err)
+	}
+	// session_search is read-only and remains available to children; the
+	// parent's frozen tool list decides whether it is inherited.
+	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.store}); err != nil {
 		return fail(err)
 	}
 	if e.mcp != nil {

@@ -24,10 +24,10 @@ func TestInheritedSubagentToolsFiltersAndDeduplicates(t *testing.T) {
 	inherited := []string{
 		"read_file", " delegate_task ", "memory", "skill_manage", "cronjob",
 		"code_execution", "clarify", "send_message", "terminal", "read_file", "",
-		"skills_list",
+		"skills_list", "session_search",
 	}
 	got := inheritedSubagentTools(inherited)
-	want := []string{"read_file", "terminal", "skills_list"}
+	want := []string{"read_file", "terminal", "skills_list", "session_search"}
 	if len(got) != len(want) {
 		t.Fatalf("inherited tools = %v, want %v", got, want)
 	}

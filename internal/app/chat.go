@@ -196,7 +196,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService,
+	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
 		res.Env, opts.Version, logger)
 	if err != nil {
 		return result, err

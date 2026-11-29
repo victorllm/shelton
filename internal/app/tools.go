@@ -20,6 +20,7 @@ import (
 	filetools "shelton/internal/tool/builtin/file"
 	memorytools "shelton/internal/tool/builtin/memory"
 	processtools "shelton/internal/tool/builtin/process"
+	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
 	skilltools "shelton/internal/tool/builtin/skills"
 	terminaltools "shelton/internal/tool/builtin/terminal"
 )
@@ -40,8 +41,8 @@ type chatTools struct {
 // optional interactive approval broker; without one they fail closed. A nil
 // cronManager omits the cronjob tool.
 func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
-	approvals *approval.Broker, cronManager cronjobtools.Manager, profileEnv map[string]string,
-	version string, logger *slog.Logger) (*chatTools, error) {
+	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
+	profileEnv map[string]string, version string, logger *slog.Logger) (*chatTools, error) {
 	backend := strings.TrimSpace(cfg.Terminal.Backend)
 	if backend != "" && backend != "local" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.tools",
@@ -86,6 +87,11 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	}
 	if err := memorytools.Register(registry, memorytools.Options{Manager: memories}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+	}
+	if searcher != nil {
+		if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: searcher}); err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+		}
 	}
 	if cronManager != nil {
 		if err := cronjobtools.Register(registry, cronjobtools.Options{Manager: cronManager}); err != nil {

@@ -212,7 +212,7 @@ func TestCronExecutorBuildToolsExcludesCronAutomation(t *testing.T) {
 			t.Errorf("cron tool set includes %q", excluded)
 		}
 	}
-	for _, included := range []string{"terminal", "read_file", "write_file", "search_files", "skills_list", "skill_view"} {
+	for _, included := range []string{"terminal", "read_file", "write_file", "search_files", "skills_list", "skill_view", "session_search"} {
 		if !present[included] {
 			t.Errorf("cron tool set is missing %q: %v", included, names)
 		}
