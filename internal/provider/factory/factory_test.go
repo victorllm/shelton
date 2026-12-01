@@ -134,15 +134,54 @@ func TestNewRouterMissingAPIKeyEnv(t *testing.T) {
 	}
 }
 
+func TestNewRouterRegistersAnthropic(t *testing.T) {
+	cfg := testConfig("anthropic/claude-sonnet-5-5", map[string]config.ProviderConfig{
+		"anthropic": {
+			Type:      "anthropic_messages",
+			BaseURL:   "https://api.anthropic.com",
+			APIKeyEnv: "ANTHROPIC_API_KEY",
+			CacheTTL:  "1h",
+		},
+	})
+	router, err := NewRouter(cfg, func(name string) string {
+		if name != "ANTHROPIC_API_KEY" {
+			t.Errorf("lookup env = %q, want ANTHROPIC_API_KEY", name)
+		}
+		return "sk-ant-test"
+	})
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	if names := router.Providers(); len(names) != 1 || names[0] != "anthropic" {
+		t.Errorf("providers = %v, want [anthropic]", names)
+	}
+	resolved, err := router.Resolve("anthropic/claude-sonnet-5-5")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if resolved.Provider.Name() != "anthropic" || resolved.Model != "claude-sonnet-5-5" {
+		t.Errorf("resolved = %#v", resolved)
+	}
+}
+
+func TestNewRouterRejectsInvalidAnthropicCacheTTL(t *testing.T) {
+	cfg := testConfig("anthropic/claude", map[string]config.ProviderConfig{
+		"anthropic": {Type: "anthropic_messages", CacheTTL: "2h"},
+	})
+	if _, err := NewRouter(cfg, nil); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("NewRouter() = %v, want invalid input", err)
+	}
+}
+
 func TestNewRouterSkipsUnimplementedProviders(t *testing.T) {
 	cfg := testConfig("local/model", map[string]config.ProviderConfig{
 		"local": {
 			Type:    "openai_chat",
 			BaseURL: "http://127.0.0.1:1/v1",
 		},
-		"anthropic": {
-			Type:      "anthropic_messages",
-			APIKeyEnv: "ANTHROPIC_API_KEY",
+		"responses": {
+			Type:      "openai_responses",
+			APIKeyEnv: "OPENAI_API_KEY",
 		},
 	})
 	router, err := NewRouter(cfg, func(string) string { return "unused" })
@@ -152,14 +191,14 @@ func TestNewRouterSkipsUnimplementedProviders(t *testing.T) {
 	if names := router.Providers(); len(names) != 1 || names[0] != "local" {
 		t.Errorf("providers = %v, want [local]", names)
 	}
-	if _, err := router.Resolve("anthropic/claude"); !model.IsCode(err, model.CodeUnavailable) {
+	if _, err := router.Resolve("responses/model"); !model.IsCode(err, model.CodeUnavailable) {
 		t.Fatalf("resolve unimplemented provider = %v, want unavailable", err)
 	}
 }
 
 func TestNewRouterRequiresSupportedProvider(t *testing.T) {
 	cfg := testConfig("", map[string]config.ProviderConfig{
-		"anthropic": {Type: "anthropic_messages"},
+		"responses": {Type: "openai_responses"},
 	})
 	_, err := NewRouter(cfg, nil)
 	if !model.IsCode(err, model.CodeUnavailable) {
@@ -168,9 +207,9 @@ func TestNewRouterRequiresSupportedProvider(t *testing.T) {
 }
 
 func TestNewRouterRejectsDefaultOnUnavailableProvider(t *testing.T) {
-	cfg := testConfig("anthropic/claude", map[string]config.ProviderConfig{
+	cfg := testConfig("responses/model", map[string]config.ProviderConfig{
 		"local":     {Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"},
-		"anthropic": {Type: "anthropic_messages"},
+		"responses": {Type: "openai_responses"},
 	})
 	_, err := NewRouter(cfg, nil)
 	if !model.IsCode(err, model.CodeUnavailable) {

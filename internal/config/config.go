@@ -69,6 +69,9 @@ type ProviderConfig struct {
 	// APIKey is supported for local endpoints and tests. Prefer APIKeyEnv so
 	// secrets are not stored in config.yaml.
 	APIKey string `yaml:"api_key,omitempty"`
+	// CacheTTL selects the prompt-cache lifetime for anthropic_messages:
+	// "5m" (or empty) for the default lifetime, "1h" for the extended one.
+	CacheTTL string `yaml:"cache_ttl,omitempty"`
 }
 
 // AuxModelConfig selects a provider/model pair for an auxiliary task such as

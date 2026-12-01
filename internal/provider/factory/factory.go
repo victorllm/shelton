@@ -11,6 +11,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/provider"
+	"shelton/internal/provider/anthropic"
 	"shelton/internal/provider/openai_chat"
 )
 
@@ -50,7 +51,24 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 			if err := router.Register(name, client); err != nil {
 				return nil, err
 			}
-		case "openai_responses", "anthropic_messages":
+		case "anthropic_messages":
+			apiKey, err := resolveAPIKey(name, providerConfig, lookupEnv)
+			if err != nil {
+				return nil, err
+			}
+			client, err := anthropic.New(anthropic.Options{
+				Name:     name,
+				BaseURL:  providerConfig.BaseURL,
+				APIKey:   apiKey,
+				CacheTTL: providerConfig.CacheTTL,
+			})
+			if err != nil {
+				return nil, wrapProviderError(name, err)
+			}
+			if err := router.Register(name, client); err != nil {
+				return nil, err
+			}
+		case "openai_responses":
 			reason := fmt.Sprintf("provider type %q is not implemented in this build", providerConfig.Type)
 			if err := router.RegisterUnavailable(name, reason); err != nil {
 				return nil, err
@@ -63,7 +81,7 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 
 	if len(router.Providers()) == 0 {
 		return nil, model.NewError(model.CodeUnavailable, "factory.router",
-			"no supported provider is configured; openai_chat is required in this build")
+			"no supported provider is configured; openai_chat or anthropic_messages is required in this build")
 	}
 	if err := applyDefaultModel(router, cfg.Model.Default); err != nil {
 		return nil, err

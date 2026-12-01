@@ -109,6 +109,13 @@ func (c *Config) Validate() error {
 		if !providerTypes[p.Type] {
 			add("providers.%s.type must be one of openai_chat, openai_responses, anthropic_messages", name)
 		}
+		if p.CacheTTL != "" {
+			if p.Type != "anthropic_messages" {
+				add("providers.%s.cache_ttl is only supported for anthropic_messages", name)
+			} else if p.CacheTTL != "5m" && p.CacheTTL != "1h" {
+				add("providers.%s.cache_ttl must be \"5m\" or \"1h\"", name)
+			}
+		}
 	}
 
 	if c.Agent.MaxIterations <= 0 {

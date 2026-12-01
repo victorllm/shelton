@@ -124,6 +124,30 @@ providers:
 	}
 }
 
+func TestLoadAnthropicCacheTTL(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+providers:
+  anthropic:
+    type: anthropic_messages
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    cache_ttl: 1h
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := res.Config.Providers["anthropic"].CacheTTL; got != "1h" {
+		t.Fatalf("CacheTTL = %q, want 1h", got)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestLoadSSHBackendConfig(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

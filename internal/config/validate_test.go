@@ -171,6 +171,12 @@ func TestValidationErrors(t *testing.T) {
 		{"provider type", "providers.bad.type", func(c *Config) {
 			c.Providers["bad"] = ProviderConfig{Type: "unknown"}
 		}},
+		{"cache ttl value", "providers.anthropic.cache_ttl", func(c *Config) {
+			c.Providers["anthropic"] = ProviderConfig{Type: "anthropic_messages", CacheTTL: "2h"}
+		}},
+		{"cache ttl on other provider", "providers.local.cache_ttl", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{Type: "openai_chat", CacheTTL: "1h"}
+		}},
 		{"mcp command", "mcp.servers.local.command", func(c *Config) {
 			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
 		}},
