@@ -203,6 +203,11 @@ type Options struct {
 	// ToolAudit receives one redacted record per executed tool call. Nil
 	// disables tool audit persistence.
 	ToolAudit ToolAuditSink
+	// SummaryTarget overrides the provider/model used to summarize compacted
+	// history. Nil inherits the primary target. The auxiliary target may use a
+	// different fallback chain; it never changes prompt or context planning
+	// for normal model calls.
+	SummaryTarget *provider.Target
 }
 
 // AgentRunner is the design.md name for Runner.
@@ -212,6 +217,7 @@ type AgentRunner = Runner
 type Runner struct {
 	store         Store
 	target        provider.Target
+	summaryTarget *provider.Target
 	prompt        *prompt.Builder
 	promptModel   provider.ModelInfo
 	maxIterations int
@@ -258,6 +264,21 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 	if err := target.Info.Validate(); err != nil {
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "agent.new_runner", err,
 			"model %q metadata", target.Info.ID)
+	}
+	var summaryTarget *provider.Target
+	if options.SummaryTarget != nil {
+		summary := *options.SummaryTarget
+		if summary.Provider == nil {
+			return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner", "summary provider is nil")
+		}
+		if strings.TrimSpace(summary.Model) == "" {
+			return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner", "summary model is empty")
+		}
+		if err := summary.Info.Validate(); err != nil {
+			return nil, model.WrapErrorf(model.CodeInvalidInput, "agent.new_runner", err,
+				"summary model %q metadata", summary.Info.ID)
+		}
+		summaryTarget = &summary
 	}
 
 	maxIterations := options.MaxIterations
@@ -357,6 +378,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 	return &Runner{
 		store:              store,
 		target:             target,
+		summaryTarget:      summaryTarget,
 		prompt:             prompt.NewBuilder(),
 		promptModel:        promptModel,
 		maxIterations:      maxIterations,
@@ -631,14 +653,15 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 		return compactionOutcome{}, model.WrapError(model.CodeCanceled, "agent.compact", err)
 	}
 
-	summaryText, summaryFallback, summaryUsage, summaryLatency, err := r.summarize(ctx, plan.Middle)
+	summaryTarget := r.summaryTargetOrDefault()
+	summaryText, summaryFallback, summaryUsage, summaryLatency, err := r.summarize(ctx, summaryTarget, plan.Middle)
 	if err != nil {
 		return compactionOutcome{}, err
 	}
 	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
-		summaryUsage.CostUSD = r.target.Info.EstimateCost(summaryUsage)
+		summaryUsage.CostUSD = summaryTarget.Info.EstimateCost(summaryUsage)
 		if err := r.recordUsage(ctx,
-			agentUsageRecord(parent.ID, r.target, summaryUsage, summaryLatency)); err != nil {
+			agentUsageRecord(parent.ID, summaryTarget, summaryUsage, summaryLatency)); err != nil {
 			return compactionOutcome{}, err
 		}
 	}
@@ -700,14 +723,14 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 	}, nil
 }
 
-func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string, bool, model.Usage, time.Duration, error) {
-	maxSummary, inputBudget := r.summaryBudget()
+func (r *Runner) summarize(ctx context.Context, target provider.Target, middle []model.Message) (string, bool, model.Usage, time.Duration, error) {
+	maxSummary, inputBudget := r.summaryBudget(target)
 	if inputBudget <= 0 || maxSummary <= 0 {
 		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, 0, nil
 	}
 	summarizer, err := ctxmgr.NewSummarizer(ctxmgr.SummarizerOptions{
-		Provider:         r.target.Provider,
-		Model:            r.target.Model,
+		Provider:         target.Provider,
+		Model:            target.Model,
 		MaxTokens:        maxSummary,
 		InputTokenBudget: inputBudget,
 	})
@@ -737,23 +760,35 @@ func (r *Runner) summarize(ctx context.Context, middle []model.Message) (string,
 	return result.Text, result.Fallback, result.Usage, latency, nil
 }
 
+// summaryTargetOrDefault returns the auxiliary summary target when configured.
+func (r *Runner) summaryTargetOrDefault() provider.Target {
+	if r.summaryTarget != nil {
+		return *r.summaryTarget
+	}
+	return r.target
+}
+
 // summaryBudget reserves enough room for the summary call itself. The caps keep
 // a very large context window from producing an expensive, unbounded summary.
-func (r *Runner) summaryBudget() (maxSummary int, inputBudget int) {
-	maxSummary = r.promptModel.ContextWindow / 8
+func (r *Runner) summaryBudget(target provider.Target) (maxSummary int, inputBudget int) {
+	maxOutput := target.Info.MaxOutputTokens
+	if r.summaryTarget == nil && r.maxTokens > 0 && r.maxTokens < maxOutput {
+		maxOutput = r.maxTokens
+	}
+	maxSummary = target.Info.ContextWindow / 8
 	if maxSummary < 256 {
 		maxSummary = 256
 	}
 	if maxSummary > 1200 {
 		maxSummary = 1200
 	}
-	if r.maxTokens > 0 && maxSummary > r.maxTokens {
-		maxSummary = r.maxTokens
+	if maxOutput > 0 && maxSummary > maxOutput {
+		maxSummary = maxOutput
 	}
 	if maxSummary < 1 {
 		maxSummary = 1
 	}
-	inputBudget = r.promptModel.ContextWindow - maxSummary - 256
+	inputBudget = target.Info.ContextWindow - maxSummary - 256
 	if inputBudget < 256 {
 		inputBudget = 256
 	}
@@ -1017,13 +1052,14 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			return turnFailure(result, err)
 		}
 		latency := time.Since(modelStarted)
-		response.Usage.CostUSD = r.target.Info.EstimateCost(response.Usage)
+		servedBy := r.responseTarget(response)
+		response.Usage.CostUSD = servedBy.Info.EstimateCost(response.Usage)
 		totalUsage.Add(response.Usage)
 		result.Usage = totalUsage
 		if r.calibrator != nil {
 			r.calibrator.Observe(requestEstimate, response.Usage.InputTokens)
 		}
-		if err := r.recordUsage(ctx, agentUsageRecord(sessionID, r.target, response.Usage, latency)); err != nil {
+		if err := r.recordUsage(ctx, agentUsageRecord(sessionID, servedBy, response.Usage, latency)); err != nil {
 			return turnFailure(result, err)
 		}
 
@@ -1346,6 +1382,23 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		Artifacts:  result.Artifacts,
 	})
 	return result
+}
+
+// responseTarget reports the provider/model that produced a response. A
+// fallback wrapper annotates its events with the target it actually used; a
+// direct adapter leaves the metadata empty and the configured target applies.
+func (r *Runner) responseTarget(response provider.Response) provider.Target {
+	target := r.target
+	if response.ProviderName != "" {
+		target.ProviderName = response.ProviderName
+	}
+	if response.Model != "" {
+		target.Model = response.Model
+	}
+	if response.Info != nil {
+		target.Info = *response.Info
+	}
+	return target
 }
 
 // agentUsageRecord builds the per-call usage row shared by normal model calls

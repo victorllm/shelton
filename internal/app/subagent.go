@@ -17,6 +17,7 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider"
+	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/subagent"
@@ -140,6 +141,10 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	if err != nil {
 		return execution, err
 	}
+	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	if err != nil {
+		return execution, model.WrapError(model.CodeInvalidInput, "app.subagent.auxiliary", err)
+	}
 	temperature := e.cfg.Model.Temperature
 	runner, err := agent.NewRunner(e.store, target, agent.Options{
 		MaxIterations: e.cfg.Delegation.MaxIterations,
@@ -159,6 +164,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
 		ToolAudit:          e.audit,
+		SummaryTarget:      summaryTarget,
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)

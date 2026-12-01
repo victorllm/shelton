@@ -19,6 +19,7 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider"
+	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/tool"
@@ -169,6 +170,10 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 	if err != nil {
 		return execution, err
 	}
+	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	if err != nil {
+		return execution, model.WrapError(model.CodeInvalidInput, "app.cron.auxiliary", err)
+	}
 	tools, cleanup, err := e.buildTools(ctx, workdir)
 	if err != nil {
 		return execution, err
@@ -208,6 +213,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
 		ToolAudit:          e.audit,
+		SummaryTarget:      summaryTarget,
 	})
 	if err != nil {
 		return execution, err

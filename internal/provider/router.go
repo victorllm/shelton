@@ -26,6 +26,8 @@ type Router struct {
 	models          map[string]ModelInfo
 	pricing         map[string]Pricing
 	defaultProvider string
+	fallbacks       []string
+	breakers        *BreakerRegistry
 }
 
 // Target is a fully resolved model invocation target.
@@ -46,6 +48,7 @@ func NewRouter() *Router {
 		aliases:     make(map[string]string),
 		models:      BuiltinModels(),
 		pricing:     make(map[string]Pricing),
+		breakers:    NewBreakerRegistry(0, 0),
 	}
 }
 
@@ -174,7 +177,9 @@ func (r *Router) SetPricing(modelSpec string, pricing Pricing) error {
 	if err := pricing.Validate(); err != nil {
 		return err
 	}
-	target, err := r.Resolve(spec)
+	r.mu.RLock()
+	target, err := r.resolveLocked(spec)
+	r.mu.RUnlock()
 	if err != nil {
 		return model.WrapErrorf(model.CodeInvalidInput, "router.pricing", err,
 			"model spec %q", spec)
@@ -184,6 +189,50 @@ func (r *Router) SetPricing(modelSpec string, pricing Pricing) error {
 	defer r.mu.Unlock()
 	r.pricing[key] = pricing
 	return nil
+}
+
+// SetFallbacks configures the ordered fallback chain applied by Resolve. Each
+// spec is resolved immediately so configuration errors surface at startup.
+// Duplicate resolved targets are rejected.
+func (r *Router) SetFallbacks(specs []string) error {
+	cleaned := make([]string, 0, len(specs))
+	seen := make(map[string]bool, len(specs))
+
+	r.mu.RLock()
+	for _, raw := range specs {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			r.mu.RUnlock()
+			return model.NewError(model.CodeInvalidInput, "router.fallback", "fallback model spec is empty")
+		}
+		target, err := r.resolveLocked(spec)
+		if err != nil {
+			r.mu.RUnlock()
+			return model.WrapErrorf(model.CodeInvalidInput, "router.fallback", err,
+				"fallback %q does not resolve", spec)
+		}
+		key := target.ProviderName + "/" + target.Model
+		if seen[key] {
+			r.mu.RUnlock()
+			return model.NewError(model.CodeInvalidInput, "router.fallback",
+				fmt.Sprintf("duplicate fallback %q", spec))
+		}
+		seen[key] = true
+		cleaned = append(cleaned, spec)
+	}
+	r.mu.RUnlock()
+
+	r.mu.Lock()
+	r.fallbacks = cleaned
+	r.mu.Unlock()
+	return nil
+}
+
+// Fallbacks returns the configured fallback specs in order.
+func (r *Router) Fallbacks() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.fallbacks...)
 }
 
 // SetDefaultProvider selects the provider for bare model ids. The provider must
@@ -219,17 +268,41 @@ func (r *Router) Providers() []string {
 	return names
 }
 
-// Resolve maps a model spec to a provider and metadata. Unknown model ids are
-// allowed and receive conservative metadata; unknown provider prefixes are
-// treated as part of a bare model id routed to the default provider.
+// Resolve maps a model spec to a provider and metadata, wrapping the target in
+// the configured fallback chain. Unknown model ids are allowed and receive
+// conservative metadata; unknown provider prefixes are treated as part of a
+// bare model id routed to the default provider.
 func (r *Router) Resolve(modelSpec string) (Target, error) {
+	r.mu.RLock()
+	fallbacks := append([]string(nil), r.fallbacks...)
+	target, err := r.resolveLocked(modelSpec)
+	r.mu.RUnlock()
+	if err != nil {
+		return Target{}, err
+	}
+	return r.wrapFallbacks(target, fallbacks)
+}
+
+// ResolveChain resolves modelSpec and applies an independent fallback chain
+// instead of the router-wide one. Auxiliary tasks use it so their chain can
+// differ from the primary conversation chain.
+func (r *Router) ResolveChain(modelSpec string, fallbacks []string) (Target, error) {
+	r.mu.RLock()
+	target, err := r.resolveLocked(modelSpec)
+	r.mu.RUnlock()
+	if err != nil {
+		return Target{}, err
+	}
+	return r.wrapFallbacks(target, fallbacks)
+}
+
+// resolveLocked maps a model spec without applying fallbacks. The caller must
+// hold at least a read lock.
+func (r *Router) resolveLocked(modelSpec string) (Target, error) {
 	spec := strings.TrimSpace(modelSpec)
 	if spec == "" {
 		return Target{}, model.NewError(model.CodeInvalidInput, "router.resolve", "model is empty")
 	}
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	if len(r.providers) == 0 && len(r.unavailable) == 0 {
 		return Target{}, model.NewError(model.CodeUnavailable, "router.resolve", "no provider is registered")
 	}
@@ -264,6 +337,45 @@ func (r *Router) Resolve(modelSpec string) (Target, error) {
 
 	return Target{}, model.NewError(model.CodeConflict, "router.resolve",
 		fmt.Sprintf("alias chain exceeds %d hops", maxAliasHops))
+}
+
+// wrapFallbacks attaches a fallback provider when the chain contains a target
+// distinct from the primary. The original Target identity (provider name,
+// model, metadata) is preserved so callers keep planning against the primary.
+func (r *Router) wrapFallbacks(primary Target, specs []string) (Target, error) {
+	if len(specs) == 0 {
+		return primary, nil
+	}
+	targets := make([]Target, 0, len(specs))
+	seen := map[string]bool{primary.ProviderName + "/" + primary.Model: true}
+	for _, raw := range specs {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			continue
+		}
+		r.mu.RLock()
+		target, err := r.resolveLocked(spec)
+		r.mu.RUnlock()
+		if err != nil {
+			return Target{}, model.WrapErrorf(model.CodeInvalidInput, "router.fallback", err,
+				"fallback %q does not resolve", spec)
+		}
+		key := target.ProviderName + "/" + target.Model
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		targets = append(targets, target)
+	}
+	if len(targets) == 0 {
+		return primary, nil
+	}
+	wrapped, err := NewFallbackProvider(primary, targets, FallbackOptions{Breakers: r.breakers})
+	if err != nil {
+		return Target{}, err
+	}
+	primary.Provider = wrapped
+	return primary, nil
 }
 
 // splitProvider returns the provider name and model id when spec begins with a

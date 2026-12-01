@@ -839,6 +839,10 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 	if err != nil {
 		return nil, err
 	}
+	summaryTarget, err := factory.AuxiliaryTarget(r.router, r.cfg.Auxiliary["compression"])
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
+	}
 	temperature := r.cfg.Model.Temperature
 	return agent.NewRunner(r.store, target, agent.Options{
 		MaxIterations: r.cfg.Agent.MaxIterations,
@@ -858,6 +862,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		ArtifactsDir:       r.paths.ArtifactsDir(),
 		Tools:              r.toolSet,
 		ToolAudit:          r.audit,
+		SummaryTarget:      summaryTarget,
 	})
 }
 

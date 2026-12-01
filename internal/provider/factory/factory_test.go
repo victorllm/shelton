@@ -2,10 +2,12 @@ package factory
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"shelton/internal/config"
@@ -35,7 +37,7 @@ func TestNewRouterOpenAIChat(t *testing.T) {
 		"local": {
 			Type:      "openai_chat",
 			BaseURL:   server.URL + "/v1",
-			APIKeyEnv: "TEST_API_KEY",
+			APIKeyEnv: config.StringList{"TEST_API_KEY"},
 		},
 	})
 	router, err := NewRouter(cfg, func(name string) string {
@@ -118,7 +120,7 @@ func TestNewRouterMissingAPIKeyEnv(t *testing.T) {
 		"local": {
 			Type:      "openai_chat",
 			BaseURL:   "http://127.0.0.1:1/v1",
-			APIKeyEnv: "MISSING_PROVIDER_KEY",
+			APIKeyEnv: config.StringList{"MISSING_PROVIDER_KEY"},
 		},
 	})
 	_, err := NewRouter(cfg, func(string) string { return "" })
@@ -139,7 +141,7 @@ func TestNewRouterRegistersAnthropic(t *testing.T) {
 		"anthropic": {
 			Type:      "anthropic_messages",
 			BaseURL:   "https://api.anthropic.com",
-			APIKeyEnv: "ANTHROPIC_API_KEY",
+			APIKeyEnv: config.StringList{"ANTHROPIC_API_KEY"},
 			CacheTTL:  "1h",
 		},
 	})
@@ -173,47 +175,172 @@ func TestNewRouterRejectsInvalidAnthropicCacheTTL(t *testing.T) {
 	}
 }
 
-func TestNewRouterSkipsUnimplementedProviders(t *testing.T) {
-	cfg := testConfig("local/model", map[string]config.ProviderConfig{
-		"local": {
-			Type:    "openai_chat",
-			BaseURL: "http://127.0.0.1:1/v1",
-		},
+func TestNewRouterRegistersResponses(t *testing.T) {
+	type requestInfo struct {
+		path string
+		auth string
+		body map[string]any
+	}
+	recorded := make(chan requestInfo, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		recorded <- requestInfo{path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body}
+		_, _ = io.WriteString(w, `{
+			"id":"resp_1","object":"response","status":"completed","model":"gpt-test",
+			"output":[{"type":"message","id":"msg_1","role":"assistant",
+				"content":[{"type":"output_text","text":"ok"}]}],
+			"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}
+		}`)
+	}))
+	defer server.Close()
+
+	cfg := testConfig("responses/gpt-test", map[string]config.ProviderConfig{
 		"responses": {
 			Type:      "openai_responses",
-			APIKeyEnv: "OPENAI_API_KEY",
+			BaseURL:   server.URL + "/v1",
+			APIKeyEnv: config.StringList{"OPENAI_API_KEY"},
 		},
 	})
-	router, err := NewRouter(cfg, func(string) string { return "unused" })
+	router, err := NewRouter(cfg, func(name string) string {
+		if name == "OPENAI_API_KEY" {
+			return "responses-key"
+		}
+		return ""
+	})
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
-	if names := router.Providers(); len(names) != 1 || names[0] != "local" {
-		t.Errorf("providers = %v, want [local]", names)
+	if names := router.Providers(); len(names) != 1 || names[0] != "responses" {
+		t.Fatalf("providers = %v, want [responses]", names)
 	}
-	if _, err := router.Resolve("responses/model"); !model.IsCode(err, model.CodeUnavailable) {
-		t.Fatalf("resolve unimplemented provider = %v, want unavailable", err)
+	target, err := router.Resolve("responses/gpt-test")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	events, err := target.Provider.Stream(context.Background(), provider.Request{
+		Model:    target.Model,
+		Messages: []model.Message{model.UserMessage("hi")},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err := provider.Collect(context.Background(), events)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if response.Message.Text() != "ok" {
+		t.Errorf("response = %q", response.Message.Text())
+	}
+	info := <-recorded
+	if info.path != "/v1/responses" {
+		t.Errorf("path = %q, want /v1/responses", info.path)
+	}
+	if info.auth != "Bearer responses-key" {
+		t.Errorf("Authorization = %q", info.auth)
+	}
+	if info.body["model"] != "gpt-test" {
+		t.Errorf("model = %v", info.body["model"])
+	}
+	if info.body["store"] != false {
+		t.Errorf("store = %v, want false", info.body["store"])
+	}
+	if info.body["stream"] != true {
+		t.Errorf("stream = %v, want true (the endpoint chose JSON)", info.body["stream"])
 	}
 }
 
-func TestNewRouterRequiresSupportedProvider(t *testing.T) {
+func TestNewRouterResponsesCredentialPoolRotates(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		auths []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		auths = append(auths, auth)
+		mu.Unlock()
+		if auth == "Bearer bad-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"code":"invalid_api_key","message":"bad key"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"completed","model":"gpt-test","output":[
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer server.Close()
+
 	cfg := testConfig("", map[string]config.ProviderConfig{
-		"responses": {Type: "openai_responses"},
+		"responses": {
+			Type:    "openai_responses",
+			BaseURL: server.URL + "/v1",
+			APIKeys: []string{"bad-key", "good-key"},
+		},
 	})
-	_, err := NewRouter(cfg, nil)
-	if !model.IsCode(err, model.CodeUnavailable) {
-		t.Fatalf("NewRouter() = %v, want unavailable", err)
+	router, err := NewRouter(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	target, err := router.Resolve("responses/gpt-test")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	events, err := target.Provider.Stream(context.Background(), provider.Request{
+		Model:    target.Model,
+		Messages: []model.Message{model.UserMessage("hi")},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if _, err := provider.Collect(context.Background(), events); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(auths) != 2 || auths[0] != "Bearer bad-key" || auths[1] != "Bearer good-key" {
+		t.Fatalf("auth sequence = %v, want both keys in order", auths)
 	}
 }
 
-func TestNewRouterRejectsDefaultOnUnavailableProvider(t *testing.T) {
-	cfg := testConfig("responses/model", map[string]config.ProviderConfig{
-		"local":     {Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"},
-		"responses": {Type: "openai_responses"},
+func TestNewRouterFallbacksAndAuxiliary(t *testing.T) {
+	cfg := testConfig("local/primary", map[string]config.ProviderConfig{
+		"local":  {Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"},
+		"backup": {Type: "openai_responses", BaseURL: "http://127.0.0.1:1/v1"},
 	})
-	_, err := NewRouter(cfg, nil)
-	if !model.IsCode(err, model.CodeUnavailable) {
-		t.Fatalf("NewRouter() = %v, want unavailable", err)
+	cfg.Model.Fallbacks = []string{"backup/gpt-test"}
+	cfg.Auxiliary = map[string]config.AuxModelConfig{
+		"compression": {Provider: "backup", Model: "gpt-test", Fallbacks: []string{"local/compressor"}},
+	}
+	router, err := NewRouter(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	if got := router.Fallbacks(); len(got) != 1 || got[0] != "backup/gpt-test" {
+		t.Errorf("fallbacks = %v", got)
+	}
+	target, err := AuxiliaryTarget(router, cfg.Auxiliary["compression"])
+	if err != nil {
+		t.Fatalf("AuxiliaryTarget() error = %v", err)
+	}
+	if target == nil || target.ProviderName != "backup" || target.Model != "gpt-test" {
+		t.Errorf("auxiliary target = %#v", target)
+	}
+}
+
+func TestNewRouterRejectsInvalidFallbacks(t *testing.T) {
+	cfg := testConfig("local/primary", map[string]config.ProviderConfig{
+		"local": {Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"},
+	})
+	cfg.Model.Fallbacks = []string{"", "local/primary"}
+	if _, err := NewRouter(cfg, nil); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("NewRouter() = %v, want invalid input", err)
+	}
+	cfg.Model.Fallbacks = []string{"local/primary"}
+	cfg.Auxiliary = map[string]config.AuxModelConfig{"compression": {Model: "local/missing"}}
+	// A valid default plus a resolvable auxiliary target must not fail; the
+	// auxiliary name is still routed through the local provider.
+	if _, err := NewRouter(cfg, nil); err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
 	}
 }
 

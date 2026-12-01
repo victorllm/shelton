@@ -177,6 +177,67 @@ func TestValidationErrors(t *testing.T) {
 		{"cache ttl on other provider", "providers.local.cache_ttl", func(c *Config) {
 			c.Providers["local"] = ProviderConfig{Type: "openai_chat", CacheTTL: "1h"}
 		}},
+		{"fallback empty", "model.fallbacks[0] must not be empty", func(c *Config) {
+			c.Model.Fallbacks = []string{" "}
+		}},
+		{"fallback whitespace", "model.fallbacks[0] must not have surrounding whitespace", func(c *Config) {
+			c.Model.Fallbacks = []string{" other/model"}
+		}},
+		{"fallback repeats default", "model.fallbacks[0] repeats model.default", func(c *Config) {
+			c.Model.Fallbacks = []string{"test/model"}
+		}},
+		{"fallback duplicate", "model.fallbacks[1] duplicates", func(c *Config) {
+			c.Model.Fallbacks = []string{"other/a", "other/a"}
+		}},
+		{"api key env name", "providers.local.api_key_env[0] must be a valid environment variable name", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{"BAD-NAME"},
+			}
+		}},
+		{"api key env whitespace", "providers.local.api_key_env[0] must not have surrounding whitespace", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{" KEY"},
+			}
+		}},
+		{"api key env duplicate", "providers.local.api_key_env[1] duplicates KEY", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{"KEY", "KEY"},
+			}
+		}},
+		{"provider key empty", "providers.local.keys[0] must not be empty", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{" "},
+			}
+		}},
+		{"provider key whitespace", "providers.local.keys[0] must not have surrounding whitespace", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{" key"},
+			}
+		}},
+		{"provider key duplicate", "providers.local.keys[1] duplicates an earlier key", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{"key", "key"},
+			}
+		}},
+		{"provider key newline", "providers.local.keys[0] contains an unsupported character", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{"a\nb"},
+			}
+		}},
+		{"auxiliary reserved endpoint", "auxiliary.compression.base_url/api_key_env are reserved", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", BaseURL: "https://example.com"}
+		}},
+		{"auxiliary fallback empty", "auxiliary.compression.fallbacks[0] must not be empty", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", Fallbacks: []string{""}}
+		}},
+		{"auxiliary fallback whitespace", "auxiliary.compression.fallbacks[0] must not have surrounding whitespace", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", Fallbacks: []string{" backup/model"}}
+		}},
+		{"auxiliary fallback duplicate", "auxiliary.compression.fallbacks[1] duplicates", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{
+				Model: "test/model", Fallbacks: []string{"backup/model", "backup/model"},
+			}
+		}},
 		{"mcp command", "mcp.servers.local.command", func(c *Config) {
 			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
 		}},
@@ -246,7 +307,7 @@ func TestWarnings(t *testing.T) {
 		"terminal.ssh.key is empty",
 		"security.scan_memory=false",
 		"security.redact_secrets=false",
-		"providers.local.api_key is set",
+		"providers.local has a literal api_key/keys value",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("warnings missing %q:\n%s", want, joined)

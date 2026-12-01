@@ -246,6 +246,10 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		if err != nil {
 			return nil, err
 		}
+		summaryTarget, err := factory.AuxiliaryTarget(router, cfg.Auxiliary["compression"])
+		if err != nil {
+			return nil, model.WrapError(model.CodeInvalidInput, "app.chat.auxiliary", err)
+		}
 		temperature := cfg.Model.Temperature
 		return agent.NewRunner(store, target, agent.Options{
 			MaxIterations: cfg.Agent.MaxIterations,
@@ -265,6 +269,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			ArtifactsDir:       res.Paths.ArtifactsDir(),
 			Tools:              availableTools,
 			ToolAudit:          audit,
+			SummaryTarget:      summaryTarget,
 		})
 	}
 	runner, err := buildRunner(cfg.Model.Default)

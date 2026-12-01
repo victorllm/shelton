@@ -5,7 +5,7 @@
 - 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M5（v1.1）计划已追加但尚未开始，当前执行顺序为 M3-04 → M4-05
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M5（v1.1）计划已追加但尚未开始，下一步为 M3-05 Web Dashboard
 
 ---
 
@@ -160,7 +160,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 > 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
 >
-> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前任务（M3-04）的优先级。
+> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前任务（M3-05）的优先级。
 
 ---
 
@@ -759,7 +759,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 #### M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M0-07
 - 设计依据：design.md §6.2–§6.3
 - 内容：
@@ -770,6 +770,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 产出：`internal/provider/openai_responses` + router 强化 + 测试。
 - 验收：主 provider 故障自动 fallback；key 轮换生效；usage/账单字段正确。
 - 预估：2d
+- 完成备注：新增 `internal/provider/openai_responses`：Responses API `/v1/responses`（base URL 支持裸域名、`/v1`、完整端点，复用 `net/http`，`store:false`、`X-Client-Request-Id`），system blocks 合并为 `instructions`，user/assistant/tool 映射为 input items（`input_text`/`input_image`、`output_text`、`function_call`、`function_call_output`），扁平的 function tools，`Request.CacheKey` → `prompt_cache_key`；assistant 输出 item id 写入 `Message.Extras["openai_responses_items"]`（`message_ids`、`function_call_ids`）并在后续轮次回放，损坏 extras 按无 id 重放；响应与 SSE 共用 `convertResponse`，支持 `response.output_text.delta`/`refusal.delta`/reasoning summary/text delta 与 `response.completed`/`incomplete`/`failed`/`error`；usage 归一化为 InputTokens（含 cached）、CacheRead 子集、Output、Reasoning；流在无可见输出前失败时单次非流式回退，已有输出/取消/超时不再回退；HTTP/SSE 错误分类并移除 API key 后脱敏。新增 `internal/provider/fallback.go`：按配置顺序构造 fallback 链，429/5xx retryable/auth/timeout/unavailable 可回退，非 retryable provider/context overflow/invalid/canceled 不回退；连续 3 次可回退失败熔断 60 秒（成功清零），全部熔断返回 `UNAVAILABLE`；切换后改写请求 model 并按目标 MaxOutputTokens 收敛上限，成功事件标注实际 provider/model/Info，可见输出后不再切换。新增 `internal/provider/pool.go`：多 key least-recently-failed + round-robin，401/403/429 轮换并冷却 60 秒，5xx/超时不换 key，全冷却返回 `UNAVAILABLE`；`String`/`GoString`/stats 不含 key。Router 新增 `SetFallbacks`/`ResolveChain` 与共享 `BreakerRegistry`；factory 注册 `openai_responses`，`api_key_env`（标量或列表）与 `keys` 多 key 自动包装为 pool，`model.fallbacks` 接线，`auxiliary.<task>` 通过 `ResolveChain` 独立解析；config 新增 `StringList`、`ProviderConfig.keys`、`AuxModelConfig.fallbacks` 及保留字段校验、字面量密钥 warning；Runner 新增 `SummaryTarget`，压缩摘要、成本与 `usage_events` 使用辅助目标（子会话继续主模型），Runtime/chat/cron/subagent 装配辅助目标。测试覆盖请求 item/id 回放、图片/data URI/本地路径、SSE 契约与终态、非流式降级、fallback 错误表/可见输出/熔断/上限收敛、key 轮换/冷却/恢复/round-robin/密钥隐藏、router 链、factory 注册与装配、配置校验，以及压缩使用辅助目标（主 provider 0 调用、usage/成本归属正确）。新增 `docs/m3-responses-fallback.md`；`config.example.yaml`、README 与 CLAUDE.md 更新。`make check`、未缓存 `go test -race -count=1` 与五平台交叉编译通过。偏差/限制：fallback 不改变会话默认模型；熔断与 key 冷却仅进程内；无指数退避重试；辅助路由目前仅接入压缩；Responses 不实现 server tools/remote MCP/files/background/stored responses，`prompt_cache_key` 由调用方提供。下一步 M3-05。
 
 #### M3-05 Web Dashboard
 
@@ -1155,7 +1156,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 **与 M3/M4 的衔接**：
 
-- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）、M3-02（SSH）与 M3-03（Anthropic Messages Adapter）已完成，当前从 M3-04（OpenAI Responses Adapter、Fallback 与 Credential Pool）继续。
+- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）、M3-02（SSH）、M3-03（Anthropic Messages Adapter）与 M3-04（OpenAI Responses Adapter、Fallback 与 Credential Pool）已完成，当前从 M3-05（Web Dashboard）继续。
 - M3-05 Dashboard 必须通过 Local API 访问，不得直接打开/写 SQLite；若在 M5 前实现，按现有 Local API 契约设计，M5-06 后自动受益。
 - M4-01..M4-05 的 v1.0 发布流程不受 M5 影响；M4-02 的安装/服务管理只管理 `shelton serve`，不要求 v1.1 Gateway 已就绪。
 - M5 的 schema/迁移在 v1.0 发布后单独进入；不与 M3/M4 的数据库迁移混批，不做双写。
@@ -1385,6 +1386,7 @@ make check
 | 2026-12-01 | M3 | M3-01 Docker 执行后端 | done | 新增 `internal/env/docker` 加固单容器后端（read-only root、cap-drop ALL、no-new-privileges、pids limit、`--init`、默认 network none、tmpfs `/tmp`、workspace bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec`，文件工具在 bind mount 宿主侧复用 `local.Local` + `PathGuard`；启动/清理/超时/取消有界，启动失败与退出 `docker rm -f`；`app.newExecutionEnvironment` 接入 Runtime/cron/subagent，ssh 明确拒绝，配置校验 image/network；fake Docker CLI 单元与 app 装配测试 + 真实 Docker opt-in 集成测试（无 CLI/daemon/镜像时 skip）；`make check`、未缓存 race、五平台交叉编译通过；偏差：文件工具非逐文件 `docker exec`、每个 runtime/cron run/subagent 独立容器、Windows 宿主拒绝；本机无 Docker，真实集成未执行；下一步 M3-02 |
 | 2026-12-02 | M3 | M3-02 SSH 执行后端 | done | 新增 `internal/env/ssh`：系统 OpenSSH multiplex master（`-M -N -S`、`-O check/exit`、私有 `0700` control dir）、严格主机密钥/BatchMode/`known_hosts`/私钥路径（内容不读取不记录）、连接错误映射 `UNAVAILABLE`；远端 workspace 必须绝对存在且拒绝系统目录与 `$HOME/.ssh`、`$HOME/.shelton`、`/etc`；Exec/Start 经 master 执行，超时/取消杀死本地客户端进程组并有界输出；ReadFile/WriteFile/Stat/Glob/Grep 由远程 POSIX 辅助脚本完成，含 realpath containment、保护路径、原子写、offset/limit、1000 条 Glob、5000 候选 Grep，固定退出码映射 FILE_NOT_FOUND/FILE_TOO_LARGE/SECURITY/TOOL_ERROR/UNAVAILABLE；保留宿主审批与硬黑名单，忽略并警告 env_passthrough；`app.newExecutionEnvironment` 接入 ssh，配置新增 port/known_hosts/workspace；fake ssh CLI 与 app 装配测试 + `SHELTON_SSH_TEST_*` opt-in 真实集成测试；`make check`、未缓存 race、五平台交叉编译通过；偏差：无 SFTP、Glob/Grep 候选截断、逐文件 SSH Grep、远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离、cron workdir 仍本地解析、远端 kill 非同步；本机无 sshd，真实集成未执行；下一步 M3-03 |
 | 2026-12-02 | M3 | M3-03 Anthropic Messages Adapter | done | 新增 `internal/provider/anthropic`：system blocks、thinking/redacted_thinking 签名按序持久化与重放、tool_use/tool_result 分组（保留 `is_error`）、最多 3 个显式 `cache_control` 断点（API 上限 4，`cache_ttl` 5m/1h）、cache usage 归一化、SSE 增量解析（text/thinking/signature/input_json）、HTTP/SSE 错误分类与密钥脱敏、可见输出前单次非流式回退；factory 接入 `anthropic_messages`，config 校验 `cache_ttl`；golden 多轮请求、非流式响应 fixture 与 SSE 契约 fixture，覆盖断点数量/位置、思考重放、工具参数增量、事件错位/截断、错误映射、端点/请求头/降级/取消；新增 `docs/m3-anthropic-adapter.md`；`make check`、未缓存 race、五平台交叉编译通过；偏差：不支持 server tools/citations/files/batches，内置模型目录未收录 Claude 模型（32k/8k 保守元数据）；下一步 M3-04 |
+| 2026-12-02 | M3 | M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool | done | 新增 `internal/provider/openai_responses`：`/v1/responses` 端点解析、`instructions` + input items（user/assistant/tool、`function_call`/`function_call_output`、扁平 function tools、`prompt_cache_key`、`store:false`），message/function_call item id 持久化到 `Message.Extras["openai_responses_items"]` 并回放；响应与 SSE 共用组装，处理 text/refusal/reasoning delta 与 completed/incomplete/failed/error，usage 归一化（Input 含 cached、CacheRead 子集、Reasoning），可见输出前单次非流式回退、错误分类与密钥脱敏；新增 `internal/provider/fallback.go`（顺序链、429/5xx/auth/timeout/unavailable 可回退、连续 3 次失败熔断 60 秒、成功标注实际 provider/model/Info、可见输出后不切换、MaxTokens 收敛）；新增 `internal/provider/pool.go`（多 key least-recently-failed + round-robin、401/403/429 轮换、60 秒冷却、5xx 不换 key、密钥不泄漏）；Router `SetFallbacks`/`ResolveChain` + 共享熔断；factory 注册 responses、多 key 自动 pool、`model.fallbacks`、`auxiliary` 独立链；config 支持 `api_key_env` 列表、`keys`、`model.fallbacks`、`auxiliary.fallbacks`/保留字段校验与字面量密钥 warning；Runner `SummaryTarget` 使压缩摘要、成本与 usage 使用辅助目标；新增 `docs/m3-responses-fallback.md`；测试覆盖 Responses 映射/SSE/降级、fallback 策略/熔断、key 轮换/冷却、router/factory/config 与辅助压缩归属；`make check`、未缓存 race、五平台交叉编译通过；偏差：fallback 不改变会话默认模型、熔断/key 冷却仅进程内、无退避重试、辅助路由仅压缩；下一步 M3-05 |
 
 ---
 
