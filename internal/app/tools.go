@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -10,10 +9,11 @@ import (
 
 	"shelton/internal/approval"
 	"shelton/internal/config"
-	"shelton/internal/env/local"
+	"shelton/internal/env"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
+	"shelton/internal/observability"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/tool"
 	cronjobtools "shelton/internal/tool/builtin/cronjob"
@@ -32,36 +32,44 @@ import (
 type chatTools struct {
 	registry     *tool.Registry
 	processes    *processtools.Manager
+	environment  env.Environment
 	mcp          *mcpclient.Manager
+	logger       *slog.Logger
 	availability skillstore.Availability
 }
 
-// newChatTools builds the local execution environment and registers every
+// newChatTools builds the configured execution environment and registers every
 // built-in tool except the skills tools. Dangerous terminal commands use the
-// optional interactive approval broker; without one they fail closed. A nil
-// cronManager omits the cronjob tool.
+// optional interactive approval broker; without one they fail closed. A
+// container backend skips host-only approval prompts but still enforces the
+// hard blacklist. A nil cronManager omits the cronjob tool.
 func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
 	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
 	profileEnv map[string]string, version string, logger *slog.Logger) (*chatTools, error) {
-	backend := strings.TrimSpace(cfg.Terminal.Backend)
-	if backend != "" && backend != "local" {
-		return nil, model.NewError(model.CodeInvalidInput, "app.tools",
-			fmt.Sprintf("terminal backend %q is not implemented in this build; use \"local\"", backend))
-	}
 	workspace, err := filepath.Abs(strings.TrimSpace(cfg.Agent.Workspace))
 	if err != nil {
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.tools", err,
 			"agent.workspace %q", cfg.Agent.Workspace)
 	}
-	environment, err := local.New(local.Options{
-		WorkspaceRoot:  workspace,
-		EnvWhitelist:   cfg.Terminal.EnvPassthrough,
-		MaxOutputBytes: cfg.Terminal.MaxOutputChars,
-	})
+	environment, containerBackend, err := newExecutionEnvironment(ctx, cfg, workspace)
 	if err != nil {
-		return nil, model.WrapError(model.CodeInvalidInput, "app.tools", err)
+		return nil, err
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
+	var mcpManager *mcpclient.Manager
+	ok := false
+	defer func() {
+		if ok {
+			return
+		}
+		if mcpManager != nil {
+			mcpManager.Close()
+		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = processes.Close(closeCtx)
+		_ = environment.Close()
+	}()
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir: paths.ArtifactsDir(),
 		Logger:       logger,
@@ -69,10 +77,11 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 
 	timeout := time.Duration(cfg.Terminal.TimeoutSeconds) * time.Second
 	if err := terminaltools.Register(registry, terminaltools.Options{
-		Environment:    environment,
-		Processes:      processes,
-		DefaultTimeout: timeout,
-		Approvals:      approvals,
+		Environment:      environment,
+		Processes:        processes,
+		DefaultTimeout:   timeout,
+		Approvals:        approvals,
+		ContainerBackend: containerBackend,
 	}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
@@ -98,25 +107,18 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 		}
 	}
-	mcpManager, err := setupMCP(ctx, cfg, profileEnv, version, logger)
+	mcpManager, err = setupMCP(ctx, cfg, profileEnv, version, logger)
 	if err != nil {
-		_ = processes.Close(context.Background())
 		return nil, err
 	}
 	if mcpManager != nil {
 		if _, err := mcpManager.RegisterTools(registry, approvals); err != nil {
-			mcpManager.Close()
-			_ = processes.Close(context.Background())
 			return nil, model.WrapError(model.CodeInternal, "app.tools.mcp", err)
 		}
 	}
 
 	probe, err := registry.Freeze(ctx, "cli")
 	if err != nil {
-		if mcpManager != nil {
-			mcpManager.Close()
-		}
-		_ = processes.Close(context.Background())
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
 	availability := skillstore.Availability{
@@ -136,10 +138,13 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		availability.Tools[name] = true
 	}
 
+	ok = true
 	return &chatTools{
 		registry:     registry,
 		processes:    processes,
+		environment:  environment,
 		mcp:          mcpManager,
+		logger:       logger,
 		availability: availability,
 	}, nil
 }
@@ -178,7 +183,9 @@ func (c *chatTools) Freeze(ctx context.Context) (*tool.Set, error) {
 	return set, nil
 }
 
-// Close stops MCP servers and kills background processes.
+// Close stops MCP servers, kills background processes, then removes the
+// execution environment (including a Docker container). Processes must stop
+// before container removal so their final output can still be collected.
 func (c *chatTools) Close() {
 	if c == nil {
 		return
@@ -186,12 +193,18 @@ func (c *chatTools) Close() {
 	if c.mcp != nil {
 		c.mcp.Close()
 	}
-	if c.processes == nil {
-		return
+	if c.processes != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = c.processes.Close(ctx)
+		cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = c.processes.Close(ctx)
+	if c.environment != nil {
+		if err := c.environment.Close(); err != nil && c.logger != nil {
+			c.logger.Warn("close execution environment",
+				observability.Component("app.tools"),
+				observability.Err(err))
+		}
+	}
 }
 
 func cloneBoolMap(source map[string]bool) map[string]bool {

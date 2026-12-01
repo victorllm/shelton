@@ -12,7 +12,6 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/approval"
 	"shelton/internal/config"
-	"shelton/internal/env/local"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
@@ -260,13 +259,9 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, err := local.New(local.Options{
-		WorkspaceRoot:  workspace,
-		EnvWhitelist:   e.cfg.Terminal.EnvPassthrough,
-		MaxOutputBytes: e.cfg.Terminal.MaxOutputChars,
-	})
+	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, workspace)
 	if err != nil {
-		return nil, nil, model.WrapError(model.CodeInvalidInput, "app.subagent.tools", err)
+		return nil, nil, err
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var cleanupOnce sync.Once
@@ -292,8 +287,10 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 		Processes:      processes,
 		DefaultTimeout: time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
 		// Children are headless; the broker denies anything the allowlist does
-		// not cover and can never bypass the hard blacklist.
-		Approvals: e.approvals,
+		// not cover and can never bypass the hard blacklist. Container children
+		// skip host prompts because the container is the boundary.
+		Approvals:        e.approvals,
+		ContainerBackend: containerBackend,
 	}); err != nil {
 		return fail(err)
 	}

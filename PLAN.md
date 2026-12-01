@@ -1,11 +1,11 @@
 # Shelton 执行计划（Implementation Plan）
 
 - 依据：[design.md](./design.md) v0.1
-- 计划版本：v0.1
-- 日期：2026-11-25
+- 计划版本：v0.2（2026-12-01 增加 v1.1 / M5 Gateway Foundation）
+- 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
-- 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）
+- 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M5（v1.1）计划已追加但尚未开始，当前执行顺序为 M3-02 → M4-05
 
 ---
 
@@ -111,7 +111,7 @@ CLI 输入 → config → provider（OpenAI-compatible）→ Agent 循环
 - MCP 工具。
 - 7×24 常驻、审计、用量统计、崩溃恢复。
 
-M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
+M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后的 v1.1 Gateway Foundation，不阻塞 v1.0，也不改变 M3-02 的优先级。
 
 ### 2.3 并行工作流
 
@@ -126,6 +126,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 | E. Automation | cron、子 Agent、MCP | M2 |
 | F. Hardening | Docker/SSH、Dashboard、Hub、Curator | M3 |
 | G. Release | 跨平台、安装、文档、性能、发布 | M4 |
+| H. Gateway Foundation | Gateway Core、Local Channel、持久 Inbox/Outbox | M5（v1.1） |
 
 ### 2.4 技术基线（M0 锁定）
 
@@ -152,9 +153,14 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 | M2 | Phase 2 | 约 20 人日 | 常驻运行时 + Telegram + cron + 子 Agent + MCP | 7×24 常驻；MVP demo |
 | M3 | Phase 3 | 约 16 人日 | Docker/SSH、更多 provider、Dashboard、Hub | 不可信任务可隔离；成本可观测 |
 | M4 | Phase 4 | 约 8 人日 | 跨平台、安装、文档、稳定性、v1.0 | 干净机器 5 分钟跑通 |
-| **合计** | | **约 78 人日** | | |
+| M5（v1.1，v1.0 后） | §26 Gateway-centric | 约 22 人日 | Gateway 控制面、Local Channel、持久 Inbox/Outbox | 所有入口/出口经 Gateway；崩溃不丢入站与最终回复 |
+| **v1.0 合计（M0–M4）** | | **约 78 人日** | | |
+| **v1.1 追加（M5）** | | **约 22 人日** | | |
+| **总计** | | **约 100 人日** | | |
 
-> 上述为按任务自下而上的估算；单人按 5 天/周计约 15–17 周（含 20% 缓冲约 18–20 周）。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
+> 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
+>
+> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前下一任务 M3-02 的优先级。
 
 ---
 
@@ -711,7 +717,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M3-01 Docker 执行后端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-01）
 - 依赖：M1-03
 - 设计依据：design.md §12.4、§17.4
 - 内容：
@@ -722,6 +728,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/env/docker` + 集成测试（CI 无 Docker 时 skip）。
 - 验收：容器内命令/文件工具正常；越权路径不可写；退出清理容器。
 - 预估：2d
+- 完成备注：新增 `internal/env/docker`：每个环境一个长生命周期加固容器（`--read-only`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、`--pids-limit=256`、`--init`、默认 `--network=none`、受限 tmpfs `/tmp`、workspace 以宿主绝对路径 bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec --workdir ... /bin/sh -c ...`，文件工具在 bind mount 宿主侧复用 `local.Local`（同一 `PathGuard`、原子写与错误分类）；`Start`/`Kill`、命令超时与取消、启动超时、`docker rm -f` 清理与幂等 `Close` 均已实现；容器后端跳过宿主审批但先执行硬黑名单。新增 `app.newExecutionEnvironment` 统一选择 local/docker，ssh 明确报 `INVALID_INPUT`；standalone chat/Runtime 共享一个环境，cron 每个 run、subagent 每个 child 各自创建并在结束时清理。配置校验 `terminal.docker.image`/`network` 并拒绝 0 字节/非法值；workspace 拒绝 `/`、`/proc`、`/sys`、`/dev`、`/etc`、`/run`、`/boot`、`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`、`/var/lib/docker`、`/var/lib/containerd` 等系统目录，同时对配置路径与符号链接解析结果检查（覆盖 macOS `/etc`→`/private/etc`、`/var`→`/private/var` 别名），白名单 env 以不带值的 `--env NAME` 传递以避免密钥进入 argv；fake Docker CLI 测试覆盖加固参数、exec cwd/env、退出码/超时/取消/daemon 错误、后台 kill、文件边界、启动失败清理与立即退出，app 测试覆盖 Runtime 启动/关闭与 cron 脚本清理；真实 Docker 集成测试覆盖 pwd、双向文件可见、绝对路径、越权拒绝、只读 root、`/tmp` 可写、`NoNewPrivs`、无网络、后台 kill 与容器删除，CLI/daemon/镜像缺失时 skip；新增 `docs/m3-docker-backend.md`。`make check`、未缓存 race 与五平台交叉编译通过；本机无 Docker，真实集成测试未执行。偏差：文件操作按 design 的 Environment 契约走 workspace bind mount 宿主侧，而非逐文件 `docker exec`（为复用 PathGuard/原子写/错误分类）；容器按 Runtime/cron run/subagent 分别创建，而非整个 profile 共享一个；Windows 宿主明确拒绝 Docker 后端。下一步 M3-02。
 
 #### M3-02 SSH 执行后端
 
@@ -857,6 +864,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - systemd unit、launchd plist、Docker Compose 示例。
   - 升级/备份/恢复文档与命令。
 - 产出：`scripts/`、`deploy/`、文档。
+- 备注（2026-11-29）：根目录 `install.sh` 已提前提供从源码 checkout 安装 CLI：默认 `make build`，也支持 `--binary`/`--no-build`；创建 `0700` profile 与 `0600` config/.env，不覆盖已有文件，不安装或启动服务。curl 下载/校验安装、systemd/launchd/Compose 示例与升级/备份/恢复文档仍待本任务完成。
 - 验收：干净容器/VM 按文档安装成功；systemd 重启自动恢复。
 - 预估：1.5d
 
@@ -902,6 +910,257 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 ---
 
+### M5：Gateway Foundation（v1.1，v1.0 之后）
+
+**版本定位**：v1.0 仍由 M3/M4 定义；M5 是 v1.0 发布之后的 v1.1“Gateway Foundation”。目标是把 Gateway 从“消息平台适配层”提升为统一控制面，让 CLI、attach、Local API、Telegram、Webhook、cron 与 subagent 共享同一条准入、路由、执行和投递路径。ACP 与 Web Dashboard 的 Gateway 化属于 v1.2，不在本阶段。
+
+**目标**：
+
+- 所有入口产生统一 `Envelope`，携带经过验证的 `Principal`、`Binding` 与幂等键。
+- 所有出站先写持久 `Outbox`，由 Channel 发送；没有绕过 outbox 的平台发送路径。
+- 所有命令经过统一 Command Service，CLI 与 Telegram 的 `/new`、`/stop`、`/queue`、`/approve` 语义一致。
+- cron/subagent 改为 internal origin，结果经 Gateway/outbox 投递，不再直接调用平台。
+- v1.0 的 CLI、attach、Telegram、Webhook、cron 与 subagent 行为不回归；升级后可回滚。
+- kill -9、超时与重复入站后，入站不丢、非幂等副作用不重复、最终回复可恢复。
+
+**范围**：
+
+- Gateway Core 契约：Envelope、Principal、Binding、Channel、Internal Origin、Admission、Router、Delivery。
+- 现有 Telegram/Webhook 包装为 Channel；Local API/CLI/attach 接入 Local Channel。
+- 统一 Command Service 与审批 Presenter 抽象。
+- 持久 Inbox/Outbox、租约、幂等、重试、`unknown` 和解、事件游标。
+- cron/subagent internal origin 接入。
+- 迁移、回滚开关、可观测性、限流与安全语料。
+- 文档、集成 demo、崩溃/soak 验证与 v1.1 门禁。
+
+**非目标**：
+
+- ACP 与 Web Dashboard 的 Gateway 化（v1.2；M3-05 Dashboard 只要求走 Local API）。
+- 新消息平台、语音、浏览器、OS 服务、多级 Agent、向量库、事件溯源、微服务、多租户/RBAC。
+- 修改既有 canonical message schema、prompt 分层、工具语义或审批底线。
+- 重写 Telegram/Webhook 协议实现；本阶段只做包装、契约与路由。
+
+**迁移原则**：Strangler（先包装后替换）、No dual write（同一时刻只有一条路径写 canonical messages）、Additive schema（只增表/字段，迁移前备份）、Contract tests first、Behavior parity（G1–G3 不改变用户可见行为）、Feature flag 可回滚。详细顺序见 `design.md` §26.11。
+
+> M5 任务批次覆盖 §26.11 的 G0–G4 与 G6 的限流/观测部分；为减少二次接线，Inbox/Outbox 的持久化骨架与 Local/Internal Origin 同期落地，但 G1–G3 的用户可见行为保持不变，完整恢复/unknown 语义在 M5-10 收口。G5（ACP/Web）不在 v1.1。
+
+#### M5-00 设计冻结与任务切分
+
+- [ ] 状态：todo
+- 依赖：M4-05（代码启动）；设计冻结可在 M3-09 后预研
+- 设计依据：design.md §26.1–§26.17
+- 内容：
+  - 冻结 §26.16 的待确认项：binding 默认模式、命令/审批优先级、outbox 租约与重试参数、`gateway_events` 保留期、表名/迁移编号、ACP 无内核行为、Dashboard 写权限。
+  - 确认 v1.1 功能开关（例如 `gateway.control_plane`）与回滚边界；定义 Envelope/Principal/Binding/Channel 的 JSON 形状、大小上限和结构化错误码。
+  - 建立 Channel/Inbox/Outbox 契约测试 fixture 与 v1.1 验收清单；明确哪些旧路径暂时保留。
+  - 只写设计与测试骨架，不改变运行时行为。
+- 产出：定稿决策记录、契约 fixture、任务依赖确认。
+- 验收：§26.16 所有阻塞项有结论或明确延后；设计变更经用户确认；`make check` 不回归；无行为变化。
+- 预估：0.5d
+
+#### M5-01 Gateway Core 契约与骨架
+
+- [ ] 状态：todo
+- 依赖：M5-00
+- 设计依据：design.md §26.2–§26.7、§26.10
+- 内容：
+  - 在 `internal/gateway` 内定义稳定的 Envelope、Principal、Binding、Channel、InternalOrigin、Capabilities、Admission、Router、Delivery 接口与小接口组合。
+  - Envelope 校验：必填字段、方向/类型枚举、幂等键、文本/附件上限、敏感字段拒绝；Principal 只能由已验证的鉴权材料构造。
+  - 定义 Channel 错误分类（可重试/不可重试/限流/能力不支持）与 `Health` 状态；提供 fake channel 与契约测试。
+  - 增加默认关闭的功能开关；现有 Telegram/Webhook/Local API 路径保持原行为。
+- 产出：Gateway Core 接口、校验器、fake channel、契约测试。
+- 验收：fake channel 可完成一条 Envelope 的入站→准入→路由→出站闭环；adapter 不能通过接口直接写 Store 或调用 Runtime；现有 gateway 测试全过；`-race` 通过。
+- 预估：2d
+
+#### M5-02 Telegram 与 Webhook 包装为 Channel
+
+- [ ] 状态：todo
+- 依赖：M5-01
+- 设计依据：design.md §26.7、§13
+- 内容：
+  - 将现有 Telegram/Webhook adapter 包装为 external Channel：入站规范化字段映射到 Envelope，保留 message id、附件引用、topic/thread 与鉴权材料。
+  - 能力声明映射（文本上限、Markdown、媒体、线程、审批、流式/typing）；出站通过 Channel `Send`，保留签名回调和限流重试。
+  - 保持 pairing、Authorizer、webhook HMAC、附件下载与敏感文件阻断不变；不在 adapter 中解析业务命令。
+  - 行为对照测试：同一消息在旧路径与新路径产生相同 user/assistant 结果和审计事件。
+- 产出：Telegram/Webhook Channel 适配层 + 契约/回归测试。
+- 验收：现有 gateway 测试全过；adapter 不直接调用 Runtime；入站幂等键稳定；无能力时按契约降级或结构化失败；功能开关可回退。
+- 预估：2d
+
+#### M5-03 Principal 与 Binding 持久化
+
+- [ ] 状态：todo
+- 依赖：M5-01
+- 设计依据：design.md §26.5–§26.6、§9
+- 内容：
+  - 按 M5-00 定稿实现 additive 迁移：优先扩展现有 `session_bindings`/pairing 数据，必要时新增 `gateway_principals`/`gateway_bindings`；不建立平行的 canonical 事实源。
+  - Principal 解析：本地 socket/回环 token → `local_owner`；Telegram 配对/allowlist → `external_user`；Webhook HMAC → `service`；cron/subagent → `system`；禁止使用 payload 自报身份。
+  - Binding 解析顺序：精确 `(channel, account, peer, thread)` → 受控 thread 回退 → 显式 unified → 按策略新建或拒绝；默认 `isolated`，跨 principal 复用必须显式授权并审计。
+  - 保留 session key 构造规则与 `session_bindings` 兼容；`/new`、`/resume`、压缩子段不改变路由语义。
+- 产出：迁移、Principal/Binding repository、解析器与测试。
+- 验收：迁移幂等且可备份/恢复；既有会话 key 与历史可读；伪造身份、重放、跨 principal 复用测试通过；binding 变更写入审计。
+- 预估：1.5d
+
+#### M5-04 持久 Inbox
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-03
+- 设计依据：design.md §26.8、§26.12
+- 内容：
+  - 新增 `gateway_inbox`（或 M5-00 定稿的等价表）：envelope 引用、幂等键、principal、binding、状态、租约、尝试次数、错误摘要与时间戳。
+  - 状态机：`received → admitted → queued → dispatched → running → completed`，终态 `rejected`/`expired`/`failed`/`cancelled`，异常 `unknown`；所有转移校验前置状态。
+  - 幂等唯一约束、租约领取/续租/过期、队列上限与背压、排队超时；Actor mailbox 只作为 inbox 的投影，不引入第二套队列事实。
+  - 启动恢复与 kill -9 测试：已接收但未执行、已分发未完成、执行中崩溃的事件分别进入可恢复状态。
+- 产出：inbox repository、状态机、消费者/租约 worker、测试。
+- 验收：重复入站只执行一次；容量/超时拒绝有结构化原因；kill -9 后不丢已持久化入站；非法状态转移被拒绝；`-race` 通过。
+- 预估：2d
+
+#### M5-05 统一 Command Service
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-03、M1-11
+- 设计依据：design.md §26.2、§26.10、§13.4
+- 内容：
+  - 以 Envelope 为输入，复用 `internal/command` 注册表，统一执行 `/new`、`/stop`、`/status`、`/queue`、`/approve`、`/deny`、`/help`、`/compact`、`/<skill>` 等命令。
+  - 统一优先级与运行中策略：审批/停止旁路、只读状态次之、普通消息再次、idle-only 命令在运行中拒绝；未知斜杠先尝试技能展开，不进入模型。
+  - 抽象审批 Presenter：命令只产生审批请求/决定，Broker 仍是唯一决策点；审批绑定 `approval_id`、`session_key` 与 principal。
+  - CLI、Telegram、Local API 共用同一套命令语义与错误码。
+- 产出：Command Service、Presenter 接口、跨入口对照测试。
+- 验收：同一命令在 CLI 与 Telegram 的行为/错误一致；不能跨 session 批准；命令不重复执行；现有命令测试全过。
+- 预估：1.5d
+
+#### M5-06 Local Channel 与 CLI/attach 接入
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-04、M5-05
+- 设计依据：design.md §26.7.1、§26.11 G2
+- 内容：
+  - Local API/Unix socket 与回环 TCP 包装为 local Channel；连接鉴权材料解析为 `local_owner`，禁止仅凭 payload 声明本地身份。
+  - `attach` 与交互式 `chat` 通过 Local Channel/Command Service 工作；`chat --standalone` 使用嵌入式 Gateway；attach 仍不直接打开 DB。
+  - 保留现有 Local API 协议与 SSE 事件；断线重连、session key、审批路由和 `/new`/`/stop`/`/queue` 行为不变。
+  - 本地命令与 gateway 命令共享实现，避免两套语义。
+- 产出：Local Channel、CLI/attach 接线、兼容性测试。
+- 验收：现有 CLI/attach/serve 测试全过；CLI 与 Telegram 的 `/new`/`/stop`/`/queue`/`/approve` 行为一致；attach 不能批准其他 session；无 DB 直连旁路。
+- 预估：2d
+
+#### M5-07 持久 Outbox
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-02、M5-04
+- 设计依据：design.md §26.9、§26.12
+- 内容：
+  - 新增 `gateway_outbox`（或定稿等价表）：目标 channel/peer/thread、envelope 引用、幂等键、状态、租约、重试时间、尝试次数、平台 receipt、错误摘要。
+  - 状态机：`pending → sending → sent`，异常 `retry_wait`/`failed`/`dead`/`cancelled`/`unknown`；至少一次投递 + 幂等键，不承诺 exactly-once。
+  - 所有平台发送改为 outbox worker 调用 Channel `Send`；支持能力降级、限流、指数退避、`Retry-After`、有界重试和死信；outbox 不存密钥/完整凭据。
+  - 启动恢复、租约过期、发送结果不确定时的 `unknown` 处理；重复发送由幂等键与平台 message id 抑制。
+- 产出：outbox repository、worker、Channel 发送接线、测试。
+- 验收：没有绕过 outbox 的发送路径；kill -9 后 pending/unknown 可恢复；重复投递不产生重复用户可见消息；队列上限与 dead 可观测；`-race` 通过。
+- 预估：2d
+
+#### M5-08 Cron Internal Origin
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-07
+- 设计依据：design.md §26.7.2、§14
+- 内容：
+  - cron 调度、解析、运行记录与工具预设保持不变；将 job 完成事件作为 internal origin 事件交给 Gateway。
+  - 使用 `system` principal 与受限 scope；结果按 job 的 delivery target 解析 binding → outbox；无投递目标时保留在原会话/记录，不直接调用平台。
+  - 无头审批继续遵循 `approvals.cron_mode`；system principal 不能自行批准高风险动作。
+  - 启动恢复：已运行但未投递的结果可重新进入 outbox；被抢占的 run 不重跑。
+- 产出：cron origin 适配、投递接线、恢复测试。
+- 验收：cron 结果只经 outbox 发送；重启后待投递结果可恢复；现有 cron/engine/executor 测试全过；不改变调度语义。
+- 预估：1.5d
+
+#### M5-09 Subagent Internal Origin
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-07
+- 设计依据：design.md §26.7.2、§15
+- 内容：
+  - subagent worker pool、隔离工具集、结果摘要与父会话通知语义保持不变；批次完成事件改为 internal origin 事件。
+  - 父会话通知经 Gateway/Inbox 投递，按 `task_index` 排序，只含 summary；可选外部投递解析 binding 后走 outbox。
+  - 使用 `system` principal 与受限 scope；不能批准高风险动作；子会话审计与取消语义不变。
+- 产出：subagent origin 适配、通知/投递接线、测试。
+- 验收：父会话收到顺序正确的摘要；重启后待通知/待投递可恢复；现有 subagent 测试全过；无直接平台调用。
+- 预估：1.5d
+
+#### M5-10 恢复、幂等与事件游标
+
+- [ ] 状态：todo
+- 依赖：M5-04、M5-07、M5-08、M5-09
+- 设计依据：design.md §26.8–§26.10、§26.12
+- 内容：
+  - 统一启动恢复顺序：Channel 停止接收 → inbox/outbox worker 恢复 → Runtime/Actor 重建 → 租约回收 → unknown 和解。
+  - 租约过期、worker 崩溃、发送结果不确定、重复入站/出站的统一对账；明确哪些副作用可重试、哪些必须人工/策略处理。
+  - 增加有界事件游标/序号，支持 SSE 断线重放和 `gateway_events` 观测投影；游标不是 canonical message 存储。
+  - 故障注入：kill -9、超时、重复投递、租约抢占、数据库重启。
+- 产出：恢复协调器、和解逻辑、事件游标、故障测试。
+- 验收：所有状态机可从持久状态恢复；重复入站不重复执行；outbox 不丢最终回复；游标可续传；`-race` 与崩溃测试通过。
+- 预估：2d
+
+#### M5-11 可观测性、安全与限流
+
+- [ ] 状态：todo
+- 依赖：M5-04、M5-07、M5-10
+- 设计依据：design.md §26.13–§26.14、§17、§19
+- 内容：
+  - 结构化事件：`gateway.inbound/admitted/rejected/dispatched/delivery.*/approval.*/error`；inbox/outbox 深度、最老等待、重试率、dead、unknown。
+  - `/healthz` 增加 channel 健康、inbox/outbox worker 与积压阈值；轻量指标先经 healthz/status 暴露，Prometheus `/metrics` 仍按后续任务评估。
+  - 限流与上限：每 principal/channel 入站速率、队列容量、body/附件大小、重放窗口；附件只用引用并受 PathGuard 约束。
+  - 安全语料：伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 返回值。
+- 产出：指标/事件、健康检查、限流器、安全测试与审计接线。
+- 验收：指标与健康状态可读；超限返回结构化拒绝；审计/日志无密钥；安全语料全过；现有安全策略不放宽。
+- 预估：2d
+
+#### M5-12 集成、迁移与 v1.1 门禁
+
+- [ ] 状态：todo
+- 依赖：M5-00..M5-11
+- 设计依据：design.md §26.11、§26.15、§24
+- 内容：
+  - 全入口 demo：CLI、attach、Local API、Telegram fake、Webhook、cron、subagent 均产生 Envelope，最终回复经 outbox。
+  - v1.0 → v1.1 迁移演练：备份、additive migration、功能开关、回滚到旧路径；保留历史 session/binding 可读。
+  - kill -9/崩溃/重复投递/租约恢复/soak 与行为对照测试；确认 v1.0 功能无回归。
+  - 更新 `docs/`、配置样例、运维/回滚说明与 v1.1 发布清单。
+- 产出：M5 集成 demo、迁移/回滚报告、文档、v1.1 release candidate。
+- 验收：§26.15 中适用于 v1.1 的验收（1–5、7–10）全部满足；ACP/Web 相关第 6 条留到 v1.2；所有入口/出口统一路径；`make check`、race、崩溃/soak、安全语料通过；无已知 P0；文档可复现。
+- 预估：1.5d
+
+**M5 内部里程碑**：
+
+| 里程碑 | 包含任务 | 结果 |
+|---|---|---|
+| M5-A 设计冻结 | M5-00 | §26.16 决策定稿，契约 fixture 就绪 |
+| M5-B Core Ready | M5-01、M5-02、M5-03 | 现有 Telegram/Webhook 被包装；Principal/Binding 可用；行为不变 |
+| M5-C Local + Commands | M5-04、M5-05、M5-06 | CLI/attach 走 Local Channel；命令语义统一 |
+| M5-D Reliable | M5-07、M5-08、M5-09、M5-10、M5-11、M5-12 | 持久 outbox、内部 origin、恢复/安全、v1.1 门禁 |
+
+**M5 依赖与并行**：
+
+- M5-01 完成后，M5-02、M5-03 可并行；M5-04/M5-05 在 M5-03 后并行。
+- M5-06 需要 M5-03/M5-04/M5-05；M5-07 需要 M5-04 与 M5-02。
+- M5-08/M5-09 在 M5-07 后并行；M5-10 依赖它们；M5-11 可与 M5-10 后半段并行（接口先定）。
+- M5-12 依赖全部任务；预计总工期约 22 人日，单人约 5–6 周，2 人并行约 3–4 周。
+
+**v1.1 发布门禁**：
+
+- [ ] 所有入口产生 Envelope（principal/binding/idempotency key 完整），所有出站先写 outbox。
+- [ ] CLI/attach/Telegram/Webhook 命令与审批行为一致；cron/subagent 不再直接投递。
+- [ ] kill -9 后入站不丢、非幂等副作用不重复、最终回复可恢复；重复入站/发送被幂等抑制。
+- [ ] v1.0 数据迁移、备份、回滚演练通过；现有 Local API 协议无需破坏性修改。
+- [ ] `make check`、`go test -race ./...`、崩溃/soak、安全语料通过；无已知 P0。
+- [ ] 文档包含 Gateway 契约、迁移/回滚、队列运维与已知限制。
+- [ ] 明确未实现 ACP/Web/新平台，且没有宣称这些能力可用。
+
+**与 M3/M4 的衔接**：
+
+- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）已完成，当前从 M3-02（SSH）继续。
+- M3-05 Dashboard 必须通过 Local API 访问，不得直接打开/写 SQLite；若在 M5 前实现，按现有 Local API 契约设计，M5-06 后自动受益。
+- M4-01..M4-05 的 v1.0 发布流程不受 M5 影响；M4-02 的安装/服务管理只管理 `shelton serve`，不要求 v1.1 Gateway 已就绪。
+- M5 的 schema/迁移在 v1.0 发布后单独进入；不与 M3/M4 的数据库迁移混批，不做双写。
+- 若需要提前验证方向，最多在 M3-09 后开展 M5-00 的设计冻结；M5-01 起的代码实现等待 v1.0 发布。
+
+---
+
 ## 5. 关键路径与依赖
 
 ### 5.1 关键路径
@@ -928,7 +1187,18 @@ M0-01 骨架
   → M2-05 Cron
   → M2-10 MVP 门禁
   → M4-01 跨平台
-  → M4-05 发布
+  → M4-05 v1.0 发布
+  → M5-00 设计冻结
+  → M5-01 Gateway Core
+  → M5-03 Principal/Binding
+  → M5-04 持久 Inbox
+  → M5-05 Command Service
+  → M5-06 Local Channel
+  → M5-07 持久 Outbox
+  → M5-08 Cron / M5-09 Subagent
+  → M5-10 恢复/幂等
+  → M5-11 可观测性/安全
+  → M5-12 v1.1 门禁
 ```
 
 ### 5.2 可并行任务
@@ -937,6 +1207,8 @@ M0-01 骨架
 - M1-06 Prompt / M1-07 Memory / M1-08 Skills 可与 M1-03/04/05 工具安全线并行（接口先定）。
 - M2-03 Telegram / M2-04 Webhook / M2-05 Cron / M2-06 Subagent / M2-07 MCP 在 M2-01 完成后可并行。
 - M3-01 Docker / M3-02 SSH 可并行；M3-03/04 provider 可并行；M3-05 Dashboard / M3-06 Hub / M3-07 Curator 可并行。
+- M5-02 Telegram/Webhook 包装与 M5-03 Principal/Binding 在 M5-01 后并行；M5-04 Inbox 与 M5-05 Command Service 在 M5-03 后并行。
+- M5-08 Cron / M5-09 Subagent 在 M5-07 后并行；M5-10 依赖两者；M5-11 可在 M5-10 后半段并行（接口先定）。
 
 ### 5.3 依赖冻结点（接口先定）
 
@@ -953,6 +1225,11 @@ M0-01 骨架
 | `ContextEngine` | M1-09 开始前 | M1-09 |
 | `PlatformAdapter` | M2-03 开始前 | M2-03 |
 | `SessionActor` 命令 | M1-10 开始前 | M1-10 |
+| `Gateway Envelope/Principal/Binding` | M5-01 开始前 | M5-01、M5-03 |
+| `Channel`/`InternalOrigin` | M5-01 开始前 | M5-01、M5-02 |
+| `Inbox` 状态机 | M5-04 开始前 | M5-04 |
+| `CommandService`/审批 Presenter | M5-05 开始前 | M5-05 |
+| `Outbox` 状态机 | M5-07 开始前 | M5-07 |
 
 ---
 
@@ -983,19 +1260,20 @@ make check
 | M2 | gateway fake、cron 时钟、subagent、MCP fake、soak | Telegram + cron + 子 Agent | 授权/配对/审计 | 常驻部署/配置 |
 | M3 | provider 契约、docker/ssh、dashboard e2e、hub 扫描 | 容器任务/fallback/Dashboard | 容器加固/SSRF/导入 | Dashboard/Hub/安全 |
 | M4 | 跨平台 build、benchmark、故障演练 | 干净安装/升级/恢复 | 发布审计 | 完整用户文档 |
+| M5（v1.1） | Envelope/Channel 契约、inbox/outbox 状态机、kill -9、race | CLI/attach/Telegram fake/cron/subagent 全入口 | principal 伪造/重放/跨 session 审批/队列洪水/outbox 泄漏 | Gateway 契约/迁移/回滚 |
 
 ### 6.3 测试矩阵
 
 | 类型 | 覆盖 | 何时做 |
 |---|---|---|
 | 单元测试 | 纯函数、解析器、校验器、脱敏、路径 | 每个任务 |
-| 契约测试 | provider 请求/响应/SSE；MCP JSON-RPC | M0-07、M1-01、M2-07、M3-03/04 |
+| 契约测试 | provider 请求/响应/SSE；MCP JSON-RPC；Gateway Envelope/Channel | M0-07、M1-01、M2-07、M3-03/04、M5-01/02/06 |
 | Golden 测试 | system prompt、压缩摘要结构、工具 schema | M0-08、M1-06、M1-09 |
-| 存储集成 | 迁移、FTS、CJK、并发写、血缘 | M0-06、M1-09、M2-08 |
-| 安全语料 | 审批、黑名单、路径穿越、SSRF、注入、密钥 | M1-05、M1-07、M1-12、M3-06 |
-| 并发/竞态 | SessionActor、工具并行、LRU、cron | M1-10、M2-05、M2-10 |
-| E2E | CLI、attach、serve、Telegram fake、Dashboard | M0-11、M1-12、M2-10、M3-05/09 |
-| 故障注入 | 断网、429、kill -9、磁盘满、DB 损坏 | M2-10、M4-04 |
+| 存储集成 | 迁移、FTS、CJK、并发写、血缘；Principal/Binding/Inbox/Outbox | M0-06、M1-09、M2-08、M5-03/04/07 |
+| 安全语料 | 审批、黑名单、路径穿越、SSRF、注入、密钥；principal 伪造/重放/队列洪水 | M1-05、M1-07、M1-12、M3-06、M5-11 |
+| 并发/竞态 | SessionActor、工具并行、LRU、cron、inbox/outbox worker/租约 | M1-10、M2-05、M2-10、M5-04/07/10 |
+| E2E | CLI、attach、serve、Telegram fake、Dashboard；Gateway 全入口 | M0-11、M1-12、M2-10、M3-05/09、M5-12 |
+| 故障注入 | 断网、429、kill -9、磁盘满、DB 损坏；重复入站/租约过期 | M2-10、M4-04、M5-10/12 |
 | 性能 | 启动、内存、100 会话、压缩、搜索 | M4-04 |
 
 ---
@@ -1017,6 +1295,9 @@ make check
 | 技能/记忆污染 | 行为退化、超限 | 扫描、去重、Curator、人工审查 | M1/M3 |
 | Windows 兼容 | 进程组/PTY 失败 | 构建标签；v1 以 Linux/macOS 为主，WSL 文档 | M4 |
 | 依赖失控 | 引入大框架/cgo/外部服务 | 依赖审查；标准库优先；CGO off | 全程 |
+| Gateway 状态机卡住/重复投递 | inbox/outbox 积压、unknown 增加、重复回复 | 单写者、显式状态机、租约/幂等键、kill -9 与对账测试；先冻结契约再实现 | M5 |
+| 迁移期双路径回归 | 同一消息被旧/新路径处理，或历史 binding 丢失 | feature flag + no dual write + contract/行为对照；先包装后替换；保留回滚 | M5 |
+| v1.1 范围膨胀 | 提前做 ACP/Web/新平台 | M5 非目标；新能力必须新增 PLAN 任务并经用户确认 | M5 |
 
 ---
 
@@ -1098,6 +1379,8 @@ make check
 | 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
 | 2026-11-29 | M2 | M2-09 用量、成本、审计与 doctor | done | 迁移 0004 新增 `usage_events`/`approvals`/`tool_audit`（`tool_audit` 含 turn/tool call，`approvals` 含调用方提供的 tool call 关联）；`model` 新增 usage/audit 记录与过滤器；`provider` 按百万 token 定价并在 factory 注册，缓存 token 从 input 费率中扣除；`Store.RecordUsage` 原子更新会话聚合并写逐次事件，`QueryUsage` 支持时间/session/model 过滤与按模型/会话/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 只存脱敏摘要，审批请求先插入、决定后 upsert；只读 `OpenReadOnly`/`Inspect`（quick_check/schema/大小/WAL）支持 serve 运行时诊断；Runner 记录每次模型调用（含压缩）和每个工具调用的 turn/tool call 审计；`app.auditSink` 输出每日 JSONL（`0700`/`0600`、Detail 脱敏截断）并镜像 turn/压缩/错误/审批/cron/子 Agent/gateway 拒绝事件，best-effort 不阻塞 turn；`shelton usage`（today/session/model/since/until/json，退出码 0/1/2）；`shelton doctor`（profile/config/.env/DB/迁移/锁/磁盘/可选 provider 连通性，退出码 0/1/2，JSON）；`GET /healthz` 认证旁路，DB/profile 锁/gateway/cron 检查，仅 error 返回 503；`docs/m2-observability.md` 与定价示例；`make check`/未缓存 test+race/五平台交叉编译通过；限制：无 `/metrics`、预算停止、JSONL 轮转，Windows 磁盘检查 skip，成本依赖配置定价；下一步 M2-10 |
 | 2026-11-29 | M2 | M2-10 M2 集成、Soak 与 MVP 门禁 | done | `TestM2MVPDemo` 真实二进制 demo（serve/local API/write_file/cronjob/HMAC webhook/healthz/SIGINT + usage/cron/audit/doctor 离线校验）；`TestM2ServeSoak` opt-in soak harness（真实 serve、多 local API 会话、`every 1m` cron、`/proc` RSS/线程/FD、DB/WAL、healthz goroutine、资源趋势/退出/WAL/usage/cron 断言、JSON 报告，`make soak`/`scripts/soak.sh`）；`m2_gate_test` 覆盖 429/断网恢复、并行子 Agent 隔离、审计写失败 best-effort；healthz runtime gauge + `Client.HealthReport`；doctor 磁盘 probe 注入；修复 `openai_chat` 断网误判 canceled；10m 缩放 soak 1783 turns/0 失败/10 cron runs/退出后 WAL 0；`make check`/未缓存 test+race/五平台/`make mvp-demo` 通过；偏差：72h 与真实 Telegram 手工留发布前；下一步 M3-01 |
+| 2026-12-01 | — | design.md §26 Gateway-centric 提案与 v1.1/M5 计划 | planned | 方向已确认；§26 记录职责边界、Envelope/Principal/Binding、Inbox/Outbox、Channel 契约与分阶段迁移；`PLAN.md` 追加 M5-00..M5-12（约 22 人日）与 v1.1 门禁；不改变当前 M3-01 优先级；代码未开始 |
+| 2026-12-01 | M3 | M3-01 Docker 执行后端 | done | 新增 `internal/env/docker` 加固单容器后端（read-only root、cap-drop ALL、no-new-privileges、pids limit、`--init`、默认 network none、tmpfs `/tmp`、workspace bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec`，文件工具在 bind mount 宿主侧复用 `local.Local` + `PathGuard`；启动/清理/超时/取消有界，启动失败与退出 `docker rm -f`；`app.newExecutionEnvironment` 接入 Runtime/cron/subagent，ssh 明确拒绝，配置校验 image/network；fake Docker CLI 单元与 app 装配测试 + 真实 Docker opt-in 集成测试（无 CLI/daemon/镜像时 skip）；`make check`、未缓存 race、五平台交叉编译通过；偏差：文件工具非逐文件 `docker exec`、每个 runtime/cron run/subagent 独立容器、Windows 宿主拒绝；本机无 Docker，真实集成未执行；下一步 M3-02 |
 
 ---
 
@@ -1112,18 +1395,19 @@ make check
 | §6 Provider | M0-07、M1-01、M3-03、M3-04 |
 | §7 Prompt/缓存 | M0-08、M1-06 |
 | §8 上下文压缩 | M1-09 |
-| §9 会话/存储 | M0-06、M2-08 |
+| §9 会话/存储 | M0-06、M2-08、M5-03、M5-04、M5-07 |
 | §10 记忆 | M1-07、M3-07 |
 | §11 Skills | M1-08、M3-06、M3-07 |
 | §12 工具/环境 | M1-02、M1-03、M1-04、M2-07、M3-01、M3-02 |
-| §13 Gateway | M2-01、M2-03、M2-04 |
+| §13 Gateway | M2-01、M2-03、M2-04、M5-01..M5-06 |
 | §14 Cron | M2-05 |
 | §15 子 Agent | M2-06 |
 | §16 MCP/扩展 | M2-07、M3-06 |
 | §17 安全 | M1-05、M1-07、M3-01、M3-02、M3-08 |
 | §18 配置/Profile | M0-03、M2-02 |
-| §19 可观测性 | M0-04、M2-09、M3-05 |
+| §19 可观测性 | M0-04、M2-09、M3-05、M5-11 |
 | §22 测试 | 所有门禁 |
 | §23 性能 | M4-04 |
-| §24 路线图 | M0–M4 |
+| §24 路线图 | M0–M5（M5 为 v1.1） |
 | §25 风险 | 第 7 节 |
+| §26 Gateway-centric / §26.11 迁移 | M5-00..M5-12 |

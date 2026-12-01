@@ -86,15 +86,25 @@ skills:
   allow_agent_create: true
 
 terminal:
+  # local: run commands on this host (process groups, timeouts, env whitelist).
+  # docker: run commands in one hardened, long-lived container per runtime/cron
+  # run/subagent. The image must contain /bin/sh. The workspace is bind-mounted
+  # at the same absolute path; file tools keep using PathGuard on the host side.
   backend: local
   timeout_seconds: 180
   max_output_chars: 50000
   env_passthrough: []
   docker:
     image: debian:bookworm-slim
+    # Keep true unless a specific image fixes /tmp writes another way. The
+    # container drops all capabilities, sets no-new-privileges, limits PIDs,
+    # and mounts /tmp as a bounded tmpfs.
     read_only_root: true
+    # "none" is the safe default for untrusted code. Any other Docker network
+    # restores container egress; add a proxy/egress policy before changing it.
     network: none
   ssh:
+    # Not implemented yet (M3-02). backend: ssh is rejected at startup.
     host: ""
     user: ""
     key: ""

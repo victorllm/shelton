@@ -1224,7 +1224,7 @@ Environment
 - 文件工具、终端工具、代码执行都通过 Environment，保证切换 Docker/SSH 时行为一致。
 - 路径解析统一使用 workspace root；默认 workspace = 会话 workdir 或配置的默认目录。
 - `local` 后端：`os/exec` + 进程组，超时/取消时 kill 整个进程组；env 白名单；输出有界。
-- `docker` 后端（P1）：单容器长生命周期；只读根文件系统、`cap-drop=ALL`、`no-new-privileges`、PID 限制、workspace 卷挂载、默认无网络或 egress 代理。
+- `docker` 后端（M3-01 已实现）：单容器长生命周期；只读根文件系统、`cap-drop=ALL`、`no-new-privileges`、PID 限制、workspace bind mount、默认无网络或 egress 代理。命令经 `docker exec`，文件操作在 bind mount 宿主侧复用 `PathGuard` 与原子写，保证与 local 后端一致的行为。
 - `ssh` 后端（P1）：`x/crypto/ssh` 或系统 `ssh`；适合把 Agent 与主机隔离。
 - 后端在会话内固定，不在工具调用间切换；切换需要新会话或显式配置。
 
@@ -1255,6 +1255,8 @@ Environment
 ---
 
 ## 13. Gateway（消息平台）
+
+> **演进目标**：§26 将 Gateway 从“消息平台适配层”提升为“统一控制面”。当前已实现行为仍以本节为准；迁移顺序见 §26.11。
 
 ### 13.1 Adapter 接口
 
@@ -2095,6 +2097,8 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 > `shelton chat` 在终端里读取一个项目，调用 `terminal`/`read_file` 修复一个测试失败，把“项目使用 Go + 测试命令”写入记忆，并创建一个 `fix-go-test` 技能；重启后新会话能直接使用该记忆与技能。
 
+> Gateway-centric 改造的迁移顺序见 §26.11；它不改变 M3-01 的优先级，具体任务编号由 `PLAN.md` 维护。
+
 ---
 
 ## 25. 风险与取舍
@@ -2121,6 +2125,552 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 - 选择**文件记忆 + SQLite 情景记忆**而非纯向量库：牺牲语义检索能力，换取零基础设施、可审查、可备份。
 - 选择**少量高质量工具**而非工具数量：牺牲覆盖面，换取模型选择准确率与维护性。
 - 选择**审批 + 沙箱**而非仅审批：牺牲便利性，换取真实安全边界。
+
+---
+
+## 26. 架构变更提案：Gateway-centric Personal Agent
+
+> **状态**：方向已确认（2026-12-01）；本节是目标架构提案，尚未实现。当前运行行为以 §1–§25 为准，落地状态以 `PLAN.md` 为准。
+>
+> **关系**：§13 描述当前“消息平台 Gateway”；本节把它演进为“统一控制面”。未完成迁移前，旧路径继续工作，不删除、不双写。
+
+### 26.1 目标与边界
+
+目标：
+
+1. 所有入口（CLI、Web、Telegram、Webhook、ACP、cron、subagent）统一经过同一个 Gateway 控制面。
+2. Gateway 统一负责身份、路由、绑定、准入、命令、审批展示与投递。
+3. 所有入站事件先持久化到 durable inbox，所有出站消息先持久化到 durable outbox。
+4. 新增入口只需实现 Channel Adapter，不复制命令、审批、投递或 Agent 循环。
+5. 保持 Shelton 的单二进制、单 profile、单进程、单写者与 SQLite canonical state。
+
+非目标：
+
+- 不把 Gateway 拆成独立微服务或独立网络守护进程。
+- 不把 `AgentRunner`、prompt、上下文压缩、工具执行搬进 Gateway。
+- 不引入多租户、团队 RBAC、云端控制面。
+- 不把 cron/subagent 复制成第二套 Agent runtime。
+- 不把 ACP 做成拥有独立 SQLite 的并行运行时。
+- 不引入通用工作流引擎或完整 event sourcing；inbox/outbox 是控制面状态机，不是消息真相源。
+
+核心判断：
+
+> **Gateway-centric 是控制面中心，不是执行面中心。**
+>
+> Gateway 决定“进不进、进哪个 session、结果发到哪”；Runtime 决定“这个 turn 怎么跑”；Store 决定“什么被持久化”。
+
+### 26.2 核心决策
+
+| 决策 | 选择 | 理由 |
+|---|---|---|
+| 部署形态 | 一个 `shelton serve` 进程 / profile | 保持单写者、低资源、单二进制 |
+| Gateway 定位 | 逻辑控制面，不是独立服务 | 单用户本地场景不需要网络网关 |
+| 入口模型 | 所有入口规范化为 Envelope | 消灭各入口的分叉逻辑 |
+| 会话权威 | Gateway 管 binding 与 admission；Runtime 管执行 | 控制面与执行面分离 |
+| 状态权威 | Store 是唯一持久化入口；SQLite 仍是 canonical | 不引入第二套真相源 |
+| 入站队列 | durable inbox 是队列记录，Actor mailbox 是投影 | 崩溃可恢复，避免双队列分叉 |
+| 出站队列 | 所有出站先写 durable outbox | 不丢回复、可重试、可审计 |
+| cron/subagent | internal origin，不是外部 channel | 复用同一准入/投递，但不伪装成用户通道 |
+| 本地 API | 保留协议，内部变成 local channel | attach/Web/脚本无感迁移 |
+| ACP/Web | 瘦客户端 / shell | 不复制 runtime，不直接写 DB |
+| 迁移方式 | strangler，新旧路径并存后替换 | 避免大爆炸重写 |
+
+### 26.3 Gateway / Runtime / Store 职责边界
+
+| 关注点 | 主责 | 说明 |
+|---|---|---|
+| 平台协议与消息规范化 | Channel | 只负责协议、鉴权材料、发送、能力声明 |
+| Principal 解析与授权 | Gateway | 不信任 payload 中的身份字段 |
+| Binding 解析 | Gateway | 持久化由 Store 完成 |
+| Inbox 入账与准入 | Gateway | 通过 Store 落盘；Actor mailbox 只是投影 |
+| 命令解析与分发 | Gateway Command Service | 复用 `internal/command`，不按平台分叉 |
+| Turn 执行 | Runtime / SessionActor | 单 session 串行；取消与落盘语义不变 |
+| 模型、prompt、工具、压缩 | Runtime / AgentRunner | Gateway 不参与 |
+| Canonical messages | Store | 只允许 Runtime/Store 写消息表 |
+| 审批决策 | `approval.Broker` | 策略与硬黑名单仍在 approval 侧 |
+| 审批展示与回收 | Gateway | 路由到来源通道；无交互通道走 headless 策略 |
+| 出站格式化、重试、去重 | Gateway / Channel | 所有出站先经过 outbox |
+| 恢复扫描 | Gateway + Runtime + Store | inbox/outbox 扫描在 Gateway；turn 恢复在 Runtime/Store |
+
+#### Gateway 负责
+
+- Channel 注册、生命周期、能力协商与健康状态。
+- Principal 解析、授权、限流与幂等检查。
+- Binding 解析与 session 路由。
+- 入站 inbox 入账、准入模式、排队/拒绝/过期。
+- 命令解析与命令服务；命令可绕过排队，但仍记录 inbox。
+- 审批请求/决定的通道路由与展示。
+- 订阅 Runtime 事件并扇出到来源通道。
+- 出站 outbox 入账、格式化、重试、去重、死信。
+- Gateway 审计事件与指标。
+
+#### Gateway 不负责
+
+- 不调用模型，不组装 prompt，不执行工具。
+- 不直接写 messages/sessions 等 canonical 表。
+- 不决定审批策略；只负责展示与路由。
+- 不实现平台特定的 Markdown/分片细节；由 Channel capability 与 Delivery 处理。
+- 不拥有独立数据库或独立 Agent 循环。
+
+#### Runtime 负责
+
+- SessionActor 生命周期、单 session 串行、turn 状态机。
+- 从 inbox 消费已准入事件，执行 `AgentRunner`。
+- Actor 内存 mailbox、中断、取消、审批等待。
+- 发出 turn/tool/approval/usage 事件。
+- 通过 Store 持久化消息与 turn 状态。
+- 不感知 channel 协议、平台格式、配对与投递。
+
+#### Store 负责
+
+- 所有 SQLite 写入、迁移、事务与恢复原语。
+- canonical messages/sessions/turns/approvals/usage/audit。
+- Gateway 的 principal/binding/inbox/outbox/events 持久化。
+- 不决定路由、准入、审批或投递策略。
+
+依赖方向：
+
+```text
+Channel → Gateway → Runtime(interface) → AgentRunner → Store
+```
+
+- Gateway 依赖 Runtime 的窄接口，不依赖具体 `Runtime` 实现。
+- Runtime 不导入 Gateway；Store 不依赖 Gateway/Runtime。
+- Channel 不直接依赖 Runtime 或 Store。
+- `internal/app` 仍是唯一 composition root。
+
+### 26.4 Envelope 模型
+
+Envelope 是跨越 Channel → Gateway → Runtime 的统一控制面事件。入站、出站、内部事件使用同一逻辑模型，以 `direction` 区分。
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `event_id` | 是 | 全局唯一；Gateway 生成 |
+| `idempotency_key` | 是 | 外部消息使用平台 message id 派生；内部事件由来源生成 |
+| `direction` | 是 | `inbound` / `outbound` / `internal` |
+| `kind` | 是 | `message` / `command` / `approval_request` / `approval_decision` / `job_event` / `subagent_event` / `system_event` |
+| `origin` | 是 | channel、channel_kind、account、peer、thread、platform_message_id、received_at |
+| `principal` | 是 | principal id、trust、scope 标签；不含密钥 |
+| `target` | 是 | binding id、session key、agent profile、delivery target |
+| `content` | 是 | 文本、附件引用、reply_to、结构化 metadata |
+| `capabilities` | 是 | 交互审批、流式、媒体、线程、命令、最大长度 |
+| `trace` | 否 | trace id、turn id、tool call id、approval id |
+| `raw_ref` | 否 | 原始载荷的受控 artifact 引用；默认不持久化原文 |
+
+不变量：
+
+1. Envelope 在进入 inbox 后不可变；状态变化写入 inbox/outbox，不回写 envelope。
+2. Principal 必须来自已验证的鉴权材料，不能信任 payload 自报身份。
+3. 外部入站必须有平台 message id 或可稳定派生的幂等键。
+4. 文本、附件、metadata 都有大小上限；附件只传引用，不内联大块内容。
+5. Envelope 不包含密钥、token、私钥、完整凭据；审计只存脱敏摘要。
+6. `raw_ref` 只用于调试/审计，必须有 TTL 与访问控制，不能成为第二套消息表。
+
+### 26.5 Principal 模型
+
+| 字段 | 说明 |
+|---|---|
+| `principal_id` | 稳定内部 ID |
+| `kind` | `local_owner` / `external_user` / `service` / `system` |
+| `channel` | 来源 channel 名称 |
+| `external_id` | 平台用户/路由/客户端 ID |
+| `display_name` | 展示名，可为空；不作为身份依据 |
+| `trust` | `trusted_local` / `paired` / `allowlisted` / `service` / `untrusted` |
+| `scopes` | v1 使用标签：toolset 预设、approval mode、can_approve、session scope |
+| `status` | active / pending / revoked / blocked |
+| `created_at` / `last_seen_at` | 生命周期 |
+
+规则：
+
+- 本地 Unix socket / 回环 token → `local_owner`，默认最高本地信任。
+- Telegram 私聊 → 配对/allowlist 后成为 `external_user`；未授权保持 `untrusted` 或拒绝。
+- Webhook → HMAC 验证后成为 `service` principal；绕过用户 allowlist，但不绕过审批/工具策略。
+- ACP → 本地 token 验证后成为 `service` 或 `local_owner` 的受限 scope。
+- cron/subagent → `system` principal；scope 受限，不能自行批准高风险动作。
+- 审批权限与消息权限分离：能发消息不等于能批准危险命令。
+- 不引入通用 RBAC/ACL 引擎；v1 用显式 scope 标签与现有 approval/toolset 预设表达。
+
+### 26.6 Binding 模型
+
+Binding 是“外部会话身份 → Shelton session”的路由记录，不是 session 内容。
+
+| 字段 | 说明 |
+|---|---|
+| `binding_id` | 稳定 ID |
+| `channel` / `account_id` / `peer_id` / `thread_id` | 唯一路由键 |
+| `principal_id` | 绑定的 principal |
+| `session_key` | 稳定 session key |
+| `agent_profile` | 该 binding 使用的 agent/profile 配置 |
+| `workspace` | 可选工作区提示；实际路径仍由 PathGuard 约束 |
+| `binding_mode` | `isolated` / `unified` |
+| `status` | active / paused / revoked |
+| `created_at` / `last_seen_at` | 生命周期 |
+
+解析顺序：
+
+1. 精确匹配 `(channel, account, peer, thread)`。
+2. 若配置允许，thread 回退到父会话 binding。
+3. 解析 principal 的默认 binding / 显式 unified binding。
+4. 无匹配则按策略创建新 binding + 新 session，或拒绝。
+5. 任何跨 principal 的 binding 复用都必须显式授权并审计。
+
+规则：
+
+- 默认 `isolated`：一个外部会话对应一个 session；不自动把 Telegram 群组与本地 CLI 合并。
+- `unified` 仅用于可信本地通道（CLI/Web/ACP）或用户显式链接；外部群组默认不参与。
+- 一个 session 可以有多个 binding；但同一 binding 只能指向一个 active session key。
+- Binding 变更必须审计；`/new`、`/resume`、压缩子段切换不改变 binding 的路由语义。
+- session key 继续使用 §13.2 的构造规则；binding 负责把路由键映射到 session key，不替代 `BuildSessionKey()`。
+
+### 26.7 Channel 契约
+
+Channel 分两类：
+
+| 类型 | 职责 | 是否发送 |
+|---|---|---|
+| **External / Local Channel** | 协议适配、鉴权材料、入站规范化、出站发送 | 是 |
+| **Internal Origin** | cron/subagent 等内部事件源 | 否；结果由 Gateway 解析 delivery target 后走 outbox |
+
+#### 26.7.1 External / Local Channel
+
+逻辑契约：
+
+| 操作 | 说明 |
+|---|---|
+| `Name()` | 稳定 channel 名称，如 `telegram`、`local`、`acp` |
+| `Kind()` | `external` / `local` |
+| `Capabilities()` | 文本上限、Markdown、媒体、线程、编辑、typing、交互审批、流式、命令 |
+| `Start(ctx, sink)` | 启动监听；入站事件交给 Gateway sink |
+| `Stop(ctx)` | 停止接收；不负责清理 outbox |
+| `Send(ctx, outbound) (receipt, error)` | 发送单条出站消息；返回平台 receipt |
+| `Health()` | 连接/认证/限流健康状态 |
+
+约束：
+
+- Channel 不直接写 Store，不直接调用 Runtime，不解析业务命令，不做授权决策。
+- Channel 只提供**鉴权材料**与**平台标识**；Principal 由 Gateway 统一解析。
+- Channel 必须提供稳定的平台 message id；缺失时由 Gateway 生成并记录降级标记。
+- Channel 必须遵守 capability：不支持 Markdown 时降级纯文本；不支持媒体时返回结构化失败；不支持审批时走 headless 策略。
+- Channel 发送必须可重试且幂等；重复发送由 outbox 幂等键与平台 message id 共同抑制。
+- Channel 在停止后不再接收新事件；未发送的 outbox 保留给下次启动。
+
+#### 26.7.2 Internal Origin
+
+逻辑契约：
+
+| 操作 | 说明 |
+|---|---|
+| `Name()` | `cron` / `subagent` / `system` |
+| `Kind()` | `internal` |
+| `Start(ctx, sink)` | 产生内部事件 |
+| `Stop(ctx)` | 停止产生新事件 |
+
+约束：
+
+- Internal origin 不实现平台发送；结果投递由 Gateway 根据 job/subagent 的 delivery target 生成 outbox。
+- Internal origin 使用 `system` principal；scope 受限，不能自行批准高风险动作。
+- cron 的 job 定义、调度语义、运行记录仍由 `internal/cron` 负责；Gateway 只负责准入、路由与投递。
+- subagent 的 worker pool、隔离工具集、结果摘要仍由 `internal/subagent` 负责；Gateway 只负责父 session 通知与可选外部投递。
+
+#### 26.7.3 当前与目标 Channel
+
+| Channel | 类型 | 当前 | 目标 |
+|---|---|---|---|
+| `local` | local | Local API 独立入口 | 变成 local channel |
+| `telegram` | external | 已实现 | 包装为 external channel |
+| `webhook` | external | 已实现 | 包装为 external channel |
+| `acp` | local | 未实现 | 瘦客户端 channel |
+| `web` | local | 未实现 | Local API 的 Web shell |
+| `cron` | internal | 直接调用 Runtime | internal origin |
+| `subagent` | internal | 直接回传父 session | internal origin |
+
+### 26.8 Inbox 状态机
+
+Inbox 是**入站事件的队列记录**。每个入站事件一行；Actor 的内存 mailbox 只是它的投影。
+
+| 状态 | 含义 | 允许的下一状态 |
+|---|---|---|
+| `received` | 已持久化，尚未授权/路由 | `admitted` / `rejected` |
+| `admitted` | 已通过校验、授权、binding 解析 | `queued` / `dispatched` / `expired` |
+| `queued` | 已准入，等待执行 | `dispatched` / `expired` / `cancelled` |
+| `dispatched` | 已交给 Runtime/命令服务 | `running` / `failed` / `unknown` |
+| `running` | 正在执行 turn 或命令 | `completed` / `failed` / `cancelled` / `unknown` |
+| `completed` | 终态：处理完成 | — |
+| `rejected` | 终态：未授权/校验失败/容量拒绝 | — |
+| `expired` | 终态：排队超时 | — |
+| `failed` | 终态：分发或执行失败 | — |
+| `cancelled` | 终态：用户中断/被新消息取代 | — |
+| `unknown` | 崩溃/超时导致结果不确定 | `completed` / `failed` / `cancelled` |
+
+```text
+received ──▶ admitted ──▶ queued ──▶ dispatched ──▶ running ──▶ completed
+    │            │            │            │            │
+    │            │            │            ├──▶ failed  ├──▶ failed
+    │            │            ├──▶ expired  └──▶ unknown └──▶ cancelled
+    │            └──▶ expired                              └──▶ unknown
+    └──▶ rejected
+```
+
+不变量：
+
+1. 每个入站事件一行；`idempotency_key` 唯一，重复事件返回已有状态。
+2. 入站持久化成功后才向平台 ack；webhook 返回 202/2xx 也以持久化为准。
+3. 终态不可变；重试由新事件或显式恢复流程产生，不原地复活。
+4. `dispatched` / `running` 在崩溃恢复时进入 `unknown`，不能默认重跑。
+5. `unknown` 的和解依赖 turn/tool 审计与副作用记录；非幂等动作不得自动重试。
+6. 命令与审批可绕过排队，但仍写 inbox 行并进入终态；它们使用更高优先级。
+7. 队列有界；满时返回明确的 `rejected` 或背压提示，不无限增长。
+
+准入模式：
+
+| 模式 | 行为 | 默认场景 |
+|---|---|---|
+| `interrupt` | 取消当前 turn，处理新消息 | 当前 CLI/Telegram 默认行为 |
+| `queue` | 当前 turn 完成后执行 | 显式 `/queue`、cron/subagent |
+| `followup` | 作为后续任务排队 | 后台任务、非紧急消息 |
+| `collect` | 合并短窗口内的多条消息 | 可选，P2 |
+| `reject` | 忙时拒绝并提示 | 容量保护 |
+
+优先级：
+
+- `approval` / `stop` / `status` 等旁路命令最高；
+- 交互式用户消息次之；
+- cron/subagent 默认使用 `queue` 且受独立并发配额约束；
+- bulk/media 最低，不能阻塞交互回复。
+
+### 26.9 Outbox 状态机
+
+Outbox 是**所有出站投递的持久队列**。任何最终回复、审批请求、cron 结果、子 Agent 通知都必须先入 outbox，再发送。
+
+| 状态 | 含义 | 允许的下一状态 |
+|---|---|---|
+| `pending` | 已持久化，等待发送 | `sending` / `cancelled` |
+| `sending` | 已被 worker 租约领取 | `sent` / `retry_wait` / `failed` / `unknown` |
+| `retry_wait` | 可重试失败，等待退避 | `pending` / `cancelled` |
+| `sent` | 终态：平台 receipt 成功 | — |
+| `failed` | 终态：永久失败 | — |
+| `dead` | 终态：超过最大尝试次数 | — |
+| `cancelled` | 终态：session 删除/用户取消 | — |
+| `unknown` | 崩溃/超时导致发送结果不确定 | `sent` / `failed` / `dead` |
+
+```text
+pending ──▶ sending ──▶ sent
+   │           │
+   │           ├──▶ retry_wait ──▶ pending
+   │           ├──▶ failed
+   │           └──▶ unknown ──▶ sent / failed / dead
+   └──▶ cancelled
+```
+
+不变量：
+
+1. 所有出站先写 outbox；发送成功后写 receipt；不允许“先发后记”。
+2. `sending` 使用租约/owner 防重复领取；租约过期进入 `unknown` 或按 channel 幂等能力回到 `retry_wait`。
+3. 不承诺 exactly-once；目标是 **at-least-once + 幂等**。平台支持 receipt/幂等键时做收敛。
+4. 发送失败分类：可重试（限流/网络/5xx）、永久（认证/格式/目标不存在）、不确定（超时/崩溃）。
+5. 每个逻辑消息每个目标一行；媒体可拆子 delivery，但共享 correlation/idempotency。
+6. 同一 session 的最终回复保持 FIFO；审批/命令可高于普通回复；cron/subagent bulk 不得队头阻塞交互。
+7. Payload 只存脱敏内容或 artifact 引用；不存密钥、完整凭据。
+8. Outbox 有保留期与 GC；`dead` 必须在 `/status` 或 dashboard 可见。
+
+### 26.10 关键流程
+
+#### 入站
+
+```text
+Channel 收到平台事件
+  → 规范化 Envelope
+  → Gateway 校验大小/幂等/格式
+  → Store 写 inbox(received)
+  → 平台 ack（持久化后）
+  → Principal 授权
+  → Binding 解析
+  → Command 解析
+  → Admission（interrupt/queue/reject）
+  → inbox(admitted/queued)
+  → Runtime.Submit
+  → inbox(dispatched/running)
+  → turn 执行
+  → inbox(completed/failed/cancelled/unknown)
+```
+
+#### 出站
+
+```text
+Runtime 产生最终回复 / cron 结果 / subagent 通知
+  → Gateway 解析 delivery target
+  → Store 写 outbox(pending)
+  → Outbox worker 领取(sending)
+  → Channel.Send
+  → 成功：outbox(sent) + receipt
+  → 可重试失败：retry_wait → pending
+  → 永久失败：failed/dead
+  → 不确定：unknown，按 channel 能力和解
+```
+
+#### 审批
+
+```text
+Runtime/approval.Broker 产生 approval_request
+  → Gateway 附加 origin/approval_id
+  → 写入 outbox（交互通道）
+  → 发送审批提示
+  → 用户/ACP/CLI 返回 approval_decision Envelope
+  → Gateway 校验 principal + session + approval_id
+  → Broker 决定
+  → Gateway 发送 approval_resolved
+  → Runtime 继续/终止
+  → 超时：拒绝并审计
+```
+
+规则：
+
+- 审批只能由同一 session 的合法 principal 在受支持通道处理。
+- 跨通道审批需要显式授权；默认不允许 Telegram 群成员批准本地 CLI 的请求。
+- cron/subagent 无交互前端时继续使用 `approvals.cron_mode` headless 策略。
+- Gateway 不缓存审批策略；Broker 仍是唯一决策点。
+
+#### Cron / Subagent internal origin
+
+```text
+Cron scheduler 到期
+  → 创建 internal Envelope(system:cron, job_id)
+  → Gateway 解析 job 的 session/delivery target
+  → Inbox 准入（内部 lane）
+  → Runtime 执行 fresh session
+  → 结果写入 job_runs
+  → Gateway 生成 outbox 投递
+```
+
+```text
+Subagent 完成
+  → 创建 internal Envelope(system:subagent, parent_session)
+  → Gateway 路由到父 session 通知
+  → 可选生成外部 outbox
+```
+
+cron 的调度、catch-up、脚本模式仍由 `internal/cron` 负责；subagent 的 worker pool、隔离工具集、结果摘要仍由 `internal/subagent` 负责。Gateway 只接管“进入 session”和“结果出去”。
+
+### 26.11 分阶段迁移顺序
+
+> 本节只定义顺序与依赖；具体任务编号由 `PLAN.md` 维护。M3-01（Docker 执行后端）优先级不变。
+
+| 阶段 | 目标 | 关键改动 | 验收 |
+|---|---|---|---|
+| **G0** | 冻结目标架构 | 本节进入 `design.md`；确认职责边界与不变量 | 评审通过；无代码行为变化 |
+| **G1** | 抽出 Gateway Core | 定义 Channel/Envelope/Principal/Binding/Admission/Delivery 边界；包装现有 Telegram/Webhook | 现有 gateway 测试全过；adapter 不直接调用 Runtime |
+| **G2** | Local API 变成 local channel | `attach`/CLI 走同一 Gateway；命令统一走 Command Service；`chat --standalone` 使用嵌入式 Gateway | CLI 与 Telegram 的 `/new`、`/stop`、`/queue`、`/approve` 行为一致 |
+| **G3** | cron/subagent 变成 internal origin | 不再直接投递；结果走 outbox；内部 principal 与 headless 审批 | cron/subagent 结果在重启后可恢复投递 |
+| **G4** | Durable Inbox/Outbox | 入站先落盘；出站先落盘；幂等、租约、unknown 和解、事件游标 | kill -9 后不丢入站、不重复执行、不丢最终回复 |
+| **G5** | ACP/Web shells | ACP 瘦客户端；Web Dashboard 走 local API | ACP 不能绕过审批；Web 不直接写 SQLite |
+| **G6** | 加固与观测 | 限流、body/附件上限、重放保护、metrics、healthz channel 状态、soak | race/soak/安全语料通过 |
+
+各阶段原则：
+
+- **Strangler**：先包装，后替换；旧路径保留到新路径通过契约测试。
+- **No dual write**：同一时刻只有一条路径写 canonical messages；迁移期用 feature flag 切换路径，不做双写。
+- **Additive schema**：新表只增不删；迁移前备份；保留旧数据可读。
+- **Contract tests first**：每个 Channel 先有契约测试，再接入 Core。
+- **Behavior parity**：G1–G3 不改变用户可见行为；G4 才引入新的恢复/重试语义。
+- **Rollback**：关闭新路径 flag 即回到旧路径；inbox/outbox 数据保留，不丢历史。
+
+### 26.12 兼容、回滚与数据迁移
+
+- 保留现有 Local API 协议；`attach`、Web、脚本客户端无需改协议即可迁移。
+- 保留 `session_bindings` 与 pairing 数据；优先扩展字段，不新建平行表。
+- 新表建议逻辑名：`gateway_principals`、`gateway_bindings`、`gateway_inbox`、`gateway_outbox`、`gateway_events`；最终命名以迁移评审为准。
+- 所有新表 additive；迁移幂等；迁移前按项目约定备份。
+- `gateway_events` 只做有界审计/观测投影，不是 canonical；可设置保留期与采样。
+- 旧 Gateway/CLI/cron/subagent 路径在对应阶段完成前继续工作。
+- 删除旧路径必须单独评审，不能与功能迁移同批删除。
+- 回滚不删除 inbox/outbox；未发送消息保留为 `pending`/`unknown`，由后续版本处理。
+
+### 26.13 安全与信任边界
+
+§17 的威胁模型继续适用；Gateway-centric 新增以下攻击面：
+
+| 威胁 | 缓解 |
+|---|---|
+| 伪造 principal | 只信已验证的 socket/token/HMAC/配对；payload 身份字段不可信 |
+| 重放/重复入站 | 平台 message id + `idempotency_key` 唯一约束；时间窗/去重 |
+| 队列洪水 | 每 principal/channel 限流、队列上限、背压与明确拒绝 |
+| 跨 session 审批 | 审批绑定 `approval_id` + `session_key` + principal；默认只允许来源通道 |
+| 附件路径逃逸 | 附件只存引用；PathGuard 解析；inbox/outbox 不直接暴露绝对路径 |
+| Webhook 重放 | HMAC + timestamp 窗口 + route 绑定 + message id 幂等（沿用 §13/Webhook 设计） |
+| ACP 本地越权 | 本地 token；受限 scope；不能批准非本 session 请求 |
+| Outbox 泄漏 | payload 脱敏；凭据不落 outbox；日志只记 delivery id |
+| 恶意 Channel | Channel 不写 DB/不调 Runtime；能力声明与返回值都做校验 |
+| 内部 origin 自批 | system principal 不能批准高风险动作；headless 策略强制 |
+
+默认值：
+
+- 外部 channel 默认拒绝未知用户；本地 channel 默认只允许本机。
+- 高风险工具默认审批；硬黑名单永远优先；审批超时拒绝。
+- 不因 Gateway 集中而放宽任何现有安全策略。
+
+### 26.14 可观测性
+
+Gateway 统一产生：
+
+- `gateway.inbound`：收到入站（channel、principal、size、idempotency）。
+- `gateway.admitted` / `gateway.rejected`：准入结果与原因。
+- `gateway.dispatched`：交给 Runtime/命令服务。
+- `gateway.delivery.pending/sent/retry/failed/dead/unknown`：投递状态。
+- `gateway.approval.requested/resolved`：审批路由。
+- `gateway.error`：channel/数据库/租约错误。
+
+指标：
+
+- inbox 队列深度、按状态计数、最老等待时间；
+- outbox 深度、重试率、dead 数、最老 pending 年龄；
+- 每 channel 入站/出站/拒绝/健康；
+- 每 principal 限流命中；
+- unknown 数（inbox/outbox）。
+
+健康：
+
+- `/healthz` 增加 channel 状态、inbox/outbox worker 状态与积压阈值。
+- `shelton status`/dashboard 展示 active sessions、channels、queue depth、outbox failures。
+- 审计 JSONL 继续 best-effort，但 outbox/inbox 状态本身必须持久化，不能只依赖日志。
+
+### 26.15 验收标准
+
+1. 所有入口都产生统一 Envelope，带 principal、binding、idempotency key。
+2. 所有出站都先写 outbox；没有绕过 outbox 的发送路径。
+3. 所有命令经过统一 Command Service；CLI/Telegram/ACP 行为一致。
+4. 所有审批经过统一 Presenter；Broker 仍是唯一决策点。
+5. cron/subagent 结果经过 Gateway/outbox，不再直接调用平台投递。
+6. ACP/Web 不拥有独立 DB 或独立 Agent 循环。
+7. 崩溃恢复后：入站不丢、非幂等副作用不重复、最终回复可恢复。
+8. 新增 channel 只需实现 adapter，不改 Gateway Core。
+9. 现有 CLI、Telegram、Webhook 行为不回归；`make check`、race、crash/soak 测试通过。
+10. 安全语料覆盖：伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏。
+
+### 26.16 待确认问题
+
+以下不影响方向，但落地前需要定稿：
+
+1. **统一 session 默认值**：建议 CLI/Web/ACP 可显式 unified；Telegram 私聊默认 isolated；群组不自动合并。
+2. **命令/审批优先级**：建议审批与 `/stop` 最高；`/status` 等只读命令次之；普通消息再次；cron bulk 最低。
+3. **Outbox 租约与重试参数**：按 channel 配置；默认有界，不在设计阶段写死。
+4. **`gateway_events` 保留期**：建议有界（例如按天/大小），不作为 canonical。
+5. **ACP 无内核时行为**：建议 `shelton acp` 可提示或自动确保 `serve` 存在，但绝不内嵌第二套 runtime。
+6. **Web Dashboard 写权限**：建议通过 Local API，且默认只允许本地 owner；不直接开 DB。
+7. **Job 模型演进**：cron 是否并入统一 `jobs` 表，还是保留 `cron_jobs` 并在上层加 trigger 抽象；建议后者优先，避免一次性迁移。
+
+### 26.17 对现有章节的影响
+
+| 章节 | 影响 |
+|---|---|
+| §2 总体架构 | 进程模型不变；Gateway 从入口之一变为统一控制面 |
+| §4 运行时 | SessionActor/turn 语义不变；增加从 durable inbox 消费 |
+| §9 持久化 | 增量表；canonical messages 不变；新增 inbox/outbox/events |
+| §13 Gateway | 从消息平台层演进为控制面；现有平台细节保留 |
+| §14 Cron | 调度与执行不变；投递改经 Gateway outbox |
+| §15 子 Agent | worker/隔离不变；完成通知改经 Gateway |
+| §17 安全 | 现有策略不变；新增 principal/审批路由/队列攻击面 |
+| §19 可观测性 | 新增 gateway/inbox/outbox 事件与指标 |
+| §24 路线图 | 不改变 M3-01 优先级；迁移顺序见 §26.11 |
 
 ---
 

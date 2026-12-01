@@ -51,6 +51,14 @@ func TestValidationErrors(t *testing.T) {
 			c.Terminal.Backend = "docker"
 			c.Terminal.Docker.Image = ""
 		}},
+		{"docker image injection", "terminal.docker.image contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "docker"
+			c.Terminal.Docker.Image = "--privileged"
+		}},
+		{"docker network", "terminal.docker.network contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "docker"
+			c.Terminal.Docker.Network = "bridge; rm -rf /"
+		}},
 		{"ssh host", "terminal.ssh.host", func(c *Config) {
 			c.Terminal.Backend = "ssh"
 			c.Terminal.SSH.User = "user"

@@ -36,6 +36,9 @@ jobs:
       - name: Format check
         run: make fmt-check
 
+      - name: Shell syntax check
+        run: bash -n install.sh
+
       - name: Vet
         run: make vet
 

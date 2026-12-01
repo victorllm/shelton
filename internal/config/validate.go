@@ -11,8 +11,10 @@ import (
 )
 
 var (
-	mcpServerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
-	mcpEnvName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	mcpServerName     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
+	mcpEnvName        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	dockerImage       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,511}$`)
+	dockerNetworkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
 var (
@@ -151,8 +153,15 @@ func (c *Config) Validate() error {
 	switch c.Terminal.Backend {
 	case "local":
 	case "docker":
-		if strings.TrimSpace(c.Terminal.Docker.Image) == "" {
+		image := strings.TrimSpace(c.Terminal.Docker.Image)
+		if image == "" {
 			add("terminal.docker.image must not be empty when terminal.backend is docker")
+		} else if !dockerImage.MatchString(image) {
+			add("terminal.docker.image contains unsupported characters")
+		}
+		network := strings.TrimSpace(c.Terminal.Docker.Network)
+		if network != "" && !dockerNetworkName.MatchString(network) {
+			add("terminal.docker.network contains unsupported characters")
 		}
 	case "ssh":
 		if strings.TrimSpace(c.Terminal.SSH.Host) == "" {
