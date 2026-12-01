@@ -237,6 +237,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	skills, err := skillstore.New(skillstore.Options{
 		Dir:              res.Paths.SkillsDir(),
 		ExternalDirs:     cfg.Skills.ExternalDirs,
+		BundleDir:        res.Paths.SkillBundlesDir(),
 		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
 		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
 		Availability:     composed.Availability(),

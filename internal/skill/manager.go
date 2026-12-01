@@ -28,6 +28,9 @@ type Options struct {
 	Dir string
 	// ExternalDirs are additional read-only skill roots.
 	ExternalDirs []string
+	// BundleDir is the optional skill-bundles directory. Bundles are resolved
+	// during slash-command expansion and never enter the prompt index.
+	BundleDir string
 	// IndexTokenBudget bounds the system-prompt index.
 	IndexTokenBudget int
 	// AllowAgentCreate permits the skill_manage create action.
@@ -52,6 +55,7 @@ type Manager struct {
 	root         skillRoot
 	external     []skillRoot
 	roots        []skillRoot
+	bundleDir    string
 	budget       int
 	allowCreate  bool
 	platform     string
@@ -100,6 +104,7 @@ func New(options Options) (*Manager, error) {
 	m := &Manager{
 		root:         root,
 		roots:        []skillRoot{root},
+		bundleDir:    strings.TrimSpace(options.BundleDir),
 		budget:       budget,
 		allowCreate:  options.AllowAgentCreate,
 		platform:     normalizePlatform(platform),
@@ -174,6 +179,29 @@ func (m *Manager) List() ([]Entry, error) {
 	return m.activeEntries(records), nil
 }
 
+// ListAll returns every discovered skill without evaluating platform, tool or
+// fallback conditions. It is used by the offline CLI, which has no session
+// toolset to evaluate against.
+func (m *Manager) ListAll() ([]Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	records, err := m.loadAllLocked()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(records))
+	for _, record := range records {
+		entries = append(entries, record.entry)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Category != entries[j].Category {
+			return entries[i].Category < entries[j].Category
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	return entries, nil
+}
+
 // View returns a skill body (path empty) or a referenced support file.
 func (m *Manager) View(name, path string) (View, error) {
 	m.mu.Lock()
@@ -196,11 +224,15 @@ func (m *Manager) View(name, path string) (View, error) {
 	return View{Entry: record.entry, Path: relative, Content: content}, nil
 }
 
-// Command expands a /<skill> invocation into a user message. It returns
-// found=false when no active skill has that name.
+// Command expands a /<skill> or /<bundle> invocation into a user message. A
+// bundle takes precedence over a skill with the same slug. It returns
+// found=false when neither an active skill nor a bundle has that name.
 func (m *Manager) Command(name, args string) (string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if text, found, err := m.commandBundleLocked(name, args); err != nil || found {
+		return text, found, err
+	}
 	record, err := m.findActiveLocked(name)
 	if err != nil {
 		if CodeOf(err) == CodeNotFound {

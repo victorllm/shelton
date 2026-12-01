@@ -40,6 +40,8 @@ func main() {
 		os.Exit(runPairingCommand(os.Args[2:]))
 	case "cron":
 		os.Exit(runCronCommand(os.Args[2:]))
+	case "skills":
+		os.Exit(runSkillsCommand(os.Args[2:]))
 	case "session":
 		os.Exit(runSessionCommand(os.Args[2:]))
 	case "usage":
@@ -71,6 +73,7 @@ func printUsage() {
   shelton chat                Start a standalone conversation session
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
+  shelton skills              Install, verify and bundle profile skills
   shelton session search      Search past messages in the profile database
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
@@ -114,6 +117,12 @@ Cron commands:
   shelton cron list|show|add|pause|resume|run|delete|runs
   Run "shelton cron help" for schedule, prompt, script and delivery flags.
   The profile lock is held, so stop "shelton serve" first.
+
+Skills commands:
+  shelton skills list|install|lock|verify
+  shelton skills bundle list|show|create|delete
+  Import from https/github/official, verify lock.json, and manage bundles.
+  Run "shelton skills help" for sources and flags.
 
 Session commands:
   shelton session search [flags] <query>
