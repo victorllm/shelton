@@ -1,10 +1,10 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-01，M0–M2-10 与 M3-01 已完成。
+> 基线：2026-12-02，M0–M2-10、M3-01 与 M3-02 已完成。
 >
 > 本文描述**仓库中已经实现并通过测试的架构**，不是路线图。设计意图与取舍以 [`design.md`](./design.md) 为唯一事实来源；执行状态以 [`PLAN.md`](./PLAN.md) 为准。两者与本文冲突时，先修正本文。
 >
-> ACP 尚未实现，不属于当前架构；M3-01 Docker 执行后端已完成，下一项计划任务是 `PLAN.md` 的 **M3-02 SSH 执行后端**。
+> ACP 尚未实现，不属于当前架构；M3-01 Docker 与 M3-02 SSH 执行后端已完成，下一项计划任务是 `PLAN.md` 的 **M3-03 Anthropic Messages Adapter**。
 
 ---
 
@@ -30,7 +30,7 @@ Shelton 是一个**本地优先、自托管、单二进制的 personal agent**�
 | 持久化 | SQLite WAL + FTS5；Markdown 记忆/技能；文件 artifacts |
 | 进程模型 | 一个 profile 一个运行时；CLI 可通过 Unix Socket / 回环 TCP attach |
 | 前端 | 纯 REPL（尚未引入 Bubble Tea TUI） |
-| 执行环境 | `local`；`docker` 单容器后端已实现；SSH 尚未实现 |
+| 执行环境 | `local`；`docker` 单容器后端与 `ssh` 远端后端已实现 |
 
 ---
 
@@ -459,7 +459,16 @@ presets:  cli, telegram, cron, subagent, readonly
 - `terminal`/`process` 命令通过 `docker exec --workdir ... /bin/sh -c ...` 执行；环境变量沿用白名单，`HOME=/tmp`、`TMPDIR=/tmp`、`PWD` 由容器本地提供。
 - 文件工具在 bind mount 的宿主侧复用 `local.Local`，保持 `PathGuard`、原子写、二进制检测与错误分类完全一致；容器内进程看到同一 workspace。
 - 容器后端跳过宿主的危险命令审批（容器是边界），但硬黑名单仍先执行；启动超时、命令超时、取消与退出清理都有界。启动失败会 `docker rm -f` 清理。真实集成测试在 Docker daemon/镜像不可用时 skip。
-- 限制：Windows 宿主不支持；后台命令的句柄是 docker CLI 进程，强杀不保证向容器内进程发信号；SSH 后端尚未实现。
+- 限制：Windows 宿主不支持；后台命令的句柄是 docker CLI 进程，强杀不保证向容器内进程发信号。
+
+`ssh` 后端（M3-02）：
+
+- 使用系统 OpenSSH，每个环境一个 multiplex master（`-M -N -S` + 私有 `0700` control socket），启动时 `ssh -O check`，关闭时 `ssh -O exit` 并兜底 kill；连接复用，主机密钥严格校验，`BatchMode=yes`，可选 `known_hosts` 与私钥路径。
+- 远端 workspace 必须是绝对已存在目录；握手用 `realpath -e` 解析，拒绝 `/`、系统目录与 `$HOME/.ssh`、`$HOME/.shelton`、`/etc` 内的路径。
+- `Exec`/`Start` 通过 master 执行 `cd <cwd> && <command>`；超时/取消杀死本地 ssh 客户端进程组，输出有界。
+- 文件工具由远端 POSIX 辅助脚本完成：`realpath` containment + 保护路径检查、有界读取（8 MiB、offset/limit）、`mktemp`+`chmod`+`mv` 原子写、GNU/BSD `stat`、`find -print0` 列表 + 本地 `path.Match`/Go `regexp`；固定退出码映射结构化错误。
+- SSH 不是一次性沙箱，因此保留宿主审批与硬黑名单；`env_passthrough` 不支持并给 warning。远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离；cron workdir 仍按本地解析。
+- 限制：无 SFTP/端口转发/远端 PTY；Glob/Grep 候选按 `find` 前 5000 个文件截断，Grep 逐文件往返；杀死本地客户端不保证同步终止远端进程；真实集成测试需 opt-in 远端环境。
 
 ### 11.4 审批
 
@@ -650,7 +659,7 @@ tool_audit          工具调用审计
 | 用户授权 | gateway 默认拒绝；DM 配对；平台/全局 allowlist；未知群组静默 |
 | 危险操作审批 | `manual`（默认）/`smart`（当前回退 manual）/`off`；超时拒绝；无前端 fail-closed；session grant 隔离 |
 | 硬黑名单 | 永远拒绝最危险命令，不受 mode/allowlist/审批结果影响 |
-| 执行边界 | 本地进程组、超时、env 白名单、有界输出；可选 Docker 加固容器（只读 root、cap-drop、no-new-privileges、pids limit、默认无网络）；SSH 尚未实现 |
+| 执行边界 | 本地进程组、超时、env 白名单、有界输出；可选 Docker 加固容器（只读 root、cap-drop、no-new-privileges、pids limit、默认无网络）或 SSH 远端主机（OpenSSH multiplex、严格主机密钥、远端路径 containment） |
 | 内容安全 | 记忆/技能/上下文文件注入扫描；凭据检测；不可见字符检测；MCP/工具结果标记为不可信 |
 | 路径边界 | `PathGuard`：Clean + EvalSymlinks + workspace containment + 保护路径 |
 | 审计与观测 | 工具/审批/错误结构化审计；密钥脱敏；审计只存摘要 |
@@ -664,7 +673,7 @@ tool_audit          工具调用审计
 - 子 Agent/cron 继承相同安全策略，不能通过委派绕过审批或路径限制。
 - 当前没有 web/browser 工具，因此 SSRF 防护尚未进入实际工具路径；新增网络工具时必须先实现设计中的 SSRF 策略。
 
-**重要限制**：shell 静态模式匹配无法完备；审批不是沙箱。执行不可信代码时应显式启用 `terminal.backend: docker`；容器内仍保留硬黑名单以防误操作，但它不是完备的命令过滤器。SSH 后端尚未实现。
+**重要限制**：shell 静态模式匹配无法完备；审批不是沙箱。执行不可信代码时应显式启用 `terminal.backend: docker`；容器内仍保留硬黑名单以防误操作，但它不是完备的命令过滤器。SSH 后端隔离的是执行位置，不降低远端账号权限，也不跳过宿主审批。
 
 ---
 
@@ -716,13 +725,12 @@ make check   # fmt-check + vet + test + test-race + build
 - SQLite 会话/消息/FTS、记忆、技能、审批、审计、用量、doctor、healthz。
 - Local API/SSE、Telegram、Webhook、Cron、Subagent、MCP（stdio）。
 - 单 profile 锁、崩溃恢复、优雅退出。
-- 本地与 Docker 加固容器执行环境、路径/进程/审批/注入防御。
+- 本地、Docker 加固容器与 SSH 远端执行环境、路径/进程/审批/注入防御。
 
 ### 18.2 未实现或明确留待后续
 
 | 项目 | 当前状态 |
 |---|---|
-| SSH 执行后端 | 尚未实现；下一任务 **M3-02**（Docker 已于 M3-01 完成） |
 | 原生 Anthropic Messages / OpenAI Responses | 注册为 unavailable，未实现 |
 | Provider 自动 fallback / credential pool | 未实现 |
 | Dashboard、Prometheus `/metrics`、成本预算硬停止 | 未实现 |
@@ -737,7 +745,7 @@ make check   # fmt-check + vet + test + test-race + build
 
 ### 18.3 架构演进注意点
 
-1. **M3-02 SSH**：复用 `app.newExecutionEnvironment` 与 `env.Environment` 契约；SSH 文件操作需要真正走远程（不能复用宿主 bind mount），并补齐 known_hosts、密钥权限、超时与错误分类。Docker 已完成，后续不要破坏“命令在容器、文件在 bind mount 宿主侧”这一语义及其 PathGuard 保证。
+1. **下一任务 M3-03**：Anthropic Messages adapter 必须保留 `thinking` 块与签名并可重放，`cache_control` 断点数量有上限，usage 缓存字段进入现有成本模型。不要为接新 provider 改动 `env.Environment` 或破坏 Docker/SSH 后端语义。
 2. **每会话隔离**：当前 Runtime 的全局 `toolSet` + 单 workspace 不支持同进程多 cwd/多 MCP 集合。任何此类入口都应复用子 Agent 的 per-session 工具构造模式，而不是共享全局工具集。
 3. **ACP**：若未来实现，必须先更新 `design.md` 并明确入口、会话隔离、权限映射、profile 锁与工具边界；当前没有可运行的 ACP 代码，不能把方案讨论当作已交付能力。
 4. **网络工具**：新增 web/browser/HTTP 工具前，必须先落地 SSRF 策略（DNS 解析后拒绝 loopback/private/link-local/metadata、重定向逐跳校验、响应大小/超时上限）。

@@ -23,6 +23,20 @@ func TestValidateDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateSSHBackend(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Terminal.Backend = "ssh"
+	cfg.Terminal.SSH.Host = "host.example.com"
+	cfg.Terminal.SSH.Port = 2222
+	cfg.Terminal.SSH.User = "shelton"
+	cfg.Terminal.SSH.Workspace = "/srv/app"
+	cfg.Terminal.SSH.Key = "~/.ssh/id_ed25519"
+	cfg.Terminal.SSH.KnownHosts = "~/.ssh/known_hosts"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestValidationErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -62,6 +76,32 @@ func TestValidationErrors(t *testing.T) {
 		{"ssh host", "terminal.ssh.host", func(c *Config) {
 			c.Terminal.Backend = "ssh"
 			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+		}},
+		{"ssh host injection", "terminal.ssh.host contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "-oProxyCommand=bad"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+		}},
+		{"ssh port", "terminal.ssh.port", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+			c.Terminal.SSH.Port = 0
+		}},
+		{"ssh workspace empty", "terminal.ssh.workspace", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = ""
+		}},
+		{"ssh relative workspace", "terminal.ssh.workspace must be an absolute remote path", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "srv/app"
 		}},
 		{"approval mode", "approvals.mode", func(c *Config) { c.Approvals.Mode = "yolo" }},
 		{"approval timeout", "approvals.timeout_seconds", func(c *Config) { c.Approvals.TimeoutSeconds = 0 }},
@@ -178,6 +218,8 @@ func TestWarnings(t *testing.T) {
 	cfg.Gateway.AllowAllUsers = true
 	cfg.Gateway.Telegram.AllowAllUsers = true
 	cfg.Gateway.Webhook.Enabled = true
+	cfg.Terminal.Backend = "ssh"
+	cfg.Terminal.EnvPassthrough = []string{"PATH"}
 	cfg.Security.ScanMemory = false
 	cfg.Security.RedactSecrets = false
 	cfg.Providers["local"] = ProviderConfig{
@@ -194,6 +236,8 @@ func TestWarnings(t *testing.T) {
 		"gateway.allow_all_users=true",
 		"gateway.telegram.allow_all_users=true",
 		"gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists",
+		"terminal.env_passthrough is not supported by the ssh backend",
+		"terminal.ssh.key is empty",
 		"security.scan_memory=false",
 		"security.redact_secrets=false",
 		"providers.local.api_key is set",

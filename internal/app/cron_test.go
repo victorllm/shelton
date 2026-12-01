@@ -224,9 +224,9 @@ func TestCronExecutorRejectsUnsupportedBackend(t *testing.T) {
 	writeChatConfig(t, home, "http://127.0.0.1:1")
 	runtime := openTestRuntime(t, home)
 	executor := newTestCronExecutor(t, runtime)
-	executor.cfg.Terminal.Backend = "ssh"
+	executor.cfg.Terminal.Backend = "firecracker"
 	_, err := executor.Execute(context.Background(), model.CronJob{
-		ID: "job-ssh", Prompt: "task", Workdir: t.TempDir(),
+		ID: "job-unsupported", Prompt: "task", Workdir: t.TempDir(),
 	}, "run-1")
 	if !model.IsCode(err, model.CodeInvalidInput) {
 		t.Fatalf("Execute() error = %v, want invalid input", err)

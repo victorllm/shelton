@@ -9,6 +9,7 @@ import (
 	"shelton/internal/env"
 	"shelton/internal/env/docker"
 	"shelton/internal/env/local"
+	sshenv "shelton/internal/env/ssh"
 	"shelton/internal/model"
 )
 
@@ -49,8 +50,30 @@ func newExecutionEnvironment(ctx context.Context, cfg *config.Config, workspace 
 			return nil, false, err
 		}
 		return environment, true, nil
+	case "ssh":
+		remoteWorkspace := strings.TrimSpace(cfg.Terminal.SSH.Workspace)
+		if remoteWorkspace == "" {
+			// Config validation requires an explicit remote workspace. Fall
+			// back to the caller's workspace for programmatic configs; ssh.New
+			// rejects it if it is not an absolute remote directory.
+			remoteWorkspace = workspace
+		}
+		environment, err := sshenv.New(ctx, sshenv.Options{
+			Host:           cfg.Terminal.SSH.Host,
+			Port:           cfg.Terminal.SSH.Port,
+			User:           cfg.Terminal.SSH.User,
+			KeyFile:        cfg.Terminal.SSH.Key,
+			KnownHostsFile: cfg.Terminal.SSH.KnownHosts,
+			WorkspaceRoot:  remoteWorkspace,
+			EnvWhitelist:   cfg.Terminal.EnvPassthrough,
+			MaxOutputBytes: cfg.Terminal.MaxOutputChars,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		return environment, false, nil
 	default:
 		return nil, false, model.NewError(model.CodeInvalidInput, "app.environment",
-			fmt.Sprintf("terminal backend %q is not implemented in this build; use \"local\" or \"docker\"", backend))
+			fmt.Sprintf("terminal backend %q is not implemented in this build; use \"local\", \"docker\" or \"ssh\"", backend))
 	}
 }

@@ -5,7 +5,7 @@
 - 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M5（v1.1）计划已追加但尚未开始，当前执行顺序为 M3-02 → M4-05
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M5（v1.1）计划已追加但尚未开始，当前执行顺序为 M3-03 → M4-05
 
 ---
 
@@ -111,7 +111,7 @@ CLI 输入 → config → provider（OpenAI-compatible）→ Agent 循环
 - MCP 工具。
 - 7×24 常驻、审计、用量统计、崩溃恢复。
 
-M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后的 v1.1 Gateway Foundation，不阻塞 v1.0，也不改变 M3-02 的优先级。
+M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后的 v1.1 Gateway Foundation，不阻塞 v1.0，也不改变 `PLAN.md` 当前任务的优先级。
 
 ### 2.3 并行工作流
 
@@ -160,7 +160,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 > 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
 >
-> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前下一任务 M3-02 的优先级。
+> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前任务（M3-03）的优先级。
 
 ---
 
@@ -732,7 +732,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 #### M3-02 SSH 执行后端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M1-03
 - 设计依据：design.md §12.4
 - 内容：
@@ -741,6 +741,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 产出：`internal/env/ssh` + 测试（可用本地 sshd 或 mock）。
 - 验收：远端命令/文件工具工作；连接失败有清晰错误；不记录私钥内容。
 - 预估：1.5d
+- 完成备注：新增 `internal/env/ssh`：使用系统 OpenSSH，单 multiplex master（`-M -N -S` 私有 control socket，`ssh -O check/exit` 启动与清理），后续 Exec/Start/文件操作复用连接；固定 `BatchMode=yes`、`StrictHostKeyChecking=yes`、`ConnectTimeout=15`、`ServerAliveInterval=30`、`IdentitiesOnly=yes`，支持 `known_hosts` 与私钥路径但从不读取/记录私钥内容；连接失败、认证/主机密钥/control socket 错误（exit 255）映射 `UNAVAILABLE`。远端 workspace 必须为绝对已存在目录，握手用 `realpath -e` 解析并拒绝 `/`、系统目录（含 `/proc`、`/sys`、`/etc`、`/usr`、`/var/lib/docker` 等）及 `$HOME/.ssh`、`$HOME/.shelton`、`/etc` 内的路径。文件工具通过远程 POSIX 辅助脚本执行：`realpath` resolve + workspace containment + 保护路径检查（125/126）、有界读取（默认 8 MiB，offset/limit）、`mktemp`+`chmod`+`mv` 原子写、GNU/BSD `stat`、`find -print0` + 本地 `path.Match` 的 Glob（1000 条）与逐文件取回 + 本地 Go regexp 的 Grep（候选 5000/单文件 1 MiB/结果上限）；固定退出码映射 `FILE_NOT_FOUND`/`FILE_TOO_LARGE`/`SECURITY`/`TOOL_ERROR`/`UNAVAILABLE`。命令超时与 ctx 取消杀死本地 ssh 客户端进程组，输出按字节有界；`Start` 后台句柄同样回收。SSH 后端保留宿主审批与硬黑名单（`containerBackend=false`），忽略并警告 `terminal.env_passthrough`；`app.newExecutionEnvironment` 接入 ssh，cron/subagent 各自创建并清理。配置新增 `terminal.ssh.port/known_hosts/workspace` 校验与 `config check` warning。fake ssh CLI 测试覆盖生命周期/参数/cwd/退出码/超时/取消/后台 kill/连接失败/非法选项/系统目录/文件读写/大小限制/offset/逃逸/保护路径/含空格与引号路径/Glob/Grep/文件操作取消；真实 SSH 集成测试通过 `SHELTON_SSH_TEST_*` opt-in，缺省 skip；新增 `docs/m3-ssh-backend.md`。`make check`、未缓存 race 与五平台交叉编译通过；本机无可用 sshd，真实集成测试未执行。偏差/限制：文件操作不是 SFTP 而是远程 shell 辅助脚本，要求远端有 POSIX shell 与 `realpath`/`find`/`head`/`tail`/`stat`/`mktemp` 等工具；Glob/Grep 候选按 `find` 前 5000 个文件截断；Grep 为逐文件 SSH 往返；不转发环境变量；远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离；cron workdir 仍按本地解析；杀死本地 ssh 客户端不保证同步终止远端进程。下一步 M3-03。
 
 #### M3-03 Anthropic Messages Adapter
 
@@ -1153,7 +1154,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 **与 M3/M4 的衔接**：
 
-- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）已完成，当前从 M3-02（SSH）继续。
+- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）与 M3-02（SSH）已完成，当前从 M3-03（Anthropic Messages Adapter）继续。
 - M3-05 Dashboard 必须通过 Local API 访问，不得直接打开/写 SQLite；若在 M5 前实现，按现有 Local API 契约设计，M5-06 后自动受益。
 - M4-01..M4-05 的 v1.0 发布流程不受 M5 影响；M4-02 的安装/服务管理只管理 `shelton serve`，不要求 v1.1 Gateway 已就绪。
 - M5 的 schema/迁移在 v1.0 发布后单独进入；不与 M3/M4 的数据库迁移混批，不做双写。
@@ -1381,6 +1382,7 @@ make check
 | 2026-11-29 | M2 | M2-10 M2 集成、Soak 与 MVP 门禁 | done | `TestM2MVPDemo` 真实二进制 demo（serve/local API/write_file/cronjob/HMAC webhook/healthz/SIGINT + usage/cron/audit/doctor 离线校验）；`TestM2ServeSoak` opt-in soak harness（真实 serve、多 local API 会话、`every 1m` cron、`/proc` RSS/线程/FD、DB/WAL、healthz goroutine、资源趋势/退出/WAL/usage/cron 断言、JSON 报告，`make soak`/`scripts/soak.sh`）；`m2_gate_test` 覆盖 429/断网恢复、并行子 Agent 隔离、审计写失败 best-effort；healthz runtime gauge + `Client.HealthReport`；doctor 磁盘 probe 注入；修复 `openai_chat` 断网误判 canceled；10m 缩放 soak 1783 turns/0 失败/10 cron runs/退出后 WAL 0；`make check`/未缓存 test+race/五平台/`make mvp-demo` 通过；偏差：72h 与真实 Telegram 手工留发布前；下一步 M3-01 |
 | 2026-12-01 | — | design.md §26 Gateway-centric 提案与 v1.1/M5 计划 | planned | 方向已确认；§26 记录职责边界、Envelope/Principal/Binding、Inbox/Outbox、Channel 契约与分阶段迁移；`PLAN.md` 追加 M5-00..M5-12（约 22 人日）与 v1.1 门禁；不改变当前 M3-01 优先级；代码未开始 |
 | 2026-12-01 | M3 | M3-01 Docker 执行后端 | done | 新增 `internal/env/docker` 加固单容器后端（read-only root、cap-drop ALL、no-new-privileges、pids limit、`--init`、默认 network none、tmpfs `/tmp`、workspace bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec`，文件工具在 bind mount 宿主侧复用 `local.Local` + `PathGuard`；启动/清理/超时/取消有界，启动失败与退出 `docker rm -f`；`app.newExecutionEnvironment` 接入 Runtime/cron/subagent，ssh 明确拒绝，配置校验 image/network；fake Docker CLI 单元与 app 装配测试 + 真实 Docker opt-in 集成测试（无 CLI/daemon/镜像时 skip）；`make check`、未缓存 race、五平台交叉编译通过；偏差：文件工具非逐文件 `docker exec`、每个 runtime/cron run/subagent 独立容器、Windows 宿主拒绝；本机无 Docker，真实集成未执行；下一步 M3-02 |
+| 2026-12-02 | M3 | M3-02 SSH 执行后端 | done | 新增 `internal/env/ssh`：系统 OpenSSH multiplex master（`-M -N -S`、`-O check/exit`、私有 `0700` control dir）、严格主机密钥/BatchMode/`known_hosts`/私钥路径（内容不读取不记录）、连接错误映射 `UNAVAILABLE`；远端 workspace 必须绝对存在且拒绝系统目录与 `$HOME/.ssh`、`$HOME/.shelton`、`/etc`；Exec/Start 经 master 执行，超时/取消杀死本地客户端进程组并有界输出；ReadFile/WriteFile/Stat/Glob/Grep 由远程 POSIX 辅助脚本完成，含 realpath containment、保护路径、原子写、offset/limit、1000 条 Glob、5000 候选 Grep，固定退出码映射 FILE_NOT_FOUND/FILE_TOO_LARGE/SECURITY/TOOL_ERROR/UNAVAILABLE；保留宿主审批与硬黑名单，忽略并警告 env_passthrough；`app.newExecutionEnvironment` 接入 ssh，配置新增 port/known_hosts/workspace；fake ssh CLI 与 app 装配测试 + `SHELTON_SSH_TEST_*` opt-in 真实集成测试；`make check`、未缓存 race、五平台交叉编译通过；偏差：无 SFTP、Glob/Grep 候选截断、逐文件 SSH Grep、远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离、cron workdir 仍本地解析、远端 kill 非同步；本机无 sshd，真实集成未执行；下一步 M3-03 |
 
 ---
 

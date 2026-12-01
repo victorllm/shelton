@@ -90,6 +90,9 @@ terminal:
   # docker: run commands in one hardened, long-lived container per runtime/cron
   # run/subagent. The image must contain /bin/sh. The workspace is bind-mounted
   # at the same absolute path; file tools keep using PathGuard on the host side.
+  # ssh: run commands and file operations on a remote host through the system
+  # OpenSSH client. Host keys are always checked strictly; approvals and the
+  # hard blacklist remain active. See docs/m3-ssh-backend.md.
   backend: local
   timeout_seconds: 180
   max_output_chars: 50000
@@ -104,10 +107,15 @@ terminal:
     # restores container egress; add a proxy/egress policy before changing it.
     network: none
   ssh:
-    # Not implemented yet (M3-02). backend: ssh is rejected at startup.
+    # Used when backend: ssh. Requires the system ssh client and a POSIX
+    # remote host with realpath/find/tail/head/stat. Host keys are always
+    # checked strictly; key file contents are never read by Shelton.
     host: ""
+    port: 22
     user: ""
-    key: ""
+    key: ""                 # local private key path; empty uses ssh-agent/defaults
+    known_hosts: ""         # local known_hosts; empty uses OpenSSH defaults
+    workspace: ""           # absolute existing remote directory, e.g. /srv/app
 
 approvals:
   # manual: prompt for dangerous commands. off: skip prompts but still enforce

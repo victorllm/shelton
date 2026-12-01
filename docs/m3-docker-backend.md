@@ -82,7 +82,7 @@ terminal:
 - 后台进程句柄是宿主上的 `docker exec` 客户端。杀死客户端会让句柄结束并删除容器，但不保证立即向容器内进程发送信号；需要精确终止时应在命令内自行管理 PID/进程组。
 - 容器崩溃或被 SIGKILL 的 Shelton 进程遗留时，容器不会被自动回收；启动时不会扫描清理旧容器。发布环境应在宿主层做容器清理（例如按标签/名称定期清理）。
 - 未实现容器内 PTY、`process write`、镜像自动拉取、egress 代理与多容器编排。
-- Windows 宿主不支持 Docker 后端；SSH 后端属于 M3-02。
+- Windows 宿主不支持 Docker 后端；SSH 后端见 [docs/m3-ssh-backend.md](./m3-ssh-backend.md)。
 
 ## 7. 验证
 

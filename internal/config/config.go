@@ -132,8 +132,18 @@ type DockerConfig struct {
 // SSHConfig configures the SSH terminal backend.
 type SSHConfig struct {
 	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
 	User string `yaml:"user"`
-	Key  string `yaml:"key"`
+	// Key is a local private key path. Empty selects the SSH agent and
+	// OpenSSH's default identities. The file contents are never read by
+	// Shelton and never logged.
+	Key string `yaml:"key"`
+	// KnownHosts is a local known_hosts file. Empty uses OpenSSH's default.
+	// Host key checking is always strict.
+	KnownHosts string `yaml:"known_hosts"`
+	// Workspace is the absolute remote directory used as the file/command
+	// workspace. It must already exist on the remote host.
+	Workspace string `yaml:"workspace"`
 }
 
 // ApprovalsConfig controls dangerous-command approval.
@@ -321,6 +331,7 @@ func Defaults(paths Paths) Config {
 				ReadOnlyRoot: true,
 				Network:      "none",
 			},
+			SSH: SSHConfig{Port: 22},
 		},
 		Approvals: ApprovalsConfig{
 			Mode:           "manual",

@@ -124,6 +124,38 @@ providers:
 	}
 }
 
+func TestLoadSSHBackendConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+terminal:
+  backend: ssh
+  ssh:
+    host: host.example.com
+    port: 2222
+    user: shelton
+    key: "~/.ssh/id_ed25519"
+    known_hosts: "~/.ssh/known_hosts"
+    workspace: /srv/app
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	ssh := res.Config.Terminal.SSH
+	if res.Config.Terminal.Backend != "ssh" || ssh.Host != "host.example.com" || ssh.Port != 2222 ||
+		ssh.User != "shelton" || ssh.Key != "~/.ssh/id_ed25519" ||
+		ssh.KnownHosts != "~/.ssh/known_hosts" || ssh.Workspace != "/srv/app" {
+		t.Fatalf("SSH config = %+v, backend %q", ssh, res.Config.Terminal.Backend)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestLoadGatewayAuthorizationConfig(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

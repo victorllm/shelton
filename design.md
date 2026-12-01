@@ -1225,7 +1225,7 @@ Environment
 - 路径解析统一使用 workspace root；默认 workspace = 会话 workdir 或配置的默认目录。
 - `local` 后端：`os/exec` + 进程组，超时/取消时 kill 整个进程组；env 白名单；输出有界。
 - `docker` 后端（M3-01 已实现）：单容器长生命周期；只读根文件系统、`cap-drop=ALL`、`no-new-privileges`、PID 限制、workspace bind mount、默认无网络或 egress 代理。命令经 `docker exec`，文件操作在 bind mount 宿主侧复用 `PathGuard` 与原子写，保证与 local 后端一致的行为。
-- `ssh` 后端（P1）：`x/crypto/ssh` 或系统 `ssh`；适合把 Agent 与主机隔离。
+- `ssh` 后端（M3-02 已实现）：使用系统 OpenSSH 的 multiplex master 连接；严格主机密钥校验、`BatchMode`、可选 `known_hosts`/私钥路径；远端命令经 master 执行，文件操作由远程 POSIX 辅助脚本完成 realpath containment/保护路径/原子写；适合把 Agent 与生产主机隔离。SSH 不是一次性沙箱，保留宿主审批与硬黑名单；不转发环境变量。
 - 后端在会话内固定，不在工具调用间切换；切换需要新会话或显式配置。
 
 ### 12.5 后台进程管理
@@ -2097,7 +2097,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 > `shelton chat` 在终端里读取一个项目，调用 `terminal`/`read_file` 修复一个测试失败，把“项目使用 Go + 测试命令”写入记忆，并创建一个 `fix-go-test` 技能；重启后新会话能直接使用该记忆与技能。
 
-> Gateway-centric 改造的迁移顺序见 §26.11；它不改变 M3-01 的优先级，具体任务编号由 `PLAN.md` 维护。
+> Gateway-centric 改造的迁移顺序见 §26.11；它不改变 `PLAN.md` 当前任务的优先级，具体任务编号由 `PLAN.md` 维护。
 
 ---
 
@@ -2553,7 +2553,7 @@ cron 的调度、catch-up、脚本模式仍由 `internal/cron` 负责；subagent
 
 ### 26.11 分阶段迁移顺序
 
-> 本节只定义顺序与依赖；具体任务编号由 `PLAN.md` 维护。M3-01（Docker 执行后端）优先级不变。
+> 本节只定义顺序与依赖；具体任务编号由 `PLAN.md` 维护，不改变当前任务的优先级。
 
 | 阶段 | 目标 | 关键改动 | 验收 |
 |---|---|---|---|
@@ -2670,7 +2670,7 @@ Gateway 统一产生：
 | §15 子 Agent | worker/隔离不变；完成通知改经 Gateway |
 | §17 安全 | 现有策略不变；新增 principal/审批路由/队列攻击面 |
 | §19 可观测性 | 新增 gateway/inbox/outbox 事件与指标 |
-| §24 路线图 | 不改变 M3-01 优先级；迁移顺序见 §26.11 |
+| §24 路线图 | 不改变 `PLAN.md` 当前任务优先级；迁移顺序见 §26.11 |
 
 ---
 
@@ -2748,8 +2748,11 @@ terminal:
     network: none
   ssh:
     host: ""
+    port: 22
     user: ""
-    key: ""
+    key: ""                 # local private key path; empty uses ssh-agent/defaults
+    known_hosts: ""         # local known_hosts; empty uses OpenSSH defaults
+    workspace: ""           # absolute existing remote directory
 
 approvals:
   mode: manual                   # manual | smart | off

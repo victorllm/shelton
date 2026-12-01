@@ -15,6 +15,9 @@ var (
 	mcpEnvName        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	dockerImage       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,511}$`)
 	dockerNetworkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	sshHostName       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._:%-]{0,252}$`)
+	sshBracketedHost  = regexp.MustCompile(`^\[[0-9A-Fa-f:.]+\]$`)
+	sshUser           = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 )
 
 var (
@@ -164,11 +167,33 @@ func (c *Config) Validate() error {
 			add("terminal.docker.network contains unsupported characters")
 		}
 	case "ssh":
-		if strings.TrimSpace(c.Terminal.SSH.Host) == "" {
+		host := strings.TrimSpace(c.Terminal.SSH.Host)
+		if host == "" {
 			add("terminal.ssh.host must not be empty when terminal.backend is ssh")
+		} else if !sshHostName.MatchString(host) && !sshBracketedHost.MatchString(host) {
+			add("terminal.ssh.host contains unsupported characters")
 		}
 		if strings.TrimSpace(c.Terminal.SSH.User) == "" {
 			add("terminal.ssh.user must not be empty when terminal.backend is ssh")
+		} else if !sshUser.MatchString(strings.TrimSpace(c.Terminal.SSH.User)) {
+			add("terminal.ssh.user contains unsupported characters")
+		}
+		if c.Terminal.SSH.Port < 1 || c.Terminal.SSH.Port > 65535 {
+			add("terminal.ssh.port must be between 1 and 65535")
+		}
+		workspace := strings.TrimSpace(c.Terminal.SSH.Workspace)
+		if workspace == "" {
+			add("terminal.ssh.workspace must be set to an absolute remote directory when terminal.backend is ssh")
+		} else if !path.IsAbs(workspace) {
+			add("terminal.ssh.workspace must be an absolute remote path")
+		} else if strings.ContainsAny(workspace, "\x00\r\n") {
+			add("terminal.ssh.workspace contains unsupported characters")
+		}
+		if c.Terminal.SSH.Key != "" && strings.ContainsAny(c.Terminal.SSH.Key, "\x00\r\n") {
+			add("terminal.ssh.key contains unsupported characters")
+		}
+		if c.Terminal.SSH.KnownHosts != "" && strings.ContainsAny(c.Terminal.SSH.KnownHosts, "\x00\r\n") {
+			add("terminal.ssh.known_hosts contains unsupported characters")
 		}
 	default:
 		add("terminal.backend must be local, docker or ssh")
@@ -274,6 +299,10 @@ func (c *Config) Warnings() []string {
 
 	if strings.TrimSpace(c.Model.Default) == "" {
 		add("model.default is empty; chat will fail until a model is configured")
+	}
+
+	if c.Terminal.Backend == "ssh" && len(c.Terminal.EnvPassthrough) > 0 {
+		add("terminal.env_passthrough is not supported by the ssh backend and will be ignored")
 	}
 
 	for _, name := range sortedKeys(c.Providers) {
