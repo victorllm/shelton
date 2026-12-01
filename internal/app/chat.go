@@ -18,6 +18,7 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/command"
 	"shelton/internal/config"
+	"shelton/internal/curator"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -195,6 +196,25 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err != nil {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
+	// Standalone chat records skill usage for the curator but does not run
+	// background reviews; the resident runtime owns idle review scheduling.
+	curatorService, err := curator.New(curator.Options{
+		Dir:      res.Paths.CuratorDir(),
+		Memories: memories,
+		Logger:   logger,
+	})
+	if err != nil {
+		return result, model.WrapError(model.CodeInternal, "app.chat.curator", err)
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := curatorService.FlushUsage(flushCtx); err != nil {
+			logger.Warn("flush curator usage",
+				observability.Component("app.chat"),
+				observability.Err(err))
+		}
+	}()
 
 	cronService, err := newCronService(store)
 	if err != nil {
@@ -215,6 +235,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
 		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
 		Availability:     composed.Availability(),
+		Usage:            curatorService,
 	})
 	if err != nil {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)

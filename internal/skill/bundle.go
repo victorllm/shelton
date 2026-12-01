@@ -326,22 +326,23 @@ func DeleteBundle(dir, name string) error {
 	return &Error{Code: CodeNotFound, Message: fmt.Sprintf("bundle %q was not found", slug)}
 }
 
-// commandBundleLocked expands a bundle invocation. The caller holds m.mu.
-func (m *Manager) commandBundleLocked(name, args string) (string, bool, error) {
+// commandBundleLocked expands a bundle invocation. The caller holds m.mu. The
+// returned names list every skill whose body was included, for usage tracking.
+func (m *Manager) commandBundleLocked(name, args string) (string, bool, []string, error) {
 	if strings.TrimSpace(m.bundleDir) == "" {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	bundles, _, err := LoadBundles(m.bundleDir)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	bundle, ok := FindBundle(bundles, name)
 	if !ok {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	records, err := m.loadAllLocked()
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	byName := make(map[string]skillRecord, len(records))
 	for _, record := range records {
@@ -351,6 +352,7 @@ func (m *Manager) commandBundleLocked(name, args string) (string, bool, error) {
 		byName[record.entry.Name] = record
 	}
 	loaded := make([]skillRecord, 0, len(bundle.Skills))
+	used := make([]string, 0, len(bundle.Skills))
 	missing := make([]string, 0)
 	for _, skillName := range bundle.Skills {
 		record, exists := byName[skillName]
@@ -359,6 +361,7 @@ func (m *Manager) commandBundleLocked(name, args string) (string, bool, error) {
 			continue
 		}
 		loaded = append(loaded, record)
+		used = append(used, record.entry.Name)
 	}
 	args = strings.TrimSpace(args)
 	if runes := []rune(args); len(runes) > maxSlashArguments {
@@ -391,5 +394,5 @@ func (m *Manager) commandBundleLocked(name, args string) (string, bool, error) {
 		out.WriteString("\n\nUser arguments: ")
 		out.WriteString(args)
 	}
-	return out.String(), true, nil
+	return out.String(), true, used, nil
 }

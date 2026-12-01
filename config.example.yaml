@@ -64,8 +64,9 @@ providers:
 
 auxiliary:
   # Auxiliary tasks may pin their own provider/model and an independent
-  # fallback chain; the chain is not affected by model.fallbacks. Currently
-  # only `compression` is wired into the Runner.
+  # fallback chain; the chain is not affected by model.fallbacks. `compression`
+  # is wired into the Runner; `curator` enables the optional model review in
+  # `shelton curator review --session <id>` and the runtime idle review.
   compression:
     provider: openrouter
     model: openrouter/deepseek/deepseek-chat
@@ -74,6 +75,11 @@ auxiliary:
   title:
     provider: openrouter
     model: openrouter/deepseek/deepseek-chat
+  # Optional memory/skill curator review. Without this block the curator still
+  # runs deterministic checks (memory pressure, stale/failing skills).
+  # curator:
+  #   provider: openrouter
+  #   model: openrouter/deepseek/deepseek-chat
 
 agent:
   max_iterations: 200
@@ -95,6 +101,11 @@ context:
 memory:
   memory_limit_chars: 2200
   user_limit_chars: 1375
+  # auto_curate applies only low-risk memory_add suggestions (<= 500 runes)
+  # produced by curator reviews. Every applied change is backed up so
+  # `shelton curator rollback <id>` can restore the previous entries, and is
+  # recorded in <home>/curator/audit.jsonl. Other suggestion kinds always
+  # need explicit confirmation.
   auto_curate: false
 
 skills:

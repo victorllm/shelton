@@ -58,6 +58,10 @@ func (p Paths) SkillsDir() string { return filepath.Join(p.HomeDir, "skills") }
 // SkillBundlesDir returns the skill bundle directory.
 func (p Paths) SkillBundlesDir() string { return filepath.Join(p.HomeDir, "skill-bundles") }
 
+// CuratorDir returns the memory/skill curator state directory (usage,
+// suggestions, backups and its JSONL audit log).
+func (p Paths) CuratorDir() string { return filepath.Join(p.HomeDir, "curator") }
+
 // ArtifactsDir returns the large tool output/artifact directory.
 func (p Paths) ArtifactsDir() string { return filepath.Join(p.HomeDir, "artifacts") }
 
@@ -200,6 +204,7 @@ func (p Paths) EnsureDirs() error {
 		p.MemoriesDir(),
 		p.SkillsDir(),
 		p.SkillBundlesDir(),
+		p.CuratorDir(),
 		p.ArtifactsDir(),
 		p.CacheDir(),
 		p.LogsDir(),

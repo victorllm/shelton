@@ -42,6 +42,8 @@ func main() {
 		os.Exit(runCronCommand(os.Args[2:]))
 	case "skills":
 		os.Exit(runSkillsCommand(os.Args[2:]))
+	case "curator":
+		os.Exit(runCuratorCommand(os.Args[2:]))
 	case "session":
 		os.Exit(runSessionCommand(os.Args[2:]))
 	case "usage":
@@ -74,6 +76,7 @@ func printUsage() {
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
   shelton skills              Install, verify and bundle profile skills
+  shelton curator             Review skill usage and memory suggestions
   shelton session search      Search past messages in the profile database
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
