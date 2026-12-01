@@ -5,7 +5,7 @@
 - 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M5（v1.1）计划已追加但尚未开始，下一步为 M3-05 Web Dashboard
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M5（v1.1）计划已追加但尚未开始，下一步为 M3-06 Skills Hub 导入与 Bundles
 
 ---
 
@@ -774,7 +774,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 #### M3-05 Web Dashboard
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M2-01、M2-09
 - 设计依据：design.md §2.2、§19
 - 内容：
@@ -784,6 +784,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 产出：`web/` + `internal/dashboard` + e2e 测试。
 - 验收：本地可打开；无 token 拒绝；不显示密钥；操作有审计。
 - 预估：3d
+- 完成备注：新增 `web/`（`embed.go` + `static/index.html`、`app.js`、`style.css`）与 `internal/dashboard`：单个 `go:embed` 二进制内的静态外壳，挂载于 local API 监听器的 `/dashboard/`；`/local/dashboard/` 数据 API 继续走 localapi bearer 认证（无 token/错误 token 返回 401），提供 sessions（含绑定 key）、有界 transcript（最新 500 条，`RecentMessages` SQL 限界）、memory、skills、cron/runs、secret-free config、审计日志与 usage（since/until/session/model）；`/dashboard/` 外壳刻意公开且不含数据，便于浏览器先加载再提交 token。Dashboard 不直接打开 SQLite：`dashboard.Data` 由 `app.Runtime` 实现，复用 Store/memory/skill/cron service。前端使用 `sessionStorage` 保存 token、`fetch` 手动解析 `/local/events?session=` SSE（`EventSource` 不能带 Authorization），DOM 全部通过 `textContent`/节点构建，配置不含 `api_key`/`keys` 值，transcript/技能/cron 输出先脱敏截断。cron pause/resume/run 必须同时通过 `X-Shelton-Dashboard: 1`、同源 `Sec-Fetch-Site`/`Origin` 与 `{"confirm":true}`，成功后写 `dashboard.action` JSONL 审计，失败也记录脱敏原因。新增静态资源/CSP、API 限界与错误映射、CSRF 组合、无 token/错误 token、密钥不外泄、cron 确认与审计、usage 解析、store `ListSessions`/`RecentMessages`/`ActiveSessionKey` 测试；新增 `docs/m3-dashboard.md`，README、`config.example.yaml`、CLAUDE.md 同步。`make check`、未缓存 `go test -race -count=1`、五平台交叉编译通过。偏差/限制：只有 cron 三种操作可写；记忆/技能/配置/会话只读；日志页只读最新每日审计文件；浏览器访问需回环 TCP（Unix socket 仅 CLI/curl）；无多用户/RBAC、分页或全文搜索 UI；下一步 M3-06。
 
 #### M3-06 Skills Hub 导入与 Bundles
 
@@ -1387,6 +1388,7 @@ make check
 | 2026-12-02 | M3 | M3-02 SSH 执行后端 | done | 新增 `internal/env/ssh`：系统 OpenSSH multiplex master（`-M -N -S`、`-O check/exit`、私有 `0700` control dir）、严格主机密钥/BatchMode/`known_hosts`/私钥路径（内容不读取不记录）、连接错误映射 `UNAVAILABLE`；远端 workspace 必须绝对存在且拒绝系统目录与 `$HOME/.ssh`、`$HOME/.shelton`、`/etc`；Exec/Start 经 master 执行，超时/取消杀死本地客户端进程组并有界输出；ReadFile/WriteFile/Stat/Glob/Grep 由远程 POSIX 辅助脚本完成，含 realpath containment、保护路径、原子写、offset/limit、1000 条 Glob、5000 候选 Grep，固定退出码映射 FILE_NOT_FOUND/FILE_TOO_LARGE/SECURITY/TOOL_ERROR/UNAVAILABLE；保留宿主审批与硬黑名单，忽略并警告 env_passthrough；`app.newExecutionEnvironment` 接入 ssh，配置新增 port/known_hosts/workspace；fake ssh CLI 与 app 装配测试 + `SHELTON_SSH_TEST_*` opt-in 真实集成测试；`make check`、未缓存 race、五平台交叉编译通过；偏差：无 SFTP、Glob/Grep 候选截断、逐文件 SSH Grep、远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离、cron workdir 仍本地解析、远端 kill 非同步；本机无 sshd，真实集成未执行；下一步 M3-03 |
 | 2026-12-02 | M3 | M3-03 Anthropic Messages Adapter | done | 新增 `internal/provider/anthropic`：system blocks、thinking/redacted_thinking 签名按序持久化与重放、tool_use/tool_result 分组（保留 `is_error`）、最多 3 个显式 `cache_control` 断点（API 上限 4，`cache_ttl` 5m/1h）、cache usage 归一化、SSE 增量解析（text/thinking/signature/input_json）、HTTP/SSE 错误分类与密钥脱敏、可见输出前单次非流式回退；factory 接入 `anthropic_messages`，config 校验 `cache_ttl`；golden 多轮请求、非流式响应 fixture 与 SSE 契约 fixture，覆盖断点数量/位置、思考重放、工具参数增量、事件错位/截断、错误映射、端点/请求头/降级/取消；新增 `docs/m3-anthropic-adapter.md`；`make check`、未缓存 race、五平台交叉编译通过；偏差：不支持 server tools/citations/files/batches，内置模型目录未收录 Claude 模型（32k/8k 保守元数据）；下一步 M3-04 |
 | 2026-12-02 | M3 | M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool | done | 新增 `internal/provider/openai_responses`：`/v1/responses` 端点解析、`instructions` + input items（user/assistant/tool、`function_call`/`function_call_output`、扁平 function tools、`prompt_cache_key`、`store:false`），message/function_call item id 持久化到 `Message.Extras["openai_responses_items"]` 并回放；响应与 SSE 共用组装，处理 text/refusal/reasoning delta 与 completed/incomplete/failed/error，usage 归一化（Input 含 cached、CacheRead 子集、Reasoning），可见输出前单次非流式回退、错误分类与密钥脱敏；新增 `internal/provider/fallback.go`（顺序链、429/5xx/auth/timeout/unavailable 可回退、连续 3 次失败熔断 60 秒、成功标注实际 provider/model/Info、可见输出后不切换、MaxTokens 收敛）；新增 `internal/provider/pool.go`（多 key least-recently-failed + round-robin、401/403/429 轮换、60 秒冷却、5xx 不换 key、密钥不泄漏）；Router `SetFallbacks`/`ResolveChain` + 共享熔断；factory 注册 responses、多 key 自动 pool、`model.fallbacks`、`auxiliary` 独立链；config 支持 `api_key_env` 列表、`keys`、`model.fallbacks`、`auxiliary.fallbacks`/保留字段校验与字面量密钥 warning；Runner `SummaryTarget` 使压缩摘要、成本与 usage 使用辅助目标；新增 `docs/m3-responses-fallback.md`；测试覆盖 Responses 映射/SSE/降级、fallback 策略/熔断、key 轮换/冷却、router/factory/config 与辅助压缩归属；`make check`、未缓存 race、五平台交叉编译通过；偏差：fallback 不改变会话默认模型、熔断/key 冷却仅进程内、无退避重试、辅助路由仅压缩；下一步 M3-05 |
+| 2026-12-02 | M3 | M3-05 Web Dashboard | done | 新增 `web/` embed 静态外壳与 `internal/dashboard` 数据 API；`/dashboard/` 公开无数据，`/local/dashboard/` 继承 bearer token，提供 sessions/有界 transcript（store `RecentMessages`）、memory、skills、cron/runs、secret-free config、审计日志与 usage；`dashboard.Data` 由 `app.Runtime` 实现，不直接打开 SQLite；前端 token 仅存 `sessionStorage`、fetch 解析 SSE 实时跟随活跃会话、DOM 无 innerHTML；cron pause/resume/run 需 `X-Shelton-Dashboard` + 同源 + `confirm=true`，写 `dashboard.action` 审计；新增静态/CSP、认证、CSRF、密钥脱敏、审计、usage 与 store 限界测试；`docs/m3-dashboard.md` + README/config/CLAUDE 同步；`make check`、未缓存 race、五平台交叉编译通过；偏差：只有 cron 可写、无多用户/RBAC/分页，日志仅最新日文件，浏览器需回环 TCP；下一步 M3-06 |
 
 ---
 

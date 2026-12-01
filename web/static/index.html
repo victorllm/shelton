@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Shelton Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <span class="brand-name">Shelton</span>
+      <span class="brand-sub">Dashboard</span>
+    </div>
+    <div class="topbar-actions">
+      <span id="conn-status" class="pill" role="status" aria-live="polite">Connecting…</span>
+      <button type="button" id="token-button" class="button ghost">Token</button>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Dashboard sections">
+    <button type="button" class="tab" data-tab="overview">Overview</button>
+    <button type="button" class="tab" data-tab="sessions">Sessions</button>
+    <button type="button" class="tab" data-tab="memory">Memory</button>
+    <button type="button" class="tab" data-tab="skills">Skills</button>
+    <button type="button" class="tab" data-tab="cron">Cron</button>
+    <button type="button" class="tab" data-tab="usage">Usage</button>
+    <button type="button" class="tab" data-tab="logs">Logs</button>
+    <button type="button" class="tab" data-tab="config">Config</button>
+    <button type="button" class="tab" data-tab="health">Health</button>
+  </nav>
+
+  <main id="main">
+    <p id="error-banner" class="banner error" role="alert" hidden></p>
+
+    <section id="tab-overview" class="panel" hidden>
+      <div class="section-head">
+        <h2>Overview</h2>
+        <button type="button" class="button ghost" data-refresh="overview">Refresh</button>
+      </div>
+      <div id="overview-health" class="stack"></div>
+      <div id="overview-usage" class="stack"></div>
+    </section>
+
+    <section id="tab-sessions" class="panel" hidden>
+      <div class="section-head">
+        <h2>Sessions</h2>
+        <div class="section-actions">
+          <label class="inline-field">Limit
+            <input type="number" id="session-limit" value="100" min="1" max="200">
+          </label>
+          <button type="button" class="button ghost" data-refresh="sessions">Refresh</button>
+        </div>
+      </div>
+      <div id="sessions-list" class="stack"></div>
+      <div id="session-detail" class="stack" hidden></div>
+    </section>
+
+    <section id="tab-memory" class="panel" hidden>
+      <div class="section-head">
+        <h2>Memory</h2>
+        <button type="button" class="button ghost" data-refresh="memory">Refresh</button>
+      </div>
+      <div id="memory-sections" class="grid two"></div>
+    </section>
+
+    <section id="tab-skills" class="panel" hidden>
+      <div class="section-head">
+        <h2>Skills</h2>
+        <button type="button" class="button ghost" data-refresh="skills">Refresh</button>
+      </div>
+      <div id="skills-list" class="stack"></div>
+    </section>
+
+    <section id="tab-cron" class="panel" hidden>
+      <div class="section-head">
+        <h2>Cron</h2>
+        <button type="button" class="button ghost" data-refresh="cron">Refresh</button>
+      </div>
+      <div id="cron-list" class="stack"></div>
+      <div id="cron-runs" class="stack" hidden></div>
+    </section>
+
+    <section id="tab-usage" class="panel" hidden>
+      <div class="section-head">
+        <h2>Usage</h2>
+        <button type="button" class="button ghost" data-refresh="usage">Refresh</button>
+      </div>
+      <form id="usage-form" class="filters">
+        <label>Since <input type="text" id="usage-since" placeholder="YYYY-MM-DD or RFC3339"></label>
+        <label>Until <input type="text" id="usage-until" placeholder="YYYY-MM-DD or RFC3339"></label>
+        <label>Model <input type="text" id="usage-model" placeholder="provider/model"></label>
+        <label>Session <input type="text" id="usage-session" placeholder="session id"></label>
+        <button type="submit" class="button">Apply</button>
+      </form>
+      <div id="usage-summary" class="stack"></div>
+    </section>
+
+    <section id="tab-logs" class="panel" hidden>
+      <div class="section-head">
+        <h2>Audit log</h2>
+        <div class="section-actions">
+          <label class="inline-field">Limit
+            <input type="number" id="log-limit" value="200" min="1" max="500">
+          </label>
+          <button type="button" class="button ghost" data-refresh="logs">Refresh</button>
+        </div>
+      </div>
+      <p class="hint">Newest daily JSONL audit file. Tool arguments and secrets are stored redacted.</p>
+      <div id="logs-list" class="stack"></div>
+    </section>
+
+    <section id="tab-config" class="panel" hidden>
+      <div class="section-head">
+        <h2>Configuration</h2>
+        <button type="button" class="button ghost" data-refresh="config">Refresh</button>
+      </div>
+      <p class="hint">Read-only, secret-free view. API key values never leave the server.</p>
+      <div id="config-list" class="stack"></div>
+    </section>
+
+    <section id="tab-health" class="panel" hidden>
+      <div class="section-head">
+        <h2>Health</h2>
+        <button type="button" class="button ghost" data-refresh="health">Refresh</button>
+      </div>
+      <div id="health-list" class="stack"></div>
+    </section>
+  </main>
+
+  <dialog id="token-dialog" aria-labelledby="token-title">
+    <form id="token-form" method="dialog">
+      <h2 id="token-title">Local API token</h2>
+      <p class="hint">Paste the bearer token from the profile's <code>run/api.token</code> file.
+        It stays in this browser tab's session storage and is never displayed again.</p>
+      <label class="field">Token
+        <input type="password" id="token-input" autocomplete="off" spellcheck="false" required>
+      </label>
+      <p id="token-error" class="banner error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button ghost" id="token-cancel">Cancel</button>
+        <button type="submit" class="button">Connect</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

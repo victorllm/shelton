@@ -242,7 +242,93 @@ func (s *Store) ActiveSession(ctx context.Context, conversationID string) (model
 	return session, nil
 }
 
+// SessionListItem is one session segment joined with its conversation metadata
+// and, for the active segment of a conversation, the session key that is bound
+// to it. Dashboard and other read-only views use it without opening SQLite.
+type SessionListItem struct {
+	Session           model.Session
+	ConversationKind  model.ConversationKind
+	ConversationTitle string
+	SessionKey        string
+}
+
+// ListSessions returns the most recent session segments across every
+// conversation, newest first. limit is clamped to 1..200.
+func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id, s.conversation_id, s.parent_session_id, s.source, s.model, s.model_config,
+		       s.prompt_snapshot, s.status, s.started_at, s.ended_at, s.end_reason,
+		       s.message_count, s.tool_call_count, s.input_tokens, s.output_tokens,
+		       s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens, s.cost_usd, s.metadata,
+		       c.kind, c.title,
+		       (SELECT b.session_key FROM session_bindings b
+		        WHERE b.active_session_id = s.id
+		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1)
+		FROM sessions s
+		JOIN conversations c ON c.id = s.conversation_id
+		ORDER BY s.started_at DESC, s.id DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, classifyError("store.list_sessions", err)
+	}
+	defer rows.Close()
+
+	items := make([]SessionListItem, 0, limit)
+	for rows.Next() {
+		var (
+			kind  string
+			title sql.NullString
+			key   sql.NullString
+		)
+		session, err := scanSessionWith(rows, &kind, &title, &key)
+		if err != nil {
+			return nil, classifyError("store.list_sessions", err)
+		}
+		items = append(items, SessionListItem{
+			Session:           session,
+			ConversationKind:  model.ConversationKind(kind),
+			ConversationTitle: title.String,
+			SessionKey:        key.String,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.list_sessions", err)
+	}
+	return items, nil
+}
+
+// ActiveSessionKey returns the session key whose binding points at sessionID,
+// or "" when the segment is historical or unbound.
+func (s *Store) ActiveSessionKey(ctx context.Context, sessionID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return "", model.NewError(model.CodeInvalidInput, "store.active_session_key", "session id is empty")
+	}
+	var key string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT session_key FROM session_bindings WHERE active_session_id = ? LIMIT 1`,
+		sessionID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", classifyError("store.active_session_key", err)
+	}
+	return key, nil
+}
+
 func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
+	return scanSessionWith(row)
+}
+
+// scanSessionWith scans the standard session column list followed by any
+// caller-specific columns (dashboard joins conversation and binding data).
+func scanSessionWith(row interface{ Scan(...any) error }, extra ...any) (model.Session, error) {
 	var (
 		session     model.Session
 		parentID    sql.NullString
@@ -256,7 +342,7 @@ func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
 		endReason   sql.NullString
 		metadata    sql.NullString
 	)
-	err := row.Scan(
+	targets := []any{
 		&session.ID,
 		&session.ConversationID,
 		&parentID,
@@ -277,8 +363,9 @@ func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
 		&session.Usage.ReasoningTokens,
 		&session.Usage.CostUSD,
 		&metadata,
-	)
-	if err != nil {
+	}
+	targets = append(targets, extra...)
+	if err := row.Scan(targets...); err != nil {
 		return model.Session{}, err
 	}
 	session.ParentSessionID = parentID.String
@@ -293,10 +380,11 @@ func scanSession(row interface{ Scan(...any) error }) (model.Session, error) {
 		session.EndedAt = &ended
 	}
 	session.EndReason = endReason.String
-	session.Metadata, err = unmarshalStringMap(metadata)
+	metadataMap, err := unmarshalStringMap(metadata)
 	if err != nil {
 		return model.Session{}, err
 	}
+	session.Metadata = metadataMap
 	if err := session.Validate(); err != nil {
 		return model.Session{}, model.WrapError(model.CodeStore, "store.scan_session", err)
 	}
@@ -679,6 +767,49 @@ func (s *Store) Messages(ctx context.Context, sessionID string) ([]model.Message
 	}
 	if err := rows.Err(); err != nil {
 		return nil, classifyError("store.messages", err)
+	}
+	return messages, nil
+}
+
+// RecentMessages loads at most limit newest messages from a session in append
+// order. The dashboard uses it so opening a very long transcript stays bounded;
+// callers that need the complete history use Messages.
+func (s *Store) RecentMessages(ctx context.Context, sessionID string, limit int) ([]model.Message, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "store.recent_messages", "session id is empty")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, role, content, tool_call_id, tool_calls, tool_name,
+		       reasoning, extras, token_count, finish_reason, created_at
+		FROM (
+			SELECT id, role, content, tool_call_id, tool_calls, tool_name,
+			       reasoning, extras, token_count, finish_reason, created_at, seq
+			FROM messages WHERE session_id = ?
+			ORDER BY seq DESC
+			LIMIT ?
+		)
+		ORDER BY seq ASC`, sessionID, limit)
+	if err != nil {
+		return nil, classifyError("store.recent_messages", err)
+	}
+	defer rows.Close()
+
+	messages := make([]model.Message, 0, limit)
+	for rows.Next() {
+		message, err := scanMessage(rows)
+		if err != nil {
+			return nil, classifyError("store.recent_messages", err)
+		}
+		messages = append(messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.recent_messages", err)
 	}
 	return messages, nil
 }

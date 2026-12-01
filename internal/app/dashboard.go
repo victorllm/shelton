@@ -1,0 +1,515 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"shelton/internal/dashboard"
+	memorystore "shelton/internal/memory"
+	"shelton/internal/model"
+	"shelton/internal/observability"
+)
+
+const (
+	// dashboardMessageRunes bounds one transcript entry shown in the browser.
+	dashboardMessageRunes = 4000
+	// dashboardTextRunes bounds free-form dashboard labels such as titles.
+	dashboardTextRunes = 500
+	// dashboardAuditReadBytes bounds how much of the newest audit file is read.
+	dashboardAuditReadBytes = 1 << 20
+)
+
+var _ dashboard.Data = (*Runtime)(nil)
+
+// DashboardSessions implements dashboard.Data.
+func (r *Runtime) DashboardSessions(ctx context.Context, limit int) ([]dashboard.SessionInfo, error) {
+	items, err := r.store.ListSessions(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dashboard.SessionInfo, 0, len(items))
+	for _, item := range items {
+		out = append(out, dashboard.SessionInfo{
+			ID:                item.Session.ID,
+			ConversationID:    item.Session.ConversationID,
+			ConversationKind:  string(item.ConversationKind),
+			ConversationTitle: dashboardText(item.ConversationTitle, dashboardTextRunes),
+			SessionKey:        item.SessionKey,
+			Source:            string(item.Session.Source),
+			Model:             item.Session.Model,
+			Status:            string(item.Session.Status),
+			StartedAt:         item.Session.StartedAt,
+			EndedAt:           item.Session.EndedAt,
+			EndReason:         item.Session.EndReason,
+			MessageCount:      item.Session.MessageCount,
+			ToolCallCount:     item.Session.ToolCallCount,
+			Usage:             item.Session.Usage,
+		})
+	}
+	return out, nil
+}
+
+// DashboardSession implements dashboard.Data.
+func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit int) (dashboard.SessionDetail, error) {
+	stored, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return dashboard.SessionDetail{}, err
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	title := ""
+	kind := ""
+	if conversation, err := r.store.GetConversation(ctx, stored.ConversationID); err == nil {
+		title = conversation.Title
+		kind = string(conversation.Kind)
+	} else if !model.IsCode(err, model.CodeNotFound) {
+		return dashboard.SessionDetail{}, err
+	}
+	key, err := r.store.ActiveSessionKey(ctx, stored.ID)
+	if err != nil {
+		return dashboard.SessionDetail{}, err
+	}
+	history, err := r.store.RecentMessages(ctx, stored.ID, limit)
+	if err != nil {
+		return dashboard.SessionDetail{}, err
+	}
+	truncated := stored.MessageCount > len(history)
+	messages := make([]dashboard.MessageInfo, 0, len(history))
+	for _, message := range history {
+		text := dashboardText(message.Text(), dashboardMessageRunes)
+		if text == "" && message.HasToolCalls() {
+			names := make([]string, 0, len(message.ToolCalls))
+			for _, call := range message.ToolCalls {
+				names = append(names, call.Name)
+			}
+			text = "[requested tools: " + strings.Join(names, ", ") + "]"
+		}
+		messages = append(messages, dashboard.MessageInfo{
+			ID:           message.ID,
+			Role:         string(message.Role),
+			ToolName:     message.ToolName,
+			Text:         text,
+			HasToolCalls: message.HasToolCalls(),
+			CreatedAt:    message.CreatedAt,
+		})
+	}
+	return dashboard.SessionDetail{
+		SessionInfo: dashboard.SessionInfo{
+			ID:                stored.ID,
+			ConversationID:    stored.ConversationID,
+			ConversationKind:  kind,
+			ConversationTitle: dashboardText(title, dashboardTextRunes),
+			SessionKey:        key,
+			Source:            string(stored.Source),
+			Model:             stored.Model,
+			Status:            string(stored.Status),
+			StartedAt:         stored.StartedAt,
+			EndedAt:           stored.EndedAt,
+			EndReason:         stored.EndReason,
+			MessageCount:      stored.MessageCount,
+			ToolCallCount:     stored.ToolCallCount,
+			Usage:             stored.Usage,
+		},
+		Messages:  messages,
+		Truncated: truncated,
+	}, nil
+}
+
+// DashboardMemory implements dashboard.Data.
+func (r *Runtime) DashboardMemory(ctx context.Context) ([]dashboard.MemorySection, error) {
+	if r.memories == nil {
+		return nil, model.NewError(model.CodeUnavailable, "app.dashboard.memory", "memory manager is unavailable")
+	}
+	sections := make([]dashboard.MemorySection, 0, 2)
+	for _, target := range []memorystore.Target{memorystore.TargetMemory, memorystore.TargetUser} {
+		state, err := r.memories.State(target)
+		if err != nil {
+			return nil, err
+		}
+		entries := make([]string, 0, len(state.Entries))
+		for _, entry := range state.Entries {
+			entries = append(entries, dashboardText(entry, dashboardMessageRunes))
+		}
+		sections = append(sections, dashboard.MemorySection{
+			Target:    string(state.Target),
+			Entries:   entries,
+			Chars:     state.Usage.Chars,
+			Limit:     state.Usage.Limit,
+			Remaining: state.Usage.Remaining,
+			Percent:   state.Usage.Percent,
+		})
+	}
+	return sections, nil
+}
+
+// DashboardSkills implements dashboard.Data.
+func (r *Runtime) DashboardSkills(ctx context.Context) ([]dashboard.SkillInfo, error) {
+	if r.skills == nil {
+		return nil, model.NewError(model.CodeUnavailable, "app.dashboard.skills", "skill manager is unavailable")
+	}
+	entries, err := r.skills.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dashboard.SkillInfo, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, dashboard.SkillInfo{
+			Name:        entry.Name,
+			Description: dashboardText(entry.Description, dashboardTextRunes),
+			Category:    entry.Category,
+			Version:     entry.Version,
+			Platforms:   append([]string(nil), entry.Platforms...),
+			Tags:        append([]string(nil), entry.Tags...),
+			Source:      string(entry.Source),
+			ReadOnly:    entry.ReadOnly,
+		})
+	}
+	return out, nil
+}
+
+// DashboardCron implements dashboard.Data.
+func (r *Runtime) DashboardCron(ctx context.Context) ([]dashboard.CronJobInfo, error) {
+	if r.cronService == nil {
+		return nil, model.NewError(model.CodeUnavailable, "app.dashboard.cron", "cron service is unavailable")
+	}
+	jobs, err := r.cronService.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dashboard.CronJobInfo, 0, len(jobs))
+	for _, job := range jobs {
+		out = append(out, dashboardCronJob(job))
+	}
+	return out, nil
+}
+
+// DashboardCronRuns implements dashboard.Data.
+func (r *Runtime) DashboardCronRuns(ctx context.Context, ref string, limit int) ([]dashboard.CronRunInfo, error) {
+	if r.cronService == nil {
+		return nil, model.NewError(model.CodeUnavailable, "app.dashboard.cron", "cron service is unavailable")
+	}
+	runs, err := r.cronService.Runs(ctx, ref, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dashboard.CronRunInfo, 0, len(runs))
+	for _, run := range runs {
+		out = append(out, dashboard.CronRunInfo{
+			ID:        run.ID,
+			JobID:     run.JobID,
+			SessionID: run.SessionID,
+			StartedAt: run.StartedAt,
+			EndedAt:   run.EndedAt,
+			Status:    string(run.Status),
+			Output:    dashboardText(run.Output, dashboardMessageRunes),
+			Error:     dashboardText(run.Error, dashboardMessageRunes),
+		})
+	}
+	return out, nil
+}
+
+// DashboardCronAction implements dashboard.Data. The action is confirmed by
+// the HTTP layer and recorded in the audit trail here.
+func (r *Runtime) DashboardCronAction(ctx context.Context, action, ref string) (dashboard.CronJobInfo, error) {
+	if r.cronService == nil {
+		return dashboard.CronJobInfo{}, model.NewError(model.CodeUnavailable, "app.dashboard.cron", "cron service is unavailable")
+	}
+	var (
+		job model.CronJob
+		err error
+	)
+	switch action {
+	case "pause":
+		job, err = r.cronService.Pause(ctx, ref)
+	case "resume":
+		job, err = r.cronService.Resume(ctx, ref)
+	case "run":
+		job, err = r.cronService.RunNow(ctx, ref)
+	default:
+		return dashboard.CronJobInfo{}, model.NewError(model.CodeInvalidInput, "app.dashboard.cron",
+			"unsupported cron action "+action)
+	}
+	if err != nil {
+		detail := "failed: " + dashboardText(err.Error(), 240)
+		r.audit.DashboardAction("cron."+action, ref, detail)
+		return dashboard.CronJobInfo{}, err
+	}
+	r.audit.DashboardAction("cron."+action, job.ID, "job="+dashboardText(job.Name, 120))
+	return dashboardCronJob(job), nil
+}
+
+func dashboardCronJob(job model.CronJob) dashboard.CronJobInfo {
+	info := dashboard.CronJobInfo{
+		ID:           job.ID,
+		Name:         dashboardText(job.Name, dashboardTextRunes),
+		ScheduleKind: string(job.ScheduleKind),
+		ScheduleExpr: dashboardText(job.ScheduleExpr, dashboardTextRunes),
+		Timezone:     job.Timezone,
+		Prompt:       dashboardText(job.Prompt, dashboardMessageRunes),
+		Skills:       append([]string(nil), job.Skills...),
+		Workdir:      job.Workdir,
+		Script:       strings.TrimSpace(job.Script) != "",
+		Paused:       job.Paused,
+		NextRunAt:    job.NextRunAt,
+		LastRunAt:    job.LastRunAt,
+		LastStatus:   job.LastStatus,
+		LastError:    dashboardText(job.LastError, dashboardTextRunes),
+		CreatedAt:    job.CreatedAt,
+		UpdatedAt:    job.UpdatedAt,
+	}
+	if job.Delivery != nil {
+		info.Delivery = &dashboard.DeliveryInfo{Platform: job.Delivery.Platform}
+	}
+	return info
+}
+
+// DashboardConfig implements dashboard.Data. Only non-secret fields are
+// copied; literal API keys and provider key environment values never leave
+// the config package.
+func (r *Runtime) DashboardConfig(ctx context.Context) (dashboard.ConfigInfo, error) {
+	cfg := r.cfg
+	if cfg == nil {
+		return dashboard.ConfigInfo{}, model.NewError(model.CodeUnavailable, "app.dashboard.config",
+			"configuration is unavailable")
+	}
+	info := dashboard.ConfigInfo{
+		Profile: cfg.Profile,
+		Model: dashboard.ModelInfo{
+			Default:         cfg.Model.Default,
+			Fallbacks:       append([]string(nil), cfg.Model.Fallbacks...),
+			MaxOutputTokens: cfg.Model.MaxOutputTokens,
+			Temperature:     cfg.Model.Temperature,
+		},
+		Agent: dashboard.AgentInfo{
+			Workspace:            cfg.Agent.Workspace,
+			MaxIterations:        cfg.Agent.MaxIterations,
+			MaxTokensPerTurn:     cfg.Agent.MaxTokensPerTurn,
+			MaxCostPerSessionUSD: cfg.Agent.MaxCostPerSessionUSD,
+			InterruptBehavior:    cfg.Agent.InterruptBehavior,
+		},
+		Terminal: dashboard.TerminalInfo{
+			Backend:        cfg.Terminal.Backend,
+			TimeoutSeconds: cfg.Terminal.TimeoutSeconds,
+			MaxOutputChars: cfg.Terminal.MaxOutputChars,
+			DockerImage:    cfg.Terminal.Docker.Image,
+			DockerNetwork:  cfg.Terminal.Docker.Network,
+			SSHHost:        cfg.Terminal.SSH.Host,
+			SSHUser:        cfg.Terminal.SSH.User,
+			SSHWorkspace:   cfg.Terminal.SSH.Workspace,
+		},
+		Approvals: dashboard.ApprovalsInfo{
+			Mode:             cfg.Approvals.Mode,
+			TimeoutSeconds:   cfg.Approvals.TimeoutSeconds,
+			CronMode:         cfg.Approvals.CronMode,
+			AllowlistEntries: len(cfg.Approvals.CommandAllowlist),
+		},
+		Gateway: dashboard.GatewayInfo{
+			Enabled:         cfg.Gateway.Enabled,
+			DefaultDeny:     cfg.Gateway.DefaultDeny,
+			Pairing:         cfg.Gateway.Pairing.Enabled,
+			TelegramEnabled: cfg.Gateway.Telegram.Enabled,
+			WebhookEnabled:  cfg.Gateway.Webhook.Enabled,
+			WebhookRoutes:   len(cfg.Gateway.Webhook.Routes),
+		},
+		Cron: dashboard.CronInfo{
+			Enabled:               cfg.Cron.Enabled,
+			MaxParallelJobs:       cfg.Cron.MaxParallelJobs,
+			DefaultTimeoutSeconds: cfg.Cron.DefaultTimeoutSeconds,
+			CatchUpGraceSeconds:   cfg.Cron.CatchUpGraceSeconds,
+		},
+		Delegation: dashboard.DelegationInfo{
+			Enabled:               cfg.Delegation.Enabled,
+			MaxConcurrentChildren: cfg.Delegation.MaxConcurrentChildren,
+			MaxIterations:         cfg.Delegation.MaxIterations,
+			MaxSpawnDepth:         cfg.Delegation.MaxSpawnDepth,
+			Model:                 cfg.Delegation.Model,
+		},
+		Memory: dashboard.MemoryInfo{
+			MemoryLimitChars: cfg.Memory.MemoryLimitChars,
+			UserLimitChars:   cfg.Memory.UserLimitChars,
+			AutoCurate:       cfg.Memory.AutoCurate,
+		},
+		Skills: dashboard.SkillsInfo{
+			ExternalDirs:     len(cfg.Skills.ExternalDirs),
+			IndexTokenBudget: cfg.Skills.IndexTokenBudget,
+			AllowAgentCreate: cfg.Skills.AllowAgentCreate,
+		},
+		Logging: dashboard.LoggingInfo{
+			Level:     cfg.Logging.Level,
+			Format:    cfg.Logging.Format,
+			File:      cfg.Logging.File,
+			AuditFile: cfg.Logging.AuditFile,
+		},
+	}
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	info.Providers = make([]dashboard.ProviderInfo, 0, len(names))
+	for _, name := range names {
+		provider := cfg.Providers[name]
+		keyCount := len(provider.APIKeys)
+		if strings.TrimSpace(provider.APIKey) != "" {
+			keyCount++
+		}
+		info.Providers = append(info.Providers, dashboard.ProviderInfo{
+			Name:     name,
+			Type:     provider.Type,
+			BaseURL:  provider.BaseURL,
+			KeyEnv:   append([]string(nil), provider.APIKeyEnv...),
+			KeyCount: keyCount,
+			HasKey:   keyCount > 0 || len(provider.APIKeyEnv) > 0,
+		})
+	}
+	tasks := make([]string, 0, len(cfg.Auxiliary))
+	for task := range cfg.Auxiliary {
+		tasks = append(tasks, task)
+	}
+	sort.Strings(tasks)
+	info.Auxiliary = make([]dashboard.AuxInfo, 0, len(tasks))
+	for _, task := range tasks {
+		aux := cfg.Auxiliary[task]
+		info.Auxiliary = append(info.Auxiliary, dashboard.AuxInfo{
+			Task:      task,
+			Provider:  aux.Provider,
+			Model:     aux.Model,
+			Fallbacks: append([]string(nil), aux.Fallbacks...),
+		})
+	}
+	return info, nil
+}
+
+// DashboardAudit implements dashboard.Data. It reads the newest daily audit
+// file backwards and returns at most limit parsed events.
+func (r *Runtime) DashboardAudit(ctx context.Context, limit int) ([]observability.AuditEvent, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, model.WrapError(model.CodeCanceled, "app.dashboard.audit", err)
+	}
+	path := r.dashboardAuditPath()
+	if path == "" {
+		return []observability.AuditEvent{}, nil
+	}
+	events, err := readAuditTail(path, limit)
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// dashboardAuditPath picks the newest daily audit file, falling back to the
+// configured base path for custom non-daily writers.
+func (r *Runtime) dashboardAuditPath() string {
+	base := ""
+	if r.cfg != nil {
+		base = strings.TrimSpace(r.cfg.Logging.AuditFile)
+	}
+	if base == "" {
+		base = filepath.Join(r.paths.LogsDir(), "audit.jsonl")
+	}
+	ext := filepath.Ext(base)
+	prefix := strings.TrimSuffix(filepath.Base(base), ext)
+	pattern := filepath.Join(filepath.Dir(base), prefix+"-*"+ext)
+	matches, _ := filepath.Glob(pattern)
+	if len(matches) > 0 {
+		sort.Strings(matches)
+		return matches[len(matches)-1]
+	}
+	if _, err := os.Stat(base); err == nil {
+		return base
+	}
+	return ""
+}
+
+func readAuditTail(path string, limit int) ([]observability.AuditEvent, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return []observability.AuditEvent{}, nil
+		}
+		return nil, model.WrapError(model.CodeInternal, "app.dashboard.audit", err)
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.dashboard.audit", err)
+	}
+	size := info.Size()
+	start := int64(0)
+	if size > dashboardAuditReadBytes {
+		start = size - dashboardAuditReadBytes
+	}
+	buffer := make([]byte, size-start)
+	if len(buffer) > 0 {
+		if _, err := file.ReadAt(buffer, start); err != nil && !errors.Is(err, io.EOF) {
+			return nil, model.WrapError(model.CodeInternal, "app.dashboard.audit", err)
+		}
+	}
+	if start > 0 {
+		// Drop the partial first line.
+		if index := bytes.IndexByte(buffer, '\n'); index >= 0 {
+			buffer = buffer[index+1:]
+		} else {
+			buffer = nil
+		}
+	}
+	lines := bytes.Split(buffer, []byte{'\n'})
+	events := make([]observability.AuditEvent, 0, limit)
+	for _, line := range lines {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var event observability.AuditEvent
+		if err := json.Unmarshal(line, &event); err != nil {
+			continue
+		}
+		events = append(events, event)
+	}
+	if len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+// DashboardUsage implements dashboard.Data.
+func (r *Runtime) DashboardUsage(ctx context.Context, query dashboard.UsageQuery) (model.UsageSummary, error) {
+	return r.store.QueryUsage(ctx, model.UsageFilter{
+		Since:     query.Since,
+		Until:     query.Until,
+		SessionID: query.SessionID,
+		Model:     query.Model,
+	})
+}
+
+// dashboardText redacts common credential patterns, then bounds the value.
+func dashboardText(value string, limit int) string {
+	value = observability.RedactString(value)
+	if limit <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return strings.TrimSpace(string(runes[:limit])) + "…(truncated)"
+}

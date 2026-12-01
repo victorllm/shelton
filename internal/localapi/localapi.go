@@ -149,6 +149,15 @@ type HealthReporter interface {
 	Health(ctx context.Context) HealthReport
 }
 
+// DashboardHandler serves the embedded web dashboard. It is declared here by
+// the consumer so localapi does not depend on the dashboard implementation.
+type DashboardHandler interface {
+	// StaticHandler serves the public shell relative to /dashboard/.
+	StaticHandler() http.Handler
+	// APIHandler serves data endpoints relative to /local/dashboard/.
+	APIHandler() http.Handler
+}
+
 // Options configures a Server.
 type Options struct {
 	Runtime Runtime
@@ -161,6 +170,11 @@ type Options struct {
 	// endpoint stays outside bearer authentication so local supervisors and
 	// container probes can use it without reading the token file.
 	Health HealthReporter
+	// Dashboard, when set, mounts the static UI at /dashboard/ and its data
+	// API at /local/dashboard/. The shell is public because it contains no
+	// data; the API inherits the same bearer authentication as every other
+	// /local route.
+	Dashboard DashboardHandler
 }
 
 // Server serves the local runtime API. It is safe for concurrent use.
@@ -198,11 +212,20 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
+	if options.Dashboard != nil {
+		mux.Handle("/local/dashboard/", http.StripPrefix("/local/dashboard", options.Dashboard.APIHandler()))
+	}
 
-	// /healthz is deliberately outside withAuth; every other path goes through
-	// the bearer token when one is configured.
+	// /healthz and the dashboard shell are deliberately outside withAuth; every
+	// other path goes through the bearer token when one is configured. The
+	// shell contains no data and must load before the browser can submit the
+	// token to the protected data API.
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", server.handleHealthz)
+	if options.Dashboard != nil {
+		root.Handle("GET /dashboard", http.RedirectHandler("/dashboard/", http.StatusTemporaryRedirect))
+		root.Handle("GET /dashboard/", http.StripPrefix("/dashboard", options.Dashboard.StaticHandler()))
+	}
 	root.Handle("/", server.withAuth(mux))
 	server.handler = root
 	return server, nil
