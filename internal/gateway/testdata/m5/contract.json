@@ -1,0 +1,323 @@
+{
+  "version": 1,
+  "frozen_at": "2026-12-02",
+  "envelopes": [
+    {
+      "name": "inbound-telegram-message",
+      "valid": true,
+      "envelope": {
+        "event_id": "gwe_0123456789abcdef0123456789abcdef",
+        "idempotency_key": "telegram:bot:123456:7890",
+        "direction": "inbound",
+        "kind": "message",
+        "origin": {
+          "channel": "telegram",
+          "channel_kind": "external",
+          "account": "bot",
+          "peer": "123456",
+          "thread": "",
+          "platform_message_id": "7890",
+          "received_at": "2026-12-02T12:00:00Z"
+        },
+        "principal": {
+          "principal_id": "gwp_0123456789abcdef0123456789abcdef",
+          "kind": "external_user",
+          "trust": "paired",
+          "scopes": [
+            "session:isolated",
+            "approval:present"
+          ]
+        },
+        "target": {
+          "binding_id": "gwb_0123456789abcdef0123456789abcdef",
+          "session_key": "gw:telegram:private:123456",
+          "agent_profile": "default",
+          "delivery": {
+            "channel": "telegram",
+            "peer": "123456",
+            "thread": ""
+          }
+        },
+        "content": {
+          "text": "hello",
+          "attachments": [],
+          "reply_to": "",
+          "metadata": {}
+        },
+        "capabilities": {
+          "approval": true,
+          "streaming": false,
+          "media": true,
+          "threads": true,
+          "commands": true,
+          "max_text_length": 4096
+        },
+        "trace": {},
+        "raw_ref": ""
+      }
+    },
+    {
+      "name": "outbound-local-reply",
+      "valid": true,
+      "envelope": {
+        "event_id": "gwe_fedcba9876543210fedcba9876543210",
+        "idempotency_key": "local:cli:default:turn-1",
+        "direction": "outbound",
+        "kind": "message",
+        "origin": {
+          "channel": "local",
+          "channel_kind": "local",
+          "account": "cli",
+          "peer": "default",
+          "thread": "",
+          "platform_message_id": "turn-1",
+          "received_at": "2026-12-02T12:00:01Z"
+        },
+        "principal": {
+          "principal_id": "gwp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "kind": "local_owner",
+          "trust": "trusted_local",
+          "scopes": [
+            "session:unified",
+            "approval:present"
+          ]
+        },
+        "target": {
+          "binding_id": "gwb_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "session_key": "local:cli:default",
+          "agent_profile": "default",
+          "delivery": {
+            "channel": "local",
+            "peer": "default",
+            "thread": ""
+          }
+        },
+        "content": {
+          "text": "hello from the agent",
+          "attachments": [],
+          "reply_to": "",
+          "metadata": {}
+        },
+        "capabilities": {
+          "approval": true,
+          "streaming": true,
+          "media": false,
+          "threads": false,
+          "commands": true,
+          "max_text_length": 65536
+        },
+        "trace": {
+          "turn_id": "turn-1"
+        },
+        "raw_ref": ""
+      }
+    },
+    {
+      "name": "internal-cron-job-event",
+      "valid": true,
+      "envelope": {
+        "event_id": "gwe_00112233445566778899aabbccddeeff",
+        "idempotency_key": "cron:job-1:run-1",
+        "direction": "internal",
+        "kind": "job_event",
+        "origin": {
+          "channel": "cron",
+          "channel_kind": "internal",
+          "account": "scheduler",
+          "peer": "job-1",
+          "thread": "",
+          "platform_message_id": "run-1",
+          "received_at": "2026-12-02T12:00:02Z"
+        },
+        "principal": {
+          "principal_id": "gwp_cccccccccccccccccccccccccccccccc",
+          "kind": "system",
+          "trust": "service",
+          "scopes": [
+            "session:isolated",
+            "approval:none"
+          ]
+        },
+        "target": {
+          "binding_id": "gwb_dddddddddddddddddddddddddddddddd",
+          "session_key": "cron:job-1:run-1",
+          "agent_profile": "default",
+          "delivery": {
+            "channel": "telegram",
+            "peer": "123456",
+            "thread": ""
+          }
+        },
+        "content": {
+          "text": "",
+          "attachments": [],
+          "reply_to": "",
+          "metadata": {
+            "job_id": "job-1",
+            "run_id": "run-1",
+            "status": "completed"
+          }
+        },
+        "capabilities": {
+          "approval": false,
+          "streaming": false,
+          "media": false,
+          "threads": false,
+          "commands": false,
+          "max_text_length": 4096
+        },
+        "trace": {},
+        "raw_ref": ""
+      }
+    },
+    {
+      "name": "invalid-missing-principal",
+      "valid": false,
+      "want_error": "GATEWAY_INVALID_ENVELOPE",
+      "envelope": {
+        "event_id": "gwe_11223344556677889900aabbccddeeff",
+        "idempotency_key": "telegram:bot:123456:7891",
+        "direction": "inbound",
+        "kind": "message",
+        "origin": {
+          "channel": "telegram",
+          "channel_kind": "external",
+          "account": "bot",
+          "peer": "123456",
+          "thread": "",
+          "platform_message_id": "7891",
+          "received_at": "2026-12-02T12:00:03Z"
+        },
+        "target": {
+          "binding_id": "gwb_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "session_key": "gw:telegram:private:123456",
+          "agent_profile": "default",
+          "delivery": {
+            "channel": "telegram",
+            "peer": "123456",
+            "thread": ""
+          }
+        },
+        "content": {
+          "text": "hello",
+          "attachments": [],
+          "reply_to": "",
+          "metadata": {}
+        },
+        "capabilities": {
+          "approval": true,
+          "streaming": false,
+          "media": true,
+          "threads": true,
+          "commands": true,
+          "max_text_length": 4096
+        },
+        "trace": {},
+        "raw_ref": ""
+      }
+    },
+    {
+      "name": "invalid-kind",
+      "valid": false,
+      "want_error": "GATEWAY_INVALID_ENVELOPE",
+      "envelope": {
+        "event_id": "gwe_ffeeddccbbaa99887766554433221100",
+        "idempotency_key": "telegram:bot:123456:7892",
+        "direction": "inbound",
+        "kind": "reaction",
+        "origin": {
+          "channel": "telegram",
+          "channel_kind": "external",
+          "account": "bot",
+          "peer": "123456",
+          "thread": "",
+          "platform_message_id": "7892",
+          "received_at": "2026-12-02T12:00:04Z"
+        },
+        "principal": {
+          "principal_id": "gwp_0123456789abcdef0123456789abcdef",
+          "kind": "external_user",
+          "trust": "paired",
+          "scopes": [
+            "session:isolated"
+          ]
+        },
+        "target": {
+          "binding_id": "gwb_0123456789abcdef0123456789abcdef",
+          "session_key": "gw:telegram:private:123456",
+          "agent_profile": "default",
+          "delivery": {
+            "channel": "telegram",
+            "peer": "123456",
+            "thread": ""
+          }
+        },
+        "content": {
+          "text": "hello",
+          "attachments": [],
+          "reply_to": "",
+          "metadata": {}
+        },
+        "capabilities": {
+          "approval": true,
+          "streaming": false,
+          "media": true,
+          "threads": true,
+          "commands": true,
+          "max_text_length": 4096
+        },
+        "trace": {},
+        "raw_ref": ""
+      }
+    }
+  ],
+  "inbox_transitions": [
+    {"from": "received", "to": "admitted"},
+    {"from": "received", "to": "rejected"},
+    {"from": "admitted", "to": "queued"},
+    {"from": "admitted", "to": "dispatched"},
+    {"from": "admitted", "to": "expired"},
+    {"from": "queued", "to": "dispatched"},
+    {"from": "queued", "to": "expired"},
+    {"from": "queued", "to": "cancelled"},
+    {"from": "dispatched", "to": "running"},
+    {"from": "dispatched", "to": "failed"},
+    {"from": "dispatched", "to": "unknown"},
+    {"from": "running", "to": "completed"},
+    {"from": "running", "to": "failed"},
+    {"from": "running", "to": "cancelled"},
+    {"from": "running", "to": "unknown"},
+    {"from": "unknown", "to": "completed"},
+    {"from": "unknown", "to": "failed"},
+    {"from": "unknown", "to": "cancelled"}
+  ],
+  "outbox_transitions": [
+    {"from": "pending", "to": "sending"},
+    {"from": "pending", "to": "cancelled"},
+    {"from": "sending", "to": "sent"},
+    {"from": "sending", "to": "retry_wait"},
+    {"from": "sending", "to": "failed"},
+    {"from": "sending", "to": "unknown"},
+    {"from": "retry_wait", "to": "pending"},
+    {"from": "retry_wait", "to": "cancelled"},
+    {"from": "unknown", "to": "sent"},
+    {"from": "unknown", "to": "failed"},
+    {"from": "unknown", "to": "dead"}
+  ],
+  "error_codes": [
+    "GATEWAY_INVALID_ENVELOPE",
+    "GATEWAY_UNSUPPORTED",
+    "GATEWAY_UNAUTHORIZED",
+    "GATEWAY_RATE_LIMITED",
+    "GATEWAY_QUEUE_FULL",
+    "GATEWAY_DUPLICATE",
+    "GATEWAY_EXPIRED",
+    "GATEWAY_INVALID_TRANSITION",
+    "GATEWAY_NOT_FOUND",
+    "GATEWAY_CHANNEL_UNAVAILABLE",
+    "GATEWAY_DELIVERY_FAILED",
+    "GATEWAY_DELIVERY_UNKNOWN",
+    "GATEWAY_LEASE_LOST",
+    "GATEWAY_INTERNAL"
+  ]
+}

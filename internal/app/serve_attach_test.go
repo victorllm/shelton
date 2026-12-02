@@ -98,6 +98,19 @@ func startAttach(t *testing.T, home, socket string, input *io.PipeReader, out, e
 	return done
 }
 
+func waitForSessionIdle(t *testing.T, client *localapi.Client, key string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		status, err := client.SessionStatus(context.Background(), key)
+		if err == nil && status.State == "idle" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("session %q did not become idle", key)
+}
+
 func waitAttach(t *testing.T, done <-chan attachOutcome) attachOutcome {
 	t.Helper()
 	select {
@@ -140,6 +153,15 @@ func TestServeAttachConversationOverUnixSocket(t *testing.T) {
 		t.Fatalf("write input: %v", err)
 	}
 	waitForOutput(t, &out, "reply-1", 15*time.Second)
+	// The streamed reply can arrive before the actor finishes the turn, so a
+	// /status sent immediately after it may still report "running". Wait for
+	// the persisted turn to finish before asserting on command output.
+	admin, err := localapi.NewUnixClient(socket)
+	if err != nil {
+		t.Fatalf("NewUnixClient() error = %v", err)
+	}
+	defer admin.CloseIdleConnections()
+	waitForSessionIdle(t, admin, "cli:local:default", 10*time.Second)
 	if _, err := io.WriteString(writer, "/status\n"); err != nil {
 		t.Fatalf("write status: %v", err)
 	}

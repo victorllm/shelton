@@ -2130,7 +2130,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 ## 26. 架构变更提案：Gateway-centric Personal Agent
 
-> **状态**：方向已确认（2026-12-01）；本节是目标架构提案，尚未实现。当前运行行为以 §1–§25 为准，落地状态以 `PLAN.md` 为准。
+> **状态**：设计冻结（M5-00，2026-12-02）；方向、契约、表结构与开关策略已定稿，见 §26.18。代码尚未实现，当前运行行为仍以 §1–§25 为准，落地状态以 `PLAN.md` 为准。
 >
 > **关系**：§13 描述当前“消息平台 Gateway”；本节把它演进为“统一控制面”。未完成迁移前，旧路径继续工作，不删除、不双写。
 
@@ -2578,7 +2578,7 @@ cron 的调度、catch-up、脚本模式仍由 `internal/cron` 负责；subagent
 
 - 保留现有 Local API 协议；`attach`、Web、脚本客户端无需改协议即可迁移。
 - 保留 `session_bindings` 与 pairing 数据；优先扩展字段，不新建平行表。
-- 新表建议逻辑名：`gateway_principals`、`gateway_bindings`、`gateway_inbox`、`gateway_outbox`、`gateway_events`；最终命名以迁移评审为准。
+- 新表命名与迁移已由 M5-00 定稿（见 §26.18.6）：迁移 `0005_gateway_control_plane.sql` 新增 `gateway_principals`、`gateway_bindings`、`gateway_inbox`、`gateway_outbox`、`gateway_events`。
 - 所有新表 additive；迁移幂等；迁移前按项目约定备份。
 - `gateway_events` 只做有界审计/观测投影，不是 canonical；可设置保留期与采样。
 - 旧 Gateway/CLI/cron/subagent 路径在对应阶段完成前继续工作。
@@ -2646,9 +2646,9 @@ Gateway 统一产生：
 9. 现有 CLI、Telegram、Webhook 行为不回归；`make check`、race、crash/soak 测试通过。
 10. 安全语料覆盖：伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏。
 
-### 26.16 待确认问题
+### 26.16 已确认问题（M5-00 定稿）
 
-以下不影响方向，但落地前需要定稿：
+以下问题已于 2026-12-02 在 M5-00 定稿，详细决策见 §26.18.7；本列表保留原始建议以便追溯。
 
 1. **统一 session 默认值**：建议 CLI/Web/ACP 可显式 unified；Telegram 私聊默认 isolated；群组不自动合并。
 2. **命令/审批优先级**：建议审批与 `/stop` 最高；`/status` 等只读命令次之；普通消息再次；cron bulk 最低。
@@ -2671,6 +2671,202 @@ Gateway 统一产生：
 | §17 安全 | 现有策略不变；新增 principal/审批路由/队列攻击面 |
 | §19 可观测性 | 新增 gateway/inbox/outbox 事件与指标 |
 | §24 路线图 | 不改变 `PLAN.md` 当前任务优先级；迁移顺序见 §26.11 |
+
+### 26.18 M5-00 设计冻结（2026-12-02）
+
+> **状态**：已定稿。用户已确认：M5 按全量 M5-00..M5-12 推进；迁移 0005
+> 新增 5 张 gateway 表；开发期 `gateway.control_plane.enabled` 默认
+> `false`，v1.1.0 发布时默认 `true`，仍可关闭开关回滚。实现状态以
+> `PLAN.md` 为准。
+
+#### 26.18.1 功能开关与回滚边界
+
+配置形状：
+
+```yaml
+gateway:
+  control_plane:
+    enabled: false   # M5-01..M5-11 默认 false；M5-12 发布前改为 true
+```
+
+| 开关 | 行为 |
+|---|---|
+| `false` | 旧 CLI/attach/Local API/Telegram/Webhook/cron/subagent 路径保持权威；不启动 inbox/outbox worker、Local Channel 与 internal origin；新表保留但只读/不写；不得双写 |
+| `true` | 入口产生 Envelope 并写 inbox；出站写 outbox；Channel/Command/internal origin 使用新路径；同一组件只允许一条写 canonical messages 的路径 |
+
+回滚：把 `enabled` 设为 `false` 后重启即可回到旧路径；inbox/outbox 行不删除，
+保留的 `pending`/`unknown` 由后续版本或人工处理。迁移与表结构不回滚，旧代码
+忽略新表。v1.1.0 发布门禁同时验证 `false` 与 `true` 两条路径；默认值切换在
+M5-12 完成并写入 CHANGELOG 与发布说明。开发与自动化测试默认关闭，需要覆盖新
+路径的测试显式开启。
+
+#### 26.18.2 Envelope 定稿
+
+字段与 §26.4 一致，JSON 使用 snake_case，所有时间戳为 UTC RFC3339。ID 使用
+`crypto/rand` 十六进制，不引入新依赖：
+
+| ID | 形状 |
+|---|---|
+| `event_id` | `gwe_` + 16 字节随机十六进制（32 字符） |
+| `principal_id` | `gwp_` + 16 字节随机十六进制 |
+| `binding_id` | `gwb_` + 16 字节随机十六进制 |
+| inbox 行 ID | `gwi_` + 16 字节随机十六进制 |
+| outbox 行 ID | `gwo_` + 16 字节随机十六进制 |
+
+上限（超过即 `GATEWAY_INVALID_ENVELOPE`，不得截断后继续）：
+
+| 字段 | 上限 |
+|---|---|
+| 序列化后的 Envelope | 256 KiB |
+| `content.text` | 64 KiB UTF-8，必须合法 UTF-8 且不含 NUL |
+| `content.attachments` | 16 项；每项 `ref` ≤ 1024 字节，只传引用 |
+| `content.metadata` 规范化 JSON | 16 KiB |
+| `raw_ref` | 1024 字节；默认空 |
+| `idempotency_key` | 1..256 字节 |
+| `origin.channel` | 64 字节 |
+| `origin.account` / `peer` / `thread` | 各 ≤ 256 字节 |
+| `origin.platform_message_id` | 256 字节 |
+| `principal.scopes` | ≤ 32 项，每项 ≤ 128 字节 |
+| `capabilities.max_text_length` | 1..1,000,000 |
+
+枚举：
+
+- `direction`：`inbound` / `outbound` / `internal`。
+- `kind`：`message` / `command` / `approval_request` / `approval_decision` /
+  `job_event` / `subagent_event` / `system_event`。
+- `origin.channel_kind`：`external` / `local` / `internal`。
+- `principal.kind`：`local_owner` / `external_user` / `service` / `system`。
+- `principal.trust`：`trusted_local` / `paired` / `allowlisted` / `service` /
+  `untrusted`。
+- `principal.status`：`active` / `pending` / `revoked` / `blocked`。
+- `binding_mode`：`isolated` / `unified`；`binding.status`：`active` /
+  `paused` / `revoked`。
+- scope 标签前缀：`session:` / `toolset:` / `approval:` / `delivery:`。
+
+不变量：Envelope 入 inbox 后不可变；Principal 只能由已验证的鉴权材料构造；
+外部入站必须有平台 message id 或稳定派生幂等键；Envelope 不含 token、密钥、
+私钥或完整凭据；`raw_ref` 不是第二套消息表。
+
+#### 26.18.3 Principal、Binding 与 Channel 定稿
+
+Principal 解析：
+
+| 来源 | kind | trust | 说明 |
+|---|---|---|---|
+| Unix socket / 回环 bearer token | `local_owner` | `trusted_local` | 不信任 payload 自报本地身份 |
+| Telegram 已配对/allowlist | `external_user` | `paired` / `allowlisted` | 未授权不创建 active principal |
+| Webhook HMAC | `service` | `service` | 绕过用户 allowlist，不绕过审批/工具策略 |
+| cron / subagent | `system` | `service` | scope 受限，不能批准高风险动作 |
+
+Binding 默认 `isolated`：一个外部 peer/thread 对应一个 session。CLI/attach/
+Local API 可显式使用 `unified`；Telegram 私聊默认 `isolated`，群组不自动合并；
+跨 principal 复用必须显式授权并写审计。解析顺序按 §26.6；`/new`、`/resume`
+与压缩子段不改变路由语义。
+
+Channel 能力字段在现有 `Capabilities` 上增加 `Approval`、`Streaming`、
+`Commands`、`MaxAttachmentBytes`、`IdempotentSend`。Channel 错误分类固定为
+`Retryable`（限流/网络/5xx）、`Permanent`（认证/格式/目标不存在）、
+`Unsupported`（能力不足）与 `Unknown`（超时/崩溃）。Channel 不写 Store、不调
+Runtime、不解析业务命令；Internal Origin 不实现发送。
+
+#### 26.18.4 Inbox / Outbox 参数与保留期
+
+状态机沿用 §26.8 / §26.9。默认参数（可在配置中收紧或放宽，但不能关闭状态
+校验）：
+
+| 项 | 默认值 |
+|---|---|
+| inbox 租约 / 续租 | 60s / 20s |
+| inbox 排队超时 | 24h |
+| inbox 容量 | 10,000 行；满时 `GATEWAY_QUEUE_FULL` |
+| 每 principal 入站 | 60 条/分钟 |
+| 每 channel 入站 | 120 条/分钟 |
+| outbox 租约 | 60s |
+| outbox 单次发送超时 | 30s |
+| outbox 最大尝试 | 8 次 |
+| outbox 退避 | 1s 起、×2、上限 5 分钟；尊重 `Retry-After`，上限 15 分钟 |
+| outbox 优先级 | approval/command > 普通回复 > cron/subagent bulk |
+
+终态保留：inbox 普通终态 7 天，`unknown` 保留至和解或 30 天；outbox `sent`
+7 天，`failed`/`dead`/`unknown` 30 天；`gateway_events` 保留 7 天且最多
+100,000 行，启动与每 6 小时按批清理。终态不可原地复活；重试必须产生新的尝试
+记录或显式恢复动作。Inbox `unknown` 不自动重跑 turn（避免重复副作用）；Outbox
+`unknown` 只允许对 `message` 类投递按 at-least-once 重试，并在审计中标记重复
+风险。
+
+#### 26.18.5 结构化错误码
+
+| 错误码 | HTTP | 含义 |
+|---|---|---|
+| `GATEWAY_INVALID_ENVELOPE` | 400 | 字段、枚举、大小或编码非法 |
+| `GATEWAY_UNSUPPORTED` | 422 | 能力不支持 |
+| `GATEWAY_UNAUTHORIZED` | 403 | Principal 未授权或状态非 active |
+| `GATEWAY_RATE_LIMITED` | 429 | 超过 principal/channel 限额 |
+| `GATEWAY_QUEUE_FULL` | 503 | inbox 容量或并发配额耗尽 |
+| `GATEWAY_DUPLICATE` | 200 | 幂等键已存在；返回已有状态，不重复执行 |
+| `GATEWAY_EXPIRED` | 410 | 排队超时或租约过期且不可恢复 |
+| `GATEWAY_INVALID_TRANSITION` | 409 | inbox/outbox 非法状态转移 |
+| `GATEWAY_NOT_FOUND` | 404 | principal/binding/inbox/outbox 记录不存在 |
+| `GATEWAY_CHANNEL_UNAVAILABLE` | 503 | Channel 未启动、健康失败或认证失败 |
+| `GATEWAY_DELIVERY_FAILED` | 502 | 永久投递失败 |
+| `GATEWAY_DELIVERY_UNKNOWN` | 202 | 发送结果不确定，已进入和解 |
+| `GATEWAY_LEASE_LOST` | 409 | worker 租约被抢占，必须停止写入 |
+| `GATEWAY_INTERNAL` | 500 | 未分类内部错误 |
+
+现有 `model.ErrorCode` 继续用于底层错误；Gateway 在边界映射到上表并保留
+`%w` 原因。错误文本与审计不得包含密钥、完整凭据原文或附件绝对路径。
+
+#### 26.18.6 迁移 0005 与表结构
+
+迁移编号 `0005_gateway_control_plane.sql`，只增表/索引，不修改
+`conversations`/`sessions`/`session_bindings`/`messages`/`cron_jobs`/
+`subagent_jobs`/`usage_events`/`approvals`/`tool_audit`。时间戳为 Unix 秒；
+JSON 为 TEXT。gateway 表之间使用逻辑引用，不向 canonical 表加外键，避免删除/
+迁移耦合。
+
+| 表 | 关键列 |
+|---|---|
+| `gateway_principals` | `principal_id` PK、`kind`、`channel`、`external_id`、`display_name`、`trust`、`scopes` JSON、`status`、`created_at`、`last_seen_at`；`UNIQUE(channel, external_id)` |
+| `gateway_bindings` | `binding_id` PK、`channel`、`account_id`、`peer_id`、`thread_id`、`principal_id`、`session_key`、`agent_profile`、`workspace`、`binding_mode`、`status`、`created_at`、`last_seen_at`；`UNIQUE(channel, account_id, peer_id, thread_id)`；索引 `session_key`、`principal_id` |
+| `gateway_inbox` | `id` PK、`event_id`、`idempotency_key` UNIQUE、`direction`、`kind`、`channel`、`principal_id`、`binding_id`、`session_key`、`envelope` JSON、`status`、`priority`、`lease_owner`、`lease_until`、`attempts`、`max_attempts`、`error_code`、`error_summary`、`received_at`、`updated_at`、`completed_at`；索引 `(status, priority, received_at)`、`lease_until` |
+| `gateway_outbox` | `id` PK、`idempotency_key` UNIQUE、`event_id`、`channel`、`account_id`、`peer_id`、`thread_id`、`binding_id`、`session_key`、`payload` JSON、`status`、`priority`、`lease_owner`、`lease_until`、`attempts`、`max_attempts`、`next_attempt_at`、`receipt` JSON、`error_code`、`error_summary`、`created_at`、`updated_at`、`sent_at`；索引 `(status, next_attempt_at)`、`(channel, peer_id)` |
+| `gateway_events` | `seq` INTEGER PK AUTOINCREMENT、`event_id`、`type`、`channel`、`principal_id`、`session_key`、`inbox_id`、`outbox_id`、`summary`、`created_at`；索引 `created_at`、`(session_key, seq)`；仅观测投影 |
+
+`session_bindings` 继续作为 `session_key → active_session_id` 的 canonical
+映射；`gateway_bindings` 只负责路由身份到 `session_key`，不替代
+`BuildSessionKey()`。pairing JSON 仍是配对码/批准状态的鉴权事实源；
+`gateway_principals` 是授权后的路由/生命周期投影，首次解析时 upsert，不存
+配对码或密钥。
+
+#### 26.18.7 §26.16 决策记录
+
+1. **统一 session 默认值**：默认 `isolated`；CLI/attach/Local API 可显式
+   `unified`；Telegram 私聊 `isolated`，群组不自动合并；跨 principal 复用
+   必须显式授权并审计。
+2. **命令/审批优先级**：approval 与 `/stop` 最高；`/status` 等只读命令次之；
+   普通用户消息再次；cron/subagent bulk 最低。命令/审批可绕过排队，但仍写
+   inbox 并进入终态。
+3. **Outbox 租约与重试**：采用 §26.18.4 默认值；按 channel 可配置，但必须有
+   界；不承诺 exactly-once。
+4. **`gateway_events` 保留期**：7 天且最多 100,000 行，按批清理，不作为
+   canonical。
+5. **ACP 无内核行为**：v1.1 不实现 ACP（G5 留到 v1.2）；未来只允许附着已有
+   `serve`，绝不内嵌第二套 runtime。
+6. **Dashboard 写权限**：继续只通过 Local API，默认仅 `local_owner`；不直接
+   打开 SQLite；M5 不扩大 Dashboard 写范围。
+7. **Job 模型**：保留 `cron_jobs`，在其上增加 trigger/delivery 抽象；v1.1
+   不合并为统一 `jobs` 表。
+
+#### 26.18.8 旧路径与发布顺序
+
+- G0 设计冻结（M5-00）→ G1 Core + 现有平台包装（M5-01..03）→ G2 Local
+  Channel/命令（M5-04..06）→ G3 internal origin（M5-07..09）→ G4 恢复/
+  幂等（M5-10）→ G6 加固/观测（M5-11）→ M5-12 集成与 v1.1 门禁。
+- 旧路径在 v1.1 全部保留；开关关闭时不得运行任何新 worker，不得双写。
+- 同一阶段内先加新路径并通过契约/行为对照测试，再禁用旧路径。
+- 删除旧路径留到 v1.2 单独评审，不与 v1.1 功能迁移同批删除。
+- v1.1 发布同时验证开关关闭回归与开启验收；若开启路径未过门禁，发布默认值
+  保持 `false` 并记录偏差。
 
 ---
 

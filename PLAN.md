@@ -1,11 +1,11 @@
 # Shelton 执行计划（Implementation Plan）
 
 - 依据：[design.md](./design.md) v0.1
-- 计划版本：v0.2（2026-12-01 增加 v1.1 / M5 Gateway Foundation）
+- 计划版本：v0.3（2026-12-02 M5-00 设计冻结：5 表迁移、Envelope 契约、开发期开关默认 false / v1.1.0 默认 true）
 - 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5（v1.1）计划已追加但尚未开始，下一步为 M5 规划与启动
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5-00（v1.1 Gateway Foundation 设计冻结与任务切分）已完成（2026-12-02；design.md §26.18 定稿，用户确认全量 M5、迁移 0005 五表与开关默认策略；契约 fixture/测试就绪；下一步 M5-01 Gateway Core）
 
 ---
 
@@ -1001,7 +1001,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 #### M5-00 设计冻结与任务切分
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M4-05（代码启动）；设计冻结可在 M3-09 后预研
 - 设计依据：design.md §26.1–§26.17
 - 内容：
@@ -1011,6 +1011,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
   - 只写设计与测试骨架，不改变运行时行为。
 - 产出：定稿决策记录、契约 fixture、任务依赖确认。
 - 验收：§26.16 所有阻塞项有结论或明确延后；设计变更经用户确认；`make check` 不回归；无行为变化。
+- 完成备注：用户确认全量 M5-00..M5-12、迁移 0005 五表、开发期 `gateway.control_plane.enabled=false` / v1.1.0 发布默认 `true`。决策与契约写入 `design.md` §26.18：Envelope 字段/ID/上限/枚举、Principal/Binding 默认、Channel 能力与错误分类、Inbox/Outbox 租约/重试/保留期、14 个结构化错误码、5 表结构、§26.16 七项决策与旧路径回滚边界。新增 `internal/gateway/testdata/m5/contract.json`（3 条合法 + 2 条非法 Envelope、inbox/outbox 全部状态转移、错误码清单）与 `internal/gateway/m5_contract_test.go` 通用校验器；`make check`（fmt/vet/test/test-race/build）通过；顺带修复 `internal/app/serve_attach_test.go` 的时序 flake（流式回复先于 turn 完成，`/status` 可能读到 running；改为先用 Local API 等待 idle 再断言）；未改变运行时行为。下一步 M5-01。
 - 预估：0.5d
 
 #### M5-01 Gateway Core 契约与骨架
@@ -1022,7 +1023,8 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
   - 在 `internal/gateway` 内定义稳定的 Envelope、Principal、Binding、Channel、InternalOrigin、Capabilities、Admission、Router、Delivery 接口与小接口组合。
   - Envelope 校验：必填字段、方向/类型枚举、幂等键、文本/附件上限、敏感字段拒绝；Principal 只能由已验证的鉴权材料构造。
   - 定义 Channel 错误分类（可重试/不可重试/限流/能力不支持）与 `Health` 状态；提供 fake channel 与契约测试。
-  - 增加默认关闭的功能开关；现有 Telegram/Webhook/Local API 路径保持原行为。
+  - 增加 `gateway.control_plane.enabled` 开关（开发期默认 `false`，M5-12 发布前改为 `true`）；现有 Telegram/Webhook/Local API 路径保持原行为。
+  - 按 §26.18.5 定义结构化错误码；按 §26.18.2 实现 Envelope 大小/枚举/编码校验。
 - 产出：Gateway Core 接口、校验器、fake channel、契约测试。
 - 验收：fake channel 可完成一条 Envelope 的入站→准入→路由→出站闭环；adapter 不能通过接口直接写 Store 或调用 Runtime；现有 gateway 测试全过；`-race` 通过。
 - 预估：2d
@@ -1047,7 +1049,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 依赖：M5-01
 - 设计依据：design.md §26.5–§26.6、§9
 - 内容：
-  - 按 M5-00 定稿实现 additive 迁移：优先扩展现有 `session_bindings`/pairing 数据，必要时新增 `gateway_principals`/`gateway_bindings`；不建立平行的 canonical 事实源。
+  - 按 M5-00 定稿实现 additive 迁移 `0005_gateway_control_plane.sql`：新增 `gateway_principals`、`gateway_bindings`、`gateway_inbox`、`gateway_outbox`、`gateway_events`；保留 `session_bindings` 为 `session_key → active_session_id` 的 canonical 映射，pairing JSON 仍是配对鉴权事实源，不建立平行的 canonical 事实源。
   - Principal 解析：本地 socket/回环 token → `local_owner`；Telegram 配对/allowlist → `external_user`；Webhook HMAC → `service`；cron/subagent → `system`；禁止使用 payload 自报身份。
   - Binding 解析顺序：精确 `(channel, account, peer, thread)` → 受控 thread 回退 → 显式 unified → 按策略新建或拒绝；默认 `isolated`，跨 principal 复用必须显式授权并审计。
   - 保留 session key 构造规则与 `session_bindings` 兼容；`/new`、`/resume`、压缩子段不改变路由语义。
@@ -1061,7 +1063,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 依赖：M5-01、M5-03
 - 设计依据：design.md §26.8、§26.12
 - 内容：
-  - 新增 `gateway_inbox`（或 M5-00 定稿的等价表）：envelope 引用、幂等键、principal、binding、状态、租约、尝试次数、错误摘要与时间戳。
+  - 新增 `gateway_inbox`（迁移 0005 已定稿）：envelope 引用、幂等键、principal、binding、状态、租约、尝试次数、错误摘要与时间戳；默认租约 60s/续租 20s、排队超时 24h、容量 10,000 行。
   - 状态机：`received → admitted → queued → dispatched → running → completed`，终态 `rejected`/`expired`/`failed`/`cancelled`，异常 `unknown`；所有转移校验前置状态。
   - 幂等唯一约束、租约领取/续租/过期、队列上限与背压、排队超时；Actor mailbox 只作为 inbox 的投影，不引入第二套队列事实。
   - 启动恢复与 kill -9 测试：已接收但未执行、已分发未完成、执行中崩溃的事件分别进入可恢复状态。
@@ -1103,7 +1105,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 依赖：M5-01、M5-02、M5-04
 - 设计依据：design.md §26.9、§26.12
 - 内容：
-  - 新增 `gateway_outbox`（或定稿等价表）：目标 channel/peer/thread、envelope 引用、幂等键、状态、租约、重试时间、尝试次数、平台 receipt、错误摘要。
+  - 新增 `gateway_outbox`（迁移 0005 已定稿）：目标 channel/peer/thread、envelope 引用、幂等键、状态、租约、重试时间、尝试次数、平台 receipt、错误摘要；默认最大 8 次、退避 1s×2 上限 5 分钟、单次发送超时 30s。
   - 状态机：`pending → sending → sent`，异常 `retry_wait`/`failed`/`dead`/`cancelled`/`unknown`；至少一次投递 + 幂等键，不承诺 exactly-once。
   - 所有平台发送改为 outbox worker 调用 Channel `Send`；支持能力降级、限流、指数退避、`Retry-After`、有界重试和死信；outbox 不存密钥/完整凭据。
   - 启动恢复、租约过期、发送结果不确定时的 `unknown` 处理；重复发送由幂等键与平台 message id 抑制。
@@ -1175,6 +1177,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
   - 全入口 demo：CLI、attach、Local API、Telegram fake、Webhook、cron、subagent 均产生 Envelope，最终回复经 outbox。
   - v1.0 → v1.1 迁移演练：备份、additive migration、功能开关、回滚到旧路径；保留历史 session/binding 可读。
   - kill -9/崩溃/重复投递/租约恢复/soak 与行为对照测试；确认 v1.0 功能无回归。
+  - 将 `gateway.control_plane.enabled` 的发布默认值改为 `true`（开发期保持 `false`），并验证关闭开关可回滚到旧路径。
   - 更新 `docs/`、配置样例、运维/回滚说明与 v1.1 发布清单。
 - 产出：M5 集成 demo、迁移/回滚报告、文档、v1.1 release candidate。
 - 验收：§26.15 中适用于 v1.1 的验收（1–5、7–10）全部满足；ACP/Web 相关第 6 条留到 v1.2；所有入口/出口统一路径；`make check`、race、崩溃/soak、安全语料通过；无已知 P0；文档可复现。
@@ -1202,13 +1205,14 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - [ ] CLI/attach/Telegram/Webhook 命令与审批行为一致；cron/subagent 不再直接投递。
 - [ ] kill -9 后入站不丢、非幂等副作用不重复、最终回复可恢复；重复入站/发送被幂等抑制。
 - [ ] v1.0 数据迁移、备份、回滚演练通过；现有 Local API 协议无需破坏性修改。
+- [ ] `gateway.control_plane.enabled` 在 v1.1.0 默认 `true`；设为 `false` 可回滚且不丢已持久化 inbox/outbox。
 - [ ] `make check`、`go test -race ./...`、崩溃/soak、安全语料通过；无已知 P0。
 - [ ] 文档包含 Gateway 契约、迁移/回滚、队列运维与已知限制。
 - [ ] 明确未实现 ACP/Web/新平台，且没有宣称这些能力可用。
 
 **与 M3/M4 的衔接**：
 
-- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）、M3-02（SSH）、M3-03（Anthropic Messages Adapter）与 M3-04（OpenAI Responses Adapter、Fallback 与 Credential Pool）已完成，当前从 M3-05（Web Dashboard）继续。
+- M3/M4 已全部完成，v1.0.0 已于 2026-12-02 发布并合并到 `main`；M5 不改变既有任务的状态与优先级，当前从 M5-00 设计冻结开始。
 - M3-05 Dashboard 必须通过 Local API 访问，不得直接打开/写 SQLite；若在 M5 前实现，按现有 Local API 契约设计，M5-06 后自动受益。
 - M4-01..M4-05 的 v1.0 发布流程不受 M5 影响；M4-02 的安装/服务管理只管理 `shelton serve`，不要求 v1.1 Gateway 已就绪。
 - M5 的 schema/迁移在 v1.0 发布后单独进入；不与 M3/M4 的数据库迁移混批，不做双写。
@@ -1449,6 +1453,7 @@ make check
 | 2026-12-02 | M4 | M4-03 用户与开发者文档 | done | 新增 `docs/getting-started.md`、`configuration.md`、`providers.md`、`tools.md`、`memory.md`、`skills.md`、`automation.md`、`gateways.md`、`security.md`、`troubleshooting.md`、`faq.md`、`migration.md`、`development.md`、`testing.md`、`limitations.md` 与 `docs/README.md` 索引；重写 `README.md`（状态、5 分钟快速开始、安装、命令表、配置要点、文档导航、安全默认值、开发/测试、限制）与 `ARCH.md`（当前架构速览，更新到 M4-02）；明确标注 webhook loopback 未强制、预算不硬停止、Dashboard 写边界、checkpoint/SSH 限制和发布前门禁；Markdown 相对链接与代码围栏检查通过；验证 `make check`；下一步 M4-04 |
 | 2026-12-02 | M4 | M4-04 性能、稳定性与崩溃恢复演练 | done | 新增 `internal/store/sqlite/m4_bench_test.go`：100 会话 × 10 消息 fixture 的 ASCII FTS/trigram/短 CJK LIKE 搜索 benchmark、200 次 append 延迟、用 `PRAGMA max_page_count` 触发真实 `SQLITE_FULL` 并验证类型化错误/恢复/`quick_check`、损坏 DB `Open` fail-closed 且不改写文件；新增 `internal/ctxmgr/m4_bench_test.go`（200 条消息估算与压缩规划）；新增 `cmd/shelton/m4_gate_test.go`（`SHELTON_M4_GATE=1` opt-in，Windows skip）：真实二进制冷启动到 `/healthz`、`/proc` RSS、100 会话、8 个并行 `sleep 1` terminal 调用、provider 503 全挂与恢复、webhook 回调断网与恢复、DB 损坏后 `doctor`/`serve` fail-closed + `restore --yes` + `chat -q` 恢复；新增 `scripts/m4-gate.sh`、`make m4-gate`，串联 M4 测试、既有 kill -9 测试、存储故障测试、benchmark 与 60s soak。实测（4 vCPU Linux）：冷启动 42ms（目标 <300ms）、空闲 RSS 21.4 MiB（目标 <80MB）、100 空闲会话 30.4 MiB/317 goroutines、100 turns/1.32s、8 并行工具 1.02s（串行约 8s）、SQLite append P50 0.41ms/P95 0.86ms、搜索 ASCII 5.23ms/trigram 5.71ms/LIKE 0.29ms、`EstimateMessages` 157µs、`PlanCompaction` 27µs、60s soak 120 turns/0 失败/WAL 0；所有故障演练通过，未修改生产代码。新增 `docs/m4-perf-report.md` 并更新 `docs/README.md`/`README.md`/`docs/testing.md`/`docs/limitations.md`。偏差：session actor 无 LRU/空闲淘汰（100 key 约 +9 MiB，1000 key 会超 80MB 目标）；磁盘满为 SQLite 模拟而非真实 ENOSPC；Telegram 网络故障与 72h soak 仍为发布门禁。验证：`make m4-gate` PASS、`make check`、Markdown 链接/围栏检查；下一步 M4-05 |
 | 2026-12-02 | M4 | M4-05 v1.0 发布清单 | done | 新增 `CHANGELOG.md`（1.0.0：Agent/Provider/执行环境/gateway/运维/Dashboard/数据保护/文档，Security 与 Known limitations）、`SECURITY.md`（支持 1.0.x、GitHub 私密漏洞报告、范围与非范围、安全默认值）、`docs/release-notes-v1.0.0.md`（亮点、安装、升级、兼容性、验证记录、已知限制、许可证）与 `docs/v1-release-checklist.md`（版本与材料、P0/P1、本机验证表、发布日 tag/push/平台门禁、回滚）；README 状态更新为 M0–M4-05、安装章节增加升级流程、文档导航加入 CHANGELOG/SECURITY/发布说明/清单、许可证章节改为“经确认不添加”；同步 ARCH、docs/README、release、testing、deploy、limitations、development 与 CLAUDE。LICENSE：用户 2026-12-02 确认不添加（保留所有权利），发布归档不含 LICENSE。新增 `scripts/upgrade-smoke.sh`/`make upgrade-smoke`：release.sh 构建合成上一版本并安装到空 profile，写入 config/.env/记忆标记后通过 `install.sh --version` 升级到 v1.0.0，逐字节校验三个文件未变、权限仍 0600、`doctor` 通过，再做升级后备份/恢复并确认记忆与配置标记保留。验证：`make check`；`make release VERSION=v1.0.0`（五平台归档 + `SHA256SUMS`，`sha256sum -c` 全 OK，版本输出 v1.0.0）；`make release-smoke` PASS；`DEPLOY_SMOKE_VERSION=v1.0.0 make deploy-smoke` PASS（干净 profile 安装、错误 checksum 拒绝、systemd SIGKILL 后新 PID 重启、备份恢复）；`UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` PASS（linux/amd64，v0.9.0-upgrade-smoke → v1.0.0）；P0：0 个已知未关闭问题；P1 已记录在 `docs/limitations.md`；Go 代码无 TODO/FIXME。偏差/发布日门禁：未创建 tag、未 push、未发布 GitHub Release/GHCR；macOS/Windows/WSL、真实 Docker/SSH/Telegram、干净 VM、真实 systemd reboot、72h soak 与离机加密备份按 `docs/v1-release-checklist.md` 第 4 节由维护者执行；下一步 M5 规划 |
+| 2026-12-02 | M5 | M5-00 设计冻结与任务切分 | done | v1.0.0 tag 已推送，GitHub Release/GHCR 已发布，PR #4 已合并到 `main`。用户确认全量 M5-00..M5-12、迁移 0005 五表（`gateway_principals`/`gateway_bindings`/`gateway_inbox`/`gateway_outbox`/`gateway_events`）、开发期 `gateway.control_plane.enabled=false` / v1.1.0 默认 `true`。`design.md` 新增 §26.18：Envelope ID/上限/枚举、Principal/Binding 默认、Channel 能力与错误分类、Inbox/Outbox 租约/重试/保留期、14 个错误码、5 表结构与索引、§26.16 七项决策、旧路径与回滚边界；同步 §26 状态/§26.12/§26.16。新增 `internal/gateway/testdata/m5/contract.json` 与 `internal/gateway/m5_contract_test.go`（3 合法 + 2 非法 Envelope、inbox 18 条/outbox 11 条状态转移、错误码清单），`go test ./internal/gateway` 通过；`make check` 通过；修复 `TestServeAttachConversationOverUnixSocket` 时序 flake（流式回复早于 turn 完成时 `/status` 读到 running；先用 Local API 轮询 idle）；无运行时行为变化；下一步 M5-01 |
 
 ---
 
