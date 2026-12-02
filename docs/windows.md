@@ -14,7 +14,7 @@
 | `terminal`/`process` | 通过 `cmd.exe /C`，进程树终止受限 | 完整支持 |
 | Docker 执行后端 | 不支持（宿主盘符无法作为 Linux 容器 bind mount） | 需在 WSL 内可用 Docker |
 | PTY / 全屏 TUI | 无 | 无（Shelton 当前只提供行式 REPL） |
-| 开机自启/服务管理 | 待 M4-02（计划用 Windows 服务/Task Scheduler） | systemd（M4-02） |
+| 开机自启/服务管理 | 无原生服务；可手工启动或使用计划任务，推荐 WSL2 | systemd/launchd/Compose（M4-02） |
 
 Windows amd64 归档为 `shelton_<version>_windows_amd64.zip`。macOS/Linux 的
 归档与校验和见 `release.md`。
@@ -29,7 +29,8 @@ Windows amd64 归档为 `shelton_<version>_windows_amd64.zip`。macOS/Linux 的
   **不保证终止其派生进程**（Go 尚未实现 Job Object 树终止）。超时或取消后
   可能残留孙进程。长命令建议设置较短 `terminal.timeout_seconds`，或改用 WSL。
 - Windows 没有 POSIX `SIGTERM`/`SIGHUP` 语义；控制台 Ctrl-C 会走
-  `os.Interrupt` 取消当前 turn。服务化场景由 M4-02 的 Windows 服务支持决定。
+  `os.Interrupt` 取消当前 turn。M4-02 未提供 Windows 原生服务安装，常驻运行
+  建议使用 WSL2 + systemd，或自行用计划任务启动 `shelton serve` 并处理停止/重启。
 - 硬黑名单、审批与无头审批策略与平台无关，仍然生效。
 
 ### 2.2 本地 API 与 attach
@@ -166,7 +167,8 @@ CI 在 `windows-latest` 上自动执行 `TestReleaseSmoke`（版本 + 最小对�
 
 - Job Object 进程树终止：需要新的平台文件与 `Kill` 实现，涉及
   `internal/env/local`、`docker`、`ssh` 的 Windows 分支。
-- Windows 服务安装/自启：M4-02。
+- Windows 原生服务安装/自启：尚未实现；M4-02 只提供 systemd、launchd 与
+  Docker Compose 示例。
 - Windows 原生 PTY/全屏 TUI：当前没有 TUI 计划，`chat` 保持行式。
 - 原生 Docker 后端：依赖 WSL2；不计划在 Windows 宿主直接 bind mount。
 - 路径/Permission 的完整 Windows 语料测试：现有测试在 CI Windows runner 上

@@ -1,0 +1,45 @@
+# Shelton on Docker Compose.
+#
+# Preparing the data directory (the image runs as the distroless nonroot user;
+# the override below defaults to uid/gid 1000 so a bind mount works for the
+# common single-user Linux host):
+#
+#   mkdir -p data/workspace
+#   cp config.example.yaml data/config.yaml
+#   cp .env.example data/.env
+#   chmod 700 data data/workspace
+#   chmod 600 data/.env
+#   # Put provider keys in data/.env, then:
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Set SHELTON_UID/SHELTON_GID if your account is not 1000:1000. To use the
+# image's built-in nonroot user instead, chown data to 65532:65532 and set both
+# variables to 65532.
+#
+# No ports are published: serve keeps a private Unix socket inside the
+# container, and the Telegram gateway only makes outbound requests. The webhook
+# gateway must bind loopback per its security model, so terminate TLS on the
+# host/reverse proxy and run that integration on the host instead.
+
+name: shelton
+
+services:
+  shelton:
+    image: ghcr.io/victorllm/shelton:latest
+    container_name: shelton
+    restart: unless-stopped
+    command: ["serve"]
+    environment:
+      SHELTON_HOME: /data
+    volumes:
+      - ./data:/data
+    working_dir: /data/workspace
+    user: "${SHELTON_UID:-1000}:${SHELTON_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 45s

@@ -173,8 +173,18 @@ targets=(
 )
 archives=()
 
+set_fixed_mtime() {
+	local file=$1 stamp
+	# Fixed mode and mtime make repeated builds of the same commit reproducible.
+	if ! touch -d "@$epoch" "$file" 2>/dev/null; then
+		stamp=$(date -u -r "$epoch" +%Y%m%d%H%M.%S 2>/dev/null) ||
+			die "cannot set a fixed mtime on $file (GNU touch or BSD date required)"
+		touch -t "$stamp" "$file"
+	fi
+}
+
 build_one() {
-	local target=$1 goos goarch name dir archive_name archive_path stamp
+	local target=$1 goos goarch name dir archive_name archive_path
 	goos=${target%/*}
 	goarch=${target#*/}
 	name=shelton
@@ -187,38 +197,41 @@ build_one() {
 	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
 		go build -buildvcs=false -trimpath -ldflags "$ldflags" \
 		-o "$dir/$name" ./cmd/shelton
-	# Fixed mode and mtime make repeated builds of the same commit reproducible.
 	chmod 0755 "$dir/$name"
-	if ! touch -d "@$epoch" "$dir/$name" 2>/dev/null; then
-		stamp=$(date -u -r "$epoch" +%Y%m%d%H%M.%S 2>/dev/null) ||
-			die "cannot set a fixed mtime on $name (GNU touch or BSD date required)"
-		touch -t "$stamp" "$dir/$name"
-	fi
+	set_fixed_mtime "$dir/$name"
+	# Ship the templates described by the install documentation so a download
+	# install does not need the source checkout.
+	install -m 0644 config.example.yaml "$dir/config.example.yaml"
+	install -m 0644 .env.example "$dir/.env.example"
+	set_fixed_mtime "$dir/config.example.yaml"
+	set_fixed_mtime "$dir/.env.example"
 	archive_name="shelton_${version}_${goos}_${goarch}"
 	archive_path="$dist/$archive_name"
 	if [[ "$goos" == "windows" ]]; then
 		archive_name+=".zip"
 		archive_path+=".zip"
 		if command -v zip >/dev/null 2>&1; then
-			(cd "$dir" && zip -X -q "$archive_path" "$name")
+			(cd "$dir" && zip -X -q "$archive_path" .env.example config.example.yaml "$name")
 		elif command -v python3 >/dev/null 2>&1; then
 			note "zip not found; using python3 to create $archive_name"
-			python3 - "$dir" "$archive_path" "$name" "$epoch" <<'PY'
+			python3 - "$dir" "$archive_path" "$epoch" .env.example config.example.yaml "$name" <<'PY'
 import os
 import sys
 import time
 import zipfile
 
-src, dst, name, epoch = sys.argv[1:5]
+src, dst, epoch = sys.argv[1:4]
+names = sys.argv[4:]
 os.chdir(src)
-with open(name, "rb") as handle:
-    payload = handle.read()
 stamp = time.gmtime(max(int(epoch), 315532800))[:6]
-info = zipfile.ZipInfo(name, date_time=stamp)
-info.compress_type = zipfile.ZIP_DEFLATED
-info.external_attr = 0o755 << 16
 with zipfile.ZipFile(dst, "w") as archive:
-    archive.writestr(info, payload)
+    for name in names:
+        with open(name, "rb") as handle:
+            payload = handle.read()
+        info = zipfile.ZipInfo(name, date_time=stamp)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = (0o755 if name.endswith(".exe") else 0o644) << 16
+        archive.writestr(info, payload)
 PY
 		else
 			die "zip or python3 is required to package Windows releases"
@@ -228,7 +241,8 @@ PY
 		archive_path+=".tar.gz"
 		(cd "$dir" &&
 			tar --sort=name --owner=0 --group=0 --numeric-owner \
-				--mtime="@$epoch" -cf - "$name" | gzip -n -9 >"$archive_path")
+				--mtime="@$epoch" -cf - .env.example config.example.yaml "$name" |
+			gzip -n -9 >"$archive_path")
 	fi
 	archives+=("$archive_name")
 }

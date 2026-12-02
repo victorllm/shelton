@@ -16,10 +16,17 @@
 | darwin/arm64 | `shelton_<version>_darwin_arm64.tar.gz` |
 | windows/amd64 | `shelton_<version>_windows_amd64.zip` |
 
-每个归档只含一个可执行文件；`SHA256SUMS` 覆盖全部归档。归档内文件使用
-`0755` 权限、`0/0` 属主和提交时间作为 mtime，tar 使用 `gzip -n`；在相同
+每个归档包含可执行文件、`config.example.yaml` 和 `.env.example`，供
+`install.sh --version` 在无源码 checkout 的机器上完成安装；`SHA256SUMS` 覆盖
+全部归档。可执行文件使用 `0755` 权限，配置样例使用 `0644`，归档成员使用
+`0/0` 属主和提交时间作为 mtime，tar 使用 `gzip -n`；在相同
 commit、相同 `--date`（或 `SOURCE_DATE_EPOCH`）下重复构建应得到相同校验和
 （Go 构建本身已使用 `-trimpath` 与 `-buildvcs=false`）。
+
+GitHub Release 同时附带 `install.sh`，因此可以用
+`curl .../releases/latest/download/install.sh | bash -s -- --version v1.0.0`
+在无 checkout 的机器上下载、校验并安装。完整步骤、systemd/launchd/Compose
+示例、升级与备份恢复见 [`deploy.md`](./deploy.md)。
 
 ## 2. 本地构建
 
@@ -87,14 +94,20 @@ bash scripts/release.sh --docker --image shelton
 运行示例：
 
 ```bash
-docker volume create shelton-data
+mkdir -p data
+cp config.example.yaml data/config.yaml
+cp .env.example data/.env
+chmod 600 data/.env
+# 在 data/.env 写入 provider/Telegram 密钥，不要把密钥放到 docker run -e
 docker run -d --name shelton \
-  -v shelton-data:/data \
-  -v "$PWD":/workspace \
-  -e TELEGRAM_BOT_TOKEN=... \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/data:/data" \
   shelton:v1.0.0
 docker exec -it shelton /usr/local/bin/shelton attach
 ```
+
+生产部署推荐使用 [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)
+与 [`deploy.md`](./deploy.md)，其中包含只读根文件系统、tmpfs 和停止宽限期。
 
 注意：
 
@@ -128,8 +141,8 @@ docker exec -it shelton /usr/local/bin/shelton attach
 
 1. `verify` 执行 `make check`。
 2. `publish` 运行 `scripts/release.sh --version "$GITHUB_REF_NAME"`，用
-   `gh release create` 创建/更新 GitHub Release 并上传五个归档与
-   `SHA256SUMS`。
+   `gh release create` 创建/更新 GitHub Release 并上传五个归档、
+   `SHA256SUMS` 与 `install.sh`。
 3. `docker` 构建镜像并推送到 `ghcr.io/<owner>/<repo>:<tag>` 与 `:latest`。
 
 发布页不自动附带 GPG 签名；如需签名，按第 3 节在本地/受控环境生成后手动

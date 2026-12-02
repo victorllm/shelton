@@ -55,6 +55,10 @@ func main() {
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
 		os.Exit(runDoctorCommand(os.Args[2:]))
+	case "backup":
+		os.Exit(runBackupCommand(os.Args[2:]))
+	case "restore":
+		os.Exit(runRestoreCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -86,6 +90,8 @@ func printUsage() {
   shelton session search      Search past messages in the profile database
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
+  shelton backup              Back up the profile (stop serve first)
+  shelton restore             Restore a profile backup (stop serve first)
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -148,6 +154,12 @@ Doctor commands:
   shelton doctor [flags]
   Check config, permissions, database integrity, migrations, lock and disk.
   Add --connectivity to probe the default model. Run "shelton doctor help".
+
+Backup commands:
+  shelton backup [flags]
+  Write a profile archive; stop "shelton serve" first. Run "shelton backup help".
+  shelton restore --from FILE --yes [flags]
+  Restore a profile archive; existing data is moved to backups/pre-restore-*.
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

@@ -22,7 +22,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate soak release release-sign release-smoke docker
+.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate soak release release-sign release-smoke deploy-smoke docker
 
 all: check
 
@@ -73,6 +73,9 @@ release-sign:
 
 release-smoke:
 	$(GO) test ./cmd/shelton -run '^TestReleaseSmoke$$' -count=1 -v
+
+deploy-smoke:
+	bash scripts/deploy-smoke.sh
 
 RELEASE_IMAGE ?= shelton
 
