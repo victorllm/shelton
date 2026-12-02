@@ -303,7 +303,7 @@ func TestPlatformChannelWebhookRejectsUnsupportedMedia(t *testing.T) {
 	adapter := newTestAdapter(t)
 	channel, _ := newWebhookTestChannel(t, adapter)
 	envelope := channelOutboundEnvelope(t, "ci", "", "report",
-		gateway.ContentAttachment{Kind: gateway.ContentAttachmentFile, Ref: "/tmp/report.pdf"})
+		gateway.ContentAttachment{Kind: gateway.ContentAttachmentFile, Ref: "report.pdf"})
 	_, err := channel.Send(context.Background(), envelope)
 	var channelErr *gateway.ChannelError
 	if !errors.As(err, &channelErr) {

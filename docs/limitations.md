@@ -136,7 +136,21 @@
   非消息、损坏 payload 和已重放行保持 `unknown`。
 - `gateway_events` 只是有界观测投影（默认保留 7 天、最多 100,000 行），事件
   游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；它不能替代会话
-  消息历史，且尚未通过 Local API/SSE 暴露。
+  消息历史，且尚未通过 Local API/SSE 暴露。outbox 事件已按设计命名为
+  `gateway.delivery.*`；审批事件当前只经 Runtime 事件总线
+  （`approval.requested`/`approval.resolved`）与审计 JSONL
+  （`approval.request`/`approval.decision`），`gateway_events` 的
+  `gateway.approval.*` 投影留待 M5-12 接线。
+- 入站限流是进程内 token bucket（重启后计数清零），默认每 principal 60 条/
+  分钟、每 channel 120 条/分钟，突发额度为 1/4；阈值和队列容量 10,000 目前
+  硬编码，没有 YAML 配置项。M5-11 只把限流接入 Local API/attach/chat 的统一
+  命令面，Telegram/Webhook 的控制面切换在 M5-12，旧 Router 路径不受影响。
+- `/healthz` 的队列健康阈值固定为深度 8,000、最老待处理 5 分钟；只提供聚合
+  计数和时长，没有 Prometheus `/metrics`，也不输出 principal/session/正文。
+  重试压力以 `retry_wait` 计数呈现，当前不按时间窗口计算重试率。
+- 出站附件引用需要 Channel 配置 media root 才能解析；未配置时发送失败。解析
+  后的宿主路径不写入 outbox，但当前实际平台 Channel 的 media root 装配在
+  M5-12 完成，旧 Router 的媒体投递路径不变。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent

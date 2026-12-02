@@ -108,11 +108,17 @@ func newChatCommandPlane(chat *chatRuntime) (*chatCommandPlane, error) {
 			principalID: principalID,
 		}
 	}
+	limiter, err := gateway.NewInboundRateLimiter(gateway.InboundRateLimiterOptions{})
+	if err != nil {
+		return nil, err
+	}
 	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
 		Handlers:  handlers,
 		Skills:    chatSkillExpander{chat: chat},
 		Approvals: approvals,
 		State:     chatCommandState{},
+		Limiter:   limiter,
+		Audit:     chat.audit,
 	})
 	if err != nil {
 		return nil, err

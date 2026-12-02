@@ -849,3 +849,157 @@ func TestCommandServiceHelpText(t *testing.T) {
 		}
 	}
 }
+
+type fakeInboundLimiter struct {
+	allowed bool
+	retry   time.Duration
+	calls   []string
+}
+
+func (f *fakeInboundLimiter) AllowInbound(channel, principalID string) InboundRateLimitDecision {
+	f.calls = append(f.calls, channel+"|"+principalID)
+	if f.allowed {
+		return InboundRateLimitDecision{Allowed: true}
+	}
+	return InboundRateLimitDecision{RetryAfter: f.retry, Scope: "principal"}
+}
+
+func TestCommandServiceRateLimitsMessagesAndSkillsOnly(t *testing.T) {
+	limiter := &fakeInboundLimiter{retry: 90 * time.Second}
+	handlers := &recordingCommandHandlers{}
+	skills := &fakeSkillExpander{found: map[string]string{"deploy": "expanded deploy"}}
+	approvals := &fakeApprovalGate{pending: []CommandApproval{{
+		ID:          "appr-rate",
+		SessionKey:  testBinding().SessionKey,
+		PrincipalID: testPrincipal().ID,
+	}}}
+	service := newTestCommandService(t, CommandServiceOptions{
+		Handlers:  handlers.handlers(command.NameStatus),
+		Skills:    skills,
+		Approvals: approvals,
+		State:     &fakeCommandState{},
+		Limiter:   limiter,
+	})
+
+	message, err := service.Execute(t.Context(), testLocalRequest(t, "hello"))
+	if err != nil {
+		t.Fatalf("message: %v", err)
+	}
+	if message.Outcome != CommandOutcomeRejected ||
+		message.Rejection != CommandRejectionRateLimited ||
+		message.ErrorCode != ErrorCodeRateLimited {
+		t.Fatalf("limited message = %+v", message)
+	}
+	if message.RetryAfter != 90*time.Second || !strings.Contains(message.Text, "1m30s") {
+		t.Fatalf("retry fields = %v / %q", message.RetryAfter, message.Text)
+	}
+
+	skill, err := service.Execute(t.Context(), testLocalRequest(t, "/deploy now"))
+	if err != nil {
+		t.Fatalf("skill: %v", err)
+	}
+	if skill.Outcome != CommandOutcomeRejected ||
+		skill.Rejection != CommandRejectionRateLimited {
+		t.Fatalf("limited skill = %+v", skill)
+	}
+	if len(skills.calls) != 1 || skills.calls[0] != "deploy|now" {
+		t.Fatalf("skill calls = %v", skills.calls)
+	}
+
+	// Registered commands bypass the message budget.
+	status, err := service.Execute(t.Context(), testLocalRequest(t, "/status"))
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if status.Outcome != CommandOutcomeHandled || status.Text != "handled:status" {
+		t.Fatalf("status = %+v", status)
+	}
+	// Approval decisions bypass it too, and remain the only path to the Broker.
+	approve, err := service.Execute(t.Context(), testLocalRequest(t, "/approve appr-rate"))
+	if err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if approve.Outcome != CommandOutcomeHandled || len(approvals.resolves) != 1 {
+		t.Fatalf("approve = %+v resolves=%v", approve, approvals.resolves)
+	}
+	if len(limiter.calls) != 2 {
+		t.Fatalf("limiter consulted %d times, want 2 (message+skill): %v",
+			len(limiter.calls), limiter.calls)
+	}
+
+	limiter.allowed = true
+	allowed, err := service.Execute(t.Context(), testLocalRequest(t, "hello again"))
+	if err != nil {
+		t.Fatalf("allowed message: %v", err)
+	}
+	if allowed.Outcome != CommandOutcomeMessage || allowed.Text != "hello again" {
+		t.Fatalf("allowed message = %+v", allowed)
+	}
+}
+
+type recordingCommandAudit struct {
+	mu     sync.Mutex
+	events []CommandAuditEvent
+}
+
+func (r *recordingCommandAudit) RecordCommandAudit(_ context.Context, event CommandAuditEvent) {
+	r.mu.Lock()
+	r.events = append(r.events, event)
+	r.mu.Unlock()
+}
+
+func (r *recordingCommandAudit) snapshot() []CommandAuditEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]CommandAuditEvent(nil), r.events...)
+}
+
+func TestCommandServiceAuditsSecurityRejections(t *testing.T) {
+	limiter := &fakeInboundLimiter{retry: time.Second}
+	audit := &recordingCommandAudit{}
+	service := newTestCommandService(t, CommandServiceOptions{
+		Limiter: limiter,
+		Audit:   audit,
+	})
+
+	if result, err := service.Execute(t.Context(), testLocalRequest(t, "hello")); err != nil ||
+		result.Rejection != CommandRejectionRateLimited {
+		t.Fatalf("rate-limited message = %+v err=%v", result, err)
+	}
+
+	// Forged envelope identity is rejected before any effect and audited.
+	forged := testLocalRequest(t, "hello")
+	forged.Envelope.Principal.ID = testTelegramPrincipal().ID
+	if result, err := service.Execute(t.Context(), forged); err != nil ||
+		result.Rejection != CommandRejectionUnauthorized {
+		t.Fatalf("forged principal = %+v err=%v", result, err)
+	}
+
+	// Ordinary semantic refusals and allowed traffic are not audit events.
+	if _, err := service.Execute(t.Context(), testLocalRequest(t, "/definitely-unknown")); err != nil {
+		t.Fatalf("unknown command: %v", err)
+	}
+	limiter.allowed = true
+	if _, err := service.Execute(t.Context(), testLocalRequest(t, "allowed")); err != nil {
+		t.Fatalf("allowed message: %v", err)
+	}
+
+	events := audit.snapshot()
+	if len(events) != 2 {
+		t.Fatalf("audit events = %+v, want 2", events)
+	}
+	if events[0].Type != "gateway.command.rejected" ||
+		events[0].Rejection != CommandRejectionRateLimited ||
+		events[0].ErrorCode != ErrorCodeRateLimited {
+		t.Fatalf("rate-limited audit = %+v", events[0])
+	}
+	if events[1].Rejection != CommandRejectionUnauthorized ||
+		events[1].ErrorCode != ErrorCodeUnauthorized {
+		t.Fatalf("unauthorized audit = %+v", events[1])
+	}
+	for _, event := range events {
+		if strings.Contains(event.Type, "hello") || strings.Contains(event.SessionKey, "hello") {
+			t.Fatalf("audit event leaked message text: %+v", event)
+		}
+	}
+}

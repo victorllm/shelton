@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/security"
 )
 
 type channelTestAdapter struct {
@@ -494,10 +497,28 @@ func testOutboundEnvelope(t *testing.T, channelName string, attachments ...Conte
 
 func TestPlatformChannelSendMapsOutboundEnvelope(t *testing.T) {
 	adapter := &channelTestAdapter{capabilities: channelTestCapabilities()}
-	channel := newChannelTestChannel(t, adapter)
+	root := t.TempDir()
+	for _, name := range []string{"photo.jpg", "report.pdf"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("data"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	guard, err := security.NewPathGuard(root, nil)
+	if err != nil {
+		t.Fatalf("NewPathGuard: %v", err)
+	}
+	channel, err := NewPlatformChannel(PlatformChannelOptions{
+		Adapter:    adapter,
+		AuthKind:   AuthPairing,
+		MediaRoots: []*security.PathGuard{guard},
+		Logger:     channelTestLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewPlatformChannel: %v", err)
+	}
 	envelope := testOutboundEnvelope(t, "telegram",
-		ContentAttachment{Kind: ContentAttachmentImage, Ref: "/tmp/photo.jpg", FileName: "photo.jpg", MIMEType: "image/jpeg"},
-		ContentAttachment{Kind: ContentAttachmentFile, Ref: "/tmp/report.pdf", FileName: "report.pdf", MIMEType: "application/pdf"},
+		ContentAttachment{Kind: ContentAttachmentImage, Ref: "photo.jpg", FileName: "photo.jpg", MIMEType: "image/jpeg"},
+		ContentAttachment{Kind: ContentAttachmentFile, Ref: "report.pdf", FileName: "report.pdf", MIMEType: "application/pdf"},
 	)
 	receipt, err := channel.Send(context.Background(), envelope)
 	if err != nil {
@@ -520,10 +541,10 @@ func TestPlatformChannelSendMapsOutboundEnvelope(t *testing.T) {
 	if len(message.Attachments) != 2 {
 		t.Fatalf("attachments = %+v", message.Attachments)
 	}
-	if message.Attachments[0].Path != "/tmp/photo.jpg" || message.Attachments[0].Document {
+	if message.Attachments[0].Path != filepath.Join(root, "photo.jpg") || message.Attachments[0].Document {
 		t.Errorf("image attachment = %+v", message.Attachments[0])
 	}
-	if message.Attachments[1].Path != "/tmp/report.pdf" || !message.Attachments[1].Document {
+	if message.Attachments[1].Path != filepath.Join(root, "report.pdf") || !message.Attachments[1].Document {
 		t.Errorf("file attachment = %+v", message.Attachments[1])
 	}
 }
@@ -565,7 +586,7 @@ func TestPlatformChannelSendStructuredFailures(t *testing.T) {
 			adapter: &channelTestAdapter{capabilities: Capabilities{MaxTextLength: 1000}},
 			mutate: func(envelope *Envelope) {
 				envelope.Content.Attachments = []ContentAttachment{
-					{Kind: ContentAttachmentFile, Ref: "/tmp/report.pdf"},
+					{Kind: ContentAttachmentFile, Ref: "report.pdf"},
 				}
 			},
 			check: func(t *testing.T, err error) {
@@ -585,7 +606,7 @@ func TestPlatformChannelSendStructuredFailures(t *testing.T) {
 			}},
 			mutate: func(envelope *Envelope) {
 				envelope.Content.Attachments = []ContentAttachment{
-					{Kind: ContentAttachmentFile, Ref: "/tmp/report.pdf", Size: 11},
+					{Kind: ContentAttachmentFile, Ref: "report.pdf", Size: 11},
 				}
 			},
 			check: func(t *testing.T, err error) {

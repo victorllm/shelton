@@ -244,6 +244,10 @@ func (m *OutboxManager) ResolveUnknown(ctx context.Context, id, resolution strin
 		To:   resolution,
 	}
 	if resolution == model.GatewayOutboxSent {
+		if err := receipt.Validate(); err != nil {
+			return model.GatewayOutbox{}, WrapError(ErrorCodeInvalidEnvelope, op,
+				"receipt is invalid", err)
+		}
 		raw, err := model.MarshalStable(receipt)
 		if err != nil {
 			return model.GatewayOutbox{}, WrapError(ErrorCodeInternal, op,
@@ -576,6 +580,13 @@ func (w *OutboxWorker) process(ctx context.Context, item model.GatewayOutbox) {
 	<-renewDone
 
 	if sendErr == nil {
+		if err := receipt.Validate(); err != nil {
+			// The message may already be visible, so a malformed receipt is
+			// ambiguous rather than a failed send; never persist it.
+			w.finish(ctx, item, model.GatewayOutboxUnknown, "invalid_receipt",
+				"send succeeded but the channel returned an invalid receipt", nil)
+			return
+		}
 		raw, err := model.MarshalStable(receipt)
 		if err != nil {
 			w.finish(ctx, item, model.GatewayOutboxUnknown, "receipt_error",

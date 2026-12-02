@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/security"
 )
 
 // InboundMapping identifies the channel that produced an inbound event. The
@@ -149,6 +151,10 @@ type PlatformChannelOptions struct {
 	// AuthKind is the proof the gateway should verify for claims from this
 	// channel. External channels accept pairing, allowlist or hmac.
 	AuthKind AuthKind
+	// MediaRoots resolve outbound attachment references. Envelopes carry
+	// references only; the actual path is resolved here, under PathGuard
+	// containment, and never written back to the outbox or logs.
+	MediaRoots []*security.PathGuard
 	// Logger defaults to slog.Default.
 	Logger *slog.Logger
 }
@@ -162,6 +168,7 @@ type PlatformChannel struct {
 	authKind     AuthKind
 	adapter      PlatformAdapter
 	capabilities Capabilities
+	mediaRoots   []*security.PathGuard
 	logger       *slog.Logger
 
 	mu      sync.Mutex
@@ -206,12 +213,19 @@ func NewPlatformChannel(options PlatformChannelOptions) (*PlatformChannel, error
 	if logger == nil {
 		logger = slog.Default()
 	}
+	roots := make([]*security.PathGuard, 0, len(options.MediaRoots))
+	for _, guard := range options.MediaRoots {
+		if guard != nil {
+			roots = append(roots, guard)
+		}
+	}
 	return &PlatformChannel{
 		name:         name,
 		account:      account,
 		authKind:     options.AuthKind,
 		adapter:      options.Adapter,
 		capabilities: normalizeChannelCapabilities(options.Adapter.Capabilities()),
+		mediaRoots:   roots,
 		logger:       logger,
 		state:        channelStopped,
 	}, nil
@@ -375,8 +389,12 @@ func (c *PlatformChannel) outboundAttachments(attachments []ContentAttachment) (
 			return nil, NewChannelError(ChannelErrorUnsupported,
 				"attachment exceeds the channel size limit", nil)
 		}
+		path, err := c.resolveOutboundAttachment(attachment)
+		if err != nil {
+			return nil, err
+		}
 		converted = append(converted, OutboundAttachment{
-			Path:     attachment.Ref,
+			Path:     path,
 			FileName: attachment.FileName,
 			MIMEType: attachment.MIMEType,
 			// Only images may use a platform's photo path; everything else is
@@ -385,6 +403,28 @@ func (c *PlatformChannel) outboundAttachments(attachments []ContentAttachment) (
 		})
 	}
 	return converted, nil
+}
+
+// resolveOutboundAttachment maps an envelope reference to a local path under
+// one of the configured media roots. Errors never include the raw reference so
+// a rejected escape path cannot leak into logs or delivery receipts.
+func (c *PlatformChannel) resolveOutboundAttachment(attachment ContentAttachment) (string, error) {
+	for _, guard := range c.mediaRoots {
+		if guard == nil {
+			continue
+		}
+		resolved, err := guard.Resolve(attachment.Ref, security.ReadPath)
+		if err != nil {
+			continue
+		}
+		if sensitiveMediaName(filepath.Base(resolved)) {
+			return "", NewChannelError(ChannelErrorPermanent,
+				"attachment is sensitive and cannot be sent", nil)
+		}
+		return resolved, nil
+	}
+	return "", NewChannelError(ChannelErrorPermanent,
+		"attachment reference is not resolvable", nil)
 }
 
 // classifyChannelSendError maps a v1 adapter error onto the fixed control-plane

@@ -293,6 +293,24 @@ func (a *auditSink) GatewayDenied(_ context.Context, event gateway.MessageEvent,
 	})
 }
 
+// RecordCommandAudit records an unauthorized or rate-limited gateway command
+// refusal. The event contains no message text, arguments or approval ids.
+func (a *auditSink) RecordCommandAudit(_ context.Context, event gateway.CommandAuditEvent) {
+	if a == nil {
+		return
+	}
+	a.write(observability.AuditEvent{
+		Time:     time.Now().UTC(),
+		Type:     event.Type,
+		Platform: event.Channel,
+		Status:   string(event.Rejection),
+		Detail: "rejection=" + string(event.Rejection) +
+			" error_code=" + string(event.ErrorCode) +
+			" session=" + event.SessionKey +
+			" principal=" + event.PrincipalID,
+	})
+}
+
 func (a *auditSink) write(event observability.AuditEvent) {
 	if a == nil || a.log == nil {
 		return
@@ -367,3 +385,4 @@ func (s *auditEventSink) Emit(ctx context.Context, event model.Event) {
 
 var _ approval.AuditSink = (*auditSink)(nil)
 var _ gateway.AuditSink = (*auditSink)(nil)
+var _ gateway.CommandAuditSink = (*auditSink)(nil)

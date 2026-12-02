@@ -142,6 +142,9 @@ func (c Content) Validate() error {
 		if !validMachineText(attachment.Ref, 1, maxAttachmentRefBytes) {
 			return invalidEnvelope("content attachment ref is invalid")
 		}
+		if err := validateAttachmentRef(attachment.Ref); err != nil {
+			return err
+		}
 		if !validMachineText(attachment.FileName, 0, maxAttachmentNameBytes) {
 			return invalidEnvelope("content attachment file name is invalid")
 		}
@@ -498,6 +501,28 @@ func newGatewayID(prefix string) (string, error) {
 		return "", WrapError(ErrorCodeInternal, "gateway.id", "generate id", err)
 	}
 	return prefix + hex.EncodeToString(raw[:]), nil
+}
+
+// validateAttachmentRef enforces the design rule that attachments travel by
+// reference only. An absolute or escaping reference would let a channel place a
+// host path into the durable inbox/outbox, so it is rejected before routing.
+func validateAttachmentRef(ref string) error {
+	normalized := strings.ReplaceAll(ref, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || strings.HasPrefix(normalized, "~") {
+		return invalidEnvelope("content attachment ref must be a reference, not an absolute path")
+	}
+	if len(normalized) >= 2 && normalized[1] == ':' {
+		first := normalized[0]
+		if (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') {
+			return invalidEnvelope("content attachment ref must be a reference, not an absolute path")
+		}
+	}
+	for _, part := range strings.Split(normalized, "/") {
+		if part == ".." {
+			return invalidEnvelope("content attachment ref must not escape its root")
+		}
+	}
+	return nil
 }
 
 func validateRawRef(rawRef string) error {

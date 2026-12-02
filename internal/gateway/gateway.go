@@ -167,6 +167,21 @@ type Receipt struct {
 	MessageIDs []string `json:"message_ids,omitempty"`
 }
 
+// Validate checks that a channel receipt is bounded machine text. A Channel's
+// return value is untrusted for persistence: a compromised adapter must not be
+// able to put unbounded or control-character data into an outbox receipt.
+func (r Receipt) Validate() error {
+	if len(r.MessageIDs) > maxReceiptMessageIDs {
+		return NewError(ErrorCodeInternal, "gateway.receipt", "receipt has too many message ids")
+	}
+	for _, id := range r.MessageIDs {
+		if !validMachineText(id, 1, maxReceiptMessageIDBytes) {
+			return NewError(ErrorCodeInternal, "gateway.receipt", "receipt message id is invalid")
+		}
+	}
+	return nil
+}
+
 // Capabilities describes a platform's message limits and features. The
 // control-plane fields extend the v1 adapter surface (design.md §26.18.3).
 type Capabilities struct {

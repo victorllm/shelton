@@ -10,28 +10,30 @@ import (
 )
 
 const (
-	maxEnvelopeBytes        = 256 * 1024
-	maxTextBytes            = 64 * 1024
-	maxAttachments          = 16
-	maxAttachmentRefBytes   = 1024
-	maxMetadataBytes        = 16 * 1024
-	maxMetadataDepth        = 16
-	maxRawRefBytes          = 1024
-	maxIdempotencyKeyBytes  = 256
-	maxChannelNameBytes     = 64
-	maxAccountBytes         = 256
-	maxPeerBytes            = 256
-	maxThreadBytes          = 256
-	maxPlatformMessageBytes = 256
-	maxScopes               = 32
-	maxScopeBytes           = 128
-	maxSessionKeyBytes      = 256
-	maxAgentProfileBytes    = 128
-	maxAttachmentNameBytes  = 256
-	maxMIMETypeBytes        = 128
-	maxTraceFieldBytes      = 256
-	maxMetadataValueNodes   = 4096
-	maxWorkspaceBytes       = 1024
+	maxEnvelopeBytes         = 256 * 1024
+	maxTextBytes             = 64 * 1024
+	maxAttachments           = 16
+	maxAttachmentRefBytes    = 1024
+	maxMetadataBytes         = 16 * 1024
+	maxMetadataDepth         = 16
+	maxRawRefBytes           = 1024
+	maxIdempotencyKeyBytes   = 256
+	maxChannelNameBytes      = 64
+	maxAccountBytes          = 256
+	maxPeerBytes             = 256
+	maxThreadBytes           = 256
+	maxPlatformMessageBytes  = 256
+	maxScopes                = 32
+	maxScopeBytes            = 128
+	maxSessionKeyBytes       = 256
+	maxAgentProfileBytes     = 128
+	maxAttachmentNameBytes   = 256
+	maxMIMETypeBytes         = 128
+	maxTraceFieldBytes       = 256
+	maxMetadataValueNodes    = 4096
+	maxWorkspaceBytes        = 1024
+	maxReceiptMessageIDs     = 64
+	maxReceiptMessageIDBytes = 256
 )
 
 var scopePrefixes = []string{"session:", "toolset:", "approval:", "delivery:"}

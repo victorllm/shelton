@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"shelton/internal/command"
 )
@@ -41,6 +42,7 @@ const (
 	CommandRejectionSessionBusy      CommandRejection = "session_busy"
 	CommandRejectionUnsupported      CommandRejection = "unsupported"
 	CommandRejectionNotFound         CommandRejection = "not_found"
+	CommandRejectionRateLimited      CommandRejection = "rate_limited"
 )
 
 // CommandRequest is one verified envelope plus the principal and binding the
@@ -67,6 +69,9 @@ type CommandResult struct {
 	ErrorCode   ErrorCode
 	SessionKey  string
 	PrincipalID string
+	// RetryAfter is set only for a rate-limited rejection and tells the
+	// frontend how long the sender should wait.
+	RetryAfter time.Duration
 }
 
 // CommandHandler executes one registered command. It performs the effect and
@@ -107,6 +112,31 @@ func (s CommandSessionState) Busy() bool {
 // commands fail closed instead of risking a mutation while a turn is running.
 type CommandStateReader interface {
 	CommandSessionState(ctx context.Context, sessionKey string) (CommandSessionState, error)
+}
+
+// InboundLimiter bounds ordinary user messages and skill expansions. It is
+// consulted after the command has been classified, so registered commands and
+// approval decisions are never throttled by message traffic.
+type InboundLimiter interface {
+	AllowInbound(channel, principalID string) InboundRateLimitDecision
+}
+
+// CommandAuditEvent is the redacted record of a security-relevant command
+// refusal. It deliberately carries no message text, arguments or approval
+// identifiers.
+type CommandAuditEvent struct {
+	Type        string
+	Channel     string
+	SessionKey  string
+	PrincipalID string
+	Rejection   CommandRejection
+	ErrorCode   ErrorCode
+}
+
+// CommandAuditSink persists command refusals worth investigating. Implementations
+// must be best-effort and must not block or fail the command path.
+type CommandAuditSink interface {
+	RecordCommandAudit(ctx context.Context, event CommandAuditEvent)
 }
 
 // CommandApproval is one pending approval bound to a session and principal.
@@ -195,6 +225,11 @@ type CommandServiceOptions struct {
 	Presenter ApprovalPresenter
 	// State is required for idle-only commands; nil fails them closed.
 	State CommandStateReader
+	// Limiter bounds ordinary messages and skills. Nil disables rate limiting.
+	Limiter InboundLimiter
+	// Audit records unauthorized and rate-limited refusals. Nil disables the
+	// audit hook; command semantics are unchanged.
+	Audit CommandAuditSink
 }
 
 // CommandService parses and dispatches commands for every frontend. It owns
@@ -207,6 +242,8 @@ type CommandService struct {
 	approvals ApprovalGate
 	presenter ApprovalPresenter
 	state     CommandStateReader
+	limiter   InboundLimiter
+	audit     CommandAuditSink
 }
 
 // NewCommandService validates options and applies channel-neutral defaults.
@@ -235,6 +272,8 @@ func NewCommandService(options CommandServiceOptions) (*CommandService, error) {
 		approvals: options.Approvals,
 		presenter: presenter,
 		state:     options.State,
+		limiter:   options.Limiter,
+		audit:     options.Audit,
 	}, nil
 }
 
@@ -260,6 +299,25 @@ func (s *CommandService) HelpText() string {
 // Semantic refusals are returned as CommandOutcomeRejected results so callers
 // can reply identically; infrastructure failures are returned as errors.
 func (s *CommandService) Execute(ctx context.Context, request CommandRequest) (CommandResult, error) {
+	result, err := s.execute(ctx, request)
+	if err == nil && ctx != nil && s.audit != nil &&
+		result.Outcome == CommandOutcomeRejected {
+		switch result.Rejection {
+		case CommandRejectionUnauthorized, CommandRejectionRateLimited:
+			s.audit.RecordCommandAudit(ctx, CommandAuditEvent{
+				Type:        "gateway.command.rejected",
+				Channel:     request.Envelope.Origin.Channel,
+				SessionKey:  result.SessionKey,
+				PrincipalID: result.PrincipalID,
+				Rejection:   result.Rejection,
+				ErrorCode:   result.ErrorCode,
+			})
+		}
+	}
+	return result, err
+}
+
+func (s *CommandService) execute(ctx context.Context, request CommandRequest) (CommandResult, error) {
 	const op = "gateway.command_service"
 	if ctx == nil {
 		return CommandResult{}, NewError(ErrorCodeInternal, op, "context is nil")
@@ -302,7 +360,7 @@ func (s *CommandService) Execute(ctx context.Context, request CommandRequest) (C
 			base.Text = text
 			base.Priority = InboxPriorityMessage
 			base.Bypass = false
-			return base, nil
+			return s.limitInbound(request, base), nil
 		case errors.As(err, &unknown):
 			return s.expandSkill(ctx, request, text, unknown.Name, base)
 		case errors.As(err, &ambiguous):
@@ -446,7 +504,34 @@ func (s *CommandService) expandSkill(ctx context.Context, request CommandRequest
 	base.Text = expanded
 	base.Priority = InboxPriorityMessage
 	base.Bypass = false
-	return base, nil
+	return s.limitInbound(request, base), nil
+}
+
+// limitInbound applies the per-principal/per-channel budget to ordinary
+// messages and skills only. The caller has already verified the identity and
+// binding, so channel and principal come from trusted values.
+func (s *CommandService) limitInbound(request CommandRequest, base CommandResult) CommandResult {
+	if s.limiter == nil {
+		return base
+	}
+	decision := s.limiter.AllowInbound(request.Envelope.Origin.Channel,
+		request.Principal.ID)
+	if decision.Allowed {
+		return base
+	}
+	retryAfter := decision.RetryAfter
+	if retryAfter < time.Second {
+		retryAfter = time.Second
+	}
+	retryAfter = retryAfter.Round(time.Second)
+	base.Outcome = CommandOutcomeRejected
+	base.Rejection = CommandRejectionRateLimited
+	base.ErrorCode = ErrorCodeRateLimited
+	base.Text = fmt.Sprintf("Too many messages. Try again in %s.", retryAfter)
+	base.Priority = InboxPriorityMessage
+	base.Bypass = false
+	base.RetryAfter = retryAfter
+	return base
 }
 
 func rejectUnknownCommand(name string, base CommandResult) CommandResult {

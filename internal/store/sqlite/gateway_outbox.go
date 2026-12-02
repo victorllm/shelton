@@ -79,7 +79,7 @@ func (s *Store) CreateGatewayOutbox(ctx context.Context, outbox model.GatewayOut
 			return classifyError(op, err)
 		}
 		stored = outbox
-		return recordGatewayOutboxEvent(ctx, tx, "gateway.outbound", outbox, outbox.UpdatedAt)
+		return recordGatewayOutboxEvent(ctx, tx, "gateway.delivery.pending", outbox, outbox.UpdatedAt)
 	})
 	if err != nil {
 		return model.GatewayOutbox{}, false, err
@@ -276,6 +276,42 @@ func (s *Store) GatewayOutboxCounts(ctx context.Context) (map[string]int64, erro
 	return counts, nil
 }
 
+// GatewayOutboxStats reports status counts, the non-terminal depth and the age
+// of the oldest sendable row. Unknown rows are counted but excluded from
+// OldestPending: they wait for reconciliation, not for the worker.
+func (s *Store) GatewayOutboxStats(ctx context.Context) (model.GatewayQueueStats, error) {
+	const op = "store.gateway_outbox_stats"
+	counts, err := s.GatewayOutboxCounts(ctx)
+	if err != nil {
+		return model.GatewayQueueStats{}, err
+	}
+	var depth int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM gateway_outbox
+		WHERE status NOT IN (?, ?, ?, ?)`,
+		model.GatewayOutboxSent, model.GatewayOutboxFailed,
+		model.GatewayOutboxDead, model.GatewayOutboxCancelled,
+	).Scan(&depth); err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+	stats := model.GatewayQueueStats{Counts: counts, Depth: depth}
+
+	var oldest sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT MIN(created_at) FROM gateway_outbox
+		WHERE status IN (?, ?, ?)`,
+		model.GatewayOutboxPending, model.GatewayOutboxSending,
+		model.GatewayOutboxRetryWait,
+	).Scan(&oldest); err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+	if oldest.Valid {
+		value := time.Unix(oldest.Int64, 0).UTC()
+		stats.OldestPending = &value
+	}
+	return stats, nil
+}
+
 // ClaimGatewayOutbox promotes due retry_wait rows back to pending, then leases
 // the oldest highest-priority pending row and moves it to sending. It returns
 // ok=false with no error when no row is ready.
@@ -349,7 +385,7 @@ func (s *Store) ClaimGatewayOutbox(ctx context.Context, owner string, now time.T
 		outbox.NextAttemptAt = time.Time{}
 		claimed = outbox
 		ok = true
-		return recordGatewayOutboxEvent(ctx, tx, "gateway.sending", outbox, now)
+		return recordGatewayOutboxEvent(ctx, tx, "gateway.delivery.sending", outbox, now)
 	})
 	if err != nil {
 		return model.GatewayOutbox{}, false, err
@@ -605,22 +641,30 @@ func scanGatewayOutbox(row gatewayRowScanner) (model.GatewayOutbox, error) {
 	return outbox, nil
 }
 
+// gatewayOutboxEventType maps a persisted transition to the observable delivery
+// event names from design.md §26.14. Failed, dead and unknown stay distinct so
+// operators can alert on permanent failures without parsing summaries; the
+// sending/cancelled/reconciled names are extensions needed to project the
+// remaining state-machine edges.
 func gatewayOutboxEventType(from, to string) string {
 	if from == model.GatewayOutboxUnknown {
-		return "gateway.reconciled"
+		return "gateway.delivery.reconciled"
 	}
 	switch to {
 	case model.GatewayOutboxSending:
-		return "gateway.sending"
+		return "gateway.delivery.sending"
 	case model.GatewayOutboxSent:
-		return "gateway.sent"
+		return "gateway.delivery.sent"
 	case model.GatewayOutboxRetryWait:
-		return "gateway.retry"
-	case model.GatewayOutboxFailed, model.GatewayOutboxDead,
-		model.GatewayOutboxUnknown:
-		return "gateway.error"
+		return "gateway.delivery.retry"
+	case model.GatewayOutboxFailed:
+		return "gateway.delivery.failed"
+	case model.GatewayOutboxDead:
+		return "gateway.delivery.dead"
+	case model.GatewayOutboxUnknown:
+		return "gateway.delivery.unknown"
 	case model.GatewayOutboxCancelled:
-		return "gateway.cancelled"
+		return "gateway.delivery.cancelled"
 	default:
 		return ""
 	}

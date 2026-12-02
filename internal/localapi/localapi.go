@@ -109,8 +109,10 @@ type CommandResponse struct {
 	Text      string `json:"text,omitempty"`
 	Rejection string `json:"rejection,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
-	Queued    bool   `json:"queued,omitempty"`
-	QueueMode bool   `json:"queue_mode"`
+	// RetryAfterMS is set only for a rate-limited rejection.
+	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+	Queued       bool  `json:"queued,omitempty"`
+	QueueMode    bool  `json:"queue_mode"`
 }
 
 // PendingApproval is one approval waiting for a frontend decision.

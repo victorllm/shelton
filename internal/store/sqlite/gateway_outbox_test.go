@@ -93,6 +93,32 @@ func TestGatewayOutboxTransitionTable(t *testing.T) {
 	}
 }
 
+func TestGatewayOutboxEventTypesMatchDesign(t *testing.T) {
+	// design.md §26.14 names the delivery projection gateway.delivery.*. Keep
+	// failed/dead/unknown distinct so operators can alert without parsing the
+	// summary; sending/cancelled/reconciled cover the remaining state edges.
+	tests := []struct {
+		from string
+		to   string
+		want string
+	}{
+		{model.GatewayOutboxPending, model.GatewayOutboxSending, "gateway.delivery.sending"},
+		{model.GatewayOutboxSending, model.GatewayOutboxSent, "gateway.delivery.sent"},
+		{model.GatewayOutboxSending, model.GatewayOutboxRetryWait, "gateway.delivery.retry"},
+		{model.GatewayOutboxSending, model.GatewayOutboxFailed, "gateway.delivery.failed"},
+		{model.GatewayOutboxSending, model.GatewayOutboxDead, "gateway.delivery.dead"},
+		{model.GatewayOutboxSending, model.GatewayOutboxUnknown, "gateway.delivery.unknown"},
+		{model.GatewayOutboxPending, model.GatewayOutboxCancelled, "gateway.delivery.cancelled"},
+		{model.GatewayOutboxUnknown, model.GatewayOutboxSent, "gateway.delivery.reconciled"},
+		{model.GatewayOutboxUnknown, model.GatewayOutboxDead, "gateway.delivery.reconciled"},
+	}
+	for _, test := range tests {
+		if got := gatewayOutboxEventType(test.from, test.to); got != test.want {
+			t.Errorf("event %s -> %s = %q, want %q", test.from, test.to, got, test.want)
+		}
+	}
+}
+
 func TestGatewayOutboxRepositoryLifecycle(t *testing.T) {
 	store, ctx := openOutboxTestStore(t)
 	record := testOutboxRecord('a', "dedupe-a")
@@ -187,6 +213,27 @@ func TestGatewayOutboxRepositoryLifecycle(t *testing.T) {
 	}
 	if _, ok, err := store.ClaimGatewayOutbox(ctx, "worker-a", sentAt, time.Minute); err != nil || ok {
 		t.Fatalf("claim empty: ok=%v err=%v", ok, err)
+	}
+
+	events, err := store.GatewayEvents(ctx, 100)
+	if err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	wantTypes := []string{
+		"gateway.delivery.pending",
+		"gateway.delivery.sending",
+		"gateway.delivery.sent",
+	}
+	if len(events) != len(wantTypes) {
+		t.Fatalf("events = %+v, want %v", events, wantTypes)
+	}
+	for i, want := range wantTypes {
+		if events[i].Type != want {
+			t.Errorf("event %d type = %q, want %q", i, events[i].Type, want)
+		}
+		if events[i].OutboxID != record.ID {
+			t.Errorf("event %d outbox id = %q, want %q", i, events[i].OutboxID, record.ID)
+		}
 	}
 }
 

@@ -244,6 +244,75 @@ func (s *Store) GatewayInboxDepth(ctx context.Context) (int64, error) {
 	return depth, nil
 }
 
+// GatewayInboxStats reports status counts, the non-terminal depth and the age of
+// the oldest dispatchable row. Unknown rows are counted but excluded from
+// OldestPending: they wait for reconciliation, not for a worker.
+func (s *Store) GatewayInboxStats(ctx context.Context) (model.GatewayQueueStats, error) {
+	const op = "store.gateway_inbox_stats"
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT status, COUNT(*) FROM gateway_inbox GROUP BY status`)
+	if err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := map[string]int64{
+		model.GatewayInboxReceived:   0,
+		model.GatewayInboxAdmitted:   0,
+		model.GatewayInboxQueued:     0,
+		model.GatewayInboxDispatched: 0,
+		model.GatewayInboxRunning:    0,
+		model.GatewayInboxCompleted:  0,
+		model.GatewayInboxRejected:   0,
+		model.GatewayInboxExpired:    0,
+		model.GatewayInboxFailed:     0,
+		model.GatewayInboxCancelled:  0,
+		model.GatewayInboxUnknown:    0,
+	}
+	for rows.Next() {
+		var (
+			status string
+			count  int64
+		)
+		if err := rows.Scan(&status, &count); err != nil {
+			return model.GatewayQueueStats{}, classifyError(op, err)
+		}
+		counts[status] = count
+	}
+	if err := rows.Err(); err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+
+	var depth int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM gateway_inbox
+		WHERE status NOT IN (?, ?, ?, ?, ?)`,
+		model.GatewayInboxCompleted, model.GatewayInboxRejected,
+		model.GatewayInboxExpired, model.GatewayInboxFailed,
+		model.GatewayInboxCancelled,
+	).Scan(&depth); err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+	stats := model.GatewayQueueStats{Counts: counts, Depth: depth}
+
+	// Unknown rows are not dispatchable by a worker, so they never contribute
+	// to the backlog age even though they remain part of depth.
+	var oldest sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT MIN(received_at) FROM gateway_inbox
+		WHERE status IN (?, ?, ?, ?, ?)`,
+		model.GatewayInboxReceived, model.GatewayInboxAdmitted,
+		model.GatewayInboxQueued, model.GatewayInboxDispatched,
+		model.GatewayInboxRunning,
+	).Scan(&oldest); err != nil {
+		return model.GatewayQueueStats{}, classifyError(op, err)
+	}
+	if oldest.Valid {
+		value := time.Unix(oldest.Int64, 0).UTC()
+		stats.OldestPending = &value
+	}
+	return stats, nil
+}
+
 // TransitionGatewayInbox applies one guarded state change. The current status
 // must equal transition.From, or already equal transition.To for an idempotent
 // repeat. When transition.LeaseOwner is set the row must still be leased to that

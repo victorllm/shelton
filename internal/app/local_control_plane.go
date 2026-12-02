@@ -47,6 +47,7 @@ type localCommandPlane struct {
 	bindings   gateway.BindingResolver
 	gate       *runtimeApprovalGate
 	service    *gateway.CommandService
+	limiter    *gateway.InboundRateLimiter
 }
 
 // newLocalCommandPlane assembles the local channel, resolvers and unified
@@ -83,11 +84,17 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		return nil, gatewayToModelError("app.local_command", err)
 	}
 
+	limiter, err := gateway.NewInboundRateLimiter(gateway.InboundRateLimiterOptions{})
+	if err != nil {
+		return nil, gatewayToModelError("app.local_command", err)
+	}
+
 	plane := &localCommandPlane{
 		runtime:    runtime,
 		channel:    channel,
 		principals: principals,
 		bindings:   bindings,
+		limiter:    limiter,
 	}
 	plane.gate = &runtimeApprovalGate{runtime: runtime}
 	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
@@ -100,6 +107,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		Skills:    localSkillExpander{runtime: runtime},
 		Approvals: plane.gate,
 		State:     localCommandState{runtime: runtime},
+		Limiter:   limiter,
+		Audit:     runtime.audit,
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
@@ -157,6 +166,9 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		Text:      result.Text,
 		Rejection: string(result.Rejection),
 		ErrorCode: string(result.ErrorCode),
+	}
+	if result.RetryAfter > 0 {
+		response.RetryAfterMS = result.RetryAfter.Milliseconds()
 	}
 	switch result.Outcome {
 	case gateway.CommandOutcomeMessage, gateway.CommandOutcomeSkill:

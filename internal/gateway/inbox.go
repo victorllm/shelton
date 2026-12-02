@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"shelton/internal/model"
+	"shelton/internal/observability"
 )
 
 // Inbox priorities implement design.md §26.8: approval and stop are highest,
@@ -442,10 +443,14 @@ func sleepWithContext(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
+// sanitizeInboxText bounds error summaries before they enter the durable
+// queue/event projection. Common secret patterns are redacted so a channel or
+// provider error cannot persist credentials in inbox/outbox rows.
 func sanitizeInboxText(text string, limit int) string {
 	if text == "" || limit <= 0 {
 		return ""
 	}
+	text = observability.RedactString(text)
 	text = strings.ToValidUTF8(text, "?")
 	text = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {

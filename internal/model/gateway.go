@@ -408,6 +408,17 @@ type GatewayOutboxRecovery struct {
 	Unknown int64
 }
 
+// GatewayQueueStats is the observable state of one durable gateway queue. Counts
+// always include every known status with zeroes so dead letters and ambiguous
+// rows are visible; Depth excludes terminal rows; OldestPending is the oldest
+// row that can still be dispatched without reconciliation (unknown rows are
+// excluded because they wait for an explicit decision, not for a worker).
+type GatewayQueueStats struct {
+	Counts        map[string]int64
+	Depth         int64
+	OldestPending *time.Time
+}
+
 // GatewayPrincipal is the persisted projection of an authenticated gateway
 // principal (design.md §26.5, §26.18.6). Pairing codes and credentials are
 // never stored in this record.

@@ -391,6 +391,13 @@ origin 先进入持久 inbox，再原子追加到父会话（稳定 `subagent:<b
 重放一次（`replay_<id>` 幂等键，at-least-once），非消息行保持人工处理。详见
 [gateways.md §6.1](./gateways.md#61-控制面恢复与幂等)。
 
+控制面开启后，`/healthz` 增加 `gateway_inbox`/`gateway_outbox` 积压与 worker
+检查，以及 Channel 健康与入站限流计数。入站限流默认每 principal 60 条/分钟、
+每 channel 120 条/分钟（突发为额度 1/4），队列容量 10,000；这些数值当前硬编码
+在 `internal/gateway`，尚无 YAML 配置项。超限返回结构化
+`GATEWAY_RATE_LIMITED`/`GATEWAY_QUEUE_FULL`。限流与健康阈值的接入范围和限制
+见 [gateways.md §6.2](./gateways.md#62-可观测性限流与附件边界)。
+
 Telegram：
 
 | 字段 | 说明 |

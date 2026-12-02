@@ -36,17 +36,23 @@ gateway:
 	}
 }
 
-func waitRuntimeSessionIdle(t *testing.T, runtime *Runtime, key string, timeout time.Duration) {
+// waitProviderRequestsAndIdle waits for both the model call and the resulting
+// turn to finish. Waiting on idle alone races the actor start: a freshly
+// submitted message can still be idle for a scheduling tick.
+func waitProviderRequestsAndIdle(t *testing.T, runtime *Runtime, key string,
+	fake *fakeChatServer, want int, timeout time.Duration,
+) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		managed := runtime.lookupSession(key)
-		if managed != nil && managed.actor.State() == session.StateIdle && managed.actor.Pending() == 0 {
+		if managed != nil && len(fake.captured()) >= want &&
+			managed.actor.State() == session.StateIdle && managed.actor.Pending() == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("runtime session %q did not become idle", key)
+	t.Fatalf("runtime session %q did not run %d provider request(s)", key, want)
 }
 
 func waitApprovalPending(t *testing.T, runtime *Runtime, id string, timeout time.Duration) {
@@ -193,7 +199,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if message.SessionID == "" || message.Queued {
 		t.Errorf("message response session = %q queued = %v", message.SessionID, message.Queued)
 	}
-	waitRuntimeSessionIdle(t, runtime, key, 15*time.Second)
+	waitProviderRequestsAndIdle(t, runtime, key, fake, 1, 15*time.Second)
 	if captured := fake.captured(); len(captured) != 1 {
 		t.Fatalf("provider requests = %d, want 1", len(captured))
 	}
@@ -223,7 +229,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if !strings.Contains(queued.Text, "queued (1 pending)") {
 		t.Errorf("/queue message text = %q", queued.Text)
 	}
-	waitRuntimeSessionIdle(t, runtime, key, 15*time.Second)
+	waitProviderRequestsAndIdle(t, runtime, key, fake, 2, 15*time.Second)
 	if captured := fake.captured(); len(captured) != 2 {
 		t.Fatalf("provider requests = %d, want 2", len(captured))
 	}

@@ -284,6 +284,58 @@ worker 开始接收前执行一次有界启动恢复（30 秒），顺序为：
 每 6 小时裁剪一次；关闭 `serve` 时先停止恢复循环，再关闭 outbox/gateway 与
 Runtime。
 
+### 6.2 可观测性、限流与附件边界
+
+控制面开启后，`/healthz` 在原有检查之外增加：
+
+- `gateway_inbox`：非终态深度（容量 10,000）、最老待处理时长、
+  `dispatched`/`running`/`unknown` 计数与恢复循环状态；
+- `gateway_outbox`：`pending`/`sending`/`retry_wait` 深度、`unknown`/`dead`
+  计数与 worker 状态；
+- `gateway`：已启用渠道名称与入站限流计数
+  （`allowed`/`denied_principal`/`denied_channel`/`tracked`）；控制面 Channel
+  的 `Health()` 聚合在 M5-12 接线后纳入。
+
+阈值：深度 ≥ 8,000、最老待处理 ≥ 5 分钟、inbox `unknown` > 0、outbox
+`unknown`/`dead` > 0 时降级；`retry_wait` 只作为计数展示（瞬时重试不单独触发
+降级）。缺少 worker/恢复循环、统计不可用或 worker 已停止时该检查为 `error`。
+只有总体 `error` 才返回 HTTP 503。
+检查详情只包含计数和时长，不含消息正文、principal、session key 或附件路径。
+
+限流与容量：
+
+- 每 principal 默认 60 条/分钟，每 channel 默认 120 条/分钟，突发额度为每分钟
+  额度的 1/4（至少 1）；超限返回结构化 `GATEWAY_RATE_LIMITED` 和重试等待
+  时长，普通消息/技能入口被拒绝，命令与审批不受消息限流影响；
+- 持久 inbox/outbox 的非终态容量各为 10,000，超限返回
+  `GATEWAY_QUEUE_FULL`，不会静默丢弃；
+- 限流器是进程内 token bucket，重启后清零；当前没有 YAML 配置项。
+- M5-11 的限流接入点是 Local API/attach/交互式 chat 的统一命令面；Telegram/
+  Webhook 的控制面切换在 M5-12 完成，旧 Router 路径行为不变。
+
+附件始终按引用传递：
+
+- Envelope 只携带 `ref`（平台文件 id 或相对引用）；绝对路径、`~`、盘符和
+  `..` 在准入前被拒绝；
+- 出站时由 Channel 在配置的 media root 下用 `PathGuard` 解析引用，越界或
+  不存在的引用发送失败且错误信息不含原始路径；敏感文件名（`.env`、私钥、
+  `*secret*` 等）被阻断；
+- 解析后的宿主路径只存在于当次发送调用，不写回 outbox、事件或日志。
+
+观测事件写入 `gateway_events`（有界投影）：
+
+- inbox：`gateway.inbound`、`gateway.admitted`、`gateway.rejected`、
+  `gateway.dispatched`、`gateway.error`（失败/未知）、`gateway.reconciled`；
+- outbox：`gateway.delivery.pending`、`.sending`、`.sent`、`.retry`、
+  `.failed`、`.dead`、`.unknown`、`.cancelled`、`.reconciled`；
+- 恢复与绑定：`gateway.recovery`、`gateway.binding.created/updated/reassigned`。
+
+审批请求/决定当前由 Runtime 事件总线发出（`approval.requested`/
+`approval.resolved`）并写入审计 JSONL（`approval.request`/`approval.decision`）；
+`gateway_events` 的 `gateway.approval.*` 投影随 M5-12 的 Telegram/Webhook 控制面
+接线，Broker 仍是唯一决策点。未授权与限流拒绝另写 `gateway.command.rejected`
+审计，只含 channel/session/principal/rejection/error code，不含消息正文或参数。
+
 ## 7. 排查
 
 | 现象 | 处理 |
@@ -294,6 +346,9 @@ Runtime。
 | 401 | Webhook 签名/时间戳错误；检查 `request-uri` 是否包含 query |
 | 413 | 请求体超过 64 KiB |
 | 重放被忽略 | 同一 route + message_id 在 10 分钟内已处理 |
+| `GATEWAY_RATE_LIMITED` | 该 principal/channel 超过每分钟消息额度；按返回的等待时长重试 |
+| `GATEWAY_QUEUE_FULL` | inbox/outbox 非终态行达到 10,000；检查 `/healthz` 与 worker 日志 |
+| `/healthz` 显示 `gateway_inbox`/`gateway_outbox` degraded | 积压 ≥8,000、最老 ≥5 分钟或存在 `unknown`/`dead`；查看恢复与投递日志 |
 | 回调失败 | 检查 callback_url、TLS、签名和重试日志 |
 | 未知群组静默 | 设计如此；先加入 allowlist |
 
