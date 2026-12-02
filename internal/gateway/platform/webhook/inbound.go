@@ -90,6 +90,12 @@ func (a *Adapter) handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := observability.Protect(a.logger, "gateway.webhook", func() error {
+		// A control-plane sink reports whether the event was durably accepted,
+		// so the sender can retry after a 5xx. Legacy sinks keep the v1
+		// best-effort behavior.
+		if resultSink, ok := sink.(gateway.InboundResultSink); ok {
+			return resultSink.DeliverResult(r.Context(), event)
+		}
 		sink.Deliver(r.Context(), event)
 		return nil
 	}); err != nil {

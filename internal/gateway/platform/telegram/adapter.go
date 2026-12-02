@@ -131,6 +131,9 @@ func (a *Adapter) Capabilities() gateway.Capabilities {
 		Threads:       true,
 		Edit:          false,
 		Typing:        true,
+		// Approvals and commands are carried as text and parsed by the gateway.
+		Approval: true,
+		Commands: true,
 	}
 }
 
@@ -297,10 +300,21 @@ func (a *Adapter) pollLoop(ctx context.Context, sink gateway.InboundSink, done c
 			if !ok {
 				continue
 			}
-			_ = observability.Protect(a.logger, "gateway.telegram", func() error {
+			// Long polling has no per-update acknowledgement: the offset is the
+			// acknowledgement. A result-aware sink therefore only observes the
+			// failure (and health); redelivery cannot be requested from Telegram.
+			if err := observability.Protect(a.logger, "gateway.telegram", func() error {
+				if resultSink, ok := sink.(gateway.InboundResultSink); ok {
+					return resultSink.DeliverResult(ctx, event)
+				}
 				sink.Deliver(ctx, event)
 				return nil
-			})
+			}); err != nil {
+				a.logger.Warn("telegram inbound event was not accepted",
+					observability.Component("gateway.telegram"),
+					slog.String("platform_message_id", event.MessageID),
+					observability.Err(err))
+			}
 		}
 	}
 }

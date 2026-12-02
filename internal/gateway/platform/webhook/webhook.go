@@ -298,6 +298,10 @@ func (a *Adapter) Capabilities() gateway.Capabilities {
 		Threads:       true,
 		Edit:          false,
 		Typing:        false,
+		// Approvals and commands are carried as callback text and parsed by
+		// the gateway.
+		Approval: true,
+		Commands: true,
 	}
 }
 

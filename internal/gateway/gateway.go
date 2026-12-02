@@ -120,6 +120,28 @@ type InboundSinkFunc func(ctx context.Context, event MessageEvent)
 // Deliver implements InboundSink.
 func (f InboundSinkFunc) Deliver(ctx context.Context, event MessageEvent) { f(ctx, event) }
 
+// InboundResultSink is the optional error-reporting variant of InboundSink. An
+// adapter that can withhold its platform acknowledgement (for example an HTTP
+// webhook returning 5xx) uses it when the configured sink implements it. Plain
+// InboundSink implementations keep the v1 best-effort behavior.
+type InboundResultSink interface {
+	DeliverResult(ctx context.Context, event MessageEvent) error
+}
+
+// InboundResultSinkFunc adapts a function to InboundResultSink. The returned
+// value also implements InboundSink so it can be passed to adapter.Start.
+type InboundResultSinkFunc func(ctx context.Context, event MessageEvent) error
+
+// Deliver implements InboundSink.
+func (f InboundResultSinkFunc) Deliver(ctx context.Context, event MessageEvent) {
+	_ = f(ctx, event)
+}
+
+// DeliverResult implements InboundResultSink.
+func (f InboundResultSinkFunc) DeliverResult(ctx context.Context, event MessageEvent) error {
+	return f(ctx, event)
+}
+
 // OutboundAttachment is one local file to send. Document forces document
 // delivery even when the file is an image.
 type OutboundAttachment struct {
