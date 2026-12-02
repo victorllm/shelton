@@ -57,11 +57,23 @@ const (
 	GatewayInboxFailed     = "failed"
 	GatewayInboxCancelled  = "cancelled"
 	GatewayInboxUnknown    = "unknown"
+
+	GatewayOutboxPending   = "pending"
+	GatewayOutboxSending   = "sending"
+	GatewayOutboxRetryWait = "retry_wait"
+	GatewayOutboxSent      = "sent"
+	GatewayOutboxFailed    = "failed"
+	GatewayOutboxDead      = "dead"
+	GatewayOutboxCancelled = "cancelled"
+	GatewayOutboxUnknown   = "unknown"
 )
 
 // Envelope JSON is bounded to 256 KiB by the gateway contract; the model layer
 // enforces the same limit so corrupted or oversized rows cannot be persisted.
-const maxGatewayEnvelopeBytes = 256 * 1024
+const (
+	maxGatewayEnvelopeBytes = 256 * 1024
+	maxGatewayReceiptBytes  = 64 * 1024
+)
 
 // gatewayInboxNextStates is the design.md §26.8 transition table. Terminal
 // states have no outgoing edges; unknown can be reconciled into a terminal
@@ -236,6 +248,164 @@ type GatewayInboxTransition struct {
 type GatewayInboxRecovery struct {
 	Unknown int64
 	Expired int64
+}
+
+// gatewayOutboxNextStates is the design.md §26.9 transition table. Unknown is
+// the reconciliation state for an interrupted or timed-out send: it can only
+// move to a terminal state chosen by an explicit reconciliation, never straight
+// back into the send loop, because the message may already be visible.
+var gatewayOutboxNextStates = map[string][]string{
+	GatewayOutboxPending:   {GatewayOutboxSending, GatewayOutboxCancelled},
+	GatewayOutboxSending:   {GatewayOutboxSent, GatewayOutboxRetryWait, GatewayOutboxFailed, GatewayOutboxUnknown},
+	GatewayOutboxRetryWait: {GatewayOutboxPending, GatewayOutboxCancelled},
+	GatewayOutboxUnknown:   {GatewayOutboxSent, GatewayOutboxFailed, GatewayOutboxDead},
+}
+
+// GatewayOutboxTransitionAllowed reports whether the durable outbox state
+// machine permits from -> to.
+func GatewayOutboxTransitionAllowed(from, to string) bool {
+	if !ValidGatewayOutboxStatus(from) || !ValidGatewayOutboxStatus(to) {
+		return false
+	}
+	for _, next := range gatewayOutboxNextStates[from] {
+		if next == to {
+			return true
+		}
+	}
+	return false
+}
+
+// GatewayOutboxTerminal reports whether status is a final outbox state.
+func GatewayOutboxTerminal(status string) bool {
+	switch status {
+	case GatewayOutboxSent, GatewayOutboxFailed, GatewayOutboxDead, GatewayOutboxCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidGatewayOutboxStatus reports whether status is a known outbox state.
+func ValidGatewayOutboxStatus(status string) bool {
+	switch status {
+	case GatewayOutboxPending, GatewayOutboxSending, GatewayOutboxRetryWait,
+		GatewayOutboxSent, GatewayOutboxFailed, GatewayOutboxDead,
+		GatewayOutboxCancelled, GatewayOutboxUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// GatewayOutbox is one durable outbound delivery row (design.md §26.9,
+// §26.18.6). Payload holds the complete outbound envelope JSON; Receipt holds
+// the platform message ids observed after a successful send. Neither may carry
+// credentials or absolute attachment paths beyond what the envelope already
+// allows.
+type GatewayOutbox struct {
+	ID             string
+	IdempotencyKey string
+	EventID        string
+	Channel        string
+	AccountID      string
+	PeerID         string
+	ThreadID       string
+	BindingID      string
+	SessionKey     string
+	Payload        []byte
+	Status         string
+	Priority       int
+	LeaseOwner     string
+	LeaseUntil     time.Time
+	Attempts       int
+	MaxAttempts    int
+	NextAttemptAt  time.Time
+	Receipt        []byte
+	ErrorCode      string
+	ErrorSummary   string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	SentAt         time.Time
+}
+
+// Validate checks persisted outbox fields. Times must be UTC.
+func (o GatewayOutbox) Validate() error {
+	const op = "gateway_outbox.validate"
+	if !validGatewayRecordID(o.ID, "gwo_") {
+		return NewError(CodeInvalidInput, op, "outbox id is invalid")
+	}
+	if !validGatewayRecordID(o.EventID, "gwe_") {
+		return NewError(CodeInvalidInput, op, "event id is invalid")
+	}
+	if !validGatewayMachineText(o.IdempotencyKey, 1, 256) {
+		return NewError(CodeInvalidInput, op, "idempotency key is invalid")
+	}
+	if !validGatewayChannel(o.Channel) {
+		return NewError(CodeInvalidInput, op, "channel is invalid")
+	}
+	if !validGatewayMachineText(o.AccountID, 0, 256) {
+		return NewError(CodeInvalidInput, op, "account id is invalid")
+	}
+	if !validGatewayMachineText(o.PeerID, 1, 256) {
+		return NewError(CodeInvalidInput, op, "peer id is invalid")
+	}
+	if !validGatewayMachineText(o.ThreadID, 0, 256) {
+		return NewError(CodeInvalidInput, op, "thread id is invalid")
+	}
+	if !validGatewayRecordID(o.BindingID, "gwb_") {
+		return NewError(CodeInvalidInput, op, "binding id is invalid")
+	}
+	if !validGatewayMachineText(o.SessionKey, 1, 256) {
+		return NewError(CodeInvalidInput, op, "session key is invalid")
+	}
+	if len(o.Payload) == 0 || len(o.Payload) > maxGatewayEnvelopeBytes ||
+		!json.Valid(o.Payload) {
+		return NewError(CodeInvalidInput, op, "payload is invalid or too large")
+	}
+	if !ValidGatewayOutboxStatus(o.Status) {
+		return NewError(CodeInvalidInput, op, fmt.Sprintf("invalid status %q", o.Status))
+	}
+	if !validGatewayMachineText(o.LeaseOwner, 0, 128) {
+		return NewError(CodeInvalidInput, op, "lease owner is invalid")
+	}
+	if o.Attempts < 0 || o.MaxAttempts < 1 || o.MaxAttempts > 1000 {
+		return NewError(CodeInvalidInput, op, "attempt counters are invalid")
+	}
+	if len(o.Receipt) > maxGatewayReceiptBytes || (len(o.Receipt) > 0 && !json.Valid(o.Receipt)) {
+		return NewError(CodeInvalidInput, op, "receipt is invalid or too large")
+	}
+	if !validGatewayMachineText(o.ErrorCode, 0, 64) ||
+		!validGatewayMachineText(o.ErrorSummary, 0, 1024) {
+		return NewError(CodeInvalidInput, op, "error fields are invalid")
+	}
+	if !validGatewayTimestamp(o.CreatedAt, true) || !validGatewayTimestamp(o.UpdatedAt, true) {
+		return NewError(CodeInvalidInput, op, "timestamps must be UTC and non-zero")
+	}
+	if !validGatewayTimestamp(o.LeaseUntil, false) ||
+		!validGatewayTimestamp(o.NextAttemptAt, false) ||
+		!validGatewayTimestamp(o.SentAt, false) {
+		return NewError(CodeInvalidInput, op, "lease/attempt/sent times must be UTC")
+	}
+	return nil
+}
+
+// GatewayOutboxTransition describes one guarded outbox state change. LeaseOwner
+// is checked when the row is leased; NextAttemptAt is always written, so a
+// transition into sending/sent clears any older retry schedule.
+type GatewayOutboxTransition struct {
+	From          string
+	To            string
+	LeaseOwner    string
+	LeaseUntil    time.Time
+	NextAttemptAt time.Time
+	Receipt       []byte
+	ErrorCode     string
+	ErrorSummary  string
+}
+
+// GatewayOutboxRecovery reports how many rows startup recovery reclassified.
+type GatewayOutboxRecovery struct {
+	Unknown int64
 }
 
 // GatewayPrincipal is the persisted projection of an authenticated gateway
