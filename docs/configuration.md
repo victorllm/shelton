@@ -374,7 +374,11 @@ gateway:
 `gateway.control_plane.enabled` 是 v1.1 Gateway 控制面开关。M5 开发期默认
 `false`，Telegram/Webhook/Local API 继续走既有路径；v1.1.0 发布时默认改为
 `true`。发布后如遇问题，设为 `false` 并重启即可回到旧路径；已写入的
-inbox/outbox 记录会保留，不回滚数据库结构。
+inbox/outbox 记录会保留，不回滚数据库结构。启用后，Local API 会在
+`/local/health` 广告 `control_plane` feature 并提供
+`POST /local/sessions/{key}/commands`；`attach` 与交互式 `chat` 的斜杠命令
+改由统一 Command Service 执行（`/exit` 仍在客户端处理）。关闭时
+attach/chat 保持原有的客户端命令解析路径。
 
 Telegram：
 

@@ -329,6 +329,13 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		forceTTY:  opts.forceTTY,
 		queueMode: cfg.Agent.InterruptBehavior == "queue",
 	}
+	if cfg.Gateway.ControlPlane.Enabled {
+		plane, err := newChatCommandPlane(runtime)
+		if err != nil {
+			return result, model.WrapError(model.CodeInternal, "app.chat.control_plane", err)
+		}
+		runtime.controlPlane = plane
+	}
 
 	if opts.OneShot {
 		return runtime.runOneShot(ctx)
@@ -357,6 +364,9 @@ type chatRuntime struct {
 	errOut    io.Writer
 	forceTTY  bool
 	queueMode bool
+	// controlPlane, when set, routes slash commands through the embedded
+	// gateway command service instead of the legacy client-side switch.
+	controlPlane *chatCommandPlane
 }
 
 func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {

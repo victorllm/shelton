@@ -79,6 +79,14 @@ func (c *chatRuntime) handleSlashCommand(
 	if c.commands == nil {
 		return commandResult{action: commandNotCommand}, nil
 	}
+	if c.controlPlane != nil {
+		return c.handleControlPlaneCommand(ctx, line, &chatCommandEnv{
+			actor:         actor,
+			renderer:      renderer,
+			switchSession: switchSession,
+			restartActor:  restartActor,
+		})
+	}
 	invocation, err := c.commands.Parse(line)
 	if err != nil {
 		var unknown *command.UnknownCommandError

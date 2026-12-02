@@ -73,6 +73,46 @@ type ApprovalResult struct {
 	ConfirmationRequired bool   `json:"confirmation_required,omitempty"`
 }
 
+// FeatureControlPlane advertises that the runtime routes local input through
+// the gateway local channel and unified command service. Clients that see it
+// may use POST /local/sessions/{key}/commands instead of parsing commands
+// themselves.
+const FeatureControlPlane = "control_plane"
+
+// CommandRuntime is the local API's view of the unified command service. It is
+// implemented by the composition root, which resolves the local transport into
+// a verified local_owner principal and dispatches through gateway.CommandService.
+type CommandRuntime interface {
+	// Command classifies and executes one local input line. Semantic refusals
+	// are returned in the response; only infrastructure failures return an error.
+	Command(ctx context.Context, key, text string, queue bool) (CommandResponse, error)
+}
+
+// Command outcome values. They mirror gateway.CommandOutcome without making
+// the transport depend on the gateway package.
+const (
+	CommandOutcomeMessage  = "message"
+	CommandOutcomeSkill    = "skill"
+	CommandOutcomeHandled  = "handled"
+	CommandOutcomeRejected = "rejected"
+)
+
+// CommandResponse is the unified result of one local command invocation. Text
+// is the reply to render for handled and rejected outcomes, or the message to
+// submit for message and skill outcomes. SessionID and QueueMode are hints for
+// frontends that keep local state; they are empty/false when unknown.
+type CommandResponse struct {
+	Key       string `json:"key"`
+	SessionID string `json:"session_id,omitempty"`
+	Outcome   string `json:"outcome"`
+	Name      string `json:"name,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Rejection string `json:"rejection,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Queued    bool   `json:"queued,omitempty"`
+	QueueMode bool   `json:"queue_mode"`
+}
+
 // PendingApproval is one approval waiting for a frontend decision.
 type PendingApproval struct {
 	ID       string `json:"id"`
@@ -116,8 +156,19 @@ type Messages struct {
 
 // Health is the readiness response used by attach.
 type Health struct {
-	Status  string `json:"status"`
-	Version string `json:"version,omitempty"`
+	Status   string   `json:"status"`
+	Version  string   `json:"version,omitempty"`
+	Features []string `json:"features,omitempty"`
+}
+
+// HasFeature reports whether the runtime advertised the named feature.
+func (h Health) HasFeature(name string) bool {
+	for _, feature := range h.Features {
+		if feature == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Health status values.
@@ -161,6 +212,10 @@ type DashboardHandler interface {
 // Options configures a Server.
 type Options struct {
 	Runtime Runtime
+	// Commands, when set, mounts the unified command endpoint and advertises
+	// FeatureControlPlane. Without it the server keeps the pre-control-plane
+	// protocol only.
+	Commands CommandRuntime
 	// Token enables bearer authentication when non-empty. Unix socket
 	// listeners rely on file permissions instead.
 	Token   string
@@ -179,12 +234,13 @@ type Options struct {
 
 // Server serves the local runtime API. It is safe for concurrent use.
 type Server struct {
-	runtime Runtime
-	token   string
-	version string
-	logger  *slog.Logger
-	health  HealthReporter
-	handler http.Handler
+	runtime  Runtime
+	commands CommandRuntime
+	token    string
+	version  string
+	logger   *slog.Logger
+	health   HealthReporter
+	handler  http.Handler
 }
 
 // NewServer validates options and builds the HTTP handler.
@@ -197,11 +253,12 @@ func NewServer(options Options) (*Server, error) {
 		logger = slog.Default()
 	}
 	server := &Server{
-		runtime: options.Runtime,
-		token:   strings.TrimSpace(options.Token),
-		version: options.Version,
-		logger:  logger,
-		health:  options.Health,
+		runtime:  options.Runtime,
+		commands: options.Commands,
+		token:    strings.TrimSpace(options.Token),
+		version:  options.Version,
+		logger:   logger,
+		health:   options.Health,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", server.handleHealth)
@@ -211,6 +268,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("GET /local/sessions/{key}", server.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
+	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
 	if options.Dashboard != nil {
 		mux.Handle("/local/dashboard/", http.StripPrefix("/local/dashboard", options.Dashboard.APIHandler()))
@@ -255,7 +313,38 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, Health{Status: "ok", Version: s.version})
+	health := Health{Status: "ok", Version: s.version}
+	if s.commands != nil {
+		health.Features = []string{FeatureControlPlane}
+	}
+	writeJSON(w, http.StatusOK, health)
+}
+
+type commandRequest struct {
+	Text  string `json:"text"`
+	Queue bool   `json:"queue,omitempty"`
+}
+
+// handleCommand routes one input line through the unified command service.
+// Semantic refusals are ordinary 200 responses so clients can render the same
+// text as every other channel; only infrastructure failures use writeError.
+func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
+	if s.commands == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.commands",
+			"command control plane is not enabled"))
+		return
+	}
+	var request commandRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	response, err := s.commands.Command(r.Context(), r.PathValue("key"), request.Text, request.Queue)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // handleHealthz reports readiness. A database failure or another hard error

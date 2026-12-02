@@ -1,0 +1,471 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"shelton/internal/approval"
+	"shelton/internal/command"
+	"shelton/internal/gateway"
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+	"shelton/internal/session"
+)
+
+// localCommandEffect carries per-call results from command handlers back to the
+// transport adapter. Each Command call installs its own effect in the context,
+// so concurrent clients never observe each other's session id or queue mode.
+type localCommandEffect struct {
+	sessionID string
+	queueMode *bool
+	queued    bool
+}
+
+type localCommandEffectKey struct{}
+
+func effectFromContext(ctx context.Context) *localCommandEffect {
+	effect, _ := ctx.Value(localCommandEffectKey{}).(*localCommandEffect)
+	return effect
+}
+
+// localCommandPlane is the composition root for the Local API control plane.
+// It converts an authenticated local transport submission into the same
+// Envelope/Principal/Binding/CommandService path used by external channels, so
+// local commands cannot drift from gateway semantics.
+//
+// A local HTTP request never supplies identity: the LocalChannel records only
+// AuthLocalToken, and StorePrincipalResolver maps that proof to the canonical
+// local_owner principal. The requested session key is preserved by the binding
+// policy and re-checked after resolution.
+type localCommandPlane struct {
+	runtime    *Runtime
+	channel    *gateway.LocalChannel
+	principals gateway.PrincipalResolver
+	bindings   gateway.BindingResolver
+	gate       *runtimeApprovalGate
+	service    *gateway.CommandService
+}
+
+// newLocalCommandPlane assembles the local channel, resolvers and unified
+// command service for the resident runtime.
+func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
+	if runtime == nil {
+		return nil, model.NewError(model.CodeInternal, "app.local_command", "runtime is nil")
+	}
+	channel, err := gateway.NewLocalChannel(gateway.LocalChannelOptions{})
+	if err != nil {
+		return nil, gatewayToModelError(err)
+	}
+	principals, err := gateway.NewStorePrincipalResolver(gateway.StorePrincipalResolverOptions{
+		Store: runtime.store,
+	})
+	if err != nil {
+		return nil, gatewayToModelError(err)
+	}
+	workspace := strings.TrimSpace(runtime.cfg.Agent.Workspace)
+	bindings, err := gateway.NewStoreBindingResolver(gateway.StoreBindingResolverOptions{
+		Store: runtime.store,
+		Policy: func(_ gateway.Principal, origin gateway.Origin) (gateway.BindingPolicy, error) {
+			// The local client's requested key is the route peer. Using it as
+			// the new binding's session key keeps attach/CLI keys stable; a
+			// resolved binding that would move the key is rejected below.
+			return gateway.BindingPolicy{
+				SessionKey:   origin.Peer,
+				AgentProfile: "default",
+				Workspace:    workspace,
+			}, nil
+		},
+	})
+	if err != nil {
+		return nil, gatewayToModelError(err)
+	}
+
+	plane := &localCommandPlane{
+		runtime:    runtime,
+		channel:    channel,
+		principals: principals,
+		bindings:   bindings,
+	}
+	plane.gate = &runtimeApprovalGate{runtime: runtime}
+	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
+		Handlers: map[command.Name]gateway.CommandHandler{
+			command.NameNew:    gateway.CommandHandlerFunc(plane.handleNew),
+			command.NameStop:   gateway.CommandHandlerFunc(plane.handleStop),
+			command.NameStatus: gateway.CommandHandlerFunc(plane.handleStatus),
+			command.NameQueue:  gateway.CommandHandlerFunc(plane.handleQueue),
+		},
+		Skills:    localSkillExpander{runtime: runtime},
+		Approvals: plane.gate,
+		State:     localCommandState{runtime: runtime},
+	})
+	if err != nil {
+		return nil, gatewayToModelError(err)
+	}
+	plane.service = service
+	return plane, nil
+}
+
+// Command implements localapi.CommandRuntime. Infrastructure failures are
+// returned as typed model errors; semantic refusals travel in the response so
+// every frontend renders the same text.
+func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue bool) (localapi.CommandResponse, error) {
+	if ctx == nil {
+		return localapi.CommandResponse{}, model.NewError(model.CodeInternal,
+			"app.local_command", "context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return localapi.CommandResponse{}, model.WrapError(model.CodeCanceled,
+			"app.local_command", err)
+	}
+	inbound, err := p.channel.Inbound(gateway.LocalInbound{SessionKey: key, Text: text})
+	if err != nil {
+		return localapi.CommandResponse{}, gatewayToModelError(err)
+	}
+	principal, err := p.principals.Resolve(ctx, inbound.Claims, inbound.Origin)
+	if err != nil {
+		return localapi.CommandResponse{}, gatewayToModelError(err)
+	}
+	binding, err := p.bindings.Resolve(ctx, principal, inbound.Origin)
+	if err != nil {
+		return localapi.CommandResponse{}, gatewayToModelError(err)
+	}
+	if binding.SessionKey != inbound.Origin.Peer {
+		return localapi.CommandResponse{}, model.NewError(model.CodeForbidden,
+			"app.local_command", "resolved binding would change the requested local session key")
+	}
+	envelope, err := gateway.NewInboundEnvelope(inbound, principal, binding)
+	if err != nil {
+		return localapi.CommandResponse{}, gatewayToModelError(err)
+	}
+
+	p.gate.setPrincipal(principal.ID)
+	effect := &localCommandEffect{}
+	result, err := p.service.Execute(
+		context.WithValue(ctx, localCommandEffectKey{}, effect),
+		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding})
+	if err != nil {
+		return localapi.CommandResponse{}, gatewayToModelError(err)
+	}
+
+	response := localapi.CommandResponse{
+		Key:       binding.SessionKey,
+		Outcome:   string(result.Outcome),
+		Name:      string(result.Name),
+		Text:      result.Text,
+		Rejection: string(result.Rejection),
+		ErrorCode: string(result.ErrorCode),
+	}
+	switch result.Outcome {
+	case gateway.CommandOutcomeMessage, gateway.CommandOutcomeSkill:
+		submitted, err := p.runtime.Submit(ctx, binding.SessionKey, result.Text, queue)
+		if err != nil {
+			return localapi.CommandResponse{}, err
+		}
+		response.SessionID = submitted.SessionID
+		response.Queued = submitted.Queued
+	case gateway.CommandOutcomeHandled:
+		response.SessionID = effect.sessionID
+		response.Queued = effect.queued
+	}
+	if managed := p.runtime.lookupSession(binding.SessionKey); managed != nil {
+		response.QueueMode = managed.actor.QueueMode()
+	}
+	if effect.queueMode != nil {
+		response.QueueMode = *effect.queueMode
+	}
+	if response.SessionID == "" && response.Outcome != string(gateway.CommandOutcomeRejected) {
+		if managed := p.runtime.lookupSession(binding.SessionKey); managed != nil {
+			response.SessionID = managed.actor.SessionID()
+		}
+	}
+	return response, nil
+}
+
+func (p *localCommandPlane) handleNew(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 0 {
+		return "usage: /new", nil
+	}
+	sessionID, err := p.runtime.NewSession(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	if effect := effectFromContext(ctx); effect != nil {
+		effect.sessionID = sessionID
+	}
+	return "new session: " + sessionID, nil
+}
+
+func (p *localCommandPlane) handleStop(ctx context.Context, request gateway.CommandRequest, _ command.Invocation) (string, error) {
+	stopped, err := p.runtime.Interrupt(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	if managed := p.runtime.lookupSession(request.Binding.SessionKey); managed != nil {
+		if effect := effectFromContext(ctx); effect != nil {
+			effect.sessionID = managed.actor.SessionID()
+		}
+	}
+	if stopped {
+		return "stopping the current turn...", nil
+	}
+	return "nothing is running", nil
+}
+
+func (p *localCommandPlane) handleStatus(ctx context.Context, request gateway.CommandRequest, _ command.Invocation) (string, error) {
+	status, err := p.runtime.SessionStatus(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	if effect := effectFromContext(ctx); effect != nil {
+		effect.sessionID = status.SessionID
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "session: %s\n", status.SessionID)
+	fmt.Fprintf(&out, "state: %s\n", status.State)
+	fmt.Fprintf(&out, "queue mode: %s\n", onOff(status.QueueMode))
+	fmt.Fprintf(&out, "queued: %d\n", status.Queued)
+	fmt.Fprintf(&out, "model: %s\n", status.Model)
+	fmt.Fprintf(&out, "session status: %s\n", status.Status)
+	fmt.Fprintf(&out, "messages: %d\n", status.Messages)
+	fmt.Fprintf(&out, "pending approvals: %d\n", len(status.PendingApprovals))
+	for _, pending := range status.PendingApprovals {
+		fmt.Fprintf(&out, "  %s: %s: %s\n", pending.ID, pending.ToolName,
+			summarizeForStatus(pending.Command, commandSummaryRunes))
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	managed, err := p.runtime.session(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(invocation.RawArgs) == "" {
+		enabled := !managed.actor.QueueMode()
+		managed.actor.SetQueueMode(enabled)
+		if effect := effectFromContext(ctx); effect != nil {
+			effect.queueMode = &enabled
+		}
+		if enabled {
+			return "queue mode on: new messages wait for the current turn", nil
+		}
+		return "queue mode off: new messages interrupt the current turn", nil
+	}
+	text, err := p.runtime.expandSkillCommand(ctx, invocation.RawArgs)
+	if err != nil {
+		return "", err
+	}
+	if err := managed.actor.SubmitQueued(ctx, text); err != nil {
+		return "", err
+	}
+	if effect := effectFromContext(ctx); effect != nil {
+		effect.queued = true
+		effect.sessionID = managed.actor.SessionID()
+	}
+	return fmt.Sprintf("queued (%d pending)", managed.actor.Pending()), nil
+}
+
+// localSkillExpander resolves /<skill> for the command service.
+type localSkillExpander struct{ runtime *Runtime }
+
+func (e localSkillExpander) ExpandSkill(ctx context.Context, name, args string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, model.WrapError(model.CodeCanceled, "app.local_command.skill", err)
+	}
+	if e.runtime.skills == nil {
+		return "", false, nil
+	}
+	return e.runtime.skills.Command(name, args)
+}
+
+// localCommandState resolves idle-only policy against the live actor.
+type localCommandState struct{ runtime *Runtime }
+
+func (s localCommandState) CommandSessionState(_ context.Context, sessionKey string) (gateway.CommandSessionState, error) {
+	managed := s.runtime.lookupSession(sessionKey)
+	if managed == nil {
+		return gateway.CommandSessionState{}, nil
+	}
+	busy := managed.actor.State() != session.StateIdle
+	return gateway.CommandSessionState{Running: busy, Queued: managed.actor.Pending()}, nil
+}
+
+// runtimeApprovalGate binds approval decisions to a session key and the
+// verified local principal. approval.Broker remains the only decision point;
+// this gate is the session/principal membership check in front of it.
+type runtimeApprovalGate struct {
+	runtime *Runtime
+
+	mu          sync.Mutex
+	principalID string
+}
+
+func (g *runtimeApprovalGate) setPrincipal(principalID string) {
+	g.mu.Lock()
+	g.principalID = principalID
+	g.mu.Unlock()
+}
+
+func (g *runtimeApprovalGate) currentPrincipal() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.principalID
+}
+
+// PendingApprovals lists only approvals whose session segment belongs to the
+// requested local session key.
+func (g *runtimeApprovalGate) PendingApprovals(ctx context.Context, sessionKey string) ([]gateway.CommandApproval, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, gateway.WrapError(gateway.ErrorCodeInternal, "app.local_command.approval",
+			"context ended before listing approvals", err)
+	}
+	principalID := g.currentPrincipal()
+	if principalID == "" {
+		return nil, gateway.NewError(gateway.ErrorCodeUnauthorized, "app.local_command.approval",
+			"local principal has not been resolved")
+	}
+	managed := g.runtime.lookupSession(sessionKey)
+	if managed == nil {
+		return nil, nil
+	}
+	known := managed.knownSessionIDs()
+	pending := g.runtime.approvals.Pending()
+	approvals := make([]gateway.CommandApproval, 0, len(pending))
+	for _, request := range pending {
+		if _, ok := known[request.SessionID]; !ok {
+			continue
+		}
+		approvals = append(approvals, gateway.CommandApproval{
+			ID:          request.ID,
+			SessionKey:  sessionKey,
+			PrincipalID: principalID,
+			ToolName:    request.ToolName,
+			Command:     request.Command,
+		})
+	}
+	return approvals, nil
+}
+
+// ResolveApproval verifies that the approval still belongs to this session and
+// principal before touching the Broker. A stale pending list cannot approve
+// another session's request.
+func (g *runtimeApprovalGate) ResolveApproval(ctx context.Context, sessionKey, principalID, approvalID, decision string) (gateway.CommandApprovalDecision, error) {
+	const op = "app.local_command.approval"
+	if err := ctx.Err(); err != nil {
+		return gateway.CommandApprovalDecision{}, gateway.WrapError(gateway.ErrorCodeInternal, op,
+			"context ended before resolving the approval", err)
+	}
+	if principalID == "" || principalID != g.currentPrincipal() {
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
+			"approval does not belong to the verified local principal")
+	}
+	managed := g.runtime.lookupSession(sessionKey)
+	if managed == nil {
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
+			"no such local session")
+	}
+	known := managed.knownSessionIDs()
+	request, found := findPendingApproval(g.runtime.approvals.Pending(), approvalID)
+	if !found {
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
+			"approval is no longer pending")
+	}
+	if _, ok := known[request.SessionID]; !ok {
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
+			"approval does not belong to this session")
+	}
+
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	switch decision {
+	case string(approval.DecisionOnce), string(approval.DecisionSession), string(approval.DecisionDeny):
+		if err := g.runtime.approvals.Resolve(approvalID, approval.Decision(decision)); err != nil {
+			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+		}
+		return gateway.CommandApprovalDecision{ApprovalID: approvalID, Decision: decision}, nil
+	case string(approval.DecisionAlways):
+		err := g.runtime.approvals.Resolve(approvalID, approval.DecisionAlways)
+		if errors.Is(err, approval.ErrConfirmationRequired) {
+			return gateway.CommandApprovalDecision{
+				ApprovalID: approvalID, Decision: decision, ConfirmationRequired: true,
+			}, nil
+		}
+		if err != nil {
+			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+		}
+		return gateway.CommandApprovalDecision{ApprovalID: approvalID, Decision: decision}, nil
+	case "confirm":
+		if err := g.runtime.approvals.ConfirmAlways(ctx, approvalID); err != nil {
+			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+		}
+		return gateway.CommandApprovalDecision{
+			ApprovalID: approvalID, Decision: string(approval.DecisionAlways),
+		}, nil
+	default:
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeInvalidEnvelope, op,
+			fmt.Sprintf("unsupported approval decision %q", decision))
+	}
+}
+
+func findPendingApproval(pending []approval.Request, id string) (approval.Request, bool) {
+	for _, request := range pending {
+		if request.ID == id {
+			return request, true
+		}
+	}
+	return approval.Request{}, false
+}
+
+func mapApprovalGatewayError(err error) error {
+	const op = "app.local_command.approval"
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, approval.ErrUnknownRequest):
+		return gateway.WrapError(gateway.ErrorCodeNotFound, op, "approval not found", err)
+	case errors.Is(err, approval.ErrAlreadyResolved),
+		errors.Is(err, approval.ErrConfirmationPending),
+		errors.Is(err, approval.ErrDuplicateRequest):
+		return gateway.WrapError(gateway.ErrorCodeInvalidTransition, op,
+			"approval is no longer pending", err)
+	case errors.Is(err, approval.ErrSessionRequired),
+		errors.Is(err, approval.ErrInvalidDecision),
+		errors.Is(err, approval.ErrInvalidRequest):
+		return gateway.WrapError(gateway.ErrorCodeInvalidEnvelope, op,
+			"approval decision is invalid", err)
+	default:
+		return gateway.WrapError(gateway.ErrorCodeInternal, op, "approval resolution failed", err)
+	}
+}
+
+// gatewayToModelError maps gateway error codes to the model codes the local
+// HTTP layer knows how to translate. The transport stays independent of the
+// gateway package.
+func gatewayToModelError(err error) error {
+	if err == nil {
+		return nil
+	}
+	const op = "app.local_command"
+	code := gateway.CodeOf(err)
+	modelCode := model.CodeInternal
+	switch code {
+	case gateway.ErrorCodeInvalidEnvelope:
+		modelCode = model.CodeInvalidInput
+	case gateway.ErrorCodeUnauthorized:
+		modelCode = model.CodeForbidden
+	case gateway.ErrorCodeNotFound:
+		modelCode = model.CodeNotFound
+	case gateway.ErrorCodeUnsupported:
+		modelCode = model.CodeInvalidInput
+	case gateway.ErrorCodeRateLimited:
+		modelCode = model.CodeRateLimited
+	case gateway.ErrorCodeQueueFull, gateway.ErrorCodeChannelUnavailable:
+		modelCode = model.CodeUnavailable
+	case gateway.ErrorCodeInvalidTransition, gateway.ErrorCodeLeaseLost,
+		gateway.ErrorCodeDuplicate, gateway.ErrorCodeExpired:
+		modelCode = model.CodeConflict
+	}
+	return model.NewError(modelCode, op, err.Error())
+}

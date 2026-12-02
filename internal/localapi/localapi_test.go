@@ -499,3 +499,153 @@ func TestClientSubscriptionDecodesSSE(t *testing.T) {
 		t.Fatal("timed out waiting for the event")
 	}
 }
+
+type commandCall struct {
+	key   string
+	text  string
+	queue bool
+}
+
+type fakeCommandRuntime struct {
+	mu       sync.Mutex
+	calls    []commandCall
+	response localapi.CommandResponse
+	err      error
+}
+
+func (f *fakeCommandRuntime) Command(_ context.Context, key, text string, queue bool) (localapi.CommandResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, commandCall{key: key, text: text, queue: queue})
+	if f.err != nil {
+		return localapi.CommandResponse{}, f.err
+	}
+	response := f.response
+	response.Key = key
+	return response, nil
+}
+
+func TestServerAdvertisesControlPlaneOnlyWithCommands(t *testing.T) {
+	legacy, err := localapi.NewServer(localapi.Options{Runtime: newFakeRuntime()})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	legacyServer := httptest.NewServer(legacy.Handler())
+	defer legacyServer.Close()
+
+	client, err := localapi.NewTCPClient(legacyServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	health, err := client.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health() error = %v", err)
+	}
+	if health.HasFeature(localapi.FeatureControlPlane) {
+		t.Fatalf("legacy health advertises control plane: %+v", health)
+	}
+	// Without a command runtime the endpoint fails closed rather than falling
+	// back to the message path.
+	_, err = client.Command(context.Background(), "cli:local:test", "/status", false)
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusNotFound || apiErr.Code != string(model.CodeNotFound) {
+		t.Fatalf("command without runtime = %T %v, want 404 not_found", err, err)
+	}
+
+	commands := &fakeCommandRuntime{response: localapi.CommandResponse{
+		Outcome: localapi.CommandOutcomeHandled, Text: "ok", QueueMode: true,
+	}}
+	modern, err := localapi.NewServer(localapi.Options{Runtime: newFakeRuntime(), Commands: commands})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	modernServer := httptest.NewServer(modern.Handler())
+	defer modernServer.Close()
+	modernClient, err := localapi.NewTCPClient(modernServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	health, err = modernClient.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health() error = %v", err)
+	}
+	if !health.HasFeature(localapi.FeatureControlPlane) {
+		t.Fatalf("modern health does not advertise control plane: %+v", health)
+	}
+}
+
+func TestServerCommandEndpointForwardsAndValidates(t *testing.T) {
+	commands := &fakeCommandRuntime{response: localapi.CommandResponse{
+		Outcome:   localapi.CommandOutcomeRejected,
+		Rejection: "unknown_command", ErrorCode: "unknown_command",
+		Text: "unknown command",
+	}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Commands: commands, Token: "secret-token",
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	// The command endpoint inherits bearer authentication.
+	anonymous, err := http.Post(httpServer.URL+"/local/sessions/cli:local:test/commands",
+		"application/json", strings.NewReader(`{"text":"/status"}`))
+	if err != nil {
+		t.Fatalf("anonymous command: %v", err)
+	}
+	defer anonymous.Body.Close()
+	if anonymous.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d, want 401", anonymous.StatusCode)
+	}
+
+	client, err := localapi.NewTCPClient(httpServer.URL, "secret-token")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	response, err := client.Command(context.Background(), "cli:local:test", "/status", true)
+	if err != nil {
+		t.Fatalf("Command() error = %v", err)
+	}
+	if response.Key != "cli:local:test" || response.Outcome != localapi.CommandOutcomeRejected ||
+		response.Rejection != "unknown_command" || response.Text != "unknown command" {
+		t.Fatalf("response = %+v", response)
+	}
+	commands.mu.Lock()
+	calls := append([]commandCall(nil), commands.calls...)
+	commands.mu.Unlock()
+	if len(calls) != 1 || calls[0].key != "cli:local:test" || calls[0].text != "/status" || !calls[0].queue {
+		t.Fatalf("command calls = %+v", calls)
+	}
+
+	// Strict JSON: unknown fields are rejected before reaching the service.
+	request, _ := http.NewRequest(http.MethodPost,
+		httpServer.URL+"/local/sessions/cli:local:test/commands",
+		strings.NewReader(`{"text":"/status","principal":"local_owner"}`))
+	request.Header.Set("Authorization", "Bearer secret-token")
+	request.Header.Set("Content-Type", "application/json")
+	bad, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("unknown field request: %v", err)
+	}
+	defer bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown field status = %d, want 400", bad.StatusCode)
+	}
+	commands.mu.Lock()
+	if len(commands.calls) != 1 {
+		t.Errorf("payload identity reached the command service: %+v", commands.calls)
+	}
+	commands.mu.Unlock()
+
+	// Infrastructure failures map through the same typed error path.
+	commands.mu.Lock()
+	commands.err = model.NewError(model.CodeUnavailable, "test", "runtime is stopping")
+	commands.mu.Unlock()
+	_, err = client.Command(context.Background(), "cli:local:test", "/status", false)
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("infrastructure error = %T %v, want 503", err, err)
+	}
+}

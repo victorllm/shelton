@@ -120,8 +120,21 @@ func Serve(parent context.Context, options ServeOptions) error {
 		return model.WrapError(model.CodeInternal, "app.serve.dashboard", err)
 	}
 
+	// The Local API only routes through the unified command service when the
+	// control plane is enabled. While the flag is off, the old protocol stays
+	// authoritative and the command endpoint is not advertised.
+	var commands localapi.CommandRuntime
+	if runtime.cfg.Gateway.ControlPlane.Enabled {
+		plane, err := newLocalCommandPlane(runtime)
+		if err != nil {
+			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
+		}
+		commands = plane
+	}
+
 	api, err := localapi.NewServer(localapi.Options{
 		Runtime:   runtime,
+		Commands:  commands,
 		Token:     token,
 		Version:   options.Version,
 		Logger:    runtime.Logger(),

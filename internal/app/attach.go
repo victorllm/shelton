@@ -112,7 +112,7 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 	defer client.CloseIdleConnections()
 
 	healthCtx, cancelHealth := context.WithTimeout(ctx, attachHealthTimeout)
-	_, healthErr := client.Health(healthCtx)
+	health, healthErr := client.Health(healthCtx)
 	cancelHealth()
 	if healthErr != nil {
 		return result, model.WrapErrorf(model.CodeUnavailable, "app.attach", healthErr,
@@ -134,18 +134,19 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 	writeAttachBanner(out, options.Version, res.Paths.Profile, endpoint, key, status.SessionID)
 
 	runtime := &attachRuntime{
-		client:    client,
-		key:       key,
-		in:        in,
-		out:       out,
-		errOut:    errOut,
-		renderer:  &streamRenderer{out: out, errOut: errOut},
-		stream:    stream,
-		events:    stream.Events(),
-		seen:      make(map[string]bool),
-		streamed:  make(map[string]bool),
-		queueMode: status.QueueMode,
-		inFlight:  0,
+		client:       client,
+		key:          key,
+		in:           in,
+		out:          out,
+		errOut:       errOut,
+		renderer:     &streamRenderer{out: out, errOut: errOut},
+		stream:       stream,
+		events:       stream.Events(),
+		seen:         make(map[string]bool),
+		streamed:     make(map[string]bool),
+		queueMode:    status.QueueMode,
+		inFlight:     0,
+		controlPlane: health.HasFeature(localapi.FeatureControlPlane),
 	}
 	if status.State == string(session.StateRunning) {
 		runtime.inFlight = 1
@@ -226,6 +227,10 @@ type attachRuntime struct {
 	inputDone bool
 	turns     int
 	sessionID string
+	// controlPlane routes every line except /exit through the runtime's unified
+	// command service. Without it the pre-control-plane client-side handling
+	// stays authoritative so older servers remain usable.
+	controlPlane bool
 }
 
 func (a *attachRuntime) run(ctx context.Context) (AttachResult, error) {
@@ -301,6 +306,16 @@ const (
 )
 
 func (a *attachRuntime) handleLine(ctx context.Context, line string) (attachAction, error) {
+	if a.controlPlane {
+		// /exit disconnects the client; it never reaches the runtime. Everything
+		// else, including /help and approval commands, is classified by the
+		// shared command service so attach semantics match every other channel.
+		if isExitLine(line) {
+			return attachExit, nil
+		}
+		return a.command(ctx, line)
+	}
+
 	registry := command.Default()
 	invocation, err := registry.Parse(line)
 	if err != nil {
@@ -339,6 +354,77 @@ func (a *attachRuntime) handleLine(ctx context.Context, line string) (attachActi
 		fmt.Fprintf(a.errOut, "error: /%s is not available in attach mode\n", invocation.Name)
 		return attachHandled, nil
 	}
+}
+
+// isExitLine reports whether line resolves to the /exit command. Parse errors
+// and unknown names are not exit so the runtime can reject them consistently.
+func isExitLine(line string) bool {
+	invocation, err := command.Default().Parse(strings.TrimSpace(line))
+	if err != nil {
+		return false
+	}
+	return invocation.Name == command.NameExit
+}
+
+// command sends one line through the Local API command endpoint. The response
+// tells attach which local state to update and what to print; no command is
+// interpreted client-side.
+func (a *attachRuntime) command(ctx context.Context, line string) (attachAction, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, attachRequestTimeout)
+	defer cancel()
+	response, err := a.client.Command(requestCtx, a.key, line, a.queueMode)
+	if err != nil {
+		if ctx.Err() != nil {
+			return attachHandled, model.WrapError(model.CodeCanceled, "app.attach", ctx.Err())
+		}
+		fmt.Fprintf(a.errOut, "error: %v\n", err)
+		return attachHandled, nil
+	}
+	if response.SessionID != "" {
+		a.sessionID = response.SessionID
+	}
+	a.queueMode = response.QueueMode
+	switch response.Outcome {
+	case localapi.CommandOutcomeMessage, localapi.CommandOutcomeSkill:
+		a.inFlight++
+		return attachSubmitted, nil
+	case localapi.CommandOutcomeHandled:
+		if response.Name == string(command.NameNew) {
+			return a.afterNewSession(ctx, response.Text)
+		}
+		if response.Queued {
+			a.inFlight++
+		}
+		if response.Text != "" {
+			fmt.Fprintln(a.out, response.Text)
+		}
+		return attachHandled, nil
+	case localapi.CommandOutcomeRejected:
+		if response.Text != "" {
+			fmt.Fprintln(a.errOut, response.Text)
+		}
+		return attachHandled, nil
+	default:
+		fmt.Fprintf(a.errOut, "error: unrecognized command outcome %q\n", response.Outcome)
+		return attachHandled, nil
+	}
+}
+
+// afterNewSession mirrors the legacy /new flow after the runtime has already
+// created the session: drop stream state and resubscribe to the same key.
+func (a *attachRuntime) afterNewSession(ctx context.Context, text string) (attachAction, error) {
+	a.closeStream()
+	a.seen = make(map[string]bool)
+	a.streamed = make(map[string]bool)
+	a.inFlight = 0
+	a.events = nil
+	if !a.reconnect(ctx) {
+		return attachHandled, model.WrapError(model.CodeCanceled, "app.attach", ctx.Err())
+	}
+	if text != "" {
+		fmt.Fprintln(a.out, text)
+	}
+	return attachHandled, nil
 }
 
 func (a *attachRuntime) submit(ctx context.Context, text string, queue bool) (attachAction, error) {

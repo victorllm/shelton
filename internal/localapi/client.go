@@ -119,6 +119,16 @@ func (c *Client) Submit(ctx context.Context, key, text string, queue bool) (Subm
 	return submitted, err
 }
 
+// Command classifies and executes one input line through the runtime's unified
+// gateway command service. Servers without the control_plane feature return a
+// structured not-found error.
+func (c *Client) Command(ctx context.Context, key, text string, queue bool) (CommandResponse, error) {
+	var response CommandResponse
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/commands"),
+		commandRequest{Text: text, Queue: queue}, &response)
+	return response, err
+}
+
 // SessionStatus returns the runtime's status snapshot for a session key.
 func (c *Client) SessionStatus(ctx context.Context, key string) (SessionStatus, error) {
 	var status SessionStatus

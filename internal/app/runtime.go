@@ -679,6 +679,19 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 	return localapi.Messages{Key: managed.key, SessionID: sessionID, Messages: messages}, nil
 }
 
+// lookupSession returns the already-open managed session for key without
+// creating one. It is used for read-only policy checks, where creating a
+// session as a side effect would be wrong.
+func (r *Runtime) lookupSession(key string) *runtimeSession {
+	key = strings.TrimSpace(key)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions == nil {
+		return nil
+	}
+	return r.sessions[key]
+}
+
 // session returns the managed session for key, creating it on first use.
 func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, error) {
 	key = strings.TrimSpace(key)
