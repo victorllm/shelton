@@ -62,6 +62,9 @@ func (p Paths) SkillBundlesDir() string { return filepath.Join(p.HomeDir, "skill
 // suggestions, backups and its JSONL audit log).
 func (p Paths) CuratorDir() string { return filepath.Join(p.HomeDir, "curator") }
 
+// CheckpointDir returns the shadow git checkpoint state directory.
+func (p Paths) CheckpointDir() string { return filepath.Join(p.HomeDir, "checkpoints") }
+
 // ArtifactsDir returns the large tool output/artifact directory.
 func (p Paths) ArtifactsDir() string { return filepath.Join(p.HomeDir, "artifacts") }
 
@@ -205,6 +208,7 @@ func (p Paths) EnsureDirs() error {
 		p.SkillsDir(),
 		p.SkillBundlesDir(),
 		p.CuratorDir(),
+		p.CheckpointDir(),
 		p.ArtifactsDir(),
 		p.CacheDir(),
 		p.LogsDir(),

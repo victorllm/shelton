@@ -244,6 +244,11 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	if err != nil {
 		return nil, nil, err
 	}
+	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workdir, e.logger)
+	if err != nil {
+		_ = environment.Close()
+		return nil, nil, err
+	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var cleanupOnce sync.Once
 	cleanup := func() {
@@ -269,6 +274,7 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 		DefaultTimeout:   time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
 		Approvals:        e.approvals,
 		ContainerBackend: containerBackend,
+		Checkpoints:      checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
@@ -278,6 +284,7 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}

@@ -55,6 +55,11 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	if err != nil {
 		return nil, err
 	}
+	checkpoints, err := newCheckpointManager(cfg, paths, workspace, logger)
+	if err != nil {
+		_ = environment.Close()
+		return nil, err
+	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var mcpManager *mcpclient.Manager
 	ok := false
@@ -82,6 +87,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		DefaultTimeout:   timeout,
 		Approvals:        approvals,
 		ContainerBackend: containerBackend,
+		Checkpoints:      checkpoints,
 	}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
@@ -91,6 +97,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
 		MaxOutputChars: cfg.Terminal.MaxOutputChars,
+		Checkpoints:    checkpoints,
 	}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}

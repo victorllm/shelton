@@ -190,6 +190,7 @@ func TestEnsureDirs(t *testing.T) {
 		paths.SkillsDir(),
 		paths.SkillBundlesDir(),
 		paths.CuratorDir(),
+		paths.CheckpointDir(),
 		paths.ArtifactsDir(),
 		paths.CacheDir(),
 		paths.LogsDir(),

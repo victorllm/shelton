@@ -79,8 +79,16 @@ func (t *writeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 		return tool.Result{}, mapEnvironmentError(err, display)
 	}
 
+	handle, err := t.config.beginCheckpoint(ctx, t.Name())
+	if err != nil {
+		return tool.Result{}, err
+	}
 	if err := t.config.environment.WriteFile(ctx, args.Path, []byte(args.Content), permission); err != nil {
+		t.config.abortCheckpoint(ctx, handle)
 		return tool.Result{}, mapEnvironmentError(err, display)
+	}
+	if err := t.config.finishCheckpoint(ctx, handle, []string{args.Path}); err != nil {
+		return tool.Result{}, err
 	}
 	return marshalResult(writeResult{
 		Path:         display,

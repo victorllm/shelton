@@ -269,6 +269,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workspace, e.logger)
+	if err != nil {
+		_ = environment.Close()
+		return nil, nil, err
+	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var cleanupOnce sync.Once
 	cleanup := func() {
@@ -297,6 +302,7 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 		// skip host prompts because the container is the boundary.
 		Approvals:        e.approvals,
 		ContainerBackend: containerBackend,
+		Checkpoints:      checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
@@ -306,6 +312,7 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}

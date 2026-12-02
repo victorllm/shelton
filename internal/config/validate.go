@@ -232,6 +232,55 @@ func (c *Config) Validate() error {
 		add("skills.index_token_budget must be > 0")
 	}
 
+	if c.Checkpoint.MaxFileBytes <= 0 {
+		add("checkpoint.max_file_bytes must be > 0")
+	}
+	if c.Checkpoint.MaxRepoBytes <= 0 {
+		add("checkpoint.max_repo_bytes must be > 0")
+	}
+	if c.Checkpoint.MaxFileBytes > 0 && c.Checkpoint.MaxRepoBytes > 0 &&
+		c.Checkpoint.MaxFileBytes > c.Checkpoint.MaxRepoBytes {
+		add("checkpoint.max_file_bytes must not exceed checkpoint.max_repo_bytes")
+	}
+	if c.Checkpoint.MaxCheckpoints <= 0 || c.Checkpoint.MaxCheckpoints > 500 {
+		add("checkpoint.max_checkpoints must be between 1 and 500")
+	}
+	if len(c.Checkpoint.Exclude) > 100 {
+		add("checkpoint.exclude must contain at most 100 patterns")
+	}
+	seenExcludes := make(map[string]bool, len(c.Checkpoint.Exclude))
+	for index, raw := range c.Checkpoint.Exclude {
+		pattern := strings.TrimSpace(raw)
+		if pattern == "" {
+			add("checkpoint.exclude[%d] must not be empty", index)
+			continue
+		}
+		if pattern != raw {
+			add("checkpoint.exclude[%d] must not have surrounding whitespace", index)
+		}
+		if len([]rune(pattern)) > 256 {
+			add("checkpoint.exclude[%d] is too long", index)
+		}
+		if strings.ContainsAny(pattern, "\x00\r\n") {
+			add("checkpoint.exclude[%d] contains unsupported characters", index)
+			continue
+		}
+		if seenExcludes[pattern] {
+			add("checkpoint.exclude[%d] duplicates %q", index, pattern)
+		}
+		seenExcludes[pattern] = true
+		if path.IsAbs(pattern) || strings.HasPrefix(pattern, "../") || strings.Contains(pattern, "/../") {
+			add("checkpoint.exclude[%d] must be a workspace-relative pattern", index)
+			continue
+		}
+		if _, err := path.Match(strings.TrimSuffix(pattern, "/"), "probe"); err != nil {
+			add("checkpoint.exclude[%d] is not a valid glob pattern", index)
+		}
+	}
+	if c.Checkpoint.Enabled && c.Terminal.Backend == "ssh" {
+		add("checkpoint.enabled is not supported with the ssh terminal backend")
+	}
+
 	switch c.Terminal.Backend {
 	case "local":
 	case "docker":

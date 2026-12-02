@@ -145,6 +145,26 @@ terminal:
     known_hosts: ""         # local known_hosts; empty uses OpenSSH defaults
     workspace: ""           # absolute existing remote directory, e.g. /srv/app
 
+checkpoint:
+  # Shadow-git snapshots of the workspace taken before write_file/patch and
+  # terminal commands, so file changes can be rolled back per session or per
+  # path. Records are stored under <home>/checkpoints/<workspace-key>/ and never
+  # touch the project's own .git. Disabled by default. Not supported with the
+  # ssh backend because the workspace lives on the remote host.
+  enabled: false
+  # Files larger than this are skipped and never become rollback targets.
+  max_file_bytes: 8388608
+  # Soft quota for the shadow repository; the oldest closed checkpoints are
+  # pruned and git objects are repacked when it is exceeded.
+  max_repo_bytes: 536870912
+  # Number of checkpoints kept per workspace (1-500).
+  max_checkpoints: 200
+  # Extra workspace-relative glob patterns to exclude. Built-in exclusions
+  # always apply: .env*, secret/credential/key files, VCS metadata, agent state
+  # directories and dependency/build caches.
+  exclude: []
+    # - "fixtures/*.bin"
+
 approvals:
   # manual: prompt for dangerous commands. off: skip prompts but still enforce
   # the hard blacklist. smart: reserved; currently behaves like manual.

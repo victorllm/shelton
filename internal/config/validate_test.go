@@ -21,6 +21,15 @@ func TestValidateDefaults(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
+	if cfg.Checkpoint.Enabled {
+		t.Error("checkpoint.enabled should default to false")
+	}
+	if cfg.Checkpoint.MaxFileBytes != 8<<20 || cfg.Checkpoint.MaxRepoBytes != 512<<20 {
+		t.Errorf("checkpoint size defaults = %d/%d", cfg.Checkpoint.MaxFileBytes, cfg.Checkpoint.MaxRepoBytes)
+	}
+	if cfg.Checkpoint.MaxCheckpoints != 200 {
+		t.Errorf("checkpoint.max_checkpoints default = %d", cfg.Checkpoint.MaxCheckpoints)
+	}
 }
 
 func TestValidateSSHBackend(t *testing.T) {
@@ -259,6 +268,43 @@ func TestValidationErrors(t *testing.T) {
 			c.MCP.Servers["local"] = MCPServerConfig{
 				Enabled: true, Command: "server", Env: map[string]string{"VALUE": "a\x00b"},
 			}
+		}},
+		{"checkpoint file bytes", "checkpoint.max_file_bytes", func(c *Config) {
+			c.Checkpoint.MaxFileBytes = 0
+		}},
+		{"checkpoint repo bytes", "checkpoint.max_repo_bytes", func(c *Config) {
+			c.Checkpoint.MaxRepoBytes = 0
+		}},
+		{"checkpoint file exceeds repo", "checkpoint.max_file_bytes must not exceed", func(c *Config) {
+			c.Checkpoint.MaxFileBytes = c.Checkpoint.MaxRepoBytes + 1
+		}},
+		{"checkpoint count", "checkpoint.max_checkpoints", func(c *Config) {
+			c.Checkpoint.MaxCheckpoints = 501
+		}},
+		{"checkpoint exclude empty", "checkpoint.exclude[0] must not be empty", func(c *Config) {
+			c.Checkpoint.Exclude = []string{""}
+		}},
+		{"checkpoint exclude whitespace", "checkpoint.exclude[0] must not have surrounding whitespace", func(c *Config) {
+			c.Checkpoint.Exclude = []string{" build/"}
+		}},
+		{"checkpoint exclude absolute", "checkpoint.exclude[0] must be a workspace-relative pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"/etc/passwd"}
+		}},
+		{"checkpoint exclude escape", "checkpoint.exclude[0] must be a workspace-relative pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"../outside"}
+		}},
+		{"checkpoint exclude glob", "checkpoint.exclude[0] is not a valid glob pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"[bad"}
+		}},
+		{"checkpoint exclude duplicate", "checkpoint.exclude[1] duplicates", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"tmp/*", "tmp/*"}
+		}},
+		{"checkpoint ssh backend", "checkpoint.enabled is not supported with the ssh terminal backend", func(c *Config) {
+			c.Checkpoint.Enabled = true
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "shelton"
+			c.Terminal.SSH.Workspace = "/srv/app"
 		}},
 	}
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"shelton/internal/approval"
+	"shelton/internal/checkpoint"
 	"shelton/internal/env"
 	"shelton/internal/model"
 	"shelton/internal/tool"
@@ -51,6 +52,9 @@ type Options struct {
 	// because the container is the boundary, but the hard blacklist still
 	// rejects obvious host-destroying commands to prevent accidents.
 	ContainerBackend bool
+	// Checkpoints, when non-nil, snapshots the workspace before a foreground
+	// command. Background commands are not covered.
+	Checkpoints *checkpoint.Manager
 }
 
 // Tool implements tool.Tool for shell commands.
@@ -61,6 +65,7 @@ type Tool struct {
 	maxTimeout       time.Duration
 	approvals        *approval.Broker
 	containerBackend bool
+	checkpoints      *checkpoint.Manager
 }
 
 // New creates a terminal tool. A process manager is optional; without one,
@@ -90,6 +95,7 @@ func New(options Options) (*Tool, error) {
 		maxTimeout:       maxTimeout,
 		approvals:        options.Approvals,
 		containerBackend: options.ContainerBackend,
+		checkpoints:      options.Checkpoints,
 	}, nil
 }
 
@@ -175,16 +181,28 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 		return tool.Result{}, err
 	}
 	if args.Background {
+		// A background process outlives this call, so its post-command diff
+		// cannot be captured here. It remains outside checkpoint coverage.
 		return t.startBackground(ctx, command, args.Cwd)
 	}
 
-	result, err := t.environment.Exec(ctx, env.ExecSpec{
+	handle, err := t.beginCheckpoint(ctx)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	result, execErr := t.environment.Exec(ctx, env.ExecSpec{
 		Command: command,
 		Cwd:     args.Cwd,
 		Timeout: timeout,
 	})
-	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err)
+	finishErr := t.finishCheckpoint(ctx, handle)
+	if execErr != nil {
+		// The command may have failed after modifying files; the post-state
+		// diff above still records them when possible.
+		return tool.Result{}, mapEnvironmentError(execErr)
+	}
+	if finishErr != nil {
+		return tool.Result{}, finishErr
 	}
 	payload, err := model.MarshalStable(foregroundResult{
 		ExitCode:   result.ExitCode,

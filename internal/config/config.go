@@ -28,6 +28,7 @@ type Config struct {
 	Context    ContextConfig    `yaml:"context"`
 	Memory     MemoryConfig     `yaml:"memory"`
 	Skills     SkillsConfig     `yaml:"skills"`
+	Checkpoint CheckpointConfig `yaml:"checkpoint"`
 	Terminal   TerminalConfig   `yaml:"terminal"`
 	Approvals  ApprovalsConfig  `yaml:"approvals"`
 	Gateway    GatewayConfig    `yaml:"gateway"`
@@ -148,6 +149,16 @@ type SkillsConfig struct {
 	ExternalDirs     []string `yaml:"external_dirs,omitempty"`
 	IndexTokenBudget int      `yaml:"index_token_budget"`
 	AllowAgentCreate bool     `yaml:"allow_agent_create"`
+}
+
+// CheckpointConfig controls the shadow-git checkpoint repository used to roll
+// back file writes and terminal changes.
+type CheckpointConfig struct {
+	Enabled        bool     `yaml:"enabled"`
+	MaxFileBytes   int64    `yaml:"max_file_bytes"`
+	MaxRepoBytes   int64    `yaml:"max_repo_bytes"`
+	MaxCheckpoints int      `yaml:"max_checkpoints"`
+	Exclude        []string `yaml:"exclude,omitempty"`
 }
 
 // TerminalConfig controls the command execution backend.
@@ -359,6 +370,11 @@ func Defaults(paths Paths) Config {
 		Skills: SkillsConfig{
 			IndexTokenBudget: 3000,
 			AllowAgentCreate: true,
+		},
+		Checkpoint: CheckpointConfig{
+			MaxFileBytes:   8 << 20,
+			MaxRepoBytes:   512 << 20,
+			MaxCheckpoints: 200,
 		},
 		Terminal: TerminalConfig{
 			Backend:        "local",
