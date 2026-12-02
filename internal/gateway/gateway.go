@@ -145,7 +145,8 @@ type Receipt struct {
 	MessageIDs []string `json:"message_ids,omitempty"`
 }
 
-// Capabilities describes a platform's message limits and features.
+// Capabilities describes a platform's message limits and features. The
+// control-plane fields extend the v1 adapter surface (design.md §26.18.3).
 type Capabilities struct {
 	MaxTextLength int  `json:"max_text_length"`
 	Markdown      bool `json:"markdown"`
@@ -153,6 +154,12 @@ type Capabilities struct {
 	Threads       bool `json:"threads"`
 	Edit          bool `json:"edit"`
 	Typing        bool `json:"typing"`
+
+	Approval           bool  `json:"approval"`
+	Streaming          bool  `json:"streaming"`
+	Commands           bool  `json:"commands"`
+	MaxAttachmentBytes int64 `json:"max_attachment_bytes,omitempty"`
+	IdempotentSend     bool  `json:"idempotent_send"`
 }
 
 // PlatformAdapter is the v1 adapter interface from design.md §13.1.

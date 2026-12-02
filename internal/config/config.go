@@ -216,10 +216,18 @@ type GatewayConfig struct {
 	AllowedUsers []string `yaml:"allowed_users,omitempty"`
 	// AllowAllUsers authorizes every user on every platform. It is the last
 	// authorization rule and is intended only for trusted deployments.
-	AllowAllUsers bool           `yaml:"allow_all_users"`
-	Pairing       PairingConfig  `yaml:"pairing"`
-	Telegram      TelegramConfig `yaml:"telegram"`
-	Webhook       WebhookConfig  `yaml:"webhook"`
+	AllowAllUsers bool               `yaml:"allow_all_users"`
+	Pairing       PairingConfig      `yaml:"pairing"`
+	ControlPlane  ControlPlaneConfig `yaml:"control_plane"`
+	Telegram      TelegramConfig     `yaml:"telegram"`
+	Webhook       WebhookConfig      `yaml:"webhook"`
+}
+
+// ControlPlaneConfig selects the v1.1 Gateway control plane. It defaults to
+// false during M5 development; the v1.1.0 release flips the default to true.
+// Setting it back to false keeps the legacy paths authoritative.
+type ControlPlaneConfig struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 // PairingConfig controls DM pairing authorization.
@@ -393,9 +401,10 @@ func Defaults(paths Paths) Config {
 			CronMode:       "deny",
 		},
 		Gateway: GatewayConfig{
-			Enabled:     true,
-			DefaultDeny: true,
-			Pairing:     PairingConfig{Enabled: true},
+			Enabled:      true,
+			DefaultDeny:  true,
+			Pairing:      PairingConfig{Enabled: true},
+			ControlPlane: ControlPlaneConfig{Enabled: false},
 			Telegram: TelegramConfig{
 				TokenEnv:            "TELEGRAM_BOT_TOKEN",
 				GroupRequireMention: true,

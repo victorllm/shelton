@@ -2747,6 +2747,11 @@ M5-12 完成并写入 CHANGELOG 与发布说明。开发与自动化测试默认
 外部入站必须有平台 message id 或稳定派生幂等键；Envelope 不含 token、密钥、
 私钥或完整凭据；`raw_ref` 不是第二套消息表。
 
+实现边界（M5-01）：Channel 交出的是未验证的 `Inbound`（origin/content/
+capabilities/claims），不含已验证 Principal 与 target；Gateway 完成 Principal
+解析、Binding 解析后才构造 `Envelope`。Envelope 的 JSON 解码拒绝未知字段，
+避免拼写错误的身份/路由字段被静默忽略。
+
 #### 26.18.3 Principal、Binding 与 Channel 定稿
 
 Principal 解析：

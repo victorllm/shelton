@@ -352,6 +352,9 @@ gateway:
   allow_all_users: false
   pairing:
     enabled: true
+  # v1.1 control plane; off during M5 development, default true in v1.1.0.
+  control_plane:
+    enabled: false
   telegram:
     enabled: false
     token_env: TELEGRAM_BOT_TOKEN
@@ -367,6 +370,11 @@ gateway:
 
 `gateway.enabled` 是总开关；代码默认为 `true`，但两个 adapter 默认都关闭，因此
 不会监听任何东西。样例文件显式写成 `false` 以示默认不启用。
+
+`gateway.control_plane.enabled` 是 v1.1 Gateway 控制面开关。M5 开发期默认
+`false`，Telegram/Webhook/Local API 继续走既有路径；v1.1.0 发布时默认改为
+`true`。发布后如遇问题，设为 `false` 并重启即可回到旧路径；已写入的
+inbox/outbox 记录会保留，不回滚数据库结构。
 
 Telegram：
 

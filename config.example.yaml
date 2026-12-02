@@ -187,6 +187,11 @@ gateway:
   allow_all_users: false
   pairing:
     enabled: true
+  # v1.1 Gateway control plane. Off during M5 development keeps the existing
+  # Telegram/Webhook/Local API paths authoritative. The v1.1.0 release enables
+  # it by default; set false to roll back without rolling back the schema.
+  control_plane:
+    enabled: false
   telegram:
     enabled: false
     token_env: TELEGRAM_BOT_TOKEN
