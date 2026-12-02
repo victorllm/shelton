@@ -11,10 +11,11 @@ import (
 )
 
 // Inbox priorities implement design.md §26.8: approval and stop are highest,
-// interactive messages next, cron/subagent bulk lowest. Higher values are
-// claimed first.
+// read-only status next, other commands and interactive messages after that,
+// cron/subagent bulk lowest. Higher values are claimed first.
 const (
 	InboxPriorityApproval = 100
+	InboxPriorityStatus   = 90
 	InboxPriorityCommand  = 80
 	InboxPriorityMessage  = 50
 	InboxPriorityBulk     = 10
