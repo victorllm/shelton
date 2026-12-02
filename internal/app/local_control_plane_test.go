@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"shelton/internal/approval"
+	"shelton/internal/gateway"
 	"shelton/internal/localapi"
 	"shelton/internal/session"
 )
@@ -113,7 +114,12 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if status.SessionID == "" {
 		t.Fatal("/status response has an empty session id")
 	}
-	principalID := plane.gate.currentPrincipal()
+	principal, err := runtime.store.GatewayPrincipalByChannelExternalID(ctx,
+		gateway.LocalChannelName, "local_owner")
+	if err != nil {
+		t.Fatalf("local principal was not persisted: %v", err)
+	}
+	principalID := principal.ID
 	if principalID == "" {
 		t.Fatal("local command plane did not resolve a principal")
 	}
@@ -123,8 +129,13 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if _, err := plane.Command(ctx, otherKey, "/status", false); err != nil {
 		t.Fatalf("Command(other /status) error = %v", err)
 	}
-	if got := plane.gate.currentPrincipal(); got != principalID {
-		t.Errorf("principal after second key = %q, want %q", got, principalID)
+	again, err := runtime.store.GatewayPrincipalByChannelExternalID(ctx,
+		gateway.LocalChannelName, "local_owner")
+	if err != nil {
+		t.Fatalf("local principal lookup after second key: %v", err)
+	}
+	if again.ID != principalID {
+		t.Errorf("principal after second key = %q, want %q", again.ID, principalID)
 	}
 
 	help, err := plane.Command(ctx, key, "/help", false)

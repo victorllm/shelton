@@ -23,6 +23,46 @@ gateway:
 关闭；未启用任何 adapter 时不会监听端口。`gateway.default_deny: false` 是文档化
 的 opt-out，会放开未匹配用户；只应在完全可信的部署中使用。
 
+### 1.1 v1.1 控制面（默认开启）
+
+`gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`。外部消息的路径是：
+
+```text
+平台事件 → Channel 鉴权/规范化 → Gateway 授权
+        → principal + binding → 持久 inbox（Envelope）
+        → 统一 Command Service / Runtime turn
+        → 持久 outbox → Channel.Send
+```
+
+- 入站在 `gateway_inbox` 落盘后才向平台确认；重复平台 `message_id` 返回已有
+  行，不重复执行。
+- 命令、消息、技能与审批使用同一套 `internal/command` 语义；未知斜杠命令在
+  进入模型前拒绝。
+- 外部渠道的每个出站助手回复、审批请求、cron 结果和可选子 Agent 外部投递
+  都先写 `gateway_outbox`，由单个 worker 按优先级发送并记录 receipt；本地
+  同步响应直接返回，不写 outbox。
+- cron 与子 Agent 是 internal origin：使用 `system` principal、受限 scope，
+  不伪装成用户；cron 结果走 outbox，子 Agent 通知走父会话 inbox。
+- 限流作用于普通消息/技能（每 principal 60 条/分钟、每 channel 120 条/分钟），
+  命令与审批旁路；超限返回 `GATEWAY_RATE_LIMITED`。
+
+**同步本地边界**：`chat`、`attach` 和 `POST /local/sessions/{key}/commands`
+仍把输入规范化为 Envelope 并经过同一个 Command Service，但响应是 HTTP/REPL
+的同步返回值，不写入异步 outbox；本地消息也不创建持久 inbox 行。这样保持了
+v1.0 的请求/响应协议与低延迟，同时统一了身份、命令、审批与运行策略。需要
+崩溃后可恢复投递的外部渠道和 cron/subagent 才使用持久队列语义。该边界已于
+2026-12-03 由维护者确认，记录在 design.md §26.18.9；§26.15 第 2 条据此限定
+为“外部渠道与 internal origin 的出站先写 outbox”。本地同步请求/响应不在
+崩溃恢复、幂等或重试保证内；未来需要断线重放时应增加 local cursor/ack/replay。
+
+**升级与回滚**：v1.0 → v1.1 只新增 0005 五表，不修改既有表；升级前用
+`shelton backup` 备份。把开关设回 `false` 并重启即可恢复 v1.0 路径，已持久化
+的 inbox/outbox 行保留；重新开启后继续处理。回滚不降级数据库 schema。演练
+步骤与验收见 [v1.1-release-checklist.md](./v1.1-release-checklist.md)。
+
+**未实现**：ACP、Web 入口和新的消息平台不在 v1.1 范围内；Dashboard 仍只通过
+Local API 读取，不直接打开 SQLite。
+
 ## 2. 授权
 
 ### 2.1 顺序
@@ -220,8 +260,8 @@ curl -sS http://127.0.0.1:8787/hooks/ci \
 
 - 签名算法相同；
 - 不跟随重定向；
-- 429/408/5xx/网络错误映射为 `RetryableError`，由 `Delivery` 有界重试（默认
-  3 次）；
+- 控制面开启时，回调先写持久 outbox，由 outbox worker 按 8 次上限、指数退避
+  和 `Retry-After` 重试；关闭开关时由旧 `Delivery` 有界重试（默认 3 次）；
 - 按 route 绑定 query；
 - 不发送媒体。
 
@@ -292,9 +332,10 @@ Runtime。
   `dispatched`/`running`/`unknown` 计数与恢复循环状态；
 - `gateway_outbox`：`pending`/`sending`/`retry_wait` 深度、`unknown`/`dead`
   计数与 worker 状态；
-- `gateway`：已启用渠道名称与入站限流计数
-  （`allowed`/`denied_principal`/`denied_channel`/`tracked`）；控制面 Channel
-  的 `Health()` 聚合在 M5-12 接线后纳入。
+- `gateway`：已启用渠道的 `name=status` 聚合（`healthy`/`degraded`/
+  `unavailable`）与入站限流计数
+  （`allowed`/`denied_principal`/`denied_channel`/`tracked`）；任一渠道
+  `unavailable` 使该检查为 `error`，`degraded` 使检查降级。
 
 阈值：深度 ≥ 8,000、最老待处理 ≥ 5 分钟、inbox `unknown` > 0、outbox
 `unknown`/`dead` > 0 时降级；`retry_wait` 只作为计数展示（瞬时重试不单独触发
@@ -310,8 +351,8 @@ Runtime。
 - 持久 inbox/outbox 的非终态容量各为 10,000，超限返回
   `GATEWAY_QUEUE_FULL`，不会静默丢弃；
 - 限流器是进程内 token bucket，重启后清零；当前没有 YAML 配置项。
-- M5-11 的限流接入点是 Local API/attach/交互式 chat 的统一命令面；Telegram/
-  Webhook 的控制面切换在 M5-12 完成，旧 Router 路径行为不变。
+- 控制面开启后，Local API/attach/交互式 chat 与 Telegram/Webhook 共用同一
+  限流器；关闭开关时 Telegram/Webhook 回到旧 Router，Local 命令面也不挂载。
 
 附件始终按引用传递：
 
@@ -330,11 +371,13 @@ Runtime。
   `.failed`、`.dead`、`.unknown`、`.cancelled`、`.reconciled`；
 - 恢复与绑定：`gateway.recovery`、`gateway.binding.created/updated/reassigned`。
 
-审批请求/决定当前由 Runtime 事件总线发出（`approval.requested`/
-`approval.resolved`）并写入审计 JSONL（`approval.request`/`approval.decision`）；
-`gateway_events` 的 `gateway.approval.*` 投影随 M5-12 的 Telegram/Webhook 控制面
-接线，Broker 仍是唯一决策点。未授权与限流拒绝另写 `gateway.command.rejected`
-审计，只含 channel/session/principal/rejection/error code，不含消息正文或参数。
+审批请求/决定由 Runtime 事件总线发出（`approval.requested`/
+`approval.resolved`），同时写入审计 JSONL（`approval.request`/
+`approval.decision`）。控制面把外部渠道的审批生命周期投影为
+`gateway_events` 的 `gateway.approval.requested`/`gateway.approval.resolved`；
+summary 只含 approval id、工具名或决定，不含命令正文。Broker 仍是唯一决策点。
+未授权与限流拒绝另写 `gateway.command.rejected` 审计，只含
+channel/session/principal/rejection/error code，不含消息正文或参数。
 
 ## 7. 排查
 

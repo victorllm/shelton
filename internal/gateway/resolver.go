@@ -425,6 +425,20 @@ func bindingFromRecord(record model.GatewayBinding) Binding {
 	}
 }
 
+// PrincipalFromRecord converts a persisted principal record into the verified
+// control-plane identity. Inbox handlers reload the record at execution time
+// and must check Status before acting on an item admitted earlier.
+func PrincipalFromRecord(record model.GatewayPrincipal) Principal {
+	return principalFromRecord(record)
+}
+
+// BindingFromRecord converts a persisted binding record into the control-plane
+// binding. Callers must still verify that the route and session key match the
+// Envelope they are executing.
+func BindingFromRecord(record model.GatewayBinding) Binding {
+	return bindingFromRecord(record)
+}
+
 // RouteSessionKey builds the documented §13.2 gateway key for a route. Callers
 // that have the chat type (for example from content metadata) should use this
 // instead of hand-writing keys, then pass the result as BindingPolicy.SessionKey.

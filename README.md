@@ -10,11 +10,15 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M4-05 已完成，v1.0.0 发布材料已准备**（2026-12-02）。M2 是 MVP
-切割线；M3 增加 Docker/SSH 后端、Anthropic/Responses、fallback、Dashboard、
-Skills Hub、Curator、Checkpoint；M4 增加跨平台发布、安装器、常驻部署、完整
-文档、性能与故障演练、v1.0 发布清单。发布前仍需在真实 Docker/macOS/Windows/
-干净 VM 上完成门禁，见 [docs/limitations.md](./docs/limitations.md)。
+当前状态：**M0–M4 已完成，v1.0.0 已发布；M5 实现完成，v1.1.0 release
+candidate（本地同步边界已确认）**（2026-12-03）。M5 引入 Gateway 控制面：Telegram/Webhook 入站
+经持久 inbox、出站经持久 outbox，Local API/attach/chat 统一走 Command Service
+（同步请求/响应仍直接返回，不写异步 outbox），cron/subagent 使用 internal
+origin；`gateway.control_plane.enabled` 自 v1.1.0
+起默认 `true`，可设回 `false` 回滚到 v1.0 路径。发布前仍需在真实
+Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
+[docs/limitations.md](./docs/limitations.md) 与
+[docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md)。
 
 ## 能做什么
 
@@ -26,7 +30,7 @@ Skills Hub、Curator、Checkpoint；M4 增加跨平台发布、安装器、常�
 | 技能 | `SKILL.md` 发现/索引/正文加载、Hub 导入、bundles、只读外部目录 |
 | 常驻 | `shelton serve` + `attach`，本地 HTTP API + SSE，单 profile 锁 |
 | Dashboard | 只读会话/记忆/技能/cron/配置/日志/用量/健康；cron 操作需确认 |
-| Gateway | Telegram 长轮询、Webhook HMAC；配对、allowlist、默认拒绝 |
+| Gateway | Telegram 长轮询、Webhook HMAC；配对、allowlist、默认拒绝；v1.1 持久 inbox/outbox 控制面 |
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
 | MCP | stdio server tools，`mcp__<server>__<tool>`，env 白名单与审批 |
 | 执行环境 | local / Docker（只读根、cap-drop、无网络）/ SSH（严格 host key） |
@@ -335,7 +339,9 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m3-gate-report.md](./docs/m3-gate-report.md) | M3 门禁方法与结果 |
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
+| [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
+| [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
 

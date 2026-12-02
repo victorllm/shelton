@@ -265,6 +265,64 @@ func (s *Store) GatewayBindingByRoute(ctx context.Context, channel, accountID, p
 	return binding, nil
 }
 
+// GatewayBinding loads one binding by its stable id. The control-plane inbox
+// handler re-reads the binding before executing a persisted envelope so a
+// revoked or reassigned route cannot keep acting on stale authority.
+func (s *Store) GatewayBinding(ctx context.Context, bindingID string) (model.GatewayBinding, error) {
+	const op = "store.gateway_binding"
+	bindingID = strings.TrimSpace(bindingID)
+	if bindingID == "" {
+		return model.GatewayBinding{}, model.NewError(model.CodeInvalidInput, op, "binding id is empty")
+	}
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+gatewayBindingColumns+` FROM gateway_bindings WHERE binding_id = ?`,
+		bindingID)
+	binding, err := scanGatewayBinding(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.GatewayBinding{}, notFound(op, "binding", bindingID)
+	}
+	if err != nil {
+		return model.GatewayBinding{}, classifyError(op, err)
+	}
+	return binding, nil
+}
+
+// RecordGatewayEvent appends one bounded observability projection row. It is
+// used for events that do not belong to an inbox/outbox transition, such as
+// approval requests and resolutions. The projection is not canonical message
+// storage and carries no message body.
+func (s *Store) RecordGatewayEvent(ctx context.Context, event model.GatewayEvent) error {
+	const op = "store.record_gateway_event"
+	event.Type = strings.TrimSpace(event.Type)
+	if event.Type == "" || len(event.Type) > 128 {
+		return model.NewError(model.CodeInvalidInput, op, "event type is invalid")
+	}
+	if !strings.HasPrefix(event.Type, "gateway.") {
+		return model.NewError(model.CodeInvalidInput, op, "event type must use the gateway namespace")
+	}
+	if len(event.Summary) > 8192 {
+		return model.NewError(model.CodeInvalidInput, op, "event summary is too large")
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	if _, offset := event.CreatedAt.Zone(); offset != 0 {
+		return model.NewError(model.CodeInvalidInput, op, "event time must be UTC")
+	}
+	return s.withWriteTx(ctx, op, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO gateway_events
+				(event_id, type, channel, principal_id, session_key, inbox_id,
+				 outbox_id, summary, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			"", event.Type, event.Channel, event.PrincipalID, event.SessionKey,
+			event.InboxID, event.OutboxID, event.Summary,
+			event.CreatedAt.Truncate(time.Second).Unix(),
+		)
+		return classifyError(op, err)
+	})
+}
+
 // ActiveUnifiedGatewayBinding returns the most recently seen active unified
 // binding for a principal. Callers must have explicit policy permission before
 // reusing its session key.

@@ -125,32 +125,44 @@
   必须经反向代理 TLS。
 - gateway 默认拒绝未知用户/群组；未知群组静默丢弃。
 - 配对码 1h TTL、限流/锁定；`pairing list` 不显示码。
-- `gateway.control_plane.enabled=false` 时投递失败只有有界重试，没有持久
-  outbox，进程退出后未投递结果不恢复；启用控制面后 cron 结果走持久 outbox
-  并支持启动恢复（最近 24 小时、单次最多 500 条），子 Agent 通知走持久
-  inbox 并支持重放去重。
+- `gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`；Telegram/Webhook
+  入站写持久 inbox、回复写持久 outbox。设为 `false` 可回滚到 v1.0 路径：
+  投递失败只有有界重试，进程退出后未投递结果不恢复；0005 表和已持久化队列
+  行保留但不再被处理，重新开启后继续恢复。
+- CLI/attach/Local API 是同步命令通道：输入会规范化为 Envelope 并经过统一
+  Command Service，但回复作为 HTTP/REPL 返回值内联返回，不写异步 outbox；
+  本地消息也不创建持久 inbox 行。崩溃恢复的“不丢入站/最终回复”保证适用于
+  外部渠道与 cron/subagent，不适用于本地请求/响应。该边界已于 2026-12-03
+  由维护者确认，记录在 design.md §26.18.9；§26.15 第 2 条据此限定为外部
+  渠道与 internal origin。
 - 控制面开启时，启动恢复会把崩溃遗留的 `dispatched`/`running`/`sending` 行
   标记为 `unknown`；inbox `unknown` 只在子 Agent 批次已投递（`delivered_at`
   全部置位）时自动关闭，其他行保持 `unknown` 等待人工/策略处理；outbox
   `unknown` 只对普通消息以 `replay_<id>` 幂等键自动重放一次（可能重复发送），
-  非消息、损坏 payload 和已重放行保持 `unknown`。
+  非消息、损坏 payload 和已重放行保持 `unknown`。cron 结果启动恢复窗口为最近
+  24 小时、单次最多 500 条。
+- 单个 inbox worker 串行处理入站事件；高吞吐部署需要关注队列深度与单 worker
+  的模型调用延迟。队列容量固定 10,000。
 - `gateway_events` 只是有界观测投影（默认保留 7 天、最多 100,000 行），事件
   游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；它不能替代会话
-  消息历史，且尚未通过 Local API/SSE 暴露。outbox 事件已按设计命名为
-  `gateway.delivery.*`；审批事件当前只经 Runtime 事件总线
-  （`approval.requested`/`approval.resolved`）与审计 JSONL
-  （`approval.request`/`approval.decision`），`gateway_events` 的
-  `gateway.approval.*` 投影留待 M5-12 接线。
+  消息历史，且尚未通过 Local API/SSE 暴露。outbox 事件按设计命名为
+  `gateway.delivery.*`；外部渠道的控制面审批投影为
+  `gateway.approval.requested`/`gateway.approval.resolved`（只含 id/工具名/
+  决定），Runtime 事件总线与审计 JSONL 仍是主要审批事实。
 - 入站限流是进程内 token bucket（重启后计数清零），默认每 principal 60 条/
-  分钟、每 channel 120 条/分钟，突发额度为 1/4；阈值和队列容量 10,000 目前
-  硬编码，没有 YAML 配置项。M5-11 只把限流接入 Local API/attach/chat 的统一
-  命令面，Telegram/Webhook 的控制面切换在 M5-12，旧 Router 路径不受影响。
+  分钟、每 channel 120 条/分钟，突发额度为 1/4；阈值和队列容量目前硬编码，
+  没有 YAML 配置项。Local API/attach/chat 与 Telegram/Webhook 控制面共用同一
+  限流器；回滚到旧 Router 时旧路径不受限流影响。
 - `/healthz` 的队列健康阈值固定为深度 8,000、最老待处理 5 分钟；只提供聚合
   计数和时长，没有 Prometheus `/metrics`，也不输出 principal/session/正文。
-  重试压力以 `retry_wait` 计数呈现，当前不按时间窗口计算重试率。
-- 出站附件引用需要 Channel 配置 media root 才能解析；未配置时发送失败。解析
-  后的宿主路径不写入 outbox，但当前实际平台 Channel 的 media root 装配在
-  M5-12 完成，旧 Router 的媒体投递路径不变。
+  重试压力以 `retry_wait` 计数呈现，当前不按时间窗口计算重试率。渠道健康来自
+  `PlatformChannel` 的运行状态，不做主动平台探测。
+- 出站附件引用需要 Channel 配置 media root 才能解析；未配置时发送失败。控制面
+  已为 Telegram/Webhook 装配 workspace/artifacts media root；解析后的宿主路径
+  只存在于当次发送调用，不写回 outbox、事件或日志。
+- 子 Agent 外部投递尚无配置入口：通知只回父会话，`EnqueueResult` 的 outbox
+  路径仅在 gateway 层可用。
+- ACP、Web 入口与新的消息平台未实现；Dashboard 仍只通过 Local API 读取。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent

@@ -52,28 +52,40 @@ func TestLoadMissingConfigUsesDefaults(t *testing.T) {
 		t.Errorf("global gateway allowlist defaults = %v/%v, want empty/false",
 			res.Config.Gateway.AllowedUsers, res.Config.Gateway.AllowAllUsers)
 	}
-	if res.Config.Gateway.ControlPlane.Enabled {
-		t.Error("Gateway.ControlPlane.Enabled = true, want false during M5 development")
+	if !res.Config.Gateway.ControlPlane.Enabled {
+		t.Error("Gateway.ControlPlane.Enabled = false, want true by default in v1.1")
 	}
 }
 
 func TestLoadGatewayControlPlane(t *testing.T) {
-	home := t.TempDir()
-	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "enabled", value: "true", want: true},
+		{name: "disabled for rollback", value: "false", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeTestFile(t, filepath.Join(home, "config.yaml"), `
 config_version: 1
 gateway:
   control_plane:
-    enabled: true
+    enabled: `+tc.value+`
 `, 0o600)
-	res, err := Load(Options{Home: home, Environ: map[string]string{}})
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !res.Config.Gateway.ControlPlane.Enabled {
-		t.Fatal("Gateway.ControlPlane.Enabled = false, want true from YAML")
-	}
-	if err := res.Config.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
+			res, err := Load(Options{Home: home, Environ: map[string]string{}})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if res.Config.Gateway.ControlPlane.Enabled != tc.want {
+				t.Fatalf("Gateway.ControlPlane.Enabled = %v, want %v from YAML",
+					res.Config.Gateway.ControlPlane.Enabled, tc.want)
+			}
+			if err := res.Config.Validate(); err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
 	}
 }
 

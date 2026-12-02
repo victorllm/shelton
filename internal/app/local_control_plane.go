@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"shelton/internal/approval"
 	"shelton/internal/command"
@@ -150,11 +149,9 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 
-	p.gate.setPrincipal(principal.ID)
 	effect := &localCommandEffect{}
-	result, err := p.service.Execute(
-		context.WithValue(ctx, localCommandEffectKey{}, effect),
-		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding})
+	result, err := p.execute(ctx,
+		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding}, effect)
 	if err != nil {
 		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
@@ -194,6 +191,20 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		}
 	}
 	return response, nil
+}
+
+// execute runs the shared command service with the verified identity and a
+// per-call effect. The approval principal travels in the context, so concurrent
+// local and external commands never share mutable identity state.
+func (p *localCommandPlane) execute(ctx context.Context, request gateway.CommandRequest,
+	effect *localCommandEffect,
+) (gateway.CommandResult, error) {
+	if effect == nil {
+		effect = &localCommandEffect{}
+	}
+	ctx = context.WithValue(ctx, localCommandEffectKey{}, effect)
+	ctx = withApprovalPrincipal(ctx, request.Principal.ID)
+	return p.service.Execute(ctx, request)
 }
 
 func (p *localCommandPlane) handleNew(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
@@ -305,26 +316,25 @@ func (s localCommandState) CommandSessionState(_ context.Context, sessionKey str
 	return gateway.CommandSessionState{Running: busy, Queued: managed.actor.Pending()}, nil
 }
 
+// approvalPrincipalKey carries the verified principal for one command call.
+// The gate never stores identity in a shared field: local and external planes
+// share one gate, and concurrent approvals must stay isolated.
+type approvalPrincipalKey struct{}
+
+func withApprovalPrincipal(ctx context.Context, principalID string) context.Context {
+	return context.WithValue(ctx, approvalPrincipalKey{}, principalID)
+}
+
+func approvalPrincipalFromContext(ctx context.Context) string {
+	principalID, _ := ctx.Value(approvalPrincipalKey{}).(string)
+	return principalID
+}
+
 // runtimeApprovalGate binds approval decisions to a session key and the
-// verified local principal. approval.Broker remains the only decision point;
-// this gate is the session/principal membership check in front of it.
+// verified principal. approval.Broker remains the only decision point; this
+// gate is the session/principal membership check in front of it.
 type runtimeApprovalGate struct {
 	runtime *Runtime
-
-	mu          sync.Mutex
-	principalID string
-}
-
-func (g *runtimeApprovalGate) setPrincipal(principalID string) {
-	g.mu.Lock()
-	g.principalID = principalID
-	g.mu.Unlock()
-}
-
-func (g *runtimeApprovalGate) currentPrincipal() string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.principalID
 }
 
 // PendingApprovals lists only approvals whose session segment belongs to the
@@ -334,10 +344,10 @@ func (g *runtimeApprovalGate) PendingApprovals(ctx context.Context, sessionKey s
 		return nil, gateway.WrapError(gateway.ErrorCodeInternal, "app.local_command.approval",
 			"context ended before listing approvals", err)
 	}
-	principalID := g.currentPrincipal()
+	principalID := approvalPrincipalFromContext(ctx)
 	if principalID == "" {
 		return nil, gateway.NewError(gateway.ErrorCodeUnauthorized, "app.local_command.approval",
-			"local principal has not been resolved")
+			"principal has not been verified for this call")
 	}
 	managed := g.runtime.lookupSession(sessionKey)
 	if managed == nil {
@@ -370,14 +380,14 @@ func (g *runtimeApprovalGate) ResolveApproval(ctx context.Context, sessionKey, p
 		return gateway.CommandApprovalDecision{}, gateway.WrapError(gateway.ErrorCodeInternal, op,
 			"context ended before resolving the approval", err)
 	}
-	if principalID == "" || principalID != g.currentPrincipal() {
+	if principalID == "" || principalID != approvalPrincipalFromContext(ctx) {
 		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
-			"approval does not belong to the verified local principal")
+			"approval does not belong to the verified principal")
 	}
 	managed := g.runtime.lookupSession(sessionKey)
 	if managed == nil {
 		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
-			"no such local session")
+			"no such session")
 	}
 	known := managed.knownSessionIDs()
 	request, found := findPendingApproval(g.runtime.approvals.Pending(), approvalID)

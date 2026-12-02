@@ -96,24 +96,51 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}()
 	}
 
-	messaging, err := startGateway(ctx, runtime)
-	if err != nil {
-		return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
-	}
-	defer func() {
-		if err := stopGateway(messaging); err != nil {
-			fmt.Fprintf(errOut, "shelton serve: gateway shutdown: %v\n", err)
+	// External channels have exactly one owner. With the flag on they hand
+	// every verified event to the durable inbox and the legacy routers are not
+	// started at all; with it off the v1.0 routing path is untouched.
+	var (
+		messaging    *gatewayRunner
+		plane        *localCommandPlane
+		controlPlane *gatewayControlPlane
+	)
+	if runtime.cfg.Gateway.ControlPlane.Enabled {
+		plane, err = newLocalCommandPlane(runtime)
+		if err != nil {
+			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
 		}
-	}()
+		controlPlane, err = startGatewayControlPlane(ctx, runtime, plane)
+		if err != nil {
+			return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
+		}
+		defer func() {
+			if err := controlPlane.stop(); err != nil {
+				fmt.Fprintf(errOut, "shelton serve: gateway control plane shutdown: %v\n", err)
+			}
+		}()
+	} else {
+		messaging, err = startGateway(ctx, runtime)
+		if err != nil {
+			return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
+		}
+		defer func() {
+			if err := stopGateway(messaging); err != nil {
+				fmt.Fprintf(errOut, "shelton serve: gateway shutdown: %v\n", err)
+			}
+		}()
+	}
 
 	// Durable outbound delivery belongs to the control plane. It starts after
-	// the adapters so outbox senders wrap a live Delivery, and before cron so
+	// the adapters so outbox senders target a live channel, and before cron so
 	// recovered results can send immediately. While the flag is off the legacy
 	// gateway deliverer stays authoritative and no outbox worker runs.
 	var outbox *outboxRuntime
 	if runtime.cfg.Gateway.ControlPlane.Enabled {
 		var senders gateway.OutboxSenderResolver
-		if messaging != nil {
+		switch {
+		case controlPlane != nil:
+			senders = controlPlane
+		case messaging != nil:
 			senders = messaging
 		}
 		outbox, err = startOutbox(ctx, runtime, senders)
@@ -170,16 +197,14 @@ func Serve(parent context.Context, options ServeOptions) error {
 
 	// The Local API only routes through the unified command service when the
 	// control plane is enabled. While the flag is off, the old protocol stays
-	// authoritative and the command endpoint is not advertised.
+	// authoritative and the command endpoint is not advertised. The plane is
+	// shared with the external gateway so both entries derive identity from the
+	// same resolvers.
 	var (
 		commands localapi.CommandRuntime
 		limiter  inboundLimiterStats
 	)
-	if runtime.cfg.Gateway.ControlPlane.Enabled {
-		plane, err := newLocalCommandPlane(runtime)
-		if err != nil {
-			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
-		}
+	if plane != nil {
 		commands = plane
 		limiter = plane.limiter
 	}
@@ -191,13 +216,14 @@ func Serve(parent context.Context, options ServeOptions) error {
 		Version:  options.Version,
 		Logger:   runtime.Logger(),
 		Health: healthReporter{
-			runtime:      runtime,
-			gateway:      messaging,
-			scheduler:    scheduler,
-			controlPlane: runtime.cfg.Gateway.ControlPlane.Enabled,
-			outbox:       outbox,
-			recovery:     recovery,
-			limiter:      limiter,
+			runtime:          runtime,
+			gateway:          messaging,
+			scheduler:        scheduler,
+			controlPlane:     runtime.cfg.Gateway.ControlPlane.Enabled,
+			controlPlaneLive: controlPlane,
+			outbox:           outbox,
+			recovery:         recovery,
+			limiter:          limiter,
 		},
 		Dashboard: dash,
 	})
@@ -250,6 +276,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 		if err := stopOutbox(outbox); err != nil {
 			runtime.Logger().Warn("outbox shutdown",
+				observability.Component("app.serve"),
+				observability.Err(err))
+		}
+		if err := controlPlane.stop(); err != nil {
+			runtime.Logger().Warn("gateway control plane shutdown",
 				observability.Component("app.serve"),
 				observability.Err(err))
 		}

@@ -12,13 +12,10 @@ import (
 
 	"shelton/internal/config"
 	"shelton/internal/gateway"
-	"shelton/internal/gateway/pairing"
-	"shelton/internal/gateway/platform/telegram"
 	"shelton/internal/gateway/platform/webhook"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/security"
 )
 
 const (
@@ -207,15 +204,19 @@ func (g *gatewayRunner) Deliver(ctx context.Context, platform, chatID, threadID,
 	return delivery.SendText(ctx, chatID, threadID, "", text)
 }
 
-// startGateway starts the configured messaging adapters. It returns nil without
-// an error when no adapter is enabled. Startup fails fast for an enabled
-// adapter with missing credentials so `shelton serve` does not run half-alive.
+// startGateway starts the configured messaging adapters on the legacy v1
+// routing path. It returns nil without an error when no adapter is enabled.
+// Startup fails fast for an enabled adapter with missing credentials so
+// `shelton serve` does not run half-alive.
 func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error) {
 	if runtime == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway", "runtime is nil")
 	}
-	cfg := runtime.Config()
-	if cfg == nil || !cfg.Gateway.Enabled {
+	specs, err := enabledChannelSpecs(runtime)
+	if err != nil {
+		return nil, err
+	}
+	if len(specs) == 0 {
 		return nil, nil
 	}
 
@@ -223,112 +224,33 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 		deliveries: make(map[gateway.Platform]*gateway.Delivery),
 		senders:    make(map[string]gateway.OutboxSender),
 	}
-	if cfg.Gateway.Telegram.Enabled {
-		router, delivery, err := startTelegramGateway(ctx, runtime)
-		if err != nil {
-			return nil, err
-		}
-		runner.routers = append(runner.routers, router)
-		runner.deliveries[gateway.PlatformTelegram] = delivery
-		runner.senders[string(gateway.PlatformTelegram)] = newDeliveryOutboxSender(string(gateway.PlatformTelegram), delivery)
-	}
-	if cfg.Gateway.Webhook.Enabled {
-		router, delivery, err := startWebhookGateway(ctx, runtime)
+	for _, spec := range specs {
+		router, delivery, err := startLegacyRouter(ctx, runtime, spec)
 		if err != nil {
 			stopRouters(runner.routers)
 			return nil, err
 		}
 		runner.routers = append(runner.routers, router)
-		runner.deliveries[gateway.PlatformWebhook] = delivery
-		runner.senders[string(gateway.PlatformWebhook)] = newDeliveryOutboxSender(string(gateway.PlatformWebhook), delivery)
-	}
-	if len(runner.routers) == 0 {
-		return nil, nil
+		runner.deliveries[spec.platform] = delivery
+		runner.senders[strings.ToLower(spec.channel)] = newDeliveryOutboxSender(spec.channel, delivery)
 	}
 	return runner, nil
 }
 
-func stopRouters(routers []*gateway.Router) {
-	ctx, cancel := context.WithTimeout(context.Background(), gatewayStopTimeout)
-	defer cancel()
-	for _, router := range routers {
-		_ = router.Stop(ctx)
-	}
-}
-
-func startTelegramGateway(ctx context.Context, runtime *Runtime) (*gateway.Router, *gateway.Delivery, error) {
-	cfg := runtime.Config()
-	tokenEnv := strings.TrimSpace(cfg.Gateway.Telegram.TokenEnv)
-	token := strings.TrimSpace(runtime.env[tokenEnv])
-	if token == "" {
-		return nil, nil, model.NewError(model.CodeInvalidInput, "app.gateway",
-			fmt.Sprintf("gateway.telegram is enabled but %s is empty; set it in the profile .env", tokenEnv))
-	}
-
-	workspace := strings.TrimSpace(cfg.Agent.Workspace)
-	absoluteWorkspace, err := filepath.Abs(workspace)
-	if err != nil {
-		return nil, nil, model.WrapErrorf(model.CodeInvalidInput, "app.gateway", err,
-			"agent.workspace %q", workspace)
-	}
-	if info, err := os.Stat(absoluteWorkspace); err != nil || !info.IsDir() {
-		return nil, nil, model.NewError(model.CodeInvalidInput, "app.gateway",
-			fmt.Sprintf("agent.workspace %q is not a directory", cfg.Agent.Workspace))
-	}
-
-	// Media roots intentionally use no extra protected list: containment plus
-	// symlink resolution constrain reads to these exact directories, and the
-	// outbound parser additionally blocks credential-looking file names.
-	workspaceGuard, err := security.NewPathGuard(absoluteWorkspace, []string{})
-	if err != nil {
-		return nil, nil, model.WrapError(model.CodeInvalidInput, "app.gateway.media", err)
-	}
-	artifactsGuard, err := security.NewPathGuard(runtime.Paths().ArtifactsDir(), []string{})
-	if err != nil {
-		return nil, nil, model.WrapError(model.CodeInternal, "app.gateway.media", err)
-	}
-
-	var pairingStore gateway.PairingStore
-	if cfg.Gateway.Pairing.Enabled {
-		store, err := pairing.Open(runtime.Paths().PairingFile())
-		if err != nil {
-			return nil, nil, model.WrapError(model.CodeInternal, "app.gateway.pairing", err)
-		}
-		pairingStore = store
-	}
-
-	adapter, err := telegram.New(telegram.Options{
-		Token:               token,
-		GroupRequireMention: cfg.Gateway.Telegram.GroupRequireMention,
-		Logger:              runtime.Logger(),
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	authorizer := gateway.NewAuthorizer(gateway.AuthOptions{
-		Platform:      string(gateway.PlatformTelegram),
-		AllowAllUsers: cfg.Gateway.Telegram.AllowAllUsers,
-		AllowedUsers:  cfg.Gateway.Telegram.AllowedUsers,
-		// default_deny=false is the documented opt-out from the final deny rule;
-		// the default stays true so an unconfigured gateway rejects everyone.
-		GlobalAllowAllUsers: cfg.Gateway.AllowAllUsers || !cfg.Gateway.DefaultDeny,
-		GlobalAllowedUsers:  cfg.Gateway.AllowedUsers,
-		PairingEnabled:      cfg.Gateway.Pairing.Enabled,
-	}, pairingStore)
-	delivery := gateway.NewDelivery(adapter, runtime.Logger())
-	inboxDir, err := secureInboxDir(absoluteWorkspace)
-	if err != nil {
-		return nil, nil, err
-	}
+// startLegacyRouter wires one spec into the v1 Router. The control plane uses
+// PlatformChannel instead; both share the same spec construction.
+func startLegacyRouter(ctx context.Context, runtime *Runtime,
+	spec *externalChannelSpec,
+) (*gateway.Router, *gateway.Delivery, error) {
 	router, err := gateway.NewRouter(gateway.RouterOptions{
-		Platform:   gateway.PlatformTelegram,
-		Adapter:    adapter,
+		Platform:   spec.platform,
+		Adapter:    spec.adapter,
 		Runtime:    gatewayRuntime{runtime: runtime},
-		Authorizer: authorizer,
-		Delivery:   delivery,
-		Logger:     runtime.Logger(),
-		InboxDir:   inboxDir,
-		MediaRoots: []*security.PathGuard{workspaceGuard, artifactsGuard},
+		Authorizer: spec.authorizer,
+		Delivery:   spec.delivery,
+		Logger:     spec.logger,
+		InboxDir:   spec.inboxDir,
+		MediaRoots: spec.mediaRoots,
 		Audit:      runtime.audit,
 	})
 	if err != nil {
@@ -340,82 +262,30 @@ func startTelegramGateway(ctx context.Context, runtime *Runtime) (*gateway.Route
 	}
 	runtime.Logger().Info("gateway adapter started",
 		observability.Component("app.gateway"),
-		slog.String("platform", string(gateway.PlatformTelegram)))
-	return router, delivery, nil
+		slog.String("platform", string(spec.platform)))
+	return router, spec.delivery, nil
 }
 
-func startWebhookGateway(ctx context.Context, runtime *Runtime) (*gateway.Router, *gateway.Delivery, error) {
-	cfg := runtime.Config()
-	secretEnv := strings.TrimSpace(cfg.Gateway.Webhook.SharedSecretEnv)
-	if secretEnv == "" {
-		return nil, nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
-			"gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
+func stopRouters(routers []*gateway.Router) {
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayStopTimeout)
+	defer cancel()
+	for _, router := range routers {
+		_ = router.Stop(ctx)
 	}
-	secret := runtime.env[secretEnv]
-	if strings.TrimSpace(secret) == "" || len(secret) < webhook.MinSecretBytes {
-		return nil, nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
-			fmt.Sprintf("gateway.webhook is enabled but %s is missing or shorter than %d bytes; set it in the profile .env",
-				secretEnv, webhook.MinSecretBytes))
-	}
-	routes, err := webhookRoutes(cfg.Gateway.Webhook.Routes)
-	if err != nil {
-		return nil, nil, err
-	}
-	adapter, err := webhook.New(webhook.Options{
-		Listen: cfg.Gateway.Webhook.Listen,
-		Secret: []byte(secret),
-		Routes: routes,
-		Logger: runtime.Logger(),
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	authorizer := gateway.NewAuthorizer(gateway.AuthOptions{
-		Platform: string(gateway.PlatformWebhook),
-		// HMAC verification happens in the adapter before routing. The shared
-		// secret is the credential, and every session is operator-configured.
-		AllowAllUsers: true,
-	}, nil)
-	delivery := gateway.NewDelivery(adapter, runtime.Logger())
-	router, err := gateway.NewRouter(gateway.RouterOptions{
-		Platform:   gateway.PlatformWebhook,
-		Adapter:    adapter,
-		Runtime:    gatewayRuntime{runtime: runtime},
-		Authorizer: authorizer,
-		Delivery:   delivery,
-		Logger:     runtime.Logger(),
-		// No inbox and no media roots: webhook callbacks carry JSON text and
-		// must never receive local files or absolute paths.
-		Audit: runtime.audit,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := router.Start(ctx); err != nil {
-		router.Close()
-		return nil, nil, err
-	}
-	runtime.Logger().Info("gateway adapter started",
-		observability.Component("app.gateway"),
-		slog.String("platform", string(gateway.PlatformWebhook)))
-	return router, delivery, nil
 }
 
 func webhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) {
 	converted := make([]webhook.Route, 0, len(routes))
 	for _, route := range routes {
-		chatType := gateway.ChatType(strings.TrimSpace(route.ChatType))
-		if chatType == "" {
-			chatType = gateway.ChatPrivate
-		}
-		if !chatType.Valid() {
+		routesChatType := routesChatTypeOrDefault(route.ChatType)
+		if !routesChatType.Valid() {
 			return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
 				fmt.Sprintf("route %q has unsupported chat_type %q", route.Path, route.ChatType))
 		}
 		converted = append(converted, webhook.Route{
 			Path:        route.Path,
 			ChatID:      route.ChatID,
-			ChatType:    chatType,
+			ChatType:    routesChatType,
 			ThreadID:    route.ThreadID,
 			UserID:      route.UserID,
 			UserName:    route.UserName,
@@ -423,6 +293,14 @@ func webhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) 
 		})
 	}
 	return converted, nil
+}
+
+func routesChatTypeOrDefault(value string) gateway.ChatType {
+	chatType := gateway.ChatType(strings.TrimSpace(value))
+	if chatType == "" {
+		return gateway.ChatPrivate
+	}
+	return chatType
 }
 
 // secureInboxDir creates the workspace attachment inbox and refuses a path

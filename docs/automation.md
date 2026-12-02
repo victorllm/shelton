@@ -86,8 +86,8 @@ shelton cron add report \
 `--deliver-platform` 支持 `telegram` 和 `webhook`；`--deliver-chat` 是目标 chat
 id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`。
 
-`gateway.control_plane.enabled=false`（开发期默认）时，投递依赖对应 gateway
-在启动时可用，不可用只记录警告，进程退出后未投递结果不恢复。
+`gateway.control_plane.enabled=false`（v1.1.0 的回滚路径）时，投递依赖对应
+gateway 在启动时可用，不可用只记录警告，进程退出后未投递结果不恢复。
 
 `gateway.control_plane.enabled=true` 时，cron 结果作为 `cron` internal origin
 事件交给 Gateway：系统 principal（无 scope）解析 job 级 binding，结果先写入
@@ -204,8 +204,8 @@ id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`�
 - 只包含 summary，不包含子会话完整 transcript；
 - 如果用户不再继续对话，结果停在 `subagent_jobs`。
 
-`gateway.control_plane.enabled=false`（开发期默认）时，通知由 subagent manager
-直接原子写入父会话（`subagent_jobs.delivered_at` 标记已投递）。
+`gateway.control_plane.enabled=false`（v1.1.0 的回滚路径）时，通知由 subagent
+manager 直接原子写入父会话（`subagent_jobs.delivered_at` 标记已投递）。
 
 `gateway.control_plane.enabled=true` 时，通知作为 `subagent` internal origin
 事件先进入持久 gateway inbox：系统 principal（无 scope）解析到父会话 key 的

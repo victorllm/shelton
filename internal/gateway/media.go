@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"shelton/internal/observability"
 	"shelton/internal/security"
@@ -128,17 +130,57 @@ func sensitiveMediaName(name string) bool {
 	return strings.Contains(lower, "secret") || strings.Contains(lower, "credential")
 }
 
-// prepareInbound downloads allowed attachments into the workspace inbox and
-// prefixes the user message with bounded, clearly untrusted annotations.
-func (r *Router) prepareInbound(ctx context.Context, event MessageEvent, text string) (string, error) {
+// MediaMount names one outbound media root. Envelope attachment refs use
+// "<prefix>/<relative path>"; the Channel resolves the relative path under
+// Guard, so the reference never carries an absolute host path.
+type MediaMount struct {
+	Prefix string
+	Guard  *security.PathGuard
+}
+
+// InboundAttachmentOptions configures PrepareInboundAttachments. Zero byte
+// limits and a zero timeout select the documented gateway defaults.
+type InboundAttachmentOptions struct {
+	Fetcher         AttachmentFetcher
+	InboxDir        string
+	ImageBytes      int64
+	DocumentBytes   int64
+	DownloadTimeout time.Duration
+	Logger          *slog.Logger
+}
+
+// PrepareInboundAttachments downloads allowed attachments into InboxDir and
+// prefixes the user message with bounded, clearly untrusted annotations. It is
+// shared by the legacy Router and the control-plane inbox handler so an
+// attachment reaches the agent identically on both paths.
+func PrepareInboundAttachments(ctx context.Context, event MessageEvent, text string,
+	options InboundAttachmentOptions,
+) (string, error) {
 	if len(event.Attachments) == 0 {
 		return text, nil
 	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	imageBytes := options.ImageBytes
+	if imageBytes <= 0 {
+		imageBytes = defaultImageLimit
+	}
+	documentBytes := options.DocumentBytes
+	if documentBytes <= 0 {
+		documentBytes = defaultDocumentLimit
+	}
+	downloadTimeout := options.DownloadTimeout
+	if downloadTimeout <= 0 {
+		downloadTimeout = defaultDownloadTimeout
+	}
+	inboxDir := strings.TrimSpace(options.InboxDir)
 	notes := make([]string, 0, len(event.Attachments))
 	for index, attachment := range event.Attachments {
-		limit := r.documentBytes
+		limit := documentBytes
 		if attachment.Kind == AttachmentImage {
-			limit = r.imageBytes
+			limit = imageBytes
 		}
 		note := fmt.Sprintf("[attachment %d: %s", index+1, attachment.Kind)
 		if name := strings.TrimSpace(attachment.FileName); name != "" {
@@ -147,33 +189,33 @@ func (r *Router) prepareInbound(ctx context.Context, event MessageEvent, text st
 		if attachment.Size > 0 {
 			note += fmt.Sprintf(" (%d bytes)", attachment.Size)
 		}
-		if r.inboxDir == "" || r.fetcher == nil {
+		if inboxDir == "" || options.Fetcher == nil {
 			notes = append(notes, note+" - not downloaded]")
 			continue
 		}
-		if err := os.MkdirAll(r.inboxDir, 0o700); err != nil {
-			r.logger.Warn("could not create the gateway inbox",
-				observability.Component("gateway.router"),
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			logger.Warn("could not create the gateway inbox",
+				observability.Component("gateway.media"),
 				observability.Err(err))
 			notes = append(notes, note+" - could not save]")
 			continue
 		}
-		file, path, err := createInboxFile(r.inboxDir,
+		file, path, err := createInboxFile(inboxDir,
 			fmt.Sprintf("%s-%d-%s", safeName(event.MessageID), index+1,
 				safeName(attachment.FileName)))
 		if err != nil {
 			notes = append(notes, note+" - could not save]")
 			continue
 		}
-		downloadCtx, cancel := context.WithTimeout(ctx, r.downloadTimeout)
-		written, fetchErr := r.fetcher.FetchAttachment(downloadCtx, attachment, file, limit)
+		downloadCtx, cancel := context.WithTimeout(ctx, downloadTimeout)
+		written, fetchErr := options.Fetcher.FetchAttachment(downloadCtx, attachment, file, limit)
 		cancel()
 		closeErr := file.Close()
 		if fetchErr != nil || closeErr != nil {
 			_ = os.Remove(path)
 			if fetchErr != nil && ctx.Err() == nil {
-				r.logger.Warn("could not download a gateway attachment",
-					observability.Component("gateway.router"),
+				logger.Warn("could not download a gateway attachment",
+					observability.Component("gateway.media"),
 					observability.Err(fetchErr))
 			}
 			notes = append(notes, note+" - download failed]")
@@ -187,6 +229,122 @@ func (r *Router) prepareInbound(ctx context.Context, event MessageEvent, text st
 		return prefix + "\n\nNo caption was provided.", nil
 	}
 	return prefix + "\n\n" + text, nil
+}
+
+// ParseOutboundContent extracts standalone local file paths from assistant
+// text and turns them into envelope attachment references under the configured
+// media mounts. Paths outside every mount, oversized files and credential-like
+// names stay in the text or are ignored; they never become references.
+func ParseOutboundContent(text string, mounts []MediaMount, imageBytes, documentBytes int64) (string, []ContentAttachment) {
+	if imageBytes <= 0 {
+		imageBytes = defaultImageLimit
+	}
+	if documentBytes <= 0 {
+		documentBytes = defaultDocumentLimit
+	}
+	if !strings.Contains(text, "\n") && !strings.Contains(text, "/") {
+		return text, nil
+	}
+	forceDocument := strings.Contains(text, "[[as_document]]")
+	text = strings.ReplaceAll(text, "[[as_document]]", "")
+	text = strings.ReplaceAll(text, "[[audio_as_voice]]", "")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+
+	lines := strings.Split(text, "\n")
+	kept := make([]string, 0, len(lines))
+	attachments := make([]ContentAttachment, 0, maxOutboundAttachments)
+	for _, line := range lines {
+		candidate := candidatePath(line)
+		if candidate == "" || len(attachments) >= maxOutboundAttachments {
+			kept = append(kept, line)
+			continue
+		}
+		attachment, ok := resolveOutboundRef(candidate, mounts, imageBytes, documentBytes, forceDocument)
+		if !ok {
+			kept = append(kept, line)
+			continue
+		}
+		attachments = append(attachments, attachment)
+	}
+	cleaned := strings.TrimSpace(strings.Join(kept, "\n"))
+	return cleaned, attachments
+}
+
+func resolveOutboundRef(candidate string, mounts []MediaMount, imageBytes, documentBytes int64,
+	forceDocument bool,
+) (ContentAttachment, bool) {
+	for _, mount := range mounts {
+		if mount.Guard == nil || !validMediaMountPrefix(mount.Prefix) {
+			continue
+		}
+		resolved, err := mount.Guard.Resolve(candidate, security.ReadPath)
+		if err != nil {
+			continue
+		}
+		if sensitiveMediaName(filepath.Base(resolved)) {
+			return ContentAttachment{}, false
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > documentBytes {
+			continue
+		}
+		relative, err := filepath.Rel(mount.Guard.Root(), resolved)
+		if err != nil || relative == "." || relative == ".." ||
+			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			continue
+		}
+		ref := mount.Prefix + "/" + filepath.ToSlash(relative)
+		if err := validateAttachmentRef(ref); err != nil {
+			continue
+		}
+		mimeType := mime.TypeByExtension(filepath.Ext(resolved))
+		kind := ContentAttachmentFile
+		switch {
+		case !forceDocument && info.Size() <= imageBytes &&
+			(strings.HasPrefix(mimeType, "image/") || imageExtension(resolved)):
+			kind = ContentAttachmentImage
+		case !forceDocument && strings.HasPrefix(mimeType, "audio/"):
+			kind = ContentAttachmentAudio
+		case !forceDocument && strings.HasPrefix(mimeType, "video/"):
+			kind = ContentAttachmentVideo
+		}
+		return ContentAttachment{
+			Kind:     kind,
+			Ref:      ref,
+			FileName: filepath.Base(resolved),
+			MIMEType: mimeType,
+			Size:     info.Size(),
+		}, true
+	}
+	return ContentAttachment{}, false
+}
+
+func validMediaMountPrefix(prefix string) bool {
+	if prefix == "" || len(prefix) > 32 {
+		return false
+	}
+	for _, r := range prefix {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// prepareInbound downloads allowed attachments into the workspace inbox and
+// prefixes the user message with bounded, clearly untrusted annotations.
+func (r *Router) prepareInbound(ctx context.Context, event MessageEvent, text string) (string, error) {
+	return PrepareInboundAttachments(ctx, event, text, InboundAttachmentOptions{
+		Fetcher:         r.fetcher,
+		InboxDir:        r.inboxDir,
+		ImageBytes:      r.imageBytes,
+		DocumentBytes:   r.documentBytes,
+		DownloadTimeout: r.downloadTimeout,
+		Logger:          r.logger,
+	})
 }
 
 func createInboxFile(dir, name string) (*os.File, string, error) {

@@ -1,7 +1,8 @@
 # Shelton 文档
 
-> 适用版本：M0–M4-05，v1.0.0（2026-12-02）。本页是文档入口；README 提供最短
-> 上手路径，本目录提供完整参考、运维手册和开发约定。
+> 适用版本：M0–M5，v1.1.0 release candidate（本地同步边界已确认，2026-12-03）。
+> 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
+> 约定。
 
 ## 1. 第一次使用
 
@@ -15,6 +16,8 @@
 | [faq.md](./faq.md) | 常见问题与设计取舍 |
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
+| [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
 
 ## 2. 使用手册
 
@@ -24,7 +27,7 @@
 | [memory.md](./memory.md) | `MEMORY.md`/`USER.md`、格式、上限、冻结与 Curator |
 | [skills.md](./skills.md) | `SKILL.md`、发现、调用、管理、Hub、bundles |
 | [automation.md](./automation.md) | cron 定时任务与子 Agent 委派 |
-| [gateways.md](./gateways.md) | Telegram、Webhook、配对、路由、投递 |
+| [gateways.md](./gateways.md) | Telegram、Webhook、配对、路由、投递；v1.1 持久 inbox/outbox 控制面 |
 | [m2-serve-attach.md](./m2-serve-attach.md) | 常驻运行时、本地 API、attach、崩溃恢复 |
 | [m3-dashboard.md](./m3-dashboard.md) | 本地 Web Dashboard、认证与操作边界 |
 | [m2-session-search.md](./m2-session-search.md) | 跨会话检索、过滤、游标 |

@@ -18,10 +18,12 @@ const (
 	outboxStopTimeout = 10 * time.Second
 )
 
-// outboxRuntime owns the worker goroutine used by the control plane.
+// outboxRuntime owns the worker goroutine used by the control plane and the
+// manager inbound handlers enqueue outbound envelopes into.
 type outboxRuntime struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	manager *gateway.OutboxManager
 }
 
 // startOutbox recovers interrupted sends, launches the outbox worker, and
@@ -64,7 +66,7 @@ func startOutbox(ctx context.Context, runtime *Runtime, senders gateway.OutboxSe
 		return nil, gatewayToModelError("app.outbox", err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	outbox := &outboxRuntime{cancel: cancel, done: make(chan struct{})}
+	outbox := &outboxRuntime{cancel: cancel, done: make(chan struct{}), manager: manager}
 	go func() {
 		defer close(outbox.done)
 		if err := worker.Run(runCtx); err != nil {

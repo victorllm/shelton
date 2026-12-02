@@ -2130,7 +2130,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 ## 26. 架构变更提案：Gateway-centric Personal Agent
 
-> **状态**：设计冻结（M5-00，2026-12-02）；方向、契约、表结构与开关策略已定稿，见 §26.18。代码尚未实现，当前运行行为仍以 §1–§25 为准，落地状态以 `PLAN.md` 为准。
+> **状态**：设计冻结（M5-00，2026-12-02）；方向、契约、表结构与开关策略已定稿，见 §26.18。M5-12 已于 2026-12-03 实现并完成本地验证；§26.18.9 记录用户确认的本地同步边界。落地状态以 `PLAN.md` 为准。
 >
 > **关系**：§13 描述当前“消息平台 Gateway”；本节把它演进为“统一控制面”。未完成迁移前，旧路径继续工作，不删除、不双写。
 
@@ -2140,7 +2140,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 1. 所有入口（CLI、Web、Telegram、Webhook、ACP、cron、subagent）统一经过同一个 Gateway 控制面。
 2. Gateway 统一负责身份、路由、绑定、准入、命令、审批展示与投递。
-3. 所有入站事件先持久化到 durable inbox，所有出站消息先持久化到 durable outbox。
+3. 外部渠道与 internal origin 的入站先持久化到 durable inbox，出站先持久化到 durable outbox；本地同步通道（CLI/attach/Local API）保留请求/响应语义，不写队列（见 §26.18.9）。
 4. 新增入口只需实现 Channel Adapter，不复制命令、审批、投递或 Agent 循环。
 5. 保持 Shelton 的单二进制、单 profile、单进程、单写者与 SQLite canonical state。
 
@@ -2169,7 +2169,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 | 会话权威 | Gateway 管 binding 与 admission；Runtime 管执行 | 控制面与执行面分离 |
 | 状态权威 | Store 是唯一持久化入口；SQLite 仍是 canonical | 不引入第二套真相源 |
 | 入站队列 | durable inbox 是队列记录，Actor mailbox 是投影 | 崩溃可恢复，避免双队列分叉 |
-| 出站队列 | 所有出站先写 durable outbox | 不丢回复、可重试、可审计 |
+| 出站队列 | 外部渠道与 internal origin 的出站先写 durable outbox；本地同步响应直接返回 | 不丢外部回复、可重试、可审计；本地保留低延迟协议 |
 | cron/subagent | internal origin，不是外部 channel | 复用同一准入/投递，但不伪装成用户通道 |
 | 本地 API | 保留协议，内部变成 local channel | attach/Web/脚本无感迁移 |
 | ACP/Web | 瘦客户端 / shell | 不复制 runtime，不直接写 DB |
@@ -2189,7 +2189,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 | Canonical messages | Store | 只允许 Runtime/Store 写消息表 |
 | 审批决策 | `approval.Broker` | 策略与硬黑名单仍在 approval 侧 |
 | 审批展示与回收 | Gateway | 路由到来源通道；无交互通道走 headless 策略 |
-| 出站格式化、重试、去重 | Gateway / Channel | 所有出站先经过 outbox |
+| 出站格式化、重试、去重 | Gateway / Channel | 外部渠道与 internal origin 的出站先经过 outbox；本地同步响应例外 |
 | 恢复扫描 | Gateway + Runtime + Store | inbox/outbox 扫描在 Gateway；turn 恢复在 Runtime/Store |
 
 #### Gateway 负责
@@ -2197,11 +2197,11 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 - Channel 注册、生命周期、能力协商与健康状态。
 - Principal 解析、授权、限流与幂等检查。
 - Binding 解析与 session 路由。
-- 入站 inbox 入账、准入模式、排队/拒绝/过期。
-- 命令解析与命令服务；命令可绕过排队，但仍记录 inbox。
+- 外部渠道与 internal origin 的入站 inbox 入账、准入模式、排队/拒绝/过期。
+- 命令解析与命令服务；外部命令可绕过排队，但仍记录 inbox；本地同步命令面例外（§26.18.9）。
 - 审批请求/决定的通道路由与展示。
 - 订阅 Runtime 事件并扇出到来源通道。
-- 出站 outbox 入账、格式化、重试、去重、死信。
+- 外部渠道与 internal origin 的出站 outbox 入账、格式化、重试、去重、死信。
 - Gateway 审计事件与指标。
 
 #### Gateway 不负责
@@ -2386,7 +2386,7 @@ Channel 分两类：
 
 ### 26.8 Inbox 状态机
 
-Inbox 是**入站事件的队列记录**。每个入站事件一行；Actor 的内存 mailbox 只是它的投影。
+Inbox 是**外部渠道与 internal origin 入站事件的队列记录**。每个持久化入站事件一行；Actor 的内存 mailbox 只是它的投影。本地同步通道不写 inbox（见 §26.18.9）。
 
 | 状态 | 含义 | 允许的下一状态 |
 |---|---|---|
@@ -2413,12 +2413,12 @@ received ──▶ admitted ──▶ queued ──▶ dispatched ──▶ runn
 
 不变量：
 
-1. 每个入站事件一行；`idempotency_key` 唯一，重复事件返回已有状态。
-2. 入站持久化成功后才向平台 ack；webhook 返回 202/2xx 也以持久化为准。
+1. 每个持久化入站事件一行；`idempotency_key` 唯一，重复事件返回已有状态。
+2. 外部入站持久化成功后才向平台 ack；webhook 返回 202/2xx 也以持久化为准；本地同步请求不适用。
 3. 终态不可变；重试由新事件或显式恢复流程产生，不原地复活。
 4. `dispatched` / `running` 在崩溃恢复时进入 `unknown`，不能默认重跑。
 5. `unknown` 的和解依赖 turn/tool 审计与副作用记录；非幂等动作不得自动重试。
-6. 命令与审批可绕过排队，但仍写 inbox 行并进入终态；它们使用更高优先级。
+6. 外部渠道的命令与审批可绕过排队，但仍写 inbox 行并进入终态；它们使用更高优先级。本地同步命令面例外，见 §26.18.9。
 7. 队列有界；满时返回明确的 `rejected` 或背压提示，不无限增长。
 
 准入模式：
@@ -2440,7 +2440,7 @@ received ──▶ admitted ──▶ queued ──▶ dispatched ──▶ runn
 
 ### 26.9 Outbox 状态机
 
-Outbox 是**所有出站投递的持久队列**。任何最终回复、审批请求、cron 结果、子 Agent 通知都必须先入 outbox，再发送。
+Outbox 是**外部渠道与 internal origin 出站投递的持久队列**。任何外部最终回复、审批请求、cron 结果、子 Agent 通知都必须先入 outbox，再发送；本地同步通道的响应不写 outbox（见 §26.18.9）。
 
 | 状态 | 含义 | 允许的下一状态 |
 |---|---|---|
@@ -2464,7 +2464,7 @@ pending ──▶ sending ──▶ sent
 
 不变量：
 
-1. 所有出站先写 outbox；发送成功后写 receipt；不允许“先发后记”。
+1. 外部渠道与 internal origin 的所有出站先写 outbox；发送成功后写 receipt；不允许“先发后记”。本地同步通道以 HTTP/SSE/REPL 返回值为送达语义，不写 outbox；该例外见 §26.18.9。
 2. `sending` 使用租约/owner 防重复领取；租约过期进入 `unknown` 或按 channel 幂等能力回到 `retry_wait`。
 3. 不承诺 exactly-once；目标是 **at-least-once + 幂等**。平台支持 receipt/幂等键时做收敛。
 4. 发送失败分类：可重试（限流/网络/5xx）、永久（认证/格式/目标不存在）、不确定（超时/崩溃）。
@@ -2636,12 +2636,12 @@ Gateway 统一产生：
 ### 26.15 验收标准
 
 1. 所有入口都产生统一 Envelope，带 principal、binding、idempotency key。
-2. 所有出站都先写 outbox；没有绕过 outbox 的发送路径。
+2. 外部渠道与 internal origin 的所有出站都先写 outbox；没有绕过 outbox 的发送路径。本地同步通道的请求/响应不写 inbox/outbox，作为 2026-12-03 用户确认的边界（见 §26.18.9）。
 3. 所有命令经过统一 Command Service；CLI/Telegram/ACP 行为一致。
 4. 所有审批经过统一 Presenter；Broker 仍是唯一决策点。
 5. cron/subagent 结果经过 Gateway/outbox，不再直接调用平台投递。
 6. ACP/Web 不拥有独立 DB 或独立 Agent 循环。
-7. 崩溃恢复后：入站不丢、非幂等副作用不重复、最终回复可恢复。
+7. 崩溃恢复后：外部渠道与 internal origin 的入站不丢、非幂等副作用不重复、最终回复可恢复；本地同步请求不在该保证内。
 8. 新增 channel 只需实现 adapter，不改 Gateway Core。
 9. 现有 CLI、Telegram、Webhook 行为不回归；`make check`、race、crash/soak 测试通过。
 10. 安全语料覆盖：伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏。
@@ -2676,8 +2676,8 @@ Gateway 统一产生：
 
 > **状态**：已定稿。用户已确认：M5 按全量 M5-00..M5-12 推进；迁移 0005
 > 新增 5 张 gateway 表；开发期 `gateway.control_plane.enabled` 默认
-> `false`，v1.1.0 发布时默认 `true`，仍可关闭开关回滚。实现状态以
-> `PLAN.md` 为准。
+> `false`，v1.1.0 发布时默认 `true`，仍可关闭开关回滚。2026-12-03 增加
+> §26.18.9，记录用户确认的本地同步通道边界。实现状态以 `PLAN.md` 为准。
 
 #### 26.18.1 功能开关与回滚边界
 
@@ -2692,7 +2692,7 @@ gateway:
 | 开关 | 行为 |
 |---|---|
 | `false` | 旧 CLI/attach/Local API/Telegram/Webhook/cron/subagent 路径保持权威；不启动 inbox/outbox worker、Local Channel 与 internal origin；新表保留但只读/不写；不得双写 |
-| `true` | 入口产生 Envelope 并写 inbox；出站写 outbox；Channel/Command/internal origin 使用新路径；同一组件只允许一条写 canonical messages 的路径 |
+| `true` | 外部渠道与 internal origin 的入口产生 Envelope 并写 inbox；其出站写 outbox；本地同步通道产生 Envelope、经统一 Command Service/审批，但保留请求/响应语义且不写队列（§26.18.9）；Channel/Command/internal origin 使用新路径；同一组件只允许一条写 canonical messages 的路径 |
 
 回滚：把 `enabled` 设为 `false` 后重启即可回到旧路径；inbox/outbox 行不删除，
 保留的 `pending`/`unknown` 由后续版本或人工处理。迁移与表结构不回滚，旧代码
@@ -2849,8 +2849,8 @@ JSON 为 TEXT。gateway 表之间使用逻辑引用，不向 canonical 表加外
    `unified`；Telegram 私聊 `isolated`，群组不自动合并；跨 principal 复用
    必须显式授权并审计。
 2. **命令/审批优先级**：approval 与 `/stop` 最高；`/status` 等只读命令次之；
-   普通用户消息再次；cron/subagent bulk 最低。命令/审批可绕过排队，但仍写
-   inbox 并进入终态。
+   普通用户消息再次；cron/subagent bulk 最低。外部渠道的命令/审批可绕过排队，
+   但仍写 inbox 并进入终态；本地同步命令面例外，见 §26.18.9。
 3. **Outbox 租约与重试**：采用 §26.18.4 默认值；按 channel 可配置，但必须有
    界；不承诺 exactly-once。
 4. **`gateway_events` 保留期**：7 天且最多 100,000 行，按批清理，不作为
@@ -2872,6 +2872,26 @@ JSON 为 TEXT。gateway 表之间使用逻辑引用，不向 canonical 表加外
 - 删除旧路径留到 v1.2 单独评审，不与 v1.1 功能迁移同批删除。
 - v1.1 发布同时验证开关关闭回归与开启验收；若开启路径未过门禁，发布默认值
   保持 `false` 并记录偏差。
+
+#### 26.18.9 本地同步通道边界（2026-12-03 用户确认）
+
+CLI/attach/Local API 保留 v1.0 的同步请求/响应协议：
+
+- 入站规范化为 Envelope，经 Local Channel、Principal/Binding 解析与统一
+  Command Service；不创建 `gateway_inbox` 行。
+- 命令结果、助手回复与审批展示直接通过 HTTP/SSE/REPL 返回；不写
+  `gateway_outbox`。
+- 外部渠道与 cron/subagent 的持久 inbox/outbox、崩溃恢复、幂等与重试保证
+  不适用于本地同步请求/响应。
+
+理由：本地传输没有持久投递地址；同步响应已提供送达/失败语义，写入 outbox
+会引入重复投递、孤儿行与协议改造，且入站队列不能为已同步完成的请求提供额外
+恢复。该边界不改变本地路径的身份校验、binding、命令、审批与安全策略。
+
+影响：`gateway.control_plane.enabled=true` 不再字面满足 §26.15 第 2 条对本地
+路径的“所有出站”要求；§26.1/§26.9/§26.15 已按此限定。若未来需要本地断线
+重放或多客户端投递，应在 v1.2 增加 local delivery cursor/ack/replay，而不是
+把同步回复直接塞入 outbox。
 
 ---
 

@@ -155,6 +155,10 @@ type PlatformChannelOptions struct {
 	// references only; the actual path is resolved here, under PathGuard
 	// containment, and never written back to the outbox or logs.
 	MediaRoots []*security.PathGuard
+	// MediaMounts resolve prefixed references ("<prefix>/<relative path>").
+	// Mounts are consulted before bare MediaRoots so a reference names the
+	// exact root it came from.
+	MediaMounts []MediaMount
 	// Logger defaults to slog.Default.
 	Logger *slog.Logger
 }
@@ -169,6 +173,7 @@ type PlatformChannel struct {
 	adapter      PlatformAdapter
 	capabilities Capabilities
 	mediaRoots   []*security.PathGuard
+	mediaMounts  []MediaMount
 	logger       *slog.Logger
 
 	mu      sync.Mutex
@@ -219,6 +224,12 @@ func NewPlatformChannel(options PlatformChannelOptions) (*PlatformChannel, error
 			roots = append(roots, guard)
 		}
 	}
+	mounts := make([]MediaMount, 0, len(options.MediaMounts))
+	for _, mount := range options.MediaMounts {
+		if mount.Guard != nil && validMediaMountPrefix(mount.Prefix) {
+			mounts = append(mounts, mount)
+		}
+	}
 	return &PlatformChannel{
 		name:         name,
 		account:      account,
@@ -226,6 +237,7 @@ func NewPlatformChannel(options PlatformChannelOptions) (*PlatformChannel, error
 		adapter:      options.Adapter,
 		capabilities: normalizeChannelCapabilities(options.Adapter.Capabilities()),
 		mediaRoots:   roots,
+		mediaMounts:  mounts,
 		logger:       logger,
 		state:        channelStopped,
 	}, nil
@@ -330,6 +342,17 @@ func (c *PlatformChannel) Health() Health {
 // is a structured GATEWAY_UNSUPPORTED failure; Markdown is disabled when the
 // channel does not advertise it.
 func (c *PlatformChannel) Send(ctx context.Context, envelope Envelope) (Receipt, error) {
+	return c.send(ctx, envelope, true)
+}
+
+// SendPlain sends the same envelope without Markdown formatting. The outbox
+// uses it as the parity-preserving fallback when a formatted message is
+// rejected by the platform.
+func (c *PlatformChannel) SendPlain(ctx context.Context, envelope Envelope) (Receipt, error) {
+	return c.send(ctx, envelope, false)
+}
+
+func (c *PlatformChannel) send(ctx context.Context, envelope Envelope, markdown bool) (Receipt, error) {
 	if ctx == nil {
 		return Receipt{}, model.NewError(model.CodeInvalidInput, "gateway.channel.send", "context is nil")
 	}
@@ -365,7 +388,7 @@ func (c *PlatformChannel) Send(ctx context.Context, envelope Envelope) (Receipt,
 		ThreadID:    delivery.Thread,
 		ReplyTo:     envelope.Content.ReplyTo,
 		Text:        text,
-		Markdown:    c.capabilities.Markdown,
+		Markdown:    markdown && c.capabilities.Markdown,
 		Attachments: attachments,
 	}
 	receipt, err := c.adapter.Send(ctx, message)
@@ -409,6 +432,26 @@ func (c *PlatformChannel) outboundAttachments(attachments []ContentAttachment) (
 // one of the configured media roots. Errors never include the raw reference so
 // a rejected escape path cannot leak into logs or delivery receipts.
 func (c *PlatformChannel) resolveOutboundAttachment(attachment ContentAttachment) (string, error) {
+	ref := attachment.Ref
+	for _, mount := range c.mediaMounts {
+		prefix := mount.Prefix + "/"
+		if !strings.HasPrefix(ref, prefix) {
+			continue
+		}
+		relative := strings.TrimPrefix(ref, prefix)
+		if relative == "" {
+			continue
+		}
+		resolved, err := mount.Guard.Resolve(relative, security.ReadPath)
+		if err != nil {
+			continue
+		}
+		if sensitiveMediaName(filepath.Base(resolved)) {
+			return "", NewChannelError(ChannelErrorPermanent,
+				"attachment is sensitive and cannot be sent", nil)
+		}
+		return resolved, nil
+	}
 	for _, guard := range c.mediaRoots {
 		if guard == nil {
 			continue

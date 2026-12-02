@@ -99,6 +99,27 @@ providers:
 	}
 }
 
+// writeChatConfigWithControlPlane writes the minimal chat config and sets the
+// v1.1 gateway switch explicitly. The rollback test uses enabled=false to keep
+// the v1.0 slash-command path under test after the release default flipped.
+func writeChatConfigWithControlPlane(t *testing.T, home, baseURL string, enabled bool) {
+	t.Helper()
+	content := fmt.Sprintf(`config_version: 1
+model:
+  default: local/test-model
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+gateway:
+  control_plane:
+    enabled: %t
+`, baseURL, enabled)
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
 func openChatStore(t *testing.T, home string) *sqlite.Store {
 	t.Helper()
 	store, err := sqlite.Open(context.Background(), filepath.Join(home, "state.db"))
@@ -370,13 +391,13 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 	if result.Turns != 2 {
 		t.Errorf("turns = %d, want 2 (one per session)", result.Turns)
 	}
-	if !strings.Contains(out.String(), "Commands:") || !strings.Contains(out.String(), "/compact") {
+	if !strings.Contains(out.String(), "Shelton commands:") || !strings.Contains(out.String(), "/compact") {
 		t.Errorf("stdout missing /help output: %q", out.String())
 	}
 	if !strings.Contains(out.String(), "nothing to compact") {
 		t.Errorf("stdout missing /compact no-op message: %q", out.String())
 	}
-	if !strings.Contains(errOut.String(), `unknown command "/unknown-command"`) {
+	if !strings.Contains(errOut.String(), "Unknown command /unknown-command.") {
 		t.Errorf("stderr missing unknown command hint: %q", errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "usage: input=5 output=2") {
@@ -408,6 +429,45 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 	}
 	if requests := server.captured(); len(requests) != 2 {
 		t.Errorf("provider requests = %d, want 2 (slash commands must not call the model)", len(requests))
+	}
+}
+
+// TestChatLegacyRollbackSlashCommands pins the v1.0 rollback path: with
+// gateway.control_plane.enabled=false standalone chat keeps its original slash
+// parser and messages, independent of the v1.1 release default.
+func TestChatLegacyRollbackSlashCommands(t *testing.T) {
+	home := t.TempDir()
+	server := newFakeChatServer(t)
+	writeChatConfigWithControlPlane(t, home, server.URL, false)
+
+	input := strings.Join([]string{
+		"/help",
+		"/definitely-not-a-command",
+		"/exit",
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	result, err := Chat(context.Background(), ChatOptions{
+		Home:    home,
+		Version: "test",
+		In:      strings.NewReader(input),
+		Out:     &out,
+		Err:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if result.Turns != 0 {
+		t.Errorf("turns = %d, want 0", result.Turns)
+	}
+	if !strings.Contains(out.String(), "Commands:") || strings.Contains(out.String(), "Shelton commands:") {
+		t.Errorf("stdout = %q, want the v1.0 help text", out.String())
+	}
+	if !strings.Contains(errOut.String(), `unknown command "/definitely-not-a-command"`) {
+		t.Errorf("stderr = %q, want the v1.0 unknown-command text", errOut.String())
+	}
+	if requests := server.captured(); len(requests) != 0 {
+		t.Errorf("provider requests = %d, want 0", len(requests))
 	}
 }
 

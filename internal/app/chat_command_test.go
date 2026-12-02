@@ -111,7 +111,7 @@ func TestChatInteractiveApprovalDoesNotBlockActor(t *testing.T) {
 	if _, err := io.WriteString(writer, "/model local/other-model\n"); err != nil {
 		t.Fatalf("write model: %v", err)
 	}
-	waitForOutput(t, &errOut, "only available while idle", 5*time.Second)
+	waitForOutput(t, &errOut, "Send /stop before /model", 5*time.Second)
 
 	if _, err := io.WriteString(writer, "/approve\n"); err != nil {
 		t.Fatalf("write approve: %v", err)

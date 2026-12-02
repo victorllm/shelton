@@ -44,9 +44,12 @@ type healthReporter struct {
 	// controlPlane enables the durable queue checks. It is false while the v1.1
 	// gateway flag is off, so the legacy /healthz response is unchanged.
 	controlPlane bool
-	outbox       *outboxRuntime
-	recovery     *gatewayRecoveryRuntime
-	limiter      inboundLimiterStats
+	// controlPlaneLive reports the external channels owned by the durable
+	// control plane. It is nil when the flag is off or no adapter is enabled.
+	controlPlaneLive *gatewayControlPlane
+	outbox           *outboxRuntime
+	recovery         *gatewayRecoveryRuntime
+	limiter          inboundLimiterStats
 }
 
 // Health implements localapi.HealthReporter.
@@ -82,7 +85,31 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 		add("profile_lock", localapi.HealthError, "not held")
 	}
 
-	if h.gateway == nil {
+	if h.controlPlaneLive != nil && len(h.controlPlaneLive.Channels()) > 0 {
+		names := h.controlPlaneLive.Channels()
+		sort.Strings(names)
+		health := h.controlPlaneLive.ChannelHealth()
+		status := localapi.HealthOK
+		states := make([]string, 0, len(names))
+		for _, name := range names {
+			snapshot := health[name]
+			states = append(states, name+"="+string(snapshot.Status))
+			switch snapshot.Status {
+			case gateway.HealthUnavailable:
+				status = localapi.HealthError
+			case gateway.HealthHealthy:
+			default:
+				if status == localapi.HealthOK {
+					status = localapi.HealthDegraded
+				}
+			}
+		}
+		detail := fmt.Sprintf("%d channel(s): %s", len(names), strings.Join(states, ","))
+		if h.limiter != nil {
+			detail += "; inbound " + limiterDetail(h.limiter)
+		}
+		add("gateway", status, detail)
+	} else if h.gateway == nil {
 		if h.limiter == nil {
 			add("gateway", localapi.HealthDisabled, "no adapters enabled")
 		} else {

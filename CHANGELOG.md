@@ -4,6 +4,56 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-03
+
+Gateway 控制面：所有外部入口与内部 origin 共用统一 Envelope、准入、命令和
+投递路径；外部入站与出站具备持久队列、崩溃恢复、幂等与观测，本地同步通道
+保留请求/响应语义。
+
+### Added
+
+- 迁移 `0005_gateway_control_plane.sql`：新增 `gateway_principals`、
+  `gateway_bindings`、`gateway_inbox`、`gateway_outbox`、`gateway_events`，
+  全部 additive；既有 `session_bindings`、会话与消息不变。
+- Gateway Core 契约：Envelope、Principal、Binding、Channel、准入、路由与
+  出站；14 个结构化错误码；Telegram/Webhook 包装为 Channel。
+- 持久 inbox/outbox：幂等键、租约、优先级、容量 10,000、启动恢复、unknown
+  和解、保留期裁剪与 `gateway_events` 观测投影。
+- 统一 Command Service：Local API、attach、交互式 chat、Telegram/Webhook
+  共用命令语义、idle-only 策略、技能展开、审批绑定与入站限流。
+- cron/subagent internal origin：cron 结果经持久 outbox；子 Agent 通知经父
+  会话持久 inbox；稳定幂等键与重放去重。
+- 恢复与观测：`/healthz` 队列积压、worker、渠道健康与限流计数；
+  `gateway.delivery.*`/`gateway.approval.*` 事件；崩溃重分类与租约回收。
+- `gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`；设为 `false` 可
+  回滚到 v1.0 投递路径，持久队列行保留。
+
+### Changed
+
+- 控制面开启时 Telegram/Webhook 入站先写 inbox 再执行，回复先写 outbox 再
+  发送；限流阈值与队列容量仍为内置默认值。
+- Local API/attach/chat 的命令路径统一到 Command Service；本地回复仍是同步
+  请求响应，不写异步 inbox/outbox；边界记录于 design.md §26.18.9。
+- 子 Agent 外部投递仅提供 gateway 层能力，尚无配置入口。
+
+### Security
+
+- Principal 只来自已验证的 socket/token/HMAC/配对/internal origin；payload
+  身份字段被忽略。
+- 跨 session/principal 审批拒绝，Broker 仍是唯一决策点；硬黑名单不变。
+- 附件仅按引用传递并经 PathGuard 解析；敏感文件名阻断；outbox/事件不含
+  绝对路径与命令正文。
+- 安全语料覆盖伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、
+  outbox 泄漏与恶意 Channel。
+
+### Verification
+
+- `make check`、`go test -race ./...` 通过。
+- 15 秒缩放 soak 通过（60 turns、0 失败、WAL 0）。
+- kill -9 inbox/outbox 持久性测试通过；Webhook 端到端、审批投影、
+  v1.0↔v1.1 开关回滚与备份演练通过。
+- 真实 Telegram、Docker/SSH、macOS/Windows、72h soak 仍为发布日人工门禁。
+
 ## [1.0.0] - 2026-12-02
 
 首个 v1.0 版本：单二进制、本地优先、自托管的 personal agent。

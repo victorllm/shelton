@@ -224,8 +224,9 @@ type GatewayConfig struct {
 }
 
 // ControlPlaneConfig selects the v1.1 Gateway control plane. It defaults to
-// false during M5 development; the v1.1.0 release flips the default to true.
-// Setting it back to false keeps the legacy paths authoritative.
+// true as of v1.1.0, so every entry writes durable inbox rows and every
+// outbound reply goes through the outbox. Setting it back to false keeps the
+// legacy v1.0 paths authoritative and preserves persisted queue rows.
 type ControlPlaneConfig struct {
 	Enabled bool `yaml:"enabled"`
 }
@@ -404,7 +405,7 @@ func Defaults(paths Paths) Config {
 			Enabled:      true,
 			DefaultDeny:  true,
 			Pairing:      PairingConfig{Enabled: true},
-			ControlPlane: ControlPlaneConfig{Enabled: false},
+			ControlPlane: ControlPlaneConfig{Enabled: true},
 			Telegram: TelegramConfig{
 				TokenEnv:            "TELEGRAM_BOT_TOKEN",
 				GroupRequireMention: true,

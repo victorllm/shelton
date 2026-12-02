@@ -352,9 +352,10 @@ gateway:
   allow_all_users: false
   pairing:
     enabled: true
-  # v1.1 control plane; off during M5 development, default true in v1.1.0.
+  # v1.1 control plane; default true since v1.1.0. Set false to fall back to
+  # the v1.0 delivery paths without dropping persisted inbox/outbox rows.
   control_plane:
-    enabled: false
+    enabled: true
   telegram:
     enabled: false
     token_env: TELEGRAM_BOT_TOKEN
@@ -371,19 +372,21 @@ gateway:
 `gateway.enabled` 是总开关；代码默认为 `true`，但两个 adapter 默认都关闭，因此
 不会监听任何东西。样例文件显式写成 `false` 以示默认不启用。
 
-`gateway.control_plane.enabled` 是 v1.1 Gateway 控制面开关。M5 开发期默认
-`false`，Telegram/Webhook/Local API 继续走既有路径；v1.1.0 发布时默认改为
-`true`。发布后如遇问题，设为 `false` 并重启即可回到旧路径；已写入的
-inbox/outbox 记录会保留，不回滚数据库结构。启用后，Local API 会在
-`/local/health` 广告 `control_plane` feature 并提供
-`POST /local/sessions/{key}/commands`；`attach` 与交互式 `chat` 的斜杠命令
-改由统一 Command Service 执行（`/exit` 仍在客户端处理）。启用后 cron 结果也
-经 `cron` internal origin 写入持久 outbox（稳定 job/run 幂等键），启动时恢复
-最近 24 小时内已结束但未入队的 run；子 Agent 完成通知经 `subagent` internal
-origin 先进入持久 inbox，再原子追加到父会话（稳定 `subagent:<batch_id>:notice`
-幂等键，父会话无 gateway binding 时回退为直接写入）；关闭时 attach/chat 保持
-原有的客户端命令解析路径，cron 继续直接调用 gateway 投递，子 Agent 通知继续
-直接写父会话。
+`gateway.control_plane.enabled` 是 v1.1 Gateway 控制面开关，**v1.1.0 起默认
+`true`**。启用后 Telegram/Webhook 入站先写持久 inbox，最终回复先写持久
+outbox；Local API 在 `/local/health` 广告 `control_plane` feature 并提供
+`POST /local/sessions/{key}/commands`，`attach` 与交互式 `chat` 的普通消息和
+斜杠命令都经统一 Command Service（`/exit` 仍在客户端处理）。cron 结果经
+`cron` internal origin 写入持久 outbox（稳定 job/run 幂等键），启动时恢复最近
+24 小时内已结束但未入队的 run；子 Agent 完成通知经 `subagent` internal origin
+先进入持久 inbox，再原子追加到父会话（稳定 `subagent:<batch_id>:notice` 幂等
+键，父会话无 gateway binding 时回退为直接写入）。
+
+如遇问题，设为 `false` 并重启即可回到 v1.0 路径：attach/chat 恢复客户端命令
+解析，cron 直接调用 gateway 投递，子 Agent 通知直接写父会话；0005 表和已持久化
+的 inbox/outbox 行保留，不回滚 schema。CLI/attach/Local API 的回复是同步请求
+响应，不写入异步 outbox；该边界已于 2026-12-03 确认（design.md §26.18.9），
+队列语义见 [gateways.md §1.1](./gateways.md#11-v11-控制面默认开启)。
 
 启用控制面后，`serve` 会在 Channel/worker 启动前执行一次有界启动恢复（崩溃行
 重分类、过期租约回收、`unknown` 和解、保留期裁剪），运行期每分钟回收租约、
