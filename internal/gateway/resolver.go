@@ -451,6 +451,13 @@ func mapGatewayStoreError(op string, err error) error {
 	switch {
 	case model.IsCode(err, model.CodeNotFound):
 		return WrapError(ErrorCodeNotFound, op, "gateway record not found", err)
+	case model.IsCode(err, model.CodeQueueFull):
+		return WrapError(ErrorCodeQueueFull, op, "gateway inbox is full", err)
+	case model.IsCode(err, model.CodeInvalidTransition):
+		return WrapError(ErrorCodeInvalidTransition, op,
+			"gateway state transition is invalid", err)
+	case model.IsCode(err, model.CodeLeaseLost):
+		return WrapError(ErrorCodeLeaseLost, op, "gateway lease was lost", err)
 	case model.IsCode(err, model.CodeForbidden), model.IsCode(err, model.CodeConflict),
 		model.IsCode(err, model.CodeUnauthorized):
 		return WrapError(ErrorCodeUnauthorized, op,

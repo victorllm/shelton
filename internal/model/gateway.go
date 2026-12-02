@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -32,7 +33,210 @@ const (
 	GatewayBindingActive  = "active"
 	GatewayBindingPaused  = "paused"
 	GatewayBindingRevoked = "revoked"
+
+	GatewayDirectionInbound  = "inbound"
+	GatewayDirectionOutbound = "outbound"
+	GatewayDirectionInternal = "internal"
+
+	GatewayKindMessage          = "message"
+	GatewayKindCommand          = "command"
+	GatewayKindApprovalRequest  = "approval_request"
+	GatewayKindApprovalDecision = "approval_decision"
+	GatewayKindJobEvent         = "job_event"
+	GatewayKindSubagentEvent    = "subagent_event"
+	GatewayKindSystemEvent      = "system_event"
+
+	GatewayInboxReceived   = "received"
+	GatewayInboxAdmitted   = "admitted"
+	GatewayInboxQueued     = "queued"
+	GatewayInboxDispatched = "dispatched"
+	GatewayInboxRunning    = "running"
+	GatewayInboxCompleted  = "completed"
+	GatewayInboxRejected   = "rejected"
+	GatewayInboxExpired    = "expired"
+	GatewayInboxFailed     = "failed"
+	GatewayInboxCancelled  = "cancelled"
+	GatewayInboxUnknown    = "unknown"
 )
+
+// Envelope JSON is bounded to 256 KiB by the gateway contract; the model layer
+// enforces the same limit so corrupted or oversized rows cannot be persisted.
+const maxGatewayEnvelopeBytes = 256 * 1024
+
+// gatewayInboxNextStates is the design.md §26.8 transition table. Terminal
+// states have no outgoing edges; unknown can be reconciled into a terminal
+// state but is never replayed automatically.
+var gatewayInboxNextStates = map[string][]string{
+	GatewayInboxReceived:   {GatewayInboxAdmitted, GatewayInboxRejected},
+	GatewayInboxAdmitted:   {GatewayInboxQueued, GatewayInboxDispatched, GatewayInboxExpired},
+	GatewayInboxQueued:     {GatewayInboxDispatched, GatewayInboxExpired, GatewayInboxCancelled},
+	GatewayInboxDispatched: {GatewayInboxRunning, GatewayInboxFailed, GatewayInboxUnknown},
+	GatewayInboxRunning: {
+		GatewayInboxCompleted, GatewayInboxFailed, GatewayInboxCancelled,
+		GatewayInboxUnknown,
+	},
+	GatewayInboxUnknown: {
+		GatewayInboxCompleted, GatewayInboxFailed, GatewayInboxCancelled,
+	},
+}
+
+// GatewayInboxTransitionAllowed reports whether the durable inbox state
+// machine permits from -> to.
+func GatewayInboxTransitionAllowed(from, to string) bool {
+	if !ValidGatewayInboxStatus(from) || !ValidGatewayInboxStatus(to) {
+		return false
+	}
+	for _, next := range gatewayInboxNextStates[from] {
+		if next == to {
+			return true
+		}
+	}
+	return false
+}
+
+// GatewayInboxTerminal reports whether status is a final state.
+func GatewayInboxTerminal(status string) bool {
+	switch status {
+	case GatewayInboxCompleted, GatewayInboxRejected, GatewayInboxExpired,
+		GatewayInboxFailed, GatewayInboxCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidGatewayInboxStatus reports whether status is a known inbox state.
+func ValidGatewayInboxStatus(status string) bool {
+	switch status {
+	case GatewayInboxReceived, GatewayInboxAdmitted, GatewayInboxQueued,
+		GatewayInboxDispatched, GatewayInboxRunning, GatewayInboxCompleted,
+		GatewayInboxRejected, GatewayInboxExpired, GatewayInboxFailed,
+		GatewayInboxCancelled, GatewayInboxUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func validGatewayDirection(value string) bool {
+	switch value {
+	case GatewayDirectionInbound, GatewayDirectionOutbound, GatewayDirectionInternal:
+		return true
+	default:
+		return false
+	}
+}
+
+func validGatewayKind(value string) bool {
+	switch value {
+	case GatewayKindMessage, GatewayKindCommand, GatewayKindApprovalRequest,
+		GatewayKindApprovalDecision, GatewayKindJobEvent,
+		GatewayKindSubagentEvent, GatewayKindSystemEvent:
+		return true
+	default:
+		return false
+	}
+}
+
+// GatewayInbox is one durable inbound event row (design.md §26.8, §26.18.6).
+// Envelope holds the immutable JSON envelope; terminal rows are never rewritten
+// in place except through explicit recovery semantics.
+type GatewayInbox struct {
+	ID             string
+	EventID        string
+	IdempotencyKey string
+	Direction      string
+	Kind           string
+	Channel        string
+	PrincipalID    string
+	BindingID      string
+	SessionKey     string
+	Envelope       []byte
+	Status         string
+	Priority       int
+	LeaseOwner     string
+	LeaseUntil     time.Time
+	Attempts       int
+	MaxAttempts    int
+	ErrorCode      string
+	ErrorSummary   string
+	ReceivedAt     time.Time
+	UpdatedAt      time.Time
+	CompletedAt    time.Time
+}
+
+// Validate checks persisted inbox fields. Times must be UTC.
+func (i GatewayInbox) Validate() error {
+	if !validGatewayRecordID(i.ID, "gwi_") {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "inbox id is invalid")
+	}
+	if !validGatewayRecordID(i.EventID, "gwe_") {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "event id is invalid")
+	}
+	if !validGatewayMachineText(i.IdempotencyKey, 1, 256) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "idempotency key is invalid")
+	}
+	if !validGatewayDirection(i.Direction) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", fmt.Sprintf("invalid direction %q", i.Direction))
+	}
+	if !validGatewayKind(i.Kind) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", fmt.Sprintf("invalid kind %q", i.Kind))
+	}
+	if !validGatewayChannel(i.Channel) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "channel is invalid")
+	}
+	if i.PrincipalID != "" && !validGatewayRecordID(i.PrincipalID, "gwp_") {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "principal id is invalid")
+	}
+	if i.BindingID != "" && !validGatewayRecordID(i.BindingID, "gwb_") {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "binding id is invalid")
+	}
+	if !validGatewayMachineText(i.SessionKey, 1, 256) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "session key is invalid")
+	}
+	if len(i.Envelope) == 0 || len(i.Envelope) > maxGatewayEnvelopeBytes ||
+		!json.Valid(i.Envelope) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "envelope is invalid or too large")
+	}
+	if !ValidGatewayInboxStatus(i.Status) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", fmt.Sprintf("invalid status %q", i.Status))
+	}
+	if !validGatewayMachineText(i.LeaseOwner, 0, 128) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "lease owner is invalid")
+	}
+	if i.Attempts < 0 || i.MaxAttempts < 1 || i.MaxAttempts > 1000 {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "attempt counters are invalid")
+	}
+	if !validGatewayMachineText(i.ErrorCode, 0, 64) ||
+		!validGatewayMachineText(i.ErrorSummary, 0, 1024) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "error fields are invalid")
+	}
+	if !validGatewayTimestamp(i.ReceivedAt, true) || !validGatewayTimestamp(i.UpdatedAt, true) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "timestamps must be UTC and non-zero")
+	}
+	if !validGatewayTimestamp(i.LeaseUntil, false) || !validGatewayTimestamp(i.CompletedAt, false) {
+		return NewError(CodeInvalidInput, "gateway_inbox.validate", "lease/completion times must be UTC")
+	}
+	return nil
+}
+
+// GatewayInboxTransition describes one guarded inbox state change. LeaseOwner
+// is checked when the row is leased so a stale worker cannot write after its
+// lease was reassigned; empty means "no owner check".
+type GatewayInboxTransition struct {
+	From         string
+	To           string
+	LeaseOwner   string
+	LeaseUntil   time.Time
+	ErrorCode    string
+	ErrorSummary string
+}
+
+// GatewayInboxRecovery reports how many rows startup recovery reclassified.
+type GatewayInboxRecovery struct {
+	Unknown int64
+	Expired int64
+}
 
 // GatewayPrincipal is the persisted projection of an authenticated gateway
 // principal (design.md §26.5, §26.18.6). Pairing codes and credentials are
