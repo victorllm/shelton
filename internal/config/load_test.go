@@ -124,6 +124,62 @@ providers:
 	}
 }
 
+func TestLoadAnthropicCacheTTL(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+providers:
+  anthropic:
+    type: anthropic_messages
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    cache_ttl: 1h
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := res.Config.Providers["anthropic"].CacheTTL; got != "1h" {
+		t.Fatalf("CacheTTL = %q, want 1h", got)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestLoadSSHBackendConfig(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+terminal:
+  backend: ssh
+  ssh:
+    host: host.example.com
+    port: 2222
+    user: shelton
+    key: "~/.ssh/id_ed25519"
+    known_hosts: "~/.ssh/known_hosts"
+    workspace: /srv/app
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	ssh := res.Config.Terminal.SSH
+	if res.Config.Terminal.Backend != "ssh" || ssh.Host != "host.example.com" || ssh.Port != 2222 ||
+		ssh.User != "shelton" || ssh.Key != "~/.ssh/id_ed25519" ||
+		ssh.KnownHosts != "~/.ssh/known_hosts" || ssh.Workspace != "/srv/app" {
+		t.Fatalf("SSH config = %+v, backend %q", ssh, res.Config.Terminal.Backend)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestLoadGatewayAuthorizationConfig(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `
@@ -454,5 +510,62 @@ func TestExampleConfigLoadsAndValidates(t *testing.T) {
 	}
 	if warnings := res.AllWarnings(); len(warnings) != 0 {
 		t.Fatalf("example config warnings = %#v, want none", warnings)
+	}
+}
+
+func TestLoadProviderCredentialsAndFallbacks(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+  fallbacks:
+    - backup/model
+providers:
+  test:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: [KEY_ONE, KEY_TWO]
+    keys: [literal-one, literal-two]
+  scalar:
+    type: openai_responses
+    base_url: http://127.0.0.1:8081/v1
+    api_key_env: SINGLE_KEY
+    keys:
+      - literal-three
+auxiliary:
+  compression:
+    provider: test
+    model: cheap-model
+    fallbacks: [scalar/fallback-model]
+`, 0o600)
+
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	testProvider := res.Config.Providers["test"]
+	if got := testProvider.APIKeyEnv; len(got) != 2 || got[0] != "KEY_ONE" || got[1] != "KEY_TWO" {
+		t.Errorf("test api_key_env = %v", got)
+	}
+	if got := testProvider.APIKeys; len(got) != 2 || got[0] != "literal-one" || got[1] != "literal-two" {
+		t.Errorf("test keys = %v", got)
+	}
+	scalar := res.Config.Providers["scalar"]
+	if got := scalar.APIKeyEnv; len(got) != 1 || got[0] != "SINGLE_KEY" {
+		t.Errorf("scalar api_key_env = %v", got)
+	}
+	if got := res.Config.Model.Fallbacks; len(got) != 1 || got[0] != "backup/model" {
+		t.Errorf("model fallbacks = %v", got)
+	}
+	aux := res.Config.Auxiliary["compression"]
+	if aux.Provider != "test" || aux.Model != "cheap-model" {
+		t.Errorf("auxiliary = %#v", aux)
+	}
+	if got := aux.Fallbacks; len(got) != 1 || got[0] != "scalar/fallback-model" {
+		t.Errorf("auxiliary fallbacks = %v", got)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 }

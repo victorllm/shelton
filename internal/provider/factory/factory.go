@@ -11,7 +11,9 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/provider"
+	"shelton/internal/provider/anthropic"
 	"shelton/internal/provider/openai_chat"
+	"shelton/internal/provider/openai_responses"
 )
 
 // NewRouter registers every configured provider whose type is implemented in
@@ -37,22 +39,66 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 	router := provider.NewRouter()
 	for _, name := range names {
 		providerConfig := cfg.Providers[name]
+		keys, err := resolveAPIKeys(name, providerConfig, lookupEnv)
+		if err != nil {
+			return nil, err
+		}
 		switch strings.TrimSpace(providerConfig.Type) {
 		case "openai_chat":
-			apiKey, err := resolveAPIKey(name, providerConfig, lookupEnv)
-			if err != nil {
-				return nil, err
+			clients := make([]provider.Provider, 0, len(keys))
+			for _, apiKey := range keys {
+				client, err := openaichat.New(openaichatOptions(name, providerConfig, apiKey))
+				if err != nil {
+					return nil, wrapProviderError(name, err)
+				}
+				clients = append(clients, client)
 			}
-			client, err := openaichat.New(openaichatOptions(name, providerConfig, apiKey))
+			registered, err := wrapCredentials(name, clients)
 			if err != nil {
 				return nil, wrapProviderError(name, err)
 			}
-			if err := router.Register(name, client); err != nil {
+			if err := router.Register(name, registered); err != nil {
 				return nil, err
 			}
-		case "openai_responses", "anthropic_messages":
-			reason := fmt.Sprintf("provider type %q is not implemented in this build", providerConfig.Type)
-			if err := router.RegisterUnavailable(name, reason); err != nil {
+		case "anthropic_messages":
+			clients := make([]provider.Provider, 0, len(keys))
+			for _, apiKey := range keys {
+				client, err := anthropic.New(anthropic.Options{
+					Name:     name,
+					BaseURL:  providerConfig.BaseURL,
+					APIKey:   apiKey,
+					CacheTTL: providerConfig.CacheTTL,
+				})
+				if err != nil {
+					return nil, wrapProviderError(name, err)
+				}
+				clients = append(clients, client)
+			}
+			registered, err := wrapCredentials(name, clients)
+			if err != nil {
+				return nil, wrapProviderError(name, err)
+			}
+			if err := router.Register(name, registered); err != nil {
+				return nil, err
+			}
+		case "openai_responses":
+			clients := make([]provider.Provider, 0, len(keys))
+			for _, apiKey := range keys {
+				client, err := openairesponses.New(openairesponses.Options{
+					Name:    name,
+					BaseURL: providerConfig.BaseURL,
+					APIKey:  apiKey,
+				})
+				if err != nil {
+					return nil, wrapProviderError(name, err)
+				}
+				clients = append(clients, client)
+			}
+			registered, err := wrapCredentials(name, clients)
+			if err != nil {
+				return nil, wrapProviderError(name, err)
+			}
+			if err := router.Register(name, registered); err != nil {
 				return nil, err
 			}
 		default:
@@ -63,12 +109,18 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 
 	if len(router.Providers()) == 0 {
 		return nil, model.NewError(model.CodeUnavailable, "factory.router",
-			"no supported provider is configured; openai_chat is required in this build")
+			"no supported provider is configured; openai_chat, openai_responses or anthropic_messages is required in this build")
 	}
 	if err := applyDefaultModel(router, cfg.Model.Default); err != nil {
 		return nil, err
 	}
 	if err := applyPricing(router, cfg.Model.Pricing); err != nil {
+		return nil, err
+	}
+	if err := router.SetFallbacks(cfg.Model.Fallbacks); err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "factory.fallbacks", err)
+	}
+	if err := applyAuxiliary(router, cfg.Auxiliary); err != nil {
 		return nil, err
 	}
 	return router, nil
@@ -105,24 +157,109 @@ func openaichatOptions(name string, cfg config.ProviderConfig, apiKey string) op
 	}
 }
 
-// resolveAPIKey prefers api_key_env. A configured env name that is missing is
-// an error because it usually indicates a typo or an incomplete .env file.
-// Literal api_key values are supported for local endpoints and tests.
-func resolveAPIKey(name string, cfg config.ProviderConfig, lookupEnv func(string) string) (string, error) {
-	envName := strings.TrimSpace(cfg.APIKeyEnv)
-	if envName == "" {
-		return cfg.APIKey, nil
+// resolveAPIKeys collects every configured credential in order: environment
+// names first, then literal api_key/keys. A configured env name that is
+// missing is an error because it usually indicates a typo or an incomplete
+// .env file. Duplicate values are collapsed so the pool never rotates between
+// identical keys.
+func resolveAPIKeys(name string, cfg config.ProviderConfig, lookupEnv func(string) string) ([]string, error) {
+	keys := make([]string, 0, len(cfg.APIKeyEnv)+len(cfg.APIKeys)+1)
+	for _, envName := range cfg.APIKeyEnv {
+		envName = strings.TrimSpace(envName)
+		if envName == "" {
+			continue
+		}
+		if lookupEnv == nil {
+			return nil, model.NewError(model.CodeInvalidInput, "factory.api_key",
+				fmt.Sprintf("provider %q: no environment lookup is available for %s", name, envName))
+		}
+		value := lookupEnv(envName)
+		if strings.TrimSpace(value) == "" {
+			return nil, model.NewError(model.CodeInvalidInput, "factory.api_key",
+				fmt.Sprintf("provider %q: environment variable %s is not set", name, envName))
+		}
+		keys = append(keys, value)
 	}
-	if lookupEnv == nil {
-		return "", model.NewError(model.CodeInvalidInput, "factory.api_key",
-			fmt.Sprintf("provider %q: no environment lookup is available for %s", name, envName))
+	if cfg.APIKey != "" {
+		keys = append(keys, cfg.APIKey)
 	}
-	value := lookupEnv(envName)
-	if strings.TrimSpace(value) == "" {
-		return "", model.NewError(model.CodeInvalidInput, "factory.api_key",
-			fmt.Sprintf("provider %q: environment variable %s is not set", name, envName))
+	keys = append(keys, cfg.APIKeys...)
+
+	deduped := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		deduped = append(deduped, key)
 	}
-	return value, nil
+	if len(deduped) == 0 {
+		// Unauthenticated local endpoints are valid.
+		return []string{""}, nil
+	}
+	return deduped, nil
+}
+
+// wrapCredentials returns the single client directly and wraps multiple keys
+// in a credential pool.
+func wrapCredentials(name string, clients []provider.Provider) (provider.Provider, error) {
+	if len(clients) == 1 {
+		return clients[0], nil
+	}
+	return provider.NewCredentialPool(name, clients, provider.CredentialPoolOptions{})
+}
+
+// AuxiliarySpec converts an auxiliary configuration into a router model spec.
+// ok is false when the task inherits the primary model.
+func AuxiliarySpec(aux config.AuxModelConfig) (string, bool) {
+	model := strings.TrimSpace(aux.Model)
+	if model == "" {
+		return "", false
+	}
+	providerName := strings.TrimSpace(aux.Provider)
+	if providerName != "" && !strings.HasPrefix(model, providerName+"/") {
+		model = providerName + "/" + model
+	}
+	return model, true
+}
+
+// AuxiliaryTarget resolves one auxiliary task. A task with no model inherits
+// the primary target (nil, nil). The auxiliary fallback chain is independent
+// from model.fallbacks.
+func AuxiliaryTarget(router *provider.Router, aux config.AuxModelConfig) (*provider.Target, error) {
+	spec, ok := AuxiliarySpec(aux)
+	if !ok {
+		return nil, nil
+	}
+	target, err := router.ResolveChain(spec, aux.Fallbacks)
+	if err != nil {
+		return nil, err
+	}
+	return &target, nil
+}
+
+func applyAuxiliary(router *provider.Router, auxiliary map[string]config.AuxModelConfig) error {
+	for _, name := range sortedAuxiliaryKeys(auxiliary) {
+		if _, err := AuxiliaryTarget(router, auxiliary[name]); err != nil {
+			code := model.CodeOf(err)
+			if code == "" || code == model.CodeUnknown {
+				code = model.CodeInvalidInput
+			}
+			return model.WrapErrorf(code, "factory.auxiliary", err,
+				"auxiliary.%s does not resolve", name)
+		}
+	}
+	return nil
+}
+
+func sortedAuxiliaryKeys(auxiliary map[string]config.AuxModelConfig) []string {
+	names := make([]string, 0, len(auxiliary))
+	for name := range auxiliary {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // applyDefaultModel selects the default provider from a "provider/model" spec

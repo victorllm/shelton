@@ -1,0 +1,218 @@
+# Shelton 当前架构总结
+
+> 基线：2026-12-02，M0–M4-05 已完成，v1.0.0 发布材料已准备。本文是**当前实现的速览**，
+> 不是路线图；架构意图与取舍以 [design.md](./design.md) 为唯一事实来源，任务状态
+> 以 [PLAN.md](./PLAN.md) 为准。
+
+## 1. 一句话架构
+
+Shelton 是一个本地优先、自托管、单二进制的 personal agent。它采用 Go 编写的
+**模块化单体**：CLI/REPL、常驻 serve、gateway、cron、subagent、本地 HTTP API
+共享同一套 Runtime、AgentRunner、工具、Provider、SQLite 和安全策略；一个
+profile 同一时间只有一个运行时进程、一个 SQLite 写者。
+
+```text
+一个二进制 shelton
+├─ CLI / REPL / attach
+├─ 常驻 serve：Local API + Gateway + Cron
+├─ 离线命令：cron / pairing / session search / usage / doctor / backup / restore
+└─ 全部复用：Agent 核心 + 工具 + Provider + Store + 安全
+```
+
+技术基线：
+
+| 项目 | 当前实现 |
+|---|---|
+| 语言 | Go 1.25+，`CGO_ENABLED=0` |
+| module | `shelton` |
+| 直接第三方依赖 | `gopkg.in/yaml.v3`、`modernc.org/sqlite`（纯 Go，含 FTS5） |
+| 持久化 | SQLite WAL + FTS5；Markdown 记忆/技能；文件 artifacts/checkpoints |
+| 进程模型 | 一个 profile 一个运行时；CLI 通过 Unix socket/回环 TCP attach |
+| 前端 | 纯 REPL；本地 Web Dashboard（只读为主） |
+| 执行环境 | `local`、`docker`、`ssh` |
+| 发布 | 五平台 CGO-free 归档 + SHA256SUMS；Docker/GHCR |
+
+## 2. 设计原则
+
+1. **模块化单体**：所有模块编译进一个二进制，通过 interface 和进程内事件总线
+   协作；不预埋网络拆分。
+2. **单一事实来源**：会话/任务/用量/审批/审计在 SQLite；人格/记忆/技能在
+   Markdown；大输出在 artifacts；配置在 YAML。
+3. **平台无关核心**：CLI、Telegram、Webhook、cron、subagent 都调用同一个
+   `agent.Runner`，不复制模型循环。
+4. **Prompt 稳定**：系统 prompt 无显式操作时字节稳定；记忆/技能索引/项目上下文
+   在会话内冻结。
+5. **会话串行**：同一 session key 同时只有一个 turn，由 `SessionActor` 独占内存
+   历史。
+6. **持续落盘**：消息尽快写 SQLite；压缩创建新 session 段，不删历史。
+7. **默认安全**：gateway 默认拒绝；危险操作审批；硬黑名单不可绕过；路径守卫与
+   进程边界始终生效。
+8. **有界资源**：工具并发、子 Agent、cron、输出、附件、上下文都有上限。
+9. **显式装配**：`internal/app` 是唯一 composition root，不使用 `init()` 副作用。
+10. **可观测性内建**：日志、审计、usage、healthz、doctor 是核心路径的一部分。
+
+## 3. 运行形态
+
+| 形态 | 命令 | 启动内容 | profile 锁 |
+|---|---|---|---|
+| 常驻运行时 | `shelton serve` | Runtime、local API、gateway、cron | 持有至退出 |
+| 瘦客户端 | `shelton attach` | 无 DB、无模型调用 | 不持有 |
+| 独立会话 | `shelton chat` | 独立最小 Runtime、一个 CLI 会话 | 持有至退出 |
+| 离线管理 | `cron`/`session search`/`backup`/`restore` | 直接打开 profile | 持有 |
+| 只读聚合 | `usage`/`doctor` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
+
+同一 profile 的第二个 `serve`/`chat` 会得到锁冲突，错误带 PID 并提示
+`shelton attach`。不同 profile 有独立 home/DB/锁。
+
+## 4. 分层与依赖
+
+```text
+cmd/shelton
+  └─ internal/app（composition root）
+       ├─ agent / gateway / cron / subagent / localapi / dashboard / tui
+       ├─ provider / tool / store / memory / skill / command
+       └─ model / config / security / observability
+
+provider ── model
+store    ── model, config
+agent    ── 抽象接口（Store、ToolRegistry、ProviderRouter、EventSink、Broker）
+gateway/cron/subagent ── session.Manager / agent.Runner 接口
+```
+
+硬规则：
+
+- `model` 只依赖标准库。
+- `store` 不依赖 `agent`/`gateway`。
+- `provider` 不依赖 `tool`/`session`。
+- `app` 是唯一同时依赖所有实现包的地方。
+- `internal/context` 不存在；上下文压缩在 `internal/ctxmgr`。
+
+## 5. Agent turn
+
+```text
+user message
+  → SessionActor（串行、mailbox、取消）
+  → Runner
+      → 预检 token / 压缩（ctxmgr）
+      → 构建或复用 PromptSnapshot（prompt）
+      → provider.Router（fallback、credential pool、streaming）
+      → assistant text / tool_calls
+      → tool.Registry 执行（并行上限 8，interactive 整批串行）
+      → tool results 按原始调用顺序落盘
+      → 继续模型循环，直到最终回答
+  → 事件（text/tool/approval/usage/compressed）→ CLI/SSE/gateway
+```
+
+关键行为：
+
+- 系统 prompt 8 层固定顺序；SOUL、记忆、技能索引、项目上下文冻结。
+- 工具结果先脱敏；大输出写 artifacts，只发送头尾预览。
+- 取消时已完成的工具结果与未完成调用的 `CANCELED` 结果仍落盘，不写部分
+  assistant。
+- 压缩创建带 `parent_session_id` 的子 session，旧消息与 FTS 保留。
+- 每次模型调用写 `usage_events`；工具调用写 `tool_audit`；审批写
+  `approvals` 和每日 JSONL。
+
+## 6. 入口适配器
+
+| 入口 | 主要文件 | 说明 |
+|---|---|---|
+| CLI REPL | `cmd/shelton/chat.go`、`internal/tui` | 流式、斜杠命令、审批 |
+| attach | `cmd/shelton/attach.go` | 无 DB 瘦客户端，SSE、重连 |
+| local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer |
+| Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token |
+| Telegram | `internal/gateway/platform/telegram` | 长轮询、媒体、配对、命令 |
+| Webhook | `internal/gateway/platform/webhook` | HMAC、幂等、签名回调 |
+| Cron | `internal/cron` | 调度、抢占、无头执行、投递 |
+| Subagent | `internal/subagent` | 固定 worker pool、隔离会话、结果通知 |
+
+所有 gateway 平台复用同一套授权顺序、命令路由、SessionActor、审批 Broker、
+工具冻结和投递重试。
+
+## 7. 存储
+
+- `state.db`：conversations、sessions、messages、FTS、session bindings、cron、
+  subagent jobs、usage、approvals、tool_audit、state_meta。
+- `memories/MEMORY.md`、`memories/USER.md`：Markdown，`§` 分隔条目。
+- `skills/**/SKILL.md` 与 `skill-bundles/*.yaml`。
+- `artifacts/`：大工具结果、微压缩产物。
+- `checkpoints/<key>/`：bare shadow git、state、audit。
+- `gateway/pairings.json`：配对状态。
+- `curator/`：usage、suggestions、audit。
+- `logs/`：主日志与每日审计 JSONL。
+- `run/`：socket、token、PID/锁文件。
+
+SQLite 使用 WAL、`foreign_keys=ON`、`busy_timeout`、`synchronous=NORMAL`；
+迁移 `go:embed` + `schema_version`；所有写通过 Store 串行路径，查询参数化；
+时间统一 Unix 秒。`backup` 用 `VACUUM INTO` 生成一致性快照。
+
+## 8. 安全边界
+
+- **审批**：manual/smart/off；硬黑名单永远生效；cron/subagent 无头默认 deny，
+  `allow_safe` 放行 allowlist/只读 MCP。审批是防误操作和审计，不是沙箱。
+- **路径**：`PathGuard` 解析符号链接、限制 workspace、拒绝受保护路径。
+- **密钥**：`.env`/进程环境；日志/错误/审计脱敏；错误只报变量名。
+- **Gateway**：默认拒绝；DM 配对；平台/全局 allowlist；Webhook HMAC 即凭证。
+- **执行环境**：Docker 只读根/cap-drop/no-new-privileges/默认无网络；SSH 严格
+  host key、不读私钥、保留审批。
+- **存储**：SQLite/记忆明文；依赖文件权限、磁盘加密和账户隔离。
+
+## 9. 执行环境
+
+| 后端 | 命令 | 文件工具 | 隔离 |
+|---|---|---|---|
+| `local` | 宿主进程组、超时、env 白名单 | 宿主 `PathGuard`/原子写 | 非沙箱 |
+| `docker` | `docker exec` 进入加固容器 | bind mount 宿主侧，共享 PathGuard | 容器边界；跳过宿主审批但保留黑名单 |
+| `ssh` | OpenSSH ControlMaster | 远端 POSIX 脚本 | 远端主机；保留审批与黑名单 |
+
+Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必须绝对、
+已存在且非系统目录。Checkpoint 只支持 local/docker，不支持 SSH。
+
+## 10. 生命周期
+
+启动：
+
+1. 获取 profile 锁；
+2. 打开 SQLite，WAL checkpoint、`quick_check`；
+3. 恢复崩溃 turn 标记与 cron run；
+4. 装配 provider、工具、审批、记忆、技能；
+5. 启动 local API、gateway、cron（按配置）。
+
+优雅退出：
+
+1. 停止接收请求；
+2. 取消并落盘运行中 turn；
+3. 关闭工具/子进程/容器；
+4. SQLite checkpoint 并关闭；
+5. 释放 profile 锁。
+
+崩溃后：WAL 可能非空，下次启动恢复；死 socket 被替换；运行中 session 标
+`interrupted` 并在访问时原 id 重开。
+
+## 11. 发布与部署
+
+- `scripts/release.sh`：CGO-free 交叉编译 linux/darwin amd64+arm64、windows/amd64；
+  确定性 tar.gz/zip；`SHA256SUMS`；可选 GPG；可选 Docker。
+- `install.sh`：HTTPS/`file://` 下载、SHA256 校验、严格成员白名单、0700/0600
+  权限、首次 `doctor`。
+- 部署示例：systemd user unit、launchd LaunchAgent、Docker Compose（distroless、
+  只读根、tmpfs、非 root）。
+- `shelton backup`/`restore`：SQLite 一致性快照、排除 `.env`、恢复前校验并保留
+  `pre-restore-*`。
+
+## 12. 当前边界
+
+已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
+cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
+Curator、Checkpoint、跨平台发布、安装与部署。
+
+未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
+
+- ACP、Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`；
+- Telegram/Webhook 之外的平台、语音发送、消息编辑；
+- 多级子 Agent、持久 outbox、轮次间后台压缩；
+- 预算硬停止、artifact 自动清理、JSONL 自动轮转；
+- Windows 原生服务、命名管道、进程树清理；
+- 真实 Docker/macOS/Windows/干净 VM/72h soak/Telegram 发布门禁。
+
+下一项计划任务以 [PLAN.md](./PLAN.md) 为准。

@@ -1,0 +1,40 @@
+# Shelton user unit for systemd.
+#
+# Install (as the user that owns the profile):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/shelton.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now shelton
+#   loginctl enable-linger "$USER"    # keep running after logout / at boot
+#
+# Adjust ExecStart, SHELTON_HOME and WorkingDirectory if the binary or profile
+# live elsewhere. Secrets stay in %h/.shelton/.env; do not add EnvironmentFile
+# or Environment= entries containing keys.
+#
+# This unit restarts after a crash or non-zero exit. A clean SIGTERM shutdown
+# (systemctl --user stop) is not restarted.
+
+[Unit]
+Description=Shelton personal agent
+Documentation=https://github.com/victorllm/shelton
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=SHELTON_HOME=%h/.shelton
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/shelton-workspace
+ExecStartPre=/bin/mkdir -p %h/shelton-workspace
+ExecStart=%h/.local/bin/shelton serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillMode=mixed
+UMask=0077
+SyslogIdentifier=shelton
+
+[Install]
+WantedBy=default.target

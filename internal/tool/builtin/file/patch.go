@@ -116,8 +116,16 @@ func (t *patchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 		permission = fs.FileMode(0o644)
 	}
 	if changed {
+		handle, err := t.config.beginCheckpoint(ctx, t.Name())
+		if err != nil {
+			return tool.Result{}, err
+		}
 		if err := t.config.environment.WriteFile(ctx, args.Path, []byte(updated), permission); err != nil {
+			t.config.abortCheckpoint(ctx, handle)
 			return tool.Result{}, mapEnvironmentError(err, display)
+		}
+		if err := t.config.finishCheckpoint(ctx, handle, []string{args.Path}); err != nil {
+			return tool.Result{}, err
 		}
 	}
 	return marshalResult(patchResult{

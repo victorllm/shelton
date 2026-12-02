@@ -12,12 +12,12 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/approval"
 	"shelton/internal/config"
-	"shelton/internal/env/local"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider"
+	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/subagent"
@@ -141,6 +141,10 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	if err != nil {
 		return execution, err
 	}
+	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	if err != nil {
+		return execution, model.WrapError(model.CodeInvalidInput, "app.subagent.auxiliary", err)
+	}
 	temperature := e.cfg.Model.Temperature
 	runner, err := agent.NewRunner(e.store, target, agent.Options{
 		MaxIterations: e.cfg.Delegation.MaxIterations,
@@ -160,6 +164,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
 		ToolAudit:          e.audit,
+		SummaryTarget:      summaryTarget,
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)
@@ -260,13 +265,14 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, err := local.New(local.Options{
-		WorkspaceRoot:  workspace,
-		EnvWhitelist:   e.cfg.Terminal.EnvPassthrough,
-		MaxOutputBytes: e.cfg.Terminal.MaxOutputChars,
-	})
+	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, workspace)
 	if err != nil {
-		return nil, nil, model.WrapError(model.CodeInvalidInput, "app.subagent.tools", err)
+		return nil, nil, err
+	}
+	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workspace, e.logger)
+	if err != nil {
+		_ = environment.Close()
+		return nil, nil, err
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var cleanupOnce sync.Once
@@ -292,8 +298,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 		Processes:      processes,
 		DefaultTimeout: time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
 		// Children are headless; the broker denies anything the allowlist does
-		// not cover and can never bypass the hard blacklist.
-		Approvals: e.approvals,
+		// not cover and can never bypass the hard blacklist. Container children
+		// skip host prompts because the container is the boundary.
+		Approvals:        e.approvals,
+		ContainerBackend: containerBackend,
+		Checkpoints:      checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
@@ -303,6 +312,7 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}

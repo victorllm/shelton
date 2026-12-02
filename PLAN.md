@@ -1,11 +1,11 @@
 # Shelton 执行计划（Implementation Plan）
 
 - 依据：[design.md](./design.md) v0.1
-- 计划版本：v0.1
-- 日期：2026-11-25
+- 计划版本：v0.2（2026-12-01 增加 v1.1 / M5 Gateway Foundation）
+- 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
-- 预估总量：约 75–85 人日（单人全职约 15–17 周）；M0–M2 为 MVP，约 54 人日（约 11 周）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）
+- 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5（v1.1）计划已追加但尚未开始，下一步为 M5 规划与启动
 
 ---
 
@@ -111,7 +111,7 @@ CLI 输入 → config → provider（OpenAI-compatible）→ Agent 循环
 - MCP 工具。
 - 7×24 常驻、审计、用量统计、崩溃恢复。
 
-M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
+M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后的 v1.1 Gateway Foundation，不阻塞 v1.0，也不改变 `PLAN.md` 当前任务的优先级。
 
 ### 2.3 并行工作流
 
@@ -126,6 +126,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 | E. Automation | cron、子 Agent、MCP | M2 |
 | F. Hardening | Docker/SSH、Dashboard、Hub、Curator | M3 |
 | G. Release | 跨平台、安装、文档、性能、发布 | M4 |
+| H. Gateway Foundation | Gateway Core、Local Channel、持久 Inbox/Outbox | M5（v1.1） |
 
 ### 2.4 技术基线（M0 锁定）
 
@@ -152,9 +153,14 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 | M2 | Phase 2 | 约 20 人日 | 常驻运行时 + Telegram + cron + 子 Agent + MCP | 7×24 常驻；MVP demo |
 | M3 | Phase 3 | 约 16 人日 | Docker/SSH、更多 provider、Dashboard、Hub | 不可信任务可隔离；成本可观测 |
 | M4 | Phase 4 | 约 8 人日 | 跨平台、安装、文档、稳定性、v1.0 | 干净机器 5 分钟跑通 |
-| **合计** | | **约 78 人日** | | |
+| M5（v1.1，v1.0 后） | §26 Gateway-centric | 约 22 人日 | Gateway 控制面、Local Channel、持久 Inbox/Outbox | 所有入口/出口经 Gateway；崩溃不丢入站与最终回复 |
+| **v1.0 合计（M0–M4）** | | **约 78 人日** | | |
+| **v1.1 追加（M5）** | | **约 22 人日** | | |
+| **总计** | | **约 100 人日** | | |
 
-> 上述为按任务自下而上的估算；单人按 5 天/周计约 15–17 周（含 20% 缓冲约 18–20 周）。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
+> 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
+>
+> M5 不属于 v1.0 发布门禁，只有 v1.0 发布后才启动实现；M5 的详细范围、任务依赖与 v1.1 门禁见第 4 节 M5 与 `design.md` §26。M5 不改变当前任务（M3-05）的优先级。
 
 ---
 
@@ -711,7 +717,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M3-01 Docker 执行后端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-01）
 - 依赖：M1-03
 - 设计依据：design.md §12.4、§17.4
 - 内容：
@@ -722,10 +728,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/env/docker` + 集成测试（CI 无 Docker 时 skip）。
 - 验收：容器内命令/文件工具正常；越权路径不可写；退出清理容器。
 - 预估：2d
+- 完成备注：新增 `internal/env/docker`：每个环境一个长生命周期加固容器（`--read-only`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、`--pids-limit=256`、`--init`、默认 `--network=none`、受限 tmpfs `/tmp`、workspace 以宿主绝对路径 bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec --workdir ... /bin/sh -c ...`，文件工具在 bind mount 宿主侧复用 `local.Local`（同一 `PathGuard`、原子写与错误分类）；`Start`/`Kill`、命令超时与取消、启动超时、`docker rm -f` 清理与幂等 `Close` 均已实现；容器后端跳过宿主审批但先执行硬黑名单。新增 `app.newExecutionEnvironment` 统一选择 local/docker，ssh 明确报 `INVALID_INPUT`；standalone chat/Runtime 共享一个环境，cron 每个 run、subagent 每个 child 各自创建并在结束时清理。配置校验 `terminal.docker.image`/`network` 并拒绝 0 字节/非法值；workspace 拒绝 `/`、`/proc`、`/sys`、`/dev`、`/etc`、`/run`、`/boot`、`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`、`/var/lib/docker`、`/var/lib/containerd` 等系统目录，同时对配置路径与符号链接解析结果检查（覆盖 macOS `/etc`→`/private/etc`、`/var`→`/private/var` 别名），白名单 env 以不带值的 `--env NAME` 传递以避免密钥进入 argv；fake Docker CLI 测试覆盖加固参数、exec cwd/env、退出码/超时/取消/daemon 错误、后台 kill、文件边界、启动失败清理与立即退出，app 测试覆盖 Runtime 启动/关闭与 cron 脚本清理；真实 Docker 集成测试覆盖 pwd、双向文件可见、绝对路径、越权拒绝、只读 root、`/tmp` 可写、`NoNewPrivs`、无网络、后台 kill 与容器删除，CLI/daemon/镜像缺失时 skip；新增 `docs/m3-docker-backend.md`。`make check`、未缓存 race 与五平台交叉编译通过；本机无 Docker，真实集成测试未执行。偏差：文件操作按 design 的 Environment 契约走 workspace bind mount 宿主侧，而非逐文件 `docker exec`（为复用 PathGuard/原子写/错误分类）；容器按 Runtime/cron run/subagent 分别创建，而非整个 profile 共享一个；Windows 宿主明确拒绝 Docker 后端。下一步 M3-02。
 
 #### M3-02 SSH 执行后端
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M1-03
 - 设计依据：design.md §12.4
 - 内容：
@@ -734,10 +741,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/env/ssh` + 测试（可用本地 sshd 或 mock）。
 - 验收：远端命令/文件工具工作；连接失败有清晰错误；不记录私钥内容。
 - 预估：1.5d
+- 完成备注：新增 `internal/env/ssh`：使用系统 OpenSSH，单 multiplex master（`-M -N -S` 私有 control socket，`ssh -O check/exit` 启动与清理），后续 Exec/Start/文件操作复用连接；固定 `BatchMode=yes`、`StrictHostKeyChecking=yes`、`ConnectTimeout=15`、`ServerAliveInterval=30`、`IdentitiesOnly=yes`，支持 `known_hosts` 与私钥路径但从不读取/记录私钥内容；连接失败、认证/主机密钥/control socket 错误（exit 255）映射 `UNAVAILABLE`。远端 workspace 必须为绝对已存在目录，握手用 `realpath -e` 解析并拒绝 `/`、系统目录（含 `/proc`、`/sys`、`/etc`、`/usr`、`/var/lib/docker` 等）及 `$HOME/.ssh`、`$HOME/.shelton`、`/etc` 内的路径。文件工具通过远程 POSIX 辅助脚本执行：`realpath` resolve + workspace containment + 保护路径检查（125/126）、有界读取（默认 8 MiB，offset/limit）、`mktemp`+`chmod`+`mv` 原子写、GNU/BSD `stat`、`find -print0` + 本地 `path.Match` 的 Glob（1000 条）与逐文件取回 + 本地 Go regexp 的 Grep（候选 5000/单文件 1 MiB/结果上限）；固定退出码映射 `FILE_NOT_FOUND`/`FILE_TOO_LARGE`/`SECURITY`/`TOOL_ERROR`/`UNAVAILABLE`。命令超时与 ctx 取消杀死本地 ssh 客户端进程组，输出按字节有界；`Start` 后台句柄同样回收。SSH 后端保留宿主审批与硬黑名单（`containerBackend=false`），忽略并警告 `terminal.env_passthrough`；`app.newExecutionEnvironment` 接入 ssh，cron/subagent 各自创建并清理。配置新增 `terminal.ssh.port/known_hosts/workspace` 校验与 `config check` warning。fake ssh CLI 测试覆盖生命周期/参数/cwd/退出码/超时/取消/后台 kill/连接失败/非法选项/系统目录/文件读写/大小限制/offset/逃逸/保护路径/含空格与引号路径/Glob/Grep/文件操作取消；真实 SSH 集成测试通过 `SHELTON_SSH_TEST_*` opt-in，缺省 skip；新增 `docs/m3-ssh-backend.md`。`make check`、未缓存 race 与五平台交叉编译通过；本机无可用 sshd，真实集成测试未执行。偏差/限制：文件操作不是 SFTP 而是远程 shell 辅助脚本，要求远端有 POSIX shell 与 `realpath`/`find`/`head`/`tail`/`stat`/`mktemp` 等工具；Glob/Grep 候选按 `find` 前 5000 个文件截断；Grep 为逐文件 SSH 往返；不转发环境变量；远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离；cron workdir 仍按本地解析；杀死本地 ssh 客户端不保证同步终止远端进程。下一步 M3-03。
 
 #### M3-03 Anthropic Messages Adapter
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M0-07
 - 设计依据：design.md §6.1、§7.3
 - 内容：
@@ -747,10 +755,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/provider/anthropic` + 测试。
 - 验收：多轮工具调用与 thinking 可重放；缓存断点不超限；流式解析正确。
 - 预估：2d
+- 完成备注：新增 `internal/provider/anthropic`：raw HTTP Messages adapter（`x-api-key`、`anthropic-version: 2023-06-01`、`X-Client-Request-Id`，base URL 支持裸域名、`/v1` 与完整 `/v1/messages`）；system 转为 text blocks，在最后一个 cacheable system block、最后一个 tool definition 与历史尾部各打一个 `cache_control`（每请求 3 个，API 上限 4，`cache_ttl` 配置 5m/1h，1h 直接写 `ttl`）；thinking/redacted_thinking 块按原始顺序持久化到 `Message.Extras["anthropic_thinking"]`，后续轮次优先重放，缺签名的 thinking 不重放；text/image/tool_use 按序转换，连续 tool 消息合并为一个 user 消息的多个 `tool_result` 并保留 `is_error`/artifact 文本；tool input 规范化要求 JSON object。响应与 SSE 共用 `assembleMessage`；SSE 处理 `message_start`/`content_block_start`/`thinking_delta`/`signature_delta`/`text_delta`/`input_json_delta`/`content_block_stop`/`message_delta`/`message_stop`/`ping`/`error`，文本与推理增量实时发出，工具调用在完整组装后按块顺序发出，usage 合并 `message_delta.output_tokens` 与 `message_start` 的 input/cache 字段；Anthropic usage 归一化为 InputTokens=非缓存+cache write+cache read、CacheRead/CacheWrite 为子集（匹配 `Pricing.Estimate`），支持嵌套 `cache_creation`/`cache_read` 明细。HTTP 状态与 SSE `error` 事件映射 `model.Error`（401/403/404/408/409/413/429/5xx、上下文超限标记、认证/权限/限流/超时/overloaded/invalid_request），错误与 SSE 文本显式移除 API key 后脱敏并截断到 400 rune。流在无可见文本/推理时失败则单次非流式回退；已有可见输出、调用方取消或超时则不回退。`openai_chat` 的 SSE scanner 复制为本地实现（16 MiB 事件上限），响应体总量受 `MaxResponseBytes`（默认 16 MiB）限制。factory 注册 `anthropic_messages`（仅 `openai_responses` 保持 unavailable），config 新增 `providers.<name>.cache_ttl` 并校验仅 anthropic_messages 且值为 5m/1h；`config.example.yaml` 与 README 更新。测试新增 golden 多轮请求（thinking+redacted 顺序、tool_result 合并、3 个断点及 1h TTL）、非流式响应 fixture（thinking/redacted/tool_use/cache usage）、SSE 契约 fixture（thinking/signature/text/tool input 增量与 usage 合并）、多工具调用、事件名回退、未知/错位/重复事件与截断流契约错误、error 事件可重试分类、HTTP 状态/上下文超限/密钥回显、端点解析/请求头/默认 max_tokens、非流式降级、可见输出后不降级、取消、图片 data URI/URL/本地路径拒绝、factory 注册与 cache_ttl 配置加载/校验。新增 `docs/m3-anthropic-adapter.md`。`make check`、未缓存 `go test -race -count=1` 与五平台交叉编译通过。偏差/限制：仅实现 Messages 文本/图片/tool_use 客户端路径，不支持 server tools、citations、files API、batches 与 prompt-cache 预热；内置模型目录未收录 Claude 模型，未收录模型使用 32k/8k 保守元数据；非流式回退只覆盖尚无可见输出的失败；1h TTL 是否被代理端点接受取决于上游。
 
 #### M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M0-07
 - 设计依据：design.md §6.2–§6.3
 - 内容：
@@ -761,10 +770,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/provider/openai_responses` + router 强化 + 测试。
 - 验收：主 provider 故障自动 fallback；key 轮换生效；usage/账单字段正确。
 - 预估：2d
+- 完成备注：新增 `internal/provider/openai_responses`：Responses API `/v1/responses`（base URL 支持裸域名、`/v1`、完整端点，复用 `net/http`，`store:false`、`X-Client-Request-Id`），system blocks 合并为 `instructions`，user/assistant/tool 映射为 input items（`input_text`/`input_image`、`output_text`、`function_call`、`function_call_output`），扁平的 function tools，`Request.CacheKey` → `prompt_cache_key`；assistant 输出 item id 写入 `Message.Extras["openai_responses_items"]`（`message_ids`、`function_call_ids`）并在后续轮次回放，损坏 extras 按无 id 重放；响应与 SSE 共用 `convertResponse`，支持 `response.output_text.delta`/`refusal.delta`/reasoning summary/text delta 与 `response.completed`/`incomplete`/`failed`/`error`；usage 归一化为 InputTokens（含 cached）、CacheRead 子集、Output、Reasoning；流在无可见输出前失败时单次非流式回退，已有输出/取消/超时不再回退；HTTP/SSE 错误分类并移除 API key 后脱敏。新增 `internal/provider/fallback.go`：按配置顺序构造 fallback 链，429/5xx retryable/auth/timeout/unavailable 可回退，非 retryable provider/context overflow/invalid/canceled 不回退；连续 3 次可回退失败熔断 60 秒（成功清零），全部熔断返回 `UNAVAILABLE`；切换后改写请求 model 并按目标 MaxOutputTokens 收敛上限，成功事件标注实际 provider/model/Info，可见输出后不再切换。新增 `internal/provider/pool.go`：多 key least-recently-failed + round-robin，401/403/429 轮换并冷却 60 秒，5xx/超时不换 key，全冷却返回 `UNAVAILABLE`；`String`/`GoString`/stats 不含 key。Router 新增 `SetFallbacks`/`ResolveChain` 与共享 `BreakerRegistry`；factory 注册 `openai_responses`，`api_key_env`（标量或列表）与 `keys` 多 key 自动包装为 pool，`model.fallbacks` 接线，`auxiliary.<task>` 通过 `ResolveChain` 独立解析；config 新增 `StringList`、`ProviderConfig.keys`、`AuxModelConfig.fallbacks` 及保留字段校验、字面量密钥 warning；Runner 新增 `SummaryTarget`，压缩摘要、成本与 `usage_events` 使用辅助目标（子会话继续主模型），Runtime/chat/cron/subagent 装配辅助目标。测试覆盖请求 item/id 回放、图片/data URI/本地路径、SSE 契约与终态、非流式降级、fallback 错误表/可见输出/熔断/上限收敛、key 轮换/冷却/恢复/round-robin/密钥隐藏、router 链、factory 注册与装配、配置校验，以及压缩使用辅助目标（主 provider 0 调用、usage/成本归属正确）。新增 `docs/m3-responses-fallback.md`；`config.example.yaml`、README 与 CLAUDE.md 更新。`make check`、未缓存 `go test -race -count=1` 与五平台交叉编译通过。偏差/限制：fallback 不改变会话默认模型；熔断与 key 冷却仅进程内；无指数退避重试；辅助路由目前仅接入压缩；Responses 不实现 server tools/remote MCP/files/background/stored responses，`prompt_cache_key` 由调用方提供。下一步 M3-05。
 
 #### M3-05 Web Dashboard
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M2-01、M2-09
 - 设计依据：design.md §2.2、§19
 - 内容：
@@ -774,10 +784,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`web/` + `internal/dashboard` + e2e 测试。
 - 验收：本地可打开；无 token 拒绝；不显示密钥；操作有审计。
 - 预估：3d
+- 完成备注：新增 `web/`（`embed.go` + `static/index.html`、`app.js`、`style.css`）与 `internal/dashboard`：单个 `go:embed` 二进制内的静态外壳，挂载于 local API 监听器的 `/dashboard/`；`/local/dashboard/` 数据 API 继续走 localapi bearer 认证（无 token/错误 token 返回 401），提供 sessions（含绑定 key）、有界 transcript（最新 500 条，`RecentMessages` SQL 限界）、memory、skills、cron/runs、secret-free config、审计日志与 usage（since/until/session/model）；`/dashboard/` 外壳刻意公开且不含数据，便于浏览器先加载再提交 token。Dashboard 不直接打开 SQLite：`dashboard.Data` 由 `app.Runtime` 实现，复用 Store/memory/skill/cron service。前端使用 `sessionStorage` 保存 token、`fetch` 手动解析 `/local/events?session=` SSE（`EventSource` 不能带 Authorization），DOM 全部通过 `textContent`/节点构建，配置不含 `api_key`/`keys` 值，transcript/技能/cron 输出先脱敏截断。cron pause/resume/run 必须同时通过 `X-Shelton-Dashboard: 1`、同源 `Sec-Fetch-Site`/`Origin` 与 `{"confirm":true}`，成功后写 `dashboard.action` JSONL 审计，失败也记录脱敏原因。新增静态资源/CSP、API 限界与错误映射、CSRF 组合、无 token/错误 token、密钥不外泄、cron 确认与审计、usage 解析、store `ListSessions`/`RecentMessages`/`ActiveSessionKey` 测试；新增 `docs/m3-dashboard.md`，README、`config.example.yaml`、CLAUDE.md 同步。`make check`、未缓存 `go test -race -count=1`、五平台交叉编译通过。偏差/限制：只有 cron 三种操作可写；记忆/技能/配置/会话只读；日志页只读最新每日审计文件；浏览器访问需回环 TCP（Unix socket 仅 CLI/curl）；无多用户/RBAC、分页或全文搜索 UI；下一步 M3-06。
 
 #### M3-06 Skills Hub 导入与 Bundles
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M1-08
 - 设计依据：design.md §11.7、§11.4
 - 内容：
@@ -788,10 +799,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/skill/hub` + 测试。
 - 验收：恶意技能被拦截；lock 可复现；bundle 调用不破坏缓存。
 - 预估：2d
+- 完成备注：新增 `internal/skill/hub`（`hub.go`、`install.go`、`fetch.go`、`lock.go`、`audit.go` 与三平台文件锁）：支持 `https://…/SKILL.md`、`github:owner/repo/path[@ref]`、`owner/repo/path[@ref]`、GitHub `tree`/`blob` URL 与 `official/<name>`；每次导入先写 `install.started` 审计并在 `skills/.hub/quarantine/<UTC>-<hex>` 暂存，失败保留 quarantine 并写 `install.rejected`，成功才原子 `rename` 到 `skills/<category>/<name>` 并写 `install.completed`。GitHub 从 codeload 下载 tar.gz（压缩 32 MiB/条目 5000/解包 16 MiB/200 文件上限，拒绝绝对路径、`..`、符号链接与非普通文件），URL 仅接受 `.md`（1 MiB、拒绝 HTML）；官方目录从二进制 `go:embed` 的 `skills/official` 解析。只复制正文显式引用的 `references/`、`templates/`、`scripts/`、`examples/`、`assets/` 文件/目录，忽略 URL/绝对路径/穿越引用，缺失引用列入 `missing_references`；每个待安装文件都做 UTF-8、单文件 1 MiB/总计 16 MiB 与 `security.ScanSkill`（注入/凭据/隐藏字符）扫描。安装前做本地/外部同名冲突检查，`--force` 仅在本地替换时可用（外部目录只读），旧目录先移动到 `.hub/replaced-*` 再恢复/清理。`lock.json`（`0600`、flock/独占句柄串行化、临时文件 + fsync + rename）记录来源、每文件 SHA256 与排序 `(path, sha256)` 的确定性 tree hash、扫描器版本与安装时间；`verify` 重新计算并报告 missing/extra/modified，漂移退出码 1。默认 HTTP client 在拨号时拒绝 loopback/私网/link-local/multicast/unspecified 地址（覆盖重定向与 DNS rebinding，仅测试可 `AllowPrivateHosts` 关闭），重定向最多 5 次且仅 http/https；lock/审计中的来源去除 userinfo/query/fragment 并脱敏。新增 `internal/skill/bundle.go`：`skill-bundles/*.yaml` 严格解析（64 KiB、128 bundles、32 skills、8000 rune instruction 上限，拒绝未知字段/控制字符/路径分隔符），bundle 是别名不复制技能；`skill.Manager` 新增 `BundleDir`、bundle 优先于同名技能的 `Command` 解析与 `ListAll`，缺失技能跳过并在展开消息中列出；展开只改 user 消息，system prompt 字节不变。新增 `shelton skills list|install|lock|verify|bundle list|show|create|delete`（`--json`、`--ref`、`--category`、`--force`，verify 漂移退出 1），`internal/app/skills.go` 为 CLI 组装配置/目录/Hub/Manager，不获取 profile 锁；新增 `skills/official/skill-authoring` starter skill 与 `skills/embed.go`。测试覆盖来源解析、恶意技能拦截、穿越/逃逸忽略、SSRF 默认拒绝与测试旁路、GitHub 只复制引用文件、确定性 hash、force/外部冲突、官方目录安装、lock 漂移检测、URL query 净化、超限响应、取消，以及 CLI 安装/lock/verify/bundle 全流程、bundle 缺失技能与同名优先级、system prompt 字节稳定；新增 `docs/m3-skills-hub.md`。`make check`、未缓存 `go test -race -count=1`、五平台交叉编译通过。偏差/限制：URL 只支持单个 `SKILL.md`；GitHub 仅 codeload tar.gz，不支持私有仓库/LFS/submodule；只复制正文显式出现的支持文件；官方目录仅内嵌一个 starter skill；无自动更新/签名元数据校验；bundle 只影响 user 消息，不进入 L0 索引/工具集。下一步 M3-07。
 
 #### M3-07 Memory/Skill Curator
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M1-07、M1-08
 - 设计依据：design.md §10.7、§11.8
 - 内容：
@@ -801,10 +813,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/curator` + 测试。
 - 验收：建议不覆盖用户内容；自动应用需显式开启；审计可追溯。
 - 预估：1.5d
+- 完成备注：新增 `internal/curator`，状态放在 `<home>/curator/`（`usage.json`、`suggestions.json`、`audit.jsonl`、`state.lock`；目录 `0700`/文件 `0600`，原子写，Unix flock/Windows 独占句柄/其它 O_EXCL 跨进程锁），不新增 SQLite 表，`serve` 运行时 CLI 亦可安全读写。`skill.Manager` 新增可选 `UsageSink`，在锁外记录 `View`、`Command` 与 bundle 的加载成功/失败及 `ctxmgr` 估算 token（bundle 均分、缺失技能不记录）；`curator.Recorder` 内存累加，审查前、`serve` 关闭与 `chat` 退出时 flush。确定性审查：`MEMORY.md`/`USER.md` 使用率 ≥85% 生成 `memory_usage`；本地非只读技能 30 天未使用或 `Loads >= 4 && Failures*2 >= Loads` 生成 `skill_stale`；相同 fingerprint 的 pending 去重，每 key 最多 3 条、总量 200（pending 不裁剪）。可选模型审查经 `auxiliary.curator`：读取最近 40 条 user/assistant 消息（单条 2000 rune、总计 30k），严格 JSON、最多 8 条、仅 `memory_add/replace/remove`；候选逐条经 `security.ScanMemory`，`remove`/`replace` 必须精确匹配现有条目，重复/非法/超长候选丢弃，模型失败只记 `ModelError` 与审计。建议生命周期 `pending → applied/dismissed`、`applied → rolled_back`；apply 前保存完整 entries 快照，状态写入失败会恢复记忆；rollback 用 `memory.Manager.Restore` 原样恢复（包括应用前为空的文件）。`memory.auto_curate` 仅自动应用 ≤500 rune 的 `memory_add`，从不 replace/remove，仍写快照与 `auto=true` 审计。`audit.jsonl` 记录 `suggestion.created/applied/apply_failed/dismissed/rolled_back`、`review.completed/model_failed`，detail 单行化截断，best-effort。`shelton curator status|suggestions|review|apply|dismiss|rollback|audit`（`--json`/`--all`/`--session`/`--limit`，退出码 0/1/2，CLI 不取 profile 锁，transcript 只读 WAL 懒打开）；`shelton serve` 在成功 turn 后 2 分钟防抖空闲审查（最后活跃 session、2 分钟超时、关闭可取消），`chat` 只记录用量。新增 `docs/m3-curator.md` 与 config 示例注释；测试覆盖 store 锁/原子写/损坏状态/去重/裁剪、确定性分析、apply/rollback 精确恢复（含空快照回归）、模型候选过滤、auto_curate 边界、审计顺序、CLI 全流程与错误退出、技能 sink 不持锁与用量记录；`make check`、未缓存 race、五平台交叉编译通过。偏差/限制：模型审查仅最近 40 条消息、需 `--session` 或最近成功 turn；子 Agent/cron 的技能管理器不写父用量；技能建议只提示不修改 `SKILL.md`；审计不轮转、只读尾部 8 MiB。下一步 M3-08。
 
 #### M3-08 Checkpoint / Rollback
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M1-04
 - 设计依据：design.md §17.5
 - 内容：
@@ -814,10 +827,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`internal/checkpoint` + 测试。
 - 验收：回滚可恢复文件；不记录 `.env`；大仓库有配额。
 - 预估：1.5d
+- 完成备注：新增 `internal/checkpoint`，每个规范化 workspace 使用 `<home>/checkpoints/<sha256-8>/` 独立状态目录（`repo.git`、`state.json`、`audit.jsonl`、`state.lock`；`0700`/`0600`，不新增 SQLite 表）。bare shadow 仓库使用 root commit + `refs/checkpoints/<commit>`，显式 `--git-dir/--work-tree`，隔离全局/系统 git 配置、hooks 与 attributes，git 子进程只继承白名单环境（不透传进程密钥）；扫描普通文件与符号链接（深度/文件数 50k/候选总字节受控），`hash-object -w --no-filters`（换行路径逐文件、符号链接用 `--stdin`）→ 临时 index `update-index -z --index-info` → `write-tree` → `commit-tree`。`Begin` 在受保护操作前快照，`Finish` 对文件工具记录调用方路径、对 terminal 重扫后 `diff-tree -r --name-only -z --no-renames` 发现任意 shell 改动，`Abort` 记录空路径；内置排除 `.env*`、密钥/证书/凭据、`.ssh/.gnupg`、`.git/.hg/.svn/.shelton`、依赖/构建/缓存目录与 `.shelton-*` 临时文件，超过 `max_file_bytes` 的文件跳过且不会进入 `Paths`。`checkpoint.enabled` 默认 false，校验单文件/仓库/数量边界、排除 glob、重复项与 `terminal.backend=ssh` 互斥；配额按数量删除最旧已关闭记录、按 `git count-objects -v` 大小批量删除并 `gc --prune=now`，先写 state 再删 ref，开放式记录不自动删除，被裁剪记录所属 session 会被标记且之后 `rollback-session` 返回 `CONFLICT`（fail-closed）；`state.lock` 串行跨进程 Begin/Finish/prune/gc/审计，读不加锁依赖保留 ref。回滚按路径恢复或删除新建文件，逐级符号链接 containment、拒绝目录替换、拒绝绝对/逃逸符号链接（含 Windows rooted/反斜杠/盘符相对目标）、原子临时文件+rename、保留权限位、单 blob 64 MiB、单次 5000 路径；开放式记录必须显式 `--path`，会话级取最早 checkpoint 并汇总该 session 已完成记录的路径（存在开放式记录时标记 `Incomplete`）。`write_file`/`patch`/前台 `terminal` 在审批后、执行前创建 checkpoint，快照失败 fail-closed；后台 terminal 明确不覆盖。`shelton checkpoint list|rollback|rollback-session|audit` 支持 `--json`/`--path`/`--session`/`--limit`/`--workspace`，退出码 0/1/2，不取 profile 锁；`app` 在 chat/serve、cron workdir 与 subagent workspace 组装 manager。新增 `docs/m3-checkpoint.md`、config 示例注释与 CLI 帮助；测试覆盖恢复/新建文件删除/符号链接/敏感与大文件排除/5 MiB 文件回滚（修复 `cat-file` 输出上限）/配额裁剪/会话回滚/路径逃逸与目录替换/开放式记录/审计尾部/并发串行/workspace key、文件与 terminal 工具集成、配置校验、CLI 全流程；`make check`、未缓存 race、五平台交叉编译通过。限制：后台 terminal、MCP/脚本/手工修改不覆盖；崩溃遗留开放式记录只能显式路径回滚；空目录、权限位（除可执行位）、mtime、xattr 不记录；配额可能删除旧 session 最早记录；压缩产生的新 session 段需分别回滚；SSH 后端不可用；依赖系统 `git`。
 
 #### M3-09 M3 集成与门禁
 
-- [ ] 状态：todo
+- [x] 状态：done
 - 依赖：M3-01..M3-08
 - 设计依据：design.md §24 Phase 3
 - 内容：
@@ -826,6 +840,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：M3 demo + 报告。
 - 验收：不可信任务在容器中运行；缓存/成本可观测；导入技能可审计。
 - 预估：1d
+- 完成备注：新增 `cmd/shelton/m3_demo_test.go`，`TestM3GateDemo` 构建真实二进制并以回环 TCP `serve` 驱动完整门禁：fake `docker` CLI 复现加固容器启动（`--read-only`/`cap-drop=ALL`/`no-new-privileges`/`pids-limit`/`--network none`/bind mount/宿主 UID）与 `docker exec`，模型脚本在容器内写入 `untrusted.txt`；主 provider 每次 429、备份 provider 服务全部 3 次调用且 usage `by_model` 只有实际模型；每次调用报告 1000 输入（含 800 缓存读）/100 输出，usage 记录 cache read 2400、成本 `$0.007020`（无缓存同 token `$0.013500`，低 48%）；`/dashboard/` 无 token 200，`/local/dashboard/` 无 token 401、有 bearer 200，config 响应不含 key；`skills install official/meta/skill-authoring` 成功并校验 lock SHA256/scan/`skills verify`，回环 HTTP 导入在 dial 前拒绝（0 请求）、退出码 1、审计 `install.rejected`；全局审计含 session/turn/tool.call terminal 且无 key；checkpoint 找到含 `untrusted.txt` 的 terminal 快照，`rollback --json` 删除该文件；SIGINT 退出码 0。`TestM3CompactionTokenEstimate` 记录 20040→7887 token（-60.6%，40 中间/20 保护尾部/摘要 1207）。新增 `scripts/m3-gate.sh`、`make m3-gate` 与 `docs/m3-gate-report.md`；测试覆盖验收三项与 fallback/dashboard/checkpoint 补充项，`go test -race -run '^TestM3' ./cmd/shelton` 通过。偏差/发布门禁：本机无 Docker CLI/daemon，fake CLI 只验证参数与调用路径，`TestDockerEnvironmentIntegration` 仍 skip，真实容器隔离须在带 Docker 的主机复跑 `make m3-gate`；缓存/fallback 与压缩为脚本化 provider/确定性估算，未消耗真实 API；`make check`、未缓存 race 与五平台交叉编译通过。
 
 ---
 
@@ -835,7 +850,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 
 #### M4-01 跨平台构建与打包
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M3-09
 - 设计依据：design.md §24 Phase 4
 - 内容：
@@ -846,10 +861,11 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：release pipeline + 产物。
 - 验收：每个平台二进制可启动并完成最小对话（Windows 至少 WSL 验证）。
 - 预估：1.5d
+- 完成备注：新增 `scripts/release.sh`：以 `CGO_ENABLED=0` 交叉编译 linux/darwin amd64+arm64 与 windows/amd64，`-trimpath -buildvcs=false` 与 `-s -w -X main.version/commit/date` 注入版本；Unix 生成确定性 `tar.gz`（`--sort=name`/固定 mtime/`gzip -n`），Windows 生成 zip（`zip` 或 python3 回退），输出 `SHA256SUMS` 并自检；`--sign` 用 GPG 生成 `SHA256SUMS.asc`（`GPG_KEY` 可指定 key），`--docker` 构建镜像。重复运行同一 commit/日期得到完全相同的五个校验和。新增 `TestReleaseSmoke`：按发布参数构建当前平台二进制，断言 `shelton version` 的 version/commit/date/OS/arch，并驱动回环 fake OpenAI provider 完成一次 `chat -q` 最小对话与 `state.db` 落盘；Linux 本机通过（`state.db` 221184 bytes）。`cmd/shelton/main.go` 嵌入 `time/tzdata`，保证 Windows/distroless 的 IANA cron 时区可用；Makefile 新增 `release`/`release-sign`/`release-smoke`/`docker`，`build` 加 `-buildvcs=false`。新增 `Dockerfile`（golang:1.25-bookworm → distroless/static-debian12:nonroot，`/data` 卷）与 `.dockerignore`。CI 新增 `package`（五归档 + checksum 断言）和 `smoke`（Ubuntu/macOS 必过、Windows best-effort）job；新增 `.github/workflows/release.yml`（`v*` tag → `make check` → GitHub Release 上传 → GHCR 镜像）。新增 `docs/release.md` 与 `docs/windows.md`（原生进程组/PTY/Unix socket/路径/权限/Docker/SSH/时区限制与 WSL2 安装验收步骤），README 增加发布构建章节。验证：macOS/Windows 测试二进制交叉编译通过；五平台二进制格式确认（ELF/Mach-O/PE32+）；GPG 临时密钥端到端签名验证通过。偏差/发布门禁：本机无 Wine/qemu/macOS/Windows/WSL 与 Docker daemon，非 Linux 平台只完成交叉编译与 CI 配置，运行时验收依赖 GitHub macOS/Windows runner（Windows best-effort）或人工 WSL；Docker 镜像未在本机构建/运行。`make check`、未缓存 race 与五平台交叉编译通过。下一步 M4-02。
 
 #### M4-02 安装与常驻部署
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M4-01
 - 设计依据：design.md §2.2
 - 内容：
@@ -857,12 +873,14 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
   - systemd unit、launchd plist、Docker Compose 示例。
   - 升级/备份/恢复文档与命令。
 - 产出：`scripts/`、`deploy/`、文档。
+- 备注（2026-11-29）：根目录 `install.sh` 已提前提供从源码 checkout 安装 CLI：默认 `make build`，也支持 `--binary`/`--no-build`；创建 `0700` profile 与 `0600` config/.env，不覆盖已有文件，不安装或启动服务。curl 下载/校验安装、systemd/launchd/Compose 示例与升级/备份/恢复文档仍待本任务完成。
+- 完成备注：`install.sh` 新增 release 下载安装（`--version`/`latest`/`--base-url`/`--archive`），只接受 HTTPS 或 `file://`，用 `SHA256SUMS` 或 `--sha256` 校验，归档成员白名单仅允许 `shelton`/`config.example.yaml`/`.env.example` 且拒绝符号链接与路径穿越；创建 `0700` profile 子目录与 `0600` 配置，保留已有 `config.yaml`/`.env`，安装后运行 `version`、`config check` 与首次 `doctor`。`scripts/release.sh` 把两个模板加入 Unix/Windows 归档，release workflow 上传 `install.sh`。新增 `internal/store/sqlite/backup.go`、`internal/app/backup.go` 与 `shelton backup|restore`：`VACUUM INTO` 一致性快照 + `manifest.json`，归档仅含 `state.db`、`config.yaml`、`SOUL.md`、`memories/`、`skills/`、`skill-bundles/`，显式排除 `.env`、checkpoint、artifacts、logs、gateway、run、curator 与 SQLite sidecar；恢复在写入 profile 前校验成员路径、manifest/schema 版本与 SQLite 完整性，现有托管数据移到 `<home>/backups/pre-restore-<UTC>/`，要求 `--yes`，备份/恢复均持有 profile 锁（离线）。新增 `deploy/systemd/shelton.service`（用户服务、`Restart=on-failure`、`TimeoutStopSec=45`、`UMask=0077`）、`deploy/launchd/com.shelton.agent.plist`（`SuccessfulExit=false`）、`deploy/docker-compose.yml`（只读根、cap-drop、no-new-privileges、tmpfs、无端口、`/data` 卷）与 `docs/deploy.md`（安装、首次检查、服务管理、升级、备份/恢复、故障排查、发布门禁）。新增 `scripts/deploy-smoke.sh`/`make deploy-smoke`：校验部署资产、安装脚本拒绝篡改归档、`file://` release 下载安装、profile 权限 0700/0600、`doctor`、`systemd-run --user` 启动 `serve` 后 SIGKILL 主进程并确认 systemd 以新 PID 重启、备份与恢复；本机 Linux/amd64 结果为 `deploy-smoke: PASS`，SIGKILL 后成功重启（如 pid 616120→616170）。验证：`make check`、未缓存 race、五平台交叉编译与五归档 `sha256sum -c` 通过；发布归档解包运行、GPG 临时密钥签名保持通过。偏差/发布门禁：本机无 Docker daemon、macOS、Windows 与干净 VM，真实 systemd unit reboot、launchd bootstrap、Compose 运行、干净 VM curl 安装与 Windows 原生服务安装需发布前人工执行（Windows 原生服务仍未实现，推荐 WSL2）；下一步 M4-03。
 - 验收：干净容器/VM 按文档安装成功；systemd 重启自动恢复。
 - 预估：1.5d
 
 #### M4-03 用户与开发者文档
 
-- [ ] 状态：todo
+- [x] done (2026-12-02)
 - 依赖：M3-09
 - 设计依据：design.md §24 Phase 4
 - 内容：
@@ -872,10 +890,20 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：`docs/` + README 完整版。
 - 验收：新用户按 README 可完成首次对话；常见错误有排查条目。
 - 预估：2d
+- 完成备注（2026-12-02）：新增 `docs/getting-started.md`、`configuration.md`、
+  `providers.md`、`tools.md`、`memory.md`、`skills.md`、`automation.md`、
+  `gateways.md`、`security.md`、`troubleshooting.md`、`faq.md`、`migration.md`、
+  `development.md`、`testing.md`、`limitations.md` 与 `docs/README.md` 索引；
+  重写 `README.md`（简洁状态、5 分钟快速开始、命令表、文档导航、安全默认值、
+  开发/测试入口）和 `ARCH.md`（更新到 M4-02 的当前架构速览）。内容以实际
+  config/CLI/包行为为准，明确标注未强制 loopback、预算不硬停止、Dashboard 写
+  边界、checkpoint/SSH 限制与发布前门禁；文档链接/代码围栏检查通过。验证：
+  `make check`、Markdown 相对链接与代码围栏检查；偏差：文档为中文，代码标识符/
+  日志/工具错误保持英文；下一步 M4-04。
 
 #### M4-04 性能、稳定性与崩溃恢复演练
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M4-01
 - 设计依据：design.md §23、§4.3
 - 内容：
@@ -885,10 +913,25 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：benchmark + 故障演练报告。
 - 验收：空闲内存 < 80MB；无严重泄漏；恢复流程有效。
 - 预估：2d
+- 完成备注（2026-12-02）：新增 `internal/store/sqlite/m4_bench_test.go`
+  （100 会话搜索 benchmark、200 次 append 延迟、`SQLITE_FULL` 恢复、损坏 DB
+  fail-closed）、`internal/ctxmgr/m4_bench_test.go`（估算/压缩规划）与
+  `cmd/shelton/m4_gate_test.go`（真实二进制冷启动/RSS/100 会话/8 并行工具、
+  provider 全挂、webhook 回调断网、DB 损坏 + 备份恢复）；新增
+  `scripts/m4-gate.sh` 与 `make m4-gate`（含既有 kill -9 测试和 60s soak）。
+  实测：冷启动 42ms（目标 <300ms）、空闲 RSS 21.4 MiB（目标 <80MB）、100
+  空闲会话 30.4 MiB/317 goroutines、8 个并行 `sleep 1` 工具 1.02s、SQLite
+  append P50 0.41ms/P95 0.86ms（目标 <5ms）、搜索 ASCII/trigram/LIKE
+  5.23/5.71/0.29ms、60s soak 120 turns/0 失败、WAL 0；所有故障演练通过，
+  未发现需要修复的生产代码性能问题。已知限制：运行时 session actor 无
+  LRU/空闲淘汰（设计 LRU 128/45 分钟未实现），内存随不同 key 数增长
+  （100 key 约 +9 MiB）；磁盘满用 SQLite 页数限制模拟；Telegram 断网与 72h
+  soak 仍为发布门禁。验证：`make m4-gate` PASS、`make check`、Markdown
+  链接/围栏检查；报告见 `docs/m4-perf-report.md`；下一步 M4-05。
 
 #### M4-05 v1.0 发布清单
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M4-01..M4-04
 - 设计依据：design.md §24 Phase 4
 - 内容：
@@ -899,6 +942,277 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示。
 - 产出：v1.0 release。
 - 验收：发布清单全部勾选；无已知 P0；安装/升级/恢复验证通过。
 - 预估：1d
+- 完成备注（2026-12-02）：新增 `CHANGELOG.md`（1.0.0 条目）、`SECURITY.md`
+  （支持版本、GitHub 私密报告、范围与安全默认值）、
+  `docs/release-notes-v1.0.0.md`、`docs/v1-release-checklist.md`
+  （版本/材料、P0/P1、本机验证、发布日步骤、回滚）；同步 README/ARCH/
+  docs 索引、release/testing/deploy/limitations/development 与 CLAUDE。
+  LICENSE：用户 2026-12-02 明确确认不添加（保留所有权利），发布归档也不含
+  LICENSE。新增 `scripts/upgrade-smoke.sh` 与 `make upgrade-smoke`：安装合成
+  上一版本后通过 `install.sh` 升级到 v1.0.0，逐字节校验 `config.yaml`/
+  `.env`/`memories/MEMORY.md` 保留、权限仍为 0600、`doctor` 通过，并执行
+  升级后的备份/恢复。验证：`make check`；`make release VERSION=v1.0.0`
+  五平台归档 + `sha256sum -c`；`make release-smoke`；
+  `DEPLOY_SMOKE_VERSION=v1.0.0 make deploy-smoke` PASS（干净 profile 安装、
+  错误 checksum 拒绝、systemd SIGKILL 重启、备份恢复）；
+  `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` PASS；Markdown
+  链接/围栏检查 0 错误。P0：0 个已知未关闭问题；P1 记录在
+  `docs/limitations.md`；Go 代码无 TODO/FIXME。偏差：tag/push、GitHub
+  Release/GHCR、macOS/Windows/WSL、真实 Docker/SSH/Telegram、干净 VM、
+  真实 systemd reboot、72h soak 与离机加密备份仍需维护者在发布日按
+  `docs/v1-release-checklist.md` 第 4 节执行；本机已完成全部可自动化的
+  安装/升级/恢复门禁。
+
+---
+
+### M5：Gateway Foundation（v1.1，v1.0 之后）
+
+**版本定位**：v1.0 仍由 M3/M4 定义；M5 是 v1.0 发布之后的 v1.1“Gateway Foundation”。目标是把 Gateway 从“消息平台适配层”提升为统一控制面，让 CLI、attach、Local API、Telegram、Webhook、cron 与 subagent 共享同一条准入、路由、执行和投递路径。ACP 与 Web Dashboard 的 Gateway 化属于 v1.2，不在本阶段。
+
+**目标**：
+
+- 所有入口产生统一 `Envelope`，携带经过验证的 `Principal`、`Binding` 与幂等键。
+- 所有出站先写持久 `Outbox`，由 Channel 发送；没有绕过 outbox 的平台发送路径。
+- 所有命令经过统一 Command Service，CLI 与 Telegram 的 `/new`、`/stop`、`/queue`、`/approve` 语义一致。
+- cron/subagent 改为 internal origin，结果经 Gateway/outbox 投递，不再直接调用平台。
+- v1.0 的 CLI、attach、Telegram、Webhook、cron 与 subagent 行为不回归；升级后可回滚。
+- kill -9、超时与重复入站后，入站不丢、非幂等副作用不重复、最终回复可恢复。
+
+**范围**：
+
+- Gateway Core 契约：Envelope、Principal、Binding、Channel、Internal Origin、Admission、Router、Delivery。
+- 现有 Telegram/Webhook 包装为 Channel；Local API/CLI/attach 接入 Local Channel。
+- 统一 Command Service 与审批 Presenter 抽象。
+- 持久 Inbox/Outbox、租约、幂等、重试、`unknown` 和解、事件游标。
+- cron/subagent internal origin 接入。
+- 迁移、回滚开关、可观测性、限流与安全语料。
+- 文档、集成 demo、崩溃/soak 验证与 v1.1 门禁。
+
+**非目标**：
+
+- ACP 与 Web Dashboard 的 Gateway 化（v1.2；M3-05 Dashboard 只要求走 Local API）。
+- 新消息平台、语音、浏览器、OS 服务、多级 Agent、向量库、事件溯源、微服务、多租户/RBAC。
+- 修改既有 canonical message schema、prompt 分层、工具语义或审批底线。
+- 重写 Telegram/Webhook 协议实现；本阶段只做包装、契约与路由。
+
+**迁移原则**：Strangler（先包装后替换）、No dual write（同一时刻只有一条路径写 canonical messages）、Additive schema（只增表/字段，迁移前备份）、Contract tests first、Behavior parity（G1–G3 不改变用户可见行为）、Feature flag 可回滚。详细顺序见 `design.md` §26.11。
+
+> M5 任务批次覆盖 §26.11 的 G0–G4 与 G6 的限流/观测部分；为减少二次接线，Inbox/Outbox 的持久化骨架与 Local/Internal Origin 同期落地，但 G1–G3 的用户可见行为保持不变，完整恢复/unknown 语义在 M5-10 收口。G5（ACP/Web）不在 v1.1。
+
+#### M5-00 设计冻结与任务切分
+
+- [ ] 状态：todo
+- 依赖：M4-05（代码启动）；设计冻结可在 M3-09 后预研
+- 设计依据：design.md §26.1–§26.17
+- 内容：
+  - 冻结 §26.16 的待确认项：binding 默认模式、命令/审批优先级、outbox 租约与重试参数、`gateway_events` 保留期、表名/迁移编号、ACP 无内核行为、Dashboard 写权限。
+  - 确认 v1.1 功能开关（例如 `gateway.control_plane`）与回滚边界；定义 Envelope/Principal/Binding/Channel 的 JSON 形状、大小上限和结构化错误码。
+  - 建立 Channel/Inbox/Outbox 契约测试 fixture 与 v1.1 验收清单；明确哪些旧路径暂时保留。
+  - 只写设计与测试骨架，不改变运行时行为。
+- 产出：定稿决策记录、契约 fixture、任务依赖确认。
+- 验收：§26.16 所有阻塞项有结论或明确延后；设计变更经用户确认；`make check` 不回归；无行为变化。
+- 预估：0.5d
+
+#### M5-01 Gateway Core 契约与骨架
+
+- [ ] 状态：todo
+- 依赖：M5-00
+- 设计依据：design.md §26.2–§26.7、§26.10
+- 内容：
+  - 在 `internal/gateway` 内定义稳定的 Envelope、Principal、Binding、Channel、InternalOrigin、Capabilities、Admission、Router、Delivery 接口与小接口组合。
+  - Envelope 校验：必填字段、方向/类型枚举、幂等键、文本/附件上限、敏感字段拒绝；Principal 只能由已验证的鉴权材料构造。
+  - 定义 Channel 错误分类（可重试/不可重试/限流/能力不支持）与 `Health` 状态；提供 fake channel 与契约测试。
+  - 增加默认关闭的功能开关；现有 Telegram/Webhook/Local API 路径保持原行为。
+- 产出：Gateway Core 接口、校验器、fake channel、契约测试。
+- 验收：fake channel 可完成一条 Envelope 的入站→准入→路由→出站闭环；adapter 不能通过接口直接写 Store 或调用 Runtime；现有 gateway 测试全过；`-race` 通过。
+- 预估：2d
+
+#### M5-02 Telegram 与 Webhook 包装为 Channel
+
+- [ ] 状态：todo
+- 依赖：M5-01
+- 设计依据：design.md §26.7、§13
+- 内容：
+  - 将现有 Telegram/Webhook adapter 包装为 external Channel：入站规范化字段映射到 Envelope，保留 message id、附件引用、topic/thread 与鉴权材料。
+  - 能力声明映射（文本上限、Markdown、媒体、线程、审批、流式/typing）；出站通过 Channel `Send`，保留签名回调和限流重试。
+  - 保持 pairing、Authorizer、webhook HMAC、附件下载与敏感文件阻断不变；不在 adapter 中解析业务命令。
+  - 行为对照测试：同一消息在旧路径与新路径产生相同 user/assistant 结果和审计事件。
+- 产出：Telegram/Webhook Channel 适配层 + 契约/回归测试。
+- 验收：现有 gateway 测试全过；adapter 不直接调用 Runtime；入站幂等键稳定；无能力时按契约降级或结构化失败；功能开关可回退。
+- 预估：2d
+
+#### M5-03 Principal 与 Binding 持久化
+
+- [ ] 状态：todo
+- 依赖：M5-01
+- 设计依据：design.md §26.5–§26.6、§9
+- 内容：
+  - 按 M5-00 定稿实现 additive 迁移：优先扩展现有 `session_bindings`/pairing 数据，必要时新增 `gateway_principals`/`gateway_bindings`；不建立平行的 canonical 事实源。
+  - Principal 解析：本地 socket/回环 token → `local_owner`；Telegram 配对/allowlist → `external_user`；Webhook HMAC → `service`；cron/subagent → `system`；禁止使用 payload 自报身份。
+  - Binding 解析顺序：精确 `(channel, account, peer, thread)` → 受控 thread 回退 → 显式 unified → 按策略新建或拒绝；默认 `isolated`，跨 principal 复用必须显式授权并审计。
+  - 保留 session key 构造规则与 `session_bindings` 兼容；`/new`、`/resume`、压缩子段不改变路由语义。
+- 产出：迁移、Principal/Binding repository、解析器与测试。
+- 验收：迁移幂等且可备份/恢复；既有会话 key 与历史可读；伪造身份、重放、跨 principal 复用测试通过；binding 变更写入审计。
+- 预估：1.5d
+
+#### M5-04 持久 Inbox
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-03
+- 设计依据：design.md §26.8、§26.12
+- 内容：
+  - 新增 `gateway_inbox`（或 M5-00 定稿的等价表）：envelope 引用、幂等键、principal、binding、状态、租约、尝试次数、错误摘要与时间戳。
+  - 状态机：`received → admitted → queued → dispatched → running → completed`，终态 `rejected`/`expired`/`failed`/`cancelled`，异常 `unknown`；所有转移校验前置状态。
+  - 幂等唯一约束、租约领取/续租/过期、队列上限与背压、排队超时；Actor mailbox 只作为 inbox 的投影，不引入第二套队列事实。
+  - 启动恢复与 kill -9 测试：已接收但未执行、已分发未完成、执行中崩溃的事件分别进入可恢复状态。
+- 产出：inbox repository、状态机、消费者/租约 worker、测试。
+- 验收：重复入站只执行一次；容量/超时拒绝有结构化原因；kill -9 后不丢已持久化入站；非法状态转移被拒绝；`-race` 通过。
+- 预估：2d
+
+#### M5-05 统一 Command Service
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-03、M1-11
+- 设计依据：design.md §26.2、§26.10、§13.4
+- 内容：
+  - 以 Envelope 为输入，复用 `internal/command` 注册表，统一执行 `/new`、`/stop`、`/status`、`/queue`、`/approve`、`/deny`、`/help`、`/compact`、`/<skill>` 等命令。
+  - 统一优先级与运行中策略：审批/停止旁路、只读状态次之、普通消息再次、idle-only 命令在运行中拒绝；未知斜杠先尝试技能展开，不进入模型。
+  - 抽象审批 Presenter：命令只产生审批请求/决定，Broker 仍是唯一决策点；审批绑定 `approval_id`、`session_key` 与 principal。
+  - CLI、Telegram、Local API 共用同一套命令语义与错误码。
+- 产出：Command Service、Presenter 接口、跨入口对照测试。
+- 验收：同一命令在 CLI 与 Telegram 的行为/错误一致；不能跨 session 批准；命令不重复执行；现有命令测试全过。
+- 预估：1.5d
+
+#### M5-06 Local Channel 与 CLI/attach 接入
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-04、M5-05
+- 设计依据：design.md §26.7.1、§26.11 G2
+- 内容：
+  - Local API/Unix socket 与回环 TCP 包装为 local Channel；连接鉴权材料解析为 `local_owner`，禁止仅凭 payload 声明本地身份。
+  - `attach` 与交互式 `chat` 通过 Local Channel/Command Service 工作；`chat --standalone` 使用嵌入式 Gateway；attach 仍不直接打开 DB。
+  - 保留现有 Local API 协议与 SSE 事件；断线重连、session key、审批路由和 `/new`/`/stop`/`/queue` 行为不变。
+  - 本地命令与 gateway 命令共享实现，避免两套语义。
+- 产出：Local Channel、CLI/attach 接线、兼容性测试。
+- 验收：现有 CLI/attach/serve 测试全过；CLI 与 Telegram 的 `/new`/`/stop`/`/queue`/`/approve` 行为一致；attach 不能批准其他 session；无 DB 直连旁路。
+- 预估：2d
+
+#### M5-07 持久 Outbox
+
+- [ ] 状态：todo
+- 依赖：M5-01、M5-02、M5-04
+- 设计依据：design.md §26.9、§26.12
+- 内容：
+  - 新增 `gateway_outbox`（或定稿等价表）：目标 channel/peer/thread、envelope 引用、幂等键、状态、租约、重试时间、尝试次数、平台 receipt、错误摘要。
+  - 状态机：`pending → sending → sent`，异常 `retry_wait`/`failed`/`dead`/`cancelled`/`unknown`；至少一次投递 + 幂等键，不承诺 exactly-once。
+  - 所有平台发送改为 outbox worker 调用 Channel `Send`；支持能力降级、限流、指数退避、`Retry-After`、有界重试和死信；outbox 不存密钥/完整凭据。
+  - 启动恢复、租约过期、发送结果不确定时的 `unknown` 处理；重复发送由幂等键与平台 message id 抑制。
+- 产出：outbox repository、worker、Channel 发送接线、测试。
+- 验收：没有绕过 outbox 的发送路径；kill -9 后 pending/unknown 可恢复；重复投递不产生重复用户可见消息；队列上限与 dead 可观测；`-race` 通过。
+- 预估：2d
+
+#### M5-08 Cron Internal Origin
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-07
+- 设计依据：design.md §26.7.2、§14
+- 内容：
+  - cron 调度、解析、运行记录与工具预设保持不变；将 job 完成事件作为 internal origin 事件交给 Gateway。
+  - 使用 `system` principal 与受限 scope；结果按 job 的 delivery target 解析 binding → outbox；无投递目标时保留在原会话/记录，不直接调用平台。
+  - 无头审批继续遵循 `approvals.cron_mode`；system principal 不能自行批准高风险动作。
+  - 启动恢复：已运行但未投递的结果可重新进入 outbox；被抢占的 run 不重跑。
+- 产出：cron origin 适配、投递接线、恢复测试。
+- 验收：cron 结果只经 outbox 发送；重启后待投递结果可恢复；现有 cron/engine/executor 测试全过；不改变调度语义。
+- 预估：1.5d
+
+#### M5-09 Subagent Internal Origin
+
+- [ ] 状态：todo
+- 依赖：M5-03、M5-07
+- 设计依据：design.md §26.7.2、§15
+- 内容：
+  - subagent worker pool、隔离工具集、结果摘要与父会话通知语义保持不变；批次完成事件改为 internal origin 事件。
+  - 父会话通知经 Gateway/Inbox 投递，按 `task_index` 排序，只含 summary；可选外部投递解析 binding 后走 outbox。
+  - 使用 `system` principal 与受限 scope；不能批准高风险动作；子会话审计与取消语义不变。
+- 产出：subagent origin 适配、通知/投递接线、测试。
+- 验收：父会话收到顺序正确的摘要；重启后待通知/待投递可恢复；现有 subagent 测试全过；无直接平台调用。
+- 预估：1.5d
+
+#### M5-10 恢复、幂等与事件游标
+
+- [ ] 状态：todo
+- 依赖：M5-04、M5-07、M5-08、M5-09
+- 设计依据：design.md §26.8–§26.10、§26.12
+- 内容：
+  - 统一启动恢复顺序：Channel 停止接收 → inbox/outbox worker 恢复 → Runtime/Actor 重建 → 租约回收 → unknown 和解。
+  - 租约过期、worker 崩溃、发送结果不确定、重复入站/出站的统一对账；明确哪些副作用可重试、哪些必须人工/策略处理。
+  - 增加有界事件游标/序号，支持 SSE 断线重放和 `gateway_events` 观测投影；游标不是 canonical message 存储。
+  - 故障注入：kill -9、超时、重复投递、租约抢占、数据库重启。
+- 产出：恢复协调器、和解逻辑、事件游标、故障测试。
+- 验收：所有状态机可从持久状态恢复；重复入站不重复执行；outbox 不丢最终回复；游标可续传；`-race` 与崩溃测试通过。
+- 预估：2d
+
+#### M5-11 可观测性、安全与限流
+
+- [ ] 状态：todo
+- 依赖：M5-04、M5-07、M5-10
+- 设计依据：design.md §26.13–§26.14、§17、§19
+- 内容：
+  - 结构化事件：`gateway.inbound/admitted/rejected/dispatched/delivery.*/approval.*/error`；inbox/outbox 深度、最老等待、重试率、dead、unknown。
+  - `/healthz` 增加 channel 健康、inbox/outbox worker 与积压阈值；轻量指标先经 healthz/status 暴露，Prometheus `/metrics` 仍按后续任务评估。
+  - 限流与上限：每 principal/channel 入站速率、队列容量、body/附件大小、重放窗口；附件只用引用并受 PathGuard 约束。
+  - 安全语料：伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 返回值。
+- 产出：指标/事件、健康检查、限流器、安全测试与审计接线。
+- 验收：指标与健康状态可读；超限返回结构化拒绝；审计/日志无密钥；安全语料全过；现有安全策略不放宽。
+- 预估：2d
+
+#### M5-12 集成、迁移与 v1.1 门禁
+
+- [ ] 状态：todo
+- 依赖：M5-00..M5-11
+- 设计依据：design.md §26.11、§26.15、§24
+- 内容：
+  - 全入口 demo：CLI、attach、Local API、Telegram fake、Webhook、cron、subagent 均产生 Envelope，最终回复经 outbox。
+  - v1.0 → v1.1 迁移演练：备份、additive migration、功能开关、回滚到旧路径；保留历史 session/binding 可读。
+  - kill -9/崩溃/重复投递/租约恢复/soak 与行为对照测试；确认 v1.0 功能无回归。
+  - 更新 `docs/`、配置样例、运维/回滚说明与 v1.1 发布清单。
+- 产出：M5 集成 demo、迁移/回滚报告、文档、v1.1 release candidate。
+- 验收：§26.15 中适用于 v1.1 的验收（1–5、7–10）全部满足；ACP/Web 相关第 6 条留到 v1.2；所有入口/出口统一路径；`make check`、race、崩溃/soak、安全语料通过；无已知 P0；文档可复现。
+- 预估：1.5d
+
+**M5 内部里程碑**：
+
+| 里程碑 | 包含任务 | 结果 |
+|---|---|---|
+| M5-A 设计冻结 | M5-00 | §26.16 决策定稿，契约 fixture 就绪 |
+| M5-B Core Ready | M5-01、M5-02、M5-03 | 现有 Telegram/Webhook 被包装；Principal/Binding 可用；行为不变 |
+| M5-C Local + Commands | M5-04、M5-05、M5-06 | CLI/attach 走 Local Channel；命令语义统一 |
+| M5-D Reliable | M5-07、M5-08、M5-09、M5-10、M5-11、M5-12 | 持久 outbox、内部 origin、恢复/安全、v1.1 门禁 |
+
+**M5 依赖与并行**：
+
+- M5-01 完成后，M5-02、M5-03 可并行；M5-04/M5-05 在 M5-03 后并行。
+- M5-06 需要 M5-03/M5-04/M5-05；M5-07 需要 M5-04 与 M5-02。
+- M5-08/M5-09 在 M5-07 后并行；M5-10 依赖它们；M5-11 可与 M5-10 后半段并行（接口先定）。
+- M5-12 依赖全部任务；预计总工期约 22 人日，单人约 5–6 周，2 人并行约 3–4 周。
+
+**v1.1 发布门禁**：
+
+- [ ] 所有入口产生 Envelope（principal/binding/idempotency key 完整），所有出站先写 outbox。
+- [ ] CLI/attach/Telegram/Webhook 命令与审批行为一致；cron/subagent 不再直接投递。
+- [ ] kill -9 后入站不丢、非幂等副作用不重复、最终回复可恢复；重复入站/发送被幂等抑制。
+- [ ] v1.0 数据迁移、备份、回滚演练通过；现有 Local API 协议无需破坏性修改。
+- [ ] `make check`、`go test -race ./...`、崩溃/soak、安全语料通过；无已知 P0。
+- [ ] 文档包含 Gateway 契约、迁移/回滚、队列运维与已知限制。
+- [ ] 明确未实现 ACP/Web/新平台，且没有宣称这些能力可用。
+
+**与 M3/M4 的衔接**：
+
+- M5 不改变 M3 其他任务的状态与优先级；M3-01（Docker）、M3-02（SSH）、M3-03（Anthropic Messages Adapter）与 M3-04（OpenAI Responses Adapter、Fallback 与 Credential Pool）已完成，当前从 M3-05（Web Dashboard）继续。
+- M3-05 Dashboard 必须通过 Local API 访问，不得直接打开/写 SQLite；若在 M5 前实现，按现有 Local API 契约设计，M5-06 后自动受益。
+- M4-01..M4-05 的 v1.0 发布流程不受 M5 影响；M4-02 的安装/服务管理只管理 `shelton serve`，不要求 v1.1 Gateway 已就绪。
+- M5 的 schema/迁移在 v1.0 发布后单独进入；不与 M3/M4 的数据库迁移混批，不做双写。
+- 若需要提前验证方向，最多在 M3-09 后开展 M5-00 的设计冻结；M5-01 起的代码实现等待 v1.0 发布。
 
 ---
 
@@ -928,7 +1242,18 @@ M0-01 骨架
   → M2-05 Cron
   → M2-10 MVP 门禁
   → M4-01 跨平台
-  → M4-05 发布
+  → M4-05 v1.0 发布
+  → M5-00 设计冻结
+  → M5-01 Gateway Core
+  → M5-03 Principal/Binding
+  → M5-04 持久 Inbox
+  → M5-05 Command Service
+  → M5-06 Local Channel
+  → M5-07 持久 Outbox
+  → M5-08 Cron / M5-09 Subagent
+  → M5-10 恢复/幂等
+  → M5-11 可观测性/安全
+  → M5-12 v1.1 门禁
 ```
 
 ### 5.2 可并行任务
@@ -937,6 +1262,8 @@ M0-01 骨架
 - M1-06 Prompt / M1-07 Memory / M1-08 Skills 可与 M1-03/04/05 工具安全线并行（接口先定）。
 - M2-03 Telegram / M2-04 Webhook / M2-05 Cron / M2-06 Subagent / M2-07 MCP 在 M2-01 完成后可并行。
 - M3-01 Docker / M3-02 SSH 可并行；M3-03/04 provider 可并行；M3-05 Dashboard / M3-06 Hub / M3-07 Curator 可并行。
+- M5-02 Telegram/Webhook 包装与 M5-03 Principal/Binding 在 M5-01 后并行；M5-04 Inbox 与 M5-05 Command Service 在 M5-03 后并行。
+- M5-08 Cron / M5-09 Subagent 在 M5-07 后并行；M5-10 依赖两者；M5-11 可在 M5-10 后半段并行（接口先定）。
 
 ### 5.3 依赖冻结点（接口先定）
 
@@ -953,6 +1280,11 @@ M0-01 骨架
 | `ContextEngine` | M1-09 开始前 | M1-09 |
 | `PlatformAdapter` | M2-03 开始前 | M2-03 |
 | `SessionActor` 命令 | M1-10 开始前 | M1-10 |
+| `Gateway Envelope/Principal/Binding` | M5-01 开始前 | M5-01、M5-03 |
+| `Channel`/`InternalOrigin` | M5-01 开始前 | M5-01、M5-02 |
+| `Inbox` 状态机 | M5-04 开始前 | M5-04 |
+| `CommandService`/审批 Presenter | M5-05 开始前 | M5-05 |
+| `Outbox` 状态机 | M5-07 开始前 | M5-07 |
 
 ---
 
@@ -983,19 +1315,20 @@ make check
 | M2 | gateway fake、cron 时钟、subagent、MCP fake、soak | Telegram + cron + 子 Agent | 授权/配对/审计 | 常驻部署/配置 |
 | M3 | provider 契约、docker/ssh、dashboard e2e、hub 扫描 | 容器任务/fallback/Dashboard | 容器加固/SSRF/导入 | Dashboard/Hub/安全 |
 | M4 | 跨平台 build、benchmark、故障演练 | 干净安装/升级/恢复 | 发布审计 | 完整用户文档 |
+| M5（v1.1） | Envelope/Channel 契约、inbox/outbox 状态机、kill -9、race | CLI/attach/Telegram fake/cron/subagent 全入口 | principal 伪造/重放/跨 session 审批/队列洪水/outbox 泄漏 | Gateway 契约/迁移/回滚 |
 
 ### 6.3 测试矩阵
 
 | 类型 | 覆盖 | 何时做 |
 |---|---|---|
 | 单元测试 | 纯函数、解析器、校验器、脱敏、路径 | 每个任务 |
-| 契约测试 | provider 请求/响应/SSE；MCP JSON-RPC | M0-07、M1-01、M2-07、M3-03/04 |
+| 契约测试 | provider 请求/响应/SSE；MCP JSON-RPC；Gateway Envelope/Channel | M0-07、M1-01、M2-07、M3-03/04、M5-01/02/06 |
 | Golden 测试 | system prompt、压缩摘要结构、工具 schema | M0-08、M1-06、M1-09 |
-| 存储集成 | 迁移、FTS、CJK、并发写、血缘 | M0-06、M1-09、M2-08 |
-| 安全语料 | 审批、黑名单、路径穿越、SSRF、注入、密钥 | M1-05、M1-07、M1-12、M3-06 |
-| 并发/竞态 | SessionActor、工具并行、LRU、cron | M1-10、M2-05、M2-10 |
-| E2E | CLI、attach、serve、Telegram fake、Dashboard | M0-11、M1-12、M2-10、M3-05/09 |
-| 故障注入 | 断网、429、kill -9、磁盘满、DB 损坏 | M2-10、M4-04 |
+| 存储集成 | 迁移、FTS、CJK、并发写、血缘；Principal/Binding/Inbox/Outbox | M0-06、M1-09、M2-08、M5-03/04/07 |
+| 安全语料 | 审批、黑名单、路径穿越、SSRF、注入、密钥；principal 伪造/重放/队列洪水 | M1-05、M1-07、M1-12、M3-06、M5-11 |
+| 并发/竞态 | SessionActor、工具并行、LRU、cron、inbox/outbox worker/租约 | M1-10、M2-05、M2-10、M5-04/07/10 |
+| E2E | CLI、attach、serve、Telegram fake、Dashboard；Gateway 全入口 | M0-11、M1-12、M2-10、M3-05/09、M5-12 |
+| 故障注入 | 断网、429、kill -9、磁盘满、DB 损坏；重复入站/租约过期 | M2-10、M4-04、M5-10/12 |
 | 性能 | 启动、内存、100 会话、压缩、搜索 | M4-04 |
 
 ---
@@ -1017,6 +1350,9 @@ make check
 | 技能/记忆污染 | 行为退化、超限 | 扫描、去重、Curator、人工审查 | M1/M3 |
 | Windows 兼容 | 进程组/PTY 失败 | 构建标签；v1 以 Linux/macOS 为主，WSL 文档 | M4 |
 | 依赖失控 | 引入大框架/cgo/外部服务 | 依赖审查；标准库优先；CGO off | 全程 |
+| Gateway 状态机卡住/重复投递 | inbox/outbox 积压、unknown 增加、重复回复 | 单写者、显式状态机、租约/幂等键、kill -9 与对账测试；先冻结契约再实现 | M5 |
+| 迁移期双路径回归 | 同一消息被旧/新路径处理，或历史 binding 丢失 | feature flag + no dual write + contract/行为对照；先包装后替换；保留回滚 | M5 |
+| v1.1 范围膨胀 | 提前做 ACP/Web/新平台 | M5 非目标；新能力必须新增 PLAN 任务并经用户确认 | M5 |
 
 ---
 
@@ -1098,6 +1434,21 @@ make check
 | 2026-11-29 | M2 | M2-08 `session_search` 与 FTS 查询 | done | `internal/model` 新增 `SessionSearchQuery/Hit/Result`；`Store.SearchSessionMessages` 参数化跨会话检索：纯 ASCII 走 `messages_fts`，含非 ASCII 且每词 ≥3 rune 走 `messages_fts_trigram`，短 CJK 词回退多词 `LIKE ... ESCAPE '\'`；查询解析短语/词/前缀并逐词加引号，FTS 运算符按字面量处理；支持时间/来源/session 过滤、同 session 前后文、固定最新优先、`limit+1` hasMore 与 base64url 双向 scroll（id keyset + 查询指纹）；`session_search` 工具（toolset `memory`、封闭 schema、显式 context=0、结构化错误）接入父 Agent/子 Agent/cron；`app.SessionSearchCLI` 与 `shelton session search`（limit/context/before/after/source/session/scroll/json，持有 profile 锁）；`docs/m2-session-search.md`；测试覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、上下文、双向游标、工具/CLI/profile 隔离与 cron/subagent 可见性；`make check`/未缓存 test+race/五平台交叉编译通过；CLI 需停 serve、每页 ≤50、短 CJK 走 LIKE、JSON 转义标点限制留后续；下一步 M2-09 |
 | 2026-11-29 | M2 | M2-09 用量、成本、审计与 doctor | done | 迁移 0004 新增 `usage_events`/`approvals`/`tool_audit`（`tool_audit` 含 turn/tool call，`approvals` 含调用方提供的 tool call 关联）；`model` 新增 usage/audit 记录与过滤器；`provider` 按百万 token 定价并在 factory 注册，缓存 token 从 input 费率中扣除；`Store.RecordUsage` 原子更新会话聚合并写逐次事件，`QueryUsage` 支持时间/session/model 过滤与按模型/会话/UTC 日聚合；`RecordToolAudit`/`RecordApproval` 只存脱敏摘要，审批请求先插入、决定后 upsert；只读 `OpenReadOnly`/`Inspect`（quick_check/schema/大小/WAL）支持 serve 运行时诊断；Runner 记录每次模型调用（含压缩）和每个工具调用的 turn/tool call 审计；`app.auditSink` 输出每日 JSONL（`0700`/`0600`、Detail 脱敏截断）并镜像 turn/压缩/错误/审批/cron/子 Agent/gateway 拒绝事件，best-effort 不阻塞 turn；`shelton usage`（today/session/model/since/until/json，退出码 0/1/2）；`shelton doctor`（profile/config/.env/DB/迁移/锁/磁盘/可选 provider 连通性，退出码 0/1/2，JSON）；`GET /healthz` 认证旁路，DB/profile 锁/gateway/cron 检查，仅 error 返回 503；`docs/m2-observability.md` 与定价示例；`make check`/未缓存 test+race/五平台交叉编译通过；限制：无 `/metrics`、预算停止、JSONL 轮转，Windows 磁盘检查 skip，成本依赖配置定价；下一步 M2-10 |
 | 2026-11-29 | M2 | M2-10 M2 集成、Soak 与 MVP 门禁 | done | `TestM2MVPDemo` 真实二进制 demo（serve/local API/write_file/cronjob/HMAC webhook/healthz/SIGINT + usage/cron/audit/doctor 离线校验）；`TestM2ServeSoak` opt-in soak harness（真实 serve、多 local API 会话、`every 1m` cron、`/proc` RSS/线程/FD、DB/WAL、healthz goroutine、资源趋势/退出/WAL/usage/cron 断言、JSON 报告，`make soak`/`scripts/soak.sh`）；`m2_gate_test` 覆盖 429/断网恢复、并行子 Agent 隔离、审计写失败 best-effort；healthz runtime gauge + `Client.HealthReport`；doctor 磁盘 probe 注入；修复 `openai_chat` 断网误判 canceled；10m 缩放 soak 1783 turns/0 失败/10 cron runs/退出后 WAL 0；`make check`/未缓存 test+race/五平台/`make mvp-demo` 通过；偏差：72h 与真实 Telegram 手工留发布前；下一步 M3-01 |
+| 2026-12-01 | — | design.md §26 Gateway-centric 提案与 v1.1/M5 计划 | planned | 方向已确认；§26 记录职责边界、Envelope/Principal/Binding、Inbox/Outbox、Channel 契约与分阶段迁移；`PLAN.md` 追加 M5-00..M5-12（约 22 人日）与 v1.1 门禁；不改变当前 M3-01 优先级；代码未开始 |
+| 2026-12-01 | M3 | M3-01 Docker 执行后端 | done | 新增 `internal/env/docker` 加固单容器后端（read-only root、cap-drop ALL、no-new-privileges、pids limit、`--init`、默认 network none、tmpfs `/tmp`、workspace bind mount、默认宿主 UID:GID）；terminal/process 经 `docker exec`，文件工具在 bind mount 宿主侧复用 `local.Local` + `PathGuard`；启动/清理/超时/取消有界，启动失败与退出 `docker rm -f`；`app.newExecutionEnvironment` 接入 Runtime/cron/subagent，ssh 明确拒绝，配置校验 image/network；fake Docker CLI 单元与 app 装配测试 + 真实 Docker opt-in 集成测试（无 CLI/daemon/镜像时 skip）；`make check`、未缓存 race、五平台交叉编译通过；偏差：文件工具非逐文件 `docker exec`、每个 runtime/cron run/subagent 独立容器、Windows 宿主拒绝；本机无 Docker，真实集成未执行；下一步 M3-02 |
+| 2026-12-02 | M3 | M3-02 SSH 执行后端 | done | 新增 `internal/env/ssh`：系统 OpenSSH multiplex master（`-M -N -S`、`-O check/exit`、私有 `0700` control dir）、严格主机密钥/BatchMode/`known_hosts`/私钥路径（内容不读取不记录）、连接错误映射 `UNAVAILABLE`；远端 workspace 必须绝对存在且拒绝系统目录与 `$HOME/.ssh`、`$HOME/.shelton`、`/etc`；Exec/Start 经 master 执行，超时/取消杀死本地客户端进程组并有界输出；ReadFile/WriteFile/Stat/Glob/Grep 由远程 POSIX 辅助脚本完成，含 realpath containment、保护路径、原子写、offset/limit、1000 条 Glob、5000 候选 Grep，固定退出码映射 FILE_NOT_FOUND/FILE_TOO_LARGE/SECURITY/TOOL_ERROR/UNAVAILABLE；保留宿主审批与硬黑名单，忽略并警告 env_passthrough；`app.newExecutionEnvironment` 接入 ssh，配置新增 port/known_hosts/workspace；fake ssh CLI 与 app 装配测试 + `SHELTON_SSH_TEST_*` opt-in 真实集成测试；`make check`、未缓存 race、五平台交叉编译通过；偏差：无 SFTP、Glob/Grep 候选截断、逐文件 SSH Grep、远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离、cron workdir 仍本地解析、远端 kill 非同步；本机无 sshd，真实集成未执行；下一步 M3-03 |
+| 2026-12-02 | M3 | M3-03 Anthropic Messages Adapter | done | 新增 `internal/provider/anthropic`：system blocks、thinking/redacted_thinking 签名按序持久化与重放、tool_use/tool_result 分组（保留 `is_error`）、最多 3 个显式 `cache_control` 断点（API 上限 4，`cache_ttl` 5m/1h）、cache usage 归一化、SSE 增量解析（text/thinking/signature/input_json）、HTTP/SSE 错误分类与密钥脱敏、可见输出前单次非流式回退；factory 接入 `anthropic_messages`，config 校验 `cache_ttl`；golden 多轮请求、非流式响应 fixture 与 SSE 契约 fixture，覆盖断点数量/位置、思考重放、工具参数增量、事件错位/截断、错误映射、端点/请求头/降级/取消；新增 `docs/m3-anthropic-adapter.md`；`make check`、未缓存 race、五平台交叉编译通过；偏差：不支持 server tools/citations/files/batches，内置模型目录未收录 Claude 模型（32k/8k 保守元数据）；下一步 M3-04 |
+| 2026-12-02 | M3 | M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool | done | 新增 `internal/provider/openai_responses`：`/v1/responses` 端点解析、`instructions` + input items（user/assistant/tool、`function_call`/`function_call_output`、扁平 function tools、`prompt_cache_key`、`store:false`），message/function_call item id 持久化到 `Message.Extras["openai_responses_items"]` 并回放；响应与 SSE 共用组装，处理 text/refusal/reasoning delta 与 completed/incomplete/failed/error，usage 归一化（Input 含 cached、CacheRead 子集、Reasoning），可见输出前单次非流式回退、错误分类与密钥脱敏；新增 `internal/provider/fallback.go`（顺序链、429/5xx/auth/timeout/unavailable 可回退、连续 3 次失败熔断 60 秒、成功标注实际 provider/model/Info、可见输出后不切换、MaxTokens 收敛）；新增 `internal/provider/pool.go`（多 key least-recently-failed + round-robin、401/403/429 轮换、60 秒冷却、5xx 不换 key、密钥不泄漏）；Router `SetFallbacks`/`ResolveChain` + 共享熔断；factory 注册 responses、多 key 自动 pool、`model.fallbacks`、`auxiliary` 独立链；config 支持 `api_key_env` 列表、`keys`、`model.fallbacks`、`auxiliary.fallbacks`/保留字段校验与字面量密钥 warning；Runner `SummaryTarget` 使压缩摘要、成本与 usage 使用辅助目标；新增 `docs/m3-responses-fallback.md`；测试覆盖 Responses 映射/SSE/降级、fallback 策略/熔断、key 轮换/冷却、router/factory/config 与辅助压缩归属；`make check`、未缓存 race、五平台交叉编译通过；偏差：fallback 不改变会话默认模型、熔断/key 冷却仅进程内、无退避重试、辅助路由仅压缩；下一步 M3-05 |
+| 2026-12-02 | M3 | M3-05 Web Dashboard | done | 新增 `web/` embed 静态外壳与 `internal/dashboard` 数据 API；`/dashboard/` 公开无数据，`/local/dashboard/` 继承 bearer token，提供 sessions/有界 transcript（store `RecentMessages`）、memory、skills、cron/runs、secret-free config、审计日志与 usage；`dashboard.Data` 由 `app.Runtime` 实现，不直接打开 SQLite；前端 token 仅存 `sessionStorage`、fetch 解析 SSE 实时跟随活跃会话、DOM 无 innerHTML；cron pause/resume/run 需 `X-Shelton-Dashboard` + 同源 + `confirm=true`，写 `dashboard.action` 审计；新增静态/CSP、认证、CSRF、密钥脱敏、审计、usage 与 store 限界测试；`docs/m3-dashboard.md` + README/config/CLAUDE 同步；`make check`、未缓存 race、五平台交叉编译通过；偏差：只有 cron 可写、无多用户/RBAC/分页，日志仅最新日文件，浏览器需回环 TCP；下一步 M3-06 |
+| 2026-12-02 | M3 | M3-06 Skills Hub 导入与 Bundles | done | 新增 `internal/skill/hub`（URL/GitHub codeload/官方 embed 来源、`skills/.hub/quarantine` 暂存、失败保留、`install.started/completed/rejected` JSONL 审计、UTF-8/注入/凭据/隐藏字符扫描、单文件 1 MiB 与总计 16 MiB 上限、只复制正文显式引用的 `references`/`templates`/`scripts`/`examples`/`assets` 文件、穿越/符号链接/绝对路径忽略或拒绝、本地/外部同名冲突与 `--force` 备份替换、原子 rename）；`lock.json` 记录每文件 SHA256 与排序 `(path, sha256)` tree hash、扫描器版本、flock/独占句柄串行化与原子 `0600` 写，`verify` 报告 missing/extra/modified 并以退出码 1 表示漂移；默认 HTTP client 拨号时拒绝 loopback/私网/link-local/multicast（覆盖重定向/DNS rebinding），重定向 ≤5 且仅 http(s)，lock/审计来源去除 userinfo/query/fragment；新增 `internal/skill/bundle.go` 与 Manager `BundleDir`/bundle 优先 `Command`/`ListAll`：`skill-bundles/*.yaml` 多技能别名、缺失技能跳过、展开为 user 消息且 system prompt 字节不变；新增 `shelton skills list/install/lock/verify/bundle ...` CLI、`internal/app/skills.go` 组装、`skills/official/skill-authoring` starter 与 embed；新增 `docs/m3-skills-hub.md`；测试覆盖恶意技能拦截、SSRF、GitHub 引用复制、确定性 hash、lock 漂移、CLI 全流程与 bundle 缓存稳定；`make check`、未缓存 race、五平台交叉编译通过；偏差：URL 仅单 `SKILL.md`、GitHub 仅 codeload tar.gz、只复制显式引用、官方仅一个 starter、无自动更新/签名校验、bundle 不进 L0/工具集；下一步 M3-07 |
+| 2026-12-02 | M3 | M3-07 Memory/Skill Curator | done | 新增 `internal/curator`：`<home>/curator/` 文件状态（usage/suggestions/audit/state.lock，`0700`/`0600`、原子写、flock/独占句柄/O_EXCL 跨进程锁），不新增 SQLite 表；`skill.Manager` 可选 `UsageSink` 在锁外记录 View/Command/bundle 的成功、失败与估算 token，`Recorder` 内存累加并在 review、serve 关闭、chat 退出时 flush；确定性审查覆盖记忆 ≥85% 容量、30 天未使用本地非只读技能、`Loads>=4 && Failures*2>=Loads` 高失败技能，pending 去重、每 key 3 条、总量 200；可选 `auxiliary.curator` 模型审查最近 40 条消息（单条 2000/总计 30k rune），严格 JSON、最多 8 条、仅记忆类，候选经 `security.ScanMemory` 且 remove/replace 必须精确匹配现有条目，失败非致命；建议 `pending → applied/dismissed`、`applied → rolled_back`，apply 保存完整 entries 快照并在状态写失败时恢复记忆，rollback 经 `memory.Manager.Restore`（含空文件快照）；`memory.auto_curate` 仅自动应用 ≤500 rune 的 `memory_add`，从不 replace/remove，仍写快照与 `auto=true` 审计；`audit.jsonl` 覆盖建议生命周期与 review 事件；`shelton curator status/suggestions/review/apply/dismiss/rollback/audit`（`--json`/`--all`/`--session`/`--limit`，退出码 0/1/2，不取 profile 锁，transcript 只读 WAL 懒打开）；`serve` 成功 turn 后 2 分钟防抖空闲审查，`chat` 只记录用量；新增 `docs/m3-curator.md` 与 config 示例注释；测试覆盖 store、分析、apply/rollback（含空快照回归）、模型过滤、auto_curate、审计、CLI、skill sink 锁边界；`make check`、未缓存 race、五平台交叉编译通过；偏差：模型审查限最近 40 条且需 session、子 Agent/cron 不写父用量、技能建议不改 `SKILL.md`、审计不轮转；下一步 M3-08 |
+| 2026-12-02 | M3 | M3-08 Checkpoint / Rollback | done | 新增 `internal/checkpoint`：每 workspace 一个 `<home>/checkpoints/<sha256-8>/`（`repo.git`/`state.json`/`audit.jsonl`/`state.lock`，`0700`/`0600`），bare shadow git root commit + refs，显式 git-dir/work-tree、隔离全局配置/hooks/attributes 且子进程只继承白名单环境；扫描普通文件与符号链接，`hash-object --no-filters` → 临时 index → `write-tree` → `commit-tree`；`Begin` 写前快照，文件工具用调用方路径、terminal 重扫后 `diff-tree -z --no-renames` 发现 shell 改动，`Abort` 空路径；内置排除 `.env*`、密钥/证书/凭据、VCS/`.ssh`/`.gnupg`、依赖/构建/缓存目录，超大文件跳过且不进入回滚目标；配额按数量与 `count-objects` 大小剪枝最旧已关闭记录并 `gc --prune=now`，先写 state 再删 ref，被裁剪 session 的会话级回滚 fail-closed；`state.lock` 串行跨进程 git 写/prune/gc/审计；回滚逐路径恢复或删除新建文件，containment/符号链接检查、拒绝目录替换、原子写、保留权限、单 blob 64 MiB、单次 5000 路径，开放式记录需显式 `--path`，会话级取最早快照汇总已完成路径并标记 `Incomplete`；`write_file`/`patch`/前台 `terminal` 审批后执行前自动 checkpoint，失败 fail-closed，后台 terminal 不覆盖；`shelton checkpoint list|rollback|rollback-session|audit`（`--json`/`--path`/`--session`/`--limit`/`--workspace`，退出码 0/1/2，不取 profile 锁）；`app` 在 chat/serve、cron workdir、subagent workspace 装配；新增 `docs/m3-checkpoint.md`、config 示例与 CLI 帮助；测试覆盖恢复/新建删除/符号链接/排除/5 MiB 回滚/配额/会话/逃逸与目录拒绝/开放式/审计尾部/并发串行/workspace key、文件与 terminal 集成、配置校验、CLI；`make check`、未缓存 race、五平台交叉编译通过；偏差：后台 terminal/MCP/脚本/手工修改不覆盖、空目录与权限位/mtime/xattr 不记录、配额可能删除旧 session 记录、压缩段需分别回滚、SSH 后端不可用；下一步 M3-09 |
+| 2026-12-02 | M3 | M3-09 M3 集成与门禁 | done | 新增 `cmd/shelton/m3_demo_test.go`：`TestM3GateDemo` 构建真实二进制，以回环 TCP `serve` + fake docker CLI 覆盖 M3 门禁——加固容器启动（只读根、cap-drop、no-new-privileges、pids/网络限制、bind mount、宿主 UID）与 `docker exec` 内不可信 terminal 任务；主 provider 429、备份 provider 服务 3 次调用且 usage `by_model` 仅实际模型；1000 输入/800 缓存读/100 输出 ×3 → cache read 2400、成本 `$0.007020`（无缓存 `$0.013500`，-48%）；`/dashboard/` 公开、`/local/dashboard/` bearer 认证与 config 无密钥；官方技能安装的 lock SHA256/scan/verify 与 started/completed 审计，回环导入 dial 前拒绝（0 请求、退出 1、`install.rejected`）；全局审计含 session/turn/tool.call 且无密钥；checkpoint 回滚删除 `untrusted.txt`；SIGINT 退出 0；`TestM3CompactionTokenEstimate` 记录 20040→7887 token（-60.6%）。新增 `scripts/m3-gate.sh`、`make m3-gate`、`docs/m3-gate-report.md`；`go test -race -run '^TestM3' ./cmd/shelton`、`make check`、未缓存 race、五平台交叉编译通过；偏差：本机无 Docker daemon，真实容器集成测试 skip，发布前须在带 Docker 的主机复跑脚本；缓存/fallback/压缩为脚本化 provider 与确定性估算；下一步 M4-02 |
+| 2026-12-02 | M4 | M4-01 跨平台构建与打包 | done | 新增 `scripts/release.sh`：`CGO_ENABLED=0` 交叉编译 linux/darwin amd64+arm64 与 windows/amd64，`-trimpath -buildvcs=false` + `-ldflags` 注入 version/commit/date；Unix 确定性 tar.gz（`gzip -n`/固定 mtime/0755）、Windows zip（zip 或 python3 回退）、`SHA256SUMS` 自检、可选 GPG `SHA256SUMS.asc`、可选 Docker 构建；同一 commit/日期重复构建五归档校验和完全一致。新增 `TestReleaseSmoke`（按发布参数构建当前平台二进制，校验 version 输出并完成回环 fake provider 最小对话与 SQLite 落盘）与 `make release/release-sign/release-smoke/docker`；`main.go` 嵌入 `time/tzdata` 以支持 Windows/distroless 的 IANA cron 时区；新增 Dockerfile（golang:1.25-bookworm → distroless/static nonroot，`/data` 卷）与 `.dockerignore`。CI 新增 `package`（五归档 + checksum）与 `smoke`（Ubuntu/macOS 必过、Windows best-effort）；新增 `release.yml`（`v*` tag → `make check` → GitHub Release 上传 + GHCR 推送）。新增 `docs/release.md`、`docs/windows.md`，README 增加发布章节。验证：Linux 本机 release 归档解包运行与最小对话通过、GPG 临时密钥签名验证通过、五平台 ELF/Mach-O/PE32+ 构建与 Windows/darwin 测试二进制交叉编译通过；`make check`、未缓存 race 通过。偏差/发布门禁：本机无 Wine/qemu/macOS/Windows/WSL 与 Docker daemon，非 Linux 运行时验收依赖 GitHub macOS/Windows runner（Windows best-effort）或人工 WSL；Docker 镜像未在本机构建/运行；下一步 M4-02 |
+| 2026-12-02 | M4 | M4-02 安装与常驻部署 | done | `install.sh` 支持 release 下载安装（`--version`/`latest`/`--base-url`/`--archive`），只接受 HTTPS 或 `file://`，按 `SHA256SUMS`/`--sha256` 校验，归档成员仅允许 `shelton`、`config.example.yaml`、`.env.example` 并拒绝符号链接/路径穿越；创建 0700 profile、0600 配置，保留已有配置，安装后运行 `version`、`config check`、首次 `doctor`。`scripts/release.sh` 将两个模板加入五平台归档，release workflow 上传 `install.sh`。新增 `internal/store/sqlite/backup.go`、`internal/app/backup.go` 与 `shelton backup|restore`：`VACUUM INTO` 快照 + manifest，归档含 state.db/config/SOUL/memories/skills/skill-bundles，排除 `.env`、checkpoint、artifacts、logs、gateway、run、curator 与 SQLite sidecar；恢复先校验路径/manifest/schema/SQLite，再移走现有托管数据到 `backups/pre-restore-<UTC>`，要求 `--yes`，备份/恢复持有 profile 锁。新增 systemd 用户 unit、launchd plist、Docker Compose 示例与 `docs/deploy.md`；新增 `scripts/deploy-smoke.sh`/`make deploy-smoke`，用 `file://` release 安装、拒绝篡改归档、校验权限与 doctor、以 `systemd-run --user` 启动 serve 后 SIGKILL 并确认新 PID 重启、备份恢复；Linux/amd64 输出 `deploy-smoke: PASS`。验证：`make check`、未缓存 race、五平台交叉编译、五归档 `sha256sum -c`、归档解包运行与 GPG 签名通过。偏差/发布门禁：本机无 Docker daemon、macOS、Windows 与干净 VM，真实 systemd reboot、launchd、Compose、干净 VM 安装与 Windows 原生服务需发布前人工验收；下一步 M4-03 |
+| 2026-12-02 | M4 | M4-03 用户与开发者文档 | done | 新增 `docs/getting-started.md`、`configuration.md`、`providers.md`、`tools.md`、`memory.md`、`skills.md`、`automation.md`、`gateways.md`、`security.md`、`troubleshooting.md`、`faq.md`、`migration.md`、`development.md`、`testing.md`、`limitations.md` 与 `docs/README.md` 索引；重写 `README.md`（状态、5 分钟快速开始、安装、命令表、配置要点、文档导航、安全默认值、开发/测试、限制）与 `ARCH.md`（当前架构速览，更新到 M4-02）；明确标注 webhook loopback 未强制、预算不硬停止、Dashboard 写边界、checkpoint/SSH 限制和发布前门禁；Markdown 相对链接与代码围栏检查通过；验证 `make check`；下一步 M4-04 |
+| 2026-12-02 | M4 | M4-04 性能、稳定性与崩溃恢复演练 | done | 新增 `internal/store/sqlite/m4_bench_test.go`：100 会话 × 10 消息 fixture 的 ASCII FTS/trigram/短 CJK LIKE 搜索 benchmark、200 次 append 延迟、用 `PRAGMA max_page_count` 触发真实 `SQLITE_FULL` 并验证类型化错误/恢复/`quick_check`、损坏 DB `Open` fail-closed 且不改写文件；新增 `internal/ctxmgr/m4_bench_test.go`（200 条消息估算与压缩规划）；新增 `cmd/shelton/m4_gate_test.go`（`SHELTON_M4_GATE=1` opt-in，Windows skip）：真实二进制冷启动到 `/healthz`、`/proc` RSS、100 会话、8 个并行 `sleep 1` terminal 调用、provider 503 全挂与恢复、webhook 回调断网与恢复、DB 损坏后 `doctor`/`serve` fail-closed + `restore --yes` + `chat -q` 恢复；新增 `scripts/m4-gate.sh`、`make m4-gate`，串联 M4 测试、既有 kill -9 测试、存储故障测试、benchmark 与 60s soak。实测（4 vCPU Linux）：冷启动 42ms（目标 <300ms）、空闲 RSS 21.4 MiB（目标 <80MB）、100 空闲会话 30.4 MiB/317 goroutines、100 turns/1.32s、8 并行工具 1.02s（串行约 8s）、SQLite append P50 0.41ms/P95 0.86ms、搜索 ASCII 5.23ms/trigram 5.71ms/LIKE 0.29ms、`EstimateMessages` 157µs、`PlanCompaction` 27µs、60s soak 120 turns/0 失败/WAL 0；所有故障演练通过，未修改生产代码。新增 `docs/m4-perf-report.md` 并更新 `docs/README.md`/`README.md`/`docs/testing.md`/`docs/limitations.md`。偏差：session actor 无 LRU/空闲淘汰（100 key 约 +9 MiB，1000 key 会超 80MB 目标）；磁盘满为 SQLite 模拟而非真实 ENOSPC；Telegram 网络故障与 72h soak 仍为发布门禁。验证：`make m4-gate` PASS、`make check`、Markdown 链接/围栏检查；下一步 M4-05 |
+| 2026-12-02 | M4 | M4-05 v1.0 发布清单 | done | 新增 `CHANGELOG.md`（1.0.0：Agent/Provider/执行环境/gateway/运维/Dashboard/数据保护/文档，Security 与 Known limitations）、`SECURITY.md`（支持 1.0.x、GitHub 私密漏洞报告、范围与非范围、安全默认值）、`docs/release-notes-v1.0.0.md`（亮点、安装、升级、兼容性、验证记录、已知限制、许可证）与 `docs/v1-release-checklist.md`（版本与材料、P0/P1、本机验证表、发布日 tag/push/平台门禁、回滚）；README 状态更新为 M0–M4-05、安装章节增加升级流程、文档导航加入 CHANGELOG/SECURITY/发布说明/清单、许可证章节改为“经确认不添加”；同步 ARCH、docs/README、release、testing、deploy、limitations、development 与 CLAUDE。LICENSE：用户 2026-12-02 确认不添加（保留所有权利），发布归档不含 LICENSE。新增 `scripts/upgrade-smoke.sh`/`make upgrade-smoke`：release.sh 构建合成上一版本并安装到空 profile，写入 config/.env/记忆标记后通过 `install.sh --version` 升级到 v1.0.0，逐字节校验三个文件未变、权限仍 0600、`doctor` 通过，再做升级后备份/恢复并确认记忆与配置标记保留。验证：`make check`；`make release VERSION=v1.0.0`（五平台归档 + `SHA256SUMS`，`sha256sum -c` 全 OK，版本输出 v1.0.0）；`make release-smoke` PASS；`DEPLOY_SMOKE_VERSION=v1.0.0 make deploy-smoke` PASS（干净 profile 安装、错误 checksum 拒绝、systemd SIGKILL 后新 PID 重启、备份恢复）；`UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` PASS（linux/amd64，v0.9.0-upgrade-smoke → v1.0.0）；P0：0 个已知未关闭问题；P1 已记录在 `docs/limitations.md`；Go 代码无 TODO/FIXME。偏差/发布日门禁：未创建 tag、未 push、未发布 GitHub Release/GHCR；macOS/Windows/WSL、真实 Docker/SSH/Telegram、干净 VM、真实 systemd reboot、72h soak 与离机加密备份按 `docs/v1-release-checklist.md` 第 4 节由维护者执行；下一步 M5 规划 |
 
 ---
 
@@ -1112,18 +1463,19 @@ make check
 | §6 Provider | M0-07、M1-01、M3-03、M3-04 |
 | §7 Prompt/缓存 | M0-08、M1-06 |
 | §8 上下文压缩 | M1-09 |
-| §9 会话/存储 | M0-06、M2-08 |
+| §9 会话/存储 | M0-06、M2-08、M5-03、M5-04、M5-07 |
 | §10 记忆 | M1-07、M3-07 |
 | §11 Skills | M1-08、M3-06、M3-07 |
 | §12 工具/环境 | M1-02、M1-03、M1-04、M2-07、M3-01、M3-02 |
-| §13 Gateway | M2-01、M2-03、M2-04 |
+| §13 Gateway | M2-01、M2-03、M2-04、M5-01..M5-06 |
 | §14 Cron | M2-05 |
 | §15 子 Agent | M2-06 |
 | §16 MCP/扩展 | M2-07、M3-06 |
 | §17 安全 | M1-05、M1-07、M3-01、M3-02、M3-08 |
 | §18 配置/Profile | M0-03、M2-02 |
-| §19 可观测性 | M0-04、M2-09、M3-05 |
+| §19 可观测性 | M0-04、M2-09、M3-05、M5-11 |
 | §22 测试 | 所有门禁 |
 | §23 性能 | M4-04 |
-| §24 路线图 | M0–M4 |
+| §24 路线图 | M0–M5（M5 为 v1.1） |
 | §25 风险 | 第 7 节 |
+| §26 Gateway-centric / §26.11 迁移 | M5-00..M5-12 |

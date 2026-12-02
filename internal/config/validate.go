@@ -11,8 +11,13 @@ import (
 )
 
 var (
-	mcpServerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
-	mcpEnvName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	mcpServerName     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
+	mcpEnvName        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	dockerImage       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,511}$`)
+	dockerNetworkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	sshHostName       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._:%-]{0,252}$`)
+	sshBracketedHost  = regexp.MustCompile(`^\[[0-9A-Fa-f:.]+\]$`)
+	sshUser           = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 )
 
 var (
@@ -76,6 +81,24 @@ func (c *Config) Validate() error {
 	if c.Model.Temperature < 0 || c.Model.Temperature > 2 {
 		add("model.temperature must be between 0 and 2")
 	}
+	seenFallbacks := make(map[string]bool, len(c.Model.Fallbacks))
+	for index, raw := range c.Model.Fallbacks {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			add("model.fallbacks[%d] must not be empty", index)
+			continue
+		}
+		if spec != raw {
+			add("model.fallbacks[%d] must not have surrounding whitespace", index)
+		}
+		if spec == strings.TrimSpace(c.Model.Default) {
+			add("model.fallbacks[%d] repeats model.default", index)
+		}
+		if seenFallbacks[spec] {
+			add("model.fallbacks[%d] duplicates %q", index, spec)
+		}
+		seenFallbacks[spec] = true
+	}
 	for _, spec := range sortedKeys(c.Model.Pricing) {
 		if spec != strings.TrimSpace(spec) || spec == "" {
 			add("model.pricing keys must be non-empty model specs without surrounding whitespace")
@@ -103,6 +126,67 @@ func (c *Config) Validate() error {
 		}
 		if !providerTypes[p.Type] {
 			add("providers.%s.type must be one of openai_chat, openai_responses, anthropic_messages", name)
+		}
+		if p.CacheTTL != "" {
+			if p.Type != "anthropic_messages" {
+				add("providers.%s.cache_ttl is only supported for anthropic_messages", name)
+			} else if p.CacheTTL != "5m" && p.CacheTTL != "1h" {
+				add("providers.%s.cache_ttl must be \"5m\" or \"1h\"", name)
+			}
+		}
+		seenEnv := make(map[string]bool, len(p.APIKeyEnv))
+		for index, raw := range p.APIKeyEnv {
+			envName := strings.TrimSpace(raw)
+			if !mcpEnvName.MatchString(envName) {
+				add("providers.%s.api_key_env[%d] must be a valid environment variable name", name, index)
+				continue
+			}
+			if envName != raw {
+				add("providers.%s.api_key_env[%d] must not have surrounding whitespace", name, index)
+			}
+			if seenEnv[envName] {
+				add("providers.%s.api_key_env[%d] duplicates %s", name, index, envName)
+			}
+			seenEnv[envName] = true
+		}
+		seenKeys := make(map[string]bool, len(p.APIKeys))
+		for index, key := range p.APIKeys {
+			if strings.TrimSpace(key) == "" {
+				add("providers.%s.keys[%d] must not be empty", name, index)
+				continue
+			}
+			if key != strings.TrimSpace(key) {
+				add("providers.%s.keys[%d] must not have surrounding whitespace", name, index)
+			}
+			if strings.ContainsAny(key, "\x00\r\n") {
+				add("providers.%s.keys[%d] contains an unsupported character", name, index)
+			}
+			if seenKeys[key] {
+				add("providers.%s.keys[%d] duplicates an earlier key", name, index)
+			}
+			seenKeys[key] = true
+		}
+	}
+
+	for _, name := range sortedKeys(c.Auxiliary) {
+		aux := c.Auxiliary[name]
+		if strings.TrimSpace(aux.BaseURL) != "" || strings.TrimSpace(aux.APIKeyEnv) != "" {
+			add("auxiliary.%s.base_url/api_key_env are reserved; register a provider and use provider/model instead", name)
+		}
+		seen := make(map[string]bool, len(aux.Fallbacks))
+		for index, raw := range aux.Fallbacks {
+			spec := strings.TrimSpace(raw)
+			if spec == "" {
+				add("auxiliary.%s.fallbacks[%d] must not be empty", name, index)
+				continue
+			}
+			if spec != raw {
+				add("auxiliary.%s.fallbacks[%d] must not have surrounding whitespace", name, index)
+			}
+			if seen[spec] {
+				add("auxiliary.%s.fallbacks[%d] duplicates %q", name, index, spec)
+			}
+			seen[spec] = true
 		}
 	}
 
@@ -148,18 +232,96 @@ func (c *Config) Validate() error {
 		add("skills.index_token_budget must be > 0")
 	}
 
+	if c.Checkpoint.MaxFileBytes <= 0 {
+		add("checkpoint.max_file_bytes must be > 0")
+	}
+	if c.Checkpoint.MaxRepoBytes <= 0 {
+		add("checkpoint.max_repo_bytes must be > 0")
+	}
+	if c.Checkpoint.MaxFileBytes > 0 && c.Checkpoint.MaxRepoBytes > 0 &&
+		c.Checkpoint.MaxFileBytes > c.Checkpoint.MaxRepoBytes {
+		add("checkpoint.max_file_bytes must not exceed checkpoint.max_repo_bytes")
+	}
+	if c.Checkpoint.MaxCheckpoints <= 0 || c.Checkpoint.MaxCheckpoints > 500 {
+		add("checkpoint.max_checkpoints must be between 1 and 500")
+	}
+	if len(c.Checkpoint.Exclude) > 100 {
+		add("checkpoint.exclude must contain at most 100 patterns")
+	}
+	seenExcludes := make(map[string]bool, len(c.Checkpoint.Exclude))
+	for index, raw := range c.Checkpoint.Exclude {
+		pattern := strings.TrimSpace(raw)
+		if pattern == "" {
+			add("checkpoint.exclude[%d] must not be empty", index)
+			continue
+		}
+		if pattern != raw {
+			add("checkpoint.exclude[%d] must not have surrounding whitespace", index)
+		}
+		if len([]rune(pattern)) > 256 {
+			add("checkpoint.exclude[%d] is too long", index)
+		}
+		if strings.ContainsAny(pattern, "\x00\r\n") {
+			add("checkpoint.exclude[%d] contains unsupported characters", index)
+			continue
+		}
+		if seenExcludes[pattern] {
+			add("checkpoint.exclude[%d] duplicates %q", index, pattern)
+		}
+		seenExcludes[pattern] = true
+		if path.IsAbs(pattern) || strings.HasPrefix(pattern, "../") || strings.Contains(pattern, "/../") {
+			add("checkpoint.exclude[%d] must be a workspace-relative pattern", index)
+			continue
+		}
+		if _, err := path.Match(strings.TrimSuffix(pattern, "/"), "probe"); err != nil {
+			add("checkpoint.exclude[%d] is not a valid glob pattern", index)
+		}
+	}
+	if c.Checkpoint.Enabled && c.Terminal.Backend == "ssh" {
+		add("checkpoint.enabled is not supported with the ssh terminal backend")
+	}
+
 	switch c.Terminal.Backend {
 	case "local":
 	case "docker":
-		if strings.TrimSpace(c.Terminal.Docker.Image) == "" {
+		image := strings.TrimSpace(c.Terminal.Docker.Image)
+		if image == "" {
 			add("terminal.docker.image must not be empty when terminal.backend is docker")
+		} else if !dockerImage.MatchString(image) {
+			add("terminal.docker.image contains unsupported characters")
+		}
+		network := strings.TrimSpace(c.Terminal.Docker.Network)
+		if network != "" && !dockerNetworkName.MatchString(network) {
+			add("terminal.docker.network contains unsupported characters")
 		}
 	case "ssh":
-		if strings.TrimSpace(c.Terminal.SSH.Host) == "" {
+		host := strings.TrimSpace(c.Terminal.SSH.Host)
+		if host == "" {
 			add("terminal.ssh.host must not be empty when terminal.backend is ssh")
+		} else if !sshHostName.MatchString(host) && !sshBracketedHost.MatchString(host) {
+			add("terminal.ssh.host contains unsupported characters")
 		}
 		if strings.TrimSpace(c.Terminal.SSH.User) == "" {
 			add("terminal.ssh.user must not be empty when terminal.backend is ssh")
+		} else if !sshUser.MatchString(strings.TrimSpace(c.Terminal.SSH.User)) {
+			add("terminal.ssh.user contains unsupported characters")
+		}
+		if c.Terminal.SSH.Port < 1 || c.Terminal.SSH.Port > 65535 {
+			add("terminal.ssh.port must be between 1 and 65535")
+		}
+		workspace := strings.TrimSpace(c.Terminal.SSH.Workspace)
+		if workspace == "" {
+			add("terminal.ssh.workspace must be set to an absolute remote directory when terminal.backend is ssh")
+		} else if !path.IsAbs(workspace) {
+			add("terminal.ssh.workspace must be an absolute remote path")
+		} else if strings.ContainsAny(workspace, "\x00\r\n") {
+			add("terminal.ssh.workspace contains unsupported characters")
+		}
+		if c.Terminal.SSH.Key != "" && strings.ContainsAny(c.Terminal.SSH.Key, "\x00\r\n") {
+			add("terminal.ssh.key contains unsupported characters")
+		}
+		if c.Terminal.SSH.KnownHosts != "" && strings.ContainsAny(c.Terminal.SSH.KnownHosts, "\x00\r\n") {
+			add("terminal.ssh.known_hosts contains unsupported characters")
 		}
 	default:
 		add("terminal.backend must be local, docker or ssh")
@@ -267,16 +429,23 @@ func (c *Config) Warnings() []string {
 		add("model.default is empty; chat will fail until a model is configured")
 	}
 
+	if c.Terminal.Backend == "ssh" && len(c.Terminal.EnvPassthrough) > 0 {
+		add("terminal.env_passthrough is not supported by the ssh backend and will be ignored")
+	}
+
 	for _, name := range sortedKeys(c.Providers) {
 		p := c.Providers[name]
 		if strings.TrimSpace(p.BaseURL) == "" {
 			add("providers.%s.base_url is empty; the provider default may be used", name)
 		}
-		if p.APIKey != "" {
-			add("providers.%s.api_key is set in config; prefer api_key_env or .env", name)
+		if p.APIKey != "" || len(p.APIKeys) > 0 {
+			add("providers.%s has a literal api_key/keys value in config; prefer api_key_env or .env", name)
 		}
-		if strings.TrimSpace(p.APIKeyEnv) == "" && p.APIKey == "" {
+		if len(p.APIKeyEnv) == 0 && p.APIKey == "" && len(p.APIKeys) == 0 {
 			add("providers.%s has no api_key_env/api_key; local endpoints may still work", name)
+		}
+		if len(p.APIKeyEnv)+len(p.APIKeys) > 1 || p.APIKey != "" && len(p.APIKeyEnv)+len(p.APIKeys) > 0 {
+			add("providers.%s uses multiple credentials; the pool rotates on 401/403/429", name)
 		}
 	}
 	for _, name := range sortedKeys(c.Auxiliary) {

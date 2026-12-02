@@ -3,7 +3,10 @@
 package config
 
 import (
+	"fmt"
 	"path/filepath"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ConfigVersion is the only configuration schema version understood by this
@@ -25,6 +28,7 @@ type Config struct {
 	Context    ContextConfig    `yaml:"context"`
 	Memory     MemoryConfig     `yaml:"memory"`
 	Skills     SkillsConfig     `yaml:"skills"`
+	Checkpoint CheckpointConfig `yaml:"checkpoint"`
 	Terminal   TerminalConfig   `yaml:"terminal"`
 	Approvals  ApprovalsConfig  `yaml:"approvals"`
 	Gateway    GatewayConfig    `yaml:"gateway"`
@@ -61,23 +65,58 @@ type ModelPricing struct {
 	CacheWritePerMillion float64 `yaml:"cache_write_per_million,omitempty"`
 }
 
+// StringList accepts either a YAML scalar or a sequence of scalars. Provider
+// API key environment names use it so both `api_key_env: KEY` and
+// `api_key_env: [KEY1, KEY2]` are valid.
+type StringList []string
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (l *StringList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var single string
+		if err := value.Decode(&single); err != nil {
+			return err
+		}
+		*l = StringList{single}
+		return nil
+	case yaml.SequenceNode:
+		var values []string
+		if err := value.Decode(&values); err != nil {
+			return err
+		}
+		*l = values
+		return nil
+	default:
+		return fmt.Errorf("expected a string or a list of strings")
+	}
+}
+
 // ProviderConfig describes one model provider endpoint.
 type ProviderConfig struct {
-	Type      string `yaml:"type"`
-	BaseURL   string `yaml:"base_url"`
-	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+	Type      string     `yaml:"type"`
+	BaseURL   string     `yaml:"base_url"`
+	APIKeyEnv StringList `yaml:"api_key_env,omitempty"`
 	// APIKey is supported for local endpoints and tests. Prefer APIKeyEnv so
 	// secrets are not stored in config.yaml.
 	APIKey string `yaml:"api_key,omitempty"`
+	// APIKeys is the credential pool's literal-key form. Prefer APIKeyEnv.
+	APIKeys []string `yaml:"keys,omitempty"`
+	// CacheTTL selects the prompt-cache lifetime for anthropic_messages:
+	// "5m" (or empty) for the default lifetime, "1h" for the extended one.
+	CacheTTL string `yaml:"cache_ttl,omitempty"`
 }
 
 // AuxModelConfig selects a provider/model pair for an auxiliary task such as
 // compression, title generation, vision, approval assessment, or review.
+// Fallbacks are independent from model.fallbacks. BaseURL and APIKeyEnv are
+// reserved for a future standalone endpoint and are rejected for now.
 type AuxModelConfig struct {
-	Provider  string `yaml:"provider,omitempty"`
-	Model     string `yaml:"model,omitempty"`
-	BaseURL   string `yaml:"base_url,omitempty"`
-	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+	Provider  string   `yaml:"provider,omitempty"`
+	Model     string   `yaml:"model,omitempty"`
+	Fallbacks []string `yaml:"fallbacks,omitempty"`
+	BaseURL   string   `yaml:"base_url,omitempty"`
+	APIKeyEnv string   `yaml:"api_key_env,omitempty"`
 }
 
 // AgentConfig controls the agent loop and its budgets.
@@ -112,6 +151,16 @@ type SkillsConfig struct {
 	AllowAgentCreate bool     `yaml:"allow_agent_create"`
 }
 
+// CheckpointConfig controls the shadow-git checkpoint repository used to roll
+// back file writes and terminal changes.
+type CheckpointConfig struct {
+	Enabled        bool     `yaml:"enabled"`
+	MaxFileBytes   int64    `yaml:"max_file_bytes"`
+	MaxRepoBytes   int64    `yaml:"max_repo_bytes"`
+	MaxCheckpoints int      `yaml:"max_checkpoints"`
+	Exclude        []string `yaml:"exclude,omitempty"`
+}
+
 // TerminalConfig controls the command execution backend.
 type TerminalConfig struct {
 	Backend        string       `yaml:"backend"`
@@ -132,8 +181,18 @@ type DockerConfig struct {
 // SSHConfig configures the SSH terminal backend.
 type SSHConfig struct {
 	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
 	User string `yaml:"user"`
-	Key  string `yaml:"key"`
+	// Key is a local private key path. Empty selects the SSH agent and
+	// OpenSSH's default identities. The file contents are never read by
+	// Shelton and never logged.
+	Key string `yaml:"key"`
+	// KnownHosts is a local known_hosts file. Empty uses OpenSSH's default.
+	// Host key checking is always strict.
+	KnownHosts string `yaml:"known_hosts"`
+	// Workspace is the absolute remote directory used as the file/command
+	// workspace. It must already exist on the remote host.
+	Workspace string `yaml:"workspace"`
 }
 
 // ApprovalsConfig controls dangerous-command approval.
@@ -312,6 +371,11 @@ func Defaults(paths Paths) Config {
 			IndexTokenBudget: 3000,
 			AllowAgentCreate: true,
 		},
+		Checkpoint: CheckpointConfig{
+			MaxFileBytes:   8 << 20,
+			MaxRepoBytes:   512 << 20,
+			MaxCheckpoints: 200,
+		},
 		Terminal: TerminalConfig{
 			Backend:        "local",
 			TimeoutSeconds: 180,
@@ -321,6 +385,7 @@ func Defaults(paths Paths) Config {
 				ReadOnlyRoot: true,
 				Network:      "none",
 			},
+			SSH: SSHConfig{Port: 22},
 		},
 		Approvals: ApprovalsConfig{
 			Mode:           "manual",

@@ -309,3 +309,89 @@ func TestRouterConcurrentResolve(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRouterSetFallbacksAndResolveChain(t *testing.T) {
+	primary := errorProvider("primary", retryableProviderError())
+	backupOne := successProvider("backup-one", "one")
+	backupTwo := successProvider("backup-two", "two")
+	router := NewRouter()
+	for name, p := range map[string]Provider{
+		"primary":    primary,
+		"backup-one": backupOne,
+		"backup-two": backupTwo,
+	} {
+		if err := router.Register(name, p); err != nil {
+			t.Fatalf("register %q: %v", name, err)
+		}
+	}
+	if err := router.SetFallbacks([]string{"backup-one/model-one"}); err != nil {
+		t.Fatalf("SetFallbacks() error = %v", err)
+	}
+	if got := router.Fallbacks(); len(got) != 1 || got[0] != "backup-one/model-one" {
+		t.Errorf("Fallbacks() = %v", got)
+	}
+
+	target, err := router.Resolve("primary/model-primary")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	events, err := target.Provider.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err := Collect(context.Background(), events)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if response.ProviderName != "backup-one" || response.Message.Text() != "one" {
+		t.Errorf("served by %q with %q", response.ProviderName, response.Message.Text())
+	}
+
+	// ResolveChain uses an independent chain instead of the router-wide one.
+	chainTarget, err := router.ResolveChain("primary/model-primary", []string{"backup-two/model-two"})
+	if err != nil {
+		t.Fatalf("ResolveChain() error = %v", err)
+	}
+	events, err = chainTarget.Provider.Stream(context.Background(), testRequest())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err = Collect(context.Background(), events)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if response.ProviderName != "backup-two" {
+		t.Errorf("chain served by %q, want backup-two", response.ProviderName)
+	}
+	if backupOne.Calls() != 1 || backupTwo.Calls() != 1 {
+		t.Errorf("backup calls = %d/%d, want 1/1", backupOne.Calls(), backupTwo.Calls())
+	}
+}
+
+func TestRouterSetFallbacksValidation(t *testing.T) {
+	router := newTestRouter(t, "alpha", "beta")
+	if err := router.SetFallbacks([]string{"", "beta/model"}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty spec = %v, want invalid input", err)
+	}
+	if err := router.SetFallbacks([]string{"beta/model", "beta/model"}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("duplicate spec = %v, want invalid input", err)
+	}
+	if err := router.SetFallbacks([]string{"/model"}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("leading slash = %v, want invalid input", err)
+	}
+	if got := router.Fallbacks(); len(got) != 0 {
+		t.Errorf("Fallbacks() = %v after rejected configuration", got)
+	}
+}
+
+func TestRouterFallbacksCopy(t *testing.T) {
+	router := newTestRouter(t, "alpha", "beta")
+	if err := router.SetFallbacks([]string{"beta/model"}); err != nil {
+		t.Fatalf("SetFallbacks() error = %v", err)
+	}
+	got := router.Fallbacks()
+	got[0] = "mutated"
+	if router.Fallbacks()[0] != "beta/model" {
+		t.Error("Fallbacks() returned a shared slice")
+	}
+}

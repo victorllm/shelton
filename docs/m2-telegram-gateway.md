@@ -71,7 +71,7 @@ allowlist 优先使用数字 Telegram user id；`@username` 匹配仅作便利�
 ## 3. 支持的消息
 
 - 私聊、群组/超级群组、forum topic；topic 会进入 session key：`gw:telegram:<chat_type>:<chat_id>[:<thread_id>]`，topic 之间不会串话。
-- 文本、图片、文档、音频、视频。入站附件会写入 workspace 下的 `.shelton/gateway-inbox/`（目录 `0700`、文件 `0600`），并在 user 消息前加入明确标记为不可信的附件说明和本地路径，agent 可用文件工具读取。
+- 文本、图片、文档、音频、视频。入站附件会写入 workspace 下的 `.shelton/gateway-inbox/`（目录 `0700`、文件 `0600`），并在 user 消息前加入明确标记为不可信的附件说明和本地路径；附件不会作为模型原生图片/音频输入，agent 只能用文件工具处理（`read_file` 拒绝二进制文件）。
 - 群组默认要求 @bot 或斜杠命令；`group_require_mention: false` 会响应群内全部消息，只应在受控群使用。
 - 发给其他 bot 的 `/command@otherbot` 会被忽略；本 bot 的 `@username` 后缀会被剥离。
 - 入站文本上限 8192 rune，附件上限 4 个；超限消息会收到拒绝提示且不会进入模型。

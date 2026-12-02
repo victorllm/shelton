@@ -1,0 +1,92 @@
+# Shelton 文档
+
+> 适用版本：M0–M4-05，v1.0.0（2026-12-02）。本页是文档入口；README 提供最短
+> 上手路径，本目录提供完整参考、运维手册和开发约定。
+
+## 1. 第一次使用
+
+| 文档 | 内容 |
+|---|---|
+| [README](../README.md) | 项目简介、5 分钟安装与首次对话 |
+| [getting-started.md](./getting-started.md) | 从零安装、配置 provider、chat/serve、验收步骤 |
+| [configuration.md](./configuration.md) | `config.yaml`/`.env`/profile 完整参考 |
+| [providers.md](./providers.md) | OpenAI-compatible、Anthropic、Responses、fallback、多 key |
+| [troubleshooting.md](./troubleshooting.md) | 常见错误、日志、锁、数据库、provider、gateway、权限 |
+| [faq.md](./faq.md) | 常见问题与设计取舍 |
+| [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
+| [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
+
+## 2. 使用手册
+
+| 文档 | 内容 |
+|---|---|
+| [tools.md](./tools.md) | 内置工具、工具集、审批、执行后端、artifacts |
+| [memory.md](./memory.md) | `MEMORY.md`/`USER.md`、格式、上限、冻结与 Curator |
+| [skills.md](./skills.md) | `SKILL.md`、发现、调用、管理、Hub、bundles |
+| [automation.md](./automation.md) | cron 定时任务与子 Agent 委派 |
+| [gateways.md](./gateways.md) | Telegram、Webhook、配对、路由、投递 |
+| [m2-serve-attach.md](./m2-serve-attach.md) | 常驻运行时、本地 API、attach、崩溃恢复 |
+| [m3-dashboard.md](./m3-dashboard.md) | 本地 Web Dashboard、认证与操作边界 |
+| [m2-session-search.md](./m2-session-search.md) | 跨会话检索、过滤、游标 |
+| [m3-checkpoint.md](./m3-checkpoint.md) | workspace 快照与回滚 |
+| [m3-curator.md](./m3-curator.md) | 记忆/技能使用审查与建议 |
+| [m2-observability.md](./m2-observability.md) | usage、成本、审计、doctor、`/healthz` |
+| [m2-mcp.md](./m2-mcp.md) | stdio MCP server 配置、隔离与审批 |
+
+## 3. 安全与运维
+
+| 文档 | 内容 |
+|---|---|
+| [security.md](./security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
+| [../SECURITY.md](../SECURITY.md) | 漏洞报告、支持版本与安全范围 |
+| [limitations.md](./limitations.md) | v1.0 前的已知限制与发布门禁 |
+| [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
+| [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
+| [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
+| [windows.md](./windows.md) | Windows 原生限制与 WSL2 验收 |
+
+## 4. 开发与贡献
+
+| 文档 | 内容 |
+|---|---|
+| [development.md](./development.md) | 环境、目录、依赖规则、质量门禁、扩展点 |
+| [testing.md](./testing.md) | 自动化 demo、测试覆盖与手工验收 |
+| [ARCH.md](../ARCH.md) | 当前实现的架构总结 |
+| [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录 |
+| [design.md](../design.md) | 架构、数据模型与安全模型的唯一事实来源 |
+| [PLAN.md](../PLAN.md) | 任务状态、验收标准与进度日志 |
+| [CLAUDE.md](../CLAUDE.md) | Claude Code 在本仓库的工作约定 |
+| [Agent.md](../Agent.md) | AI Agent 概念、范式与产品形态参考 |
+
+## 5. 里程碑与专项文档
+
+| 文档 | 内容 |
+|---|---|
+| [m1-demo.md](./m1-demo.md) | M1 可重复 demo 与安全语料 |
+| [m2-mvp-demo.md](./m2-mvp-demo.md) | M2 真实二进制 MVP demo |
+| [m2-soak-report.md](./m2-soak-report.md) | Soak 方法、10 分钟结果与 72h 门禁 |
+| [m3-gate-report.md](./m3-gate-report.md) | M3 集成门禁、测量与验收映射 |
+| [m4-perf-report.md](./m4-perf-report.md) | M4-04 性能基线、故障演练与已知限制 |
+| [m2-cron.md](./m2-cron.md) | Cron 详细配置、调度语义与限制 |
+| [m2-subagent.md](./m2-subagent.md) | 子 Agent 隔离、结果回传与取消 |
+| [m2-telegram-gateway.md](./m2-telegram-gateway.md) | Telegram 详细配置与验收 |
+| [m2-webhook-gateway.md](./m2-webhook-gateway.md) | Webhook 签名、协议与状态码 |
+| [m3-docker-backend.md](./m3-docker-backend.md) | Docker 执行后端 |
+| [m3-ssh-backend.md](./m3-ssh-backend.md) | SSH 执行后端 |
+| [m3-anthropic-adapter.md](./m3-anthropic-adapter.md) | Anthropic Messages adapter |
+| [m3-responses-fallback.md](./m3-responses-fallback.md) | Responses、fallback、credential pool |
+| [m3-skills-hub.md](./m3-skills-hub.md) | Skills Hub 导入、lock 与 bundles |
+| [m3-curator.md](./m3-curator.md) | Curator 建议、应用与回滚 |
+| [m3-checkpoint.md](./m3-checkpoint.md) | Checkpoint/Rollback 细节 |
+| [m3-dashboard.md](./m3-dashboard.md) | Dashboard 页面、API 与安全 |
+
+## 6. 阅读顺序建议
+
+- **只想尽快对话**：README → [getting-started.md](./getting-started.md)；
+- **配置真实 provider**：[providers.md](./providers.md) → [configuration.md](./configuration.md)；
+- **部署到服务器**：[deploy.md](./deploy.md) → [security.md](./security.md) → [troubleshooting.md](./troubleshooting.md)；
+- **开发新工具或 provider**：[development.md](./development.md) → [design.md](../design.md) → [ARCH.md](../ARCH.md)；
+- **从其他 Agent 迁移**：[migration.md](./migration.md)。
+
+文档中的命令均使用 `shelton`；从源码运行时等价使用 `./bin/shelton`。示例 home
+使用 `~/.shelton`，可通过 `SHELTON_HOME` 或 `--home` 覆盖。

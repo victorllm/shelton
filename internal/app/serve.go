@@ -18,6 +18,7 @@ import (
 
 	"shelton/internal/config"
 	"shelton/internal/cron"
+	"shelton/internal/dashboard"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -114,12 +115,18 @@ func Serve(parent context.Context, options ServeOptions) error {
 	}
 	defer func() { _ = listener.Close() }()
 
+	dash, err := dashboard.New(dashboard.Options{Data: runtime, Logger: runtime.Logger()})
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve.dashboard", err)
+	}
+
 	api, err := localapi.NewServer(localapi.Options{
-		Runtime: runtime,
-		Token:   token,
-		Version: options.Version,
-		Logger:  runtime.Logger(),
-		Health:  healthReporter{runtime: runtime, gateway: messaging, scheduler: scheduler},
+		Runtime:   runtime,
+		Token:     token,
+		Version:   options.Version,
+		Logger:    runtime.Logger(),
+		Health:    healthReporter{runtime: runtime, gateway: messaging, scheduler: scheduler},
+		Dashboard: dash,
 	})
 	if err != nil {
 		return model.WrapError(model.CodeInternal, "app.serve", err)
@@ -138,6 +145,13 @@ func Serve(parent context.Context, options ServeOptions) error {
 		runtime.Paths().Profile, listener.Addr())
 	if tokenFile != "" {
 		fmt.Fprintf(errOut, "shelton serve: TCP token file %s (mode 0600)\n", tokenFile)
+	}
+	if endpoint.network == "tcp" {
+		fmt.Fprintf(errOut, "shelton serve: dashboard http://%s/dashboard/ (bearer token required)\n",
+			listener.Addr())
+	} else {
+		fmt.Fprintf(errOut, "shelton serve: dashboard mounted at /dashboard/ on the Unix socket "+
+			"(use --listen tcp://127.0.0.1:PORT for browser access)\n")
 	}
 
 	serveErr := make(chan error, 1)

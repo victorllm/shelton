@@ -490,3 +490,75 @@ func TestRunnerResumesCompressedSessionSnapshot(t *testing.T) {
 		t.Fatal("resumed prompt lost the persisted context summary")
 	}
 }
+
+func TestRunnerManualCompactUsesSummaryTarget(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	seed := []model.Message{
+		model.UserMessage(longText("first-goal")),
+		model.AssistantMessage(longText("first-reply")),
+		model.UserMessage(longText("second-goal")),
+		model.AssistantMessage(longText("second-reply")),
+	}
+	if _, err := store.AppendMessages(ctx, testSessionID, seed); err != nil {
+		t.Fatalf("seed history: %v", err)
+	}
+
+	primary := fake.New("primary")
+	summary := fake.New("summary", provider.Response{
+		Message: model.AssistantMessage("## Goal\nAuxiliary summary."),
+		Usage:   model.Usage{InputTokens: 40, OutputTokens: 10},
+	})
+	summaryInfo := provider.ModelInfo{
+		ID:              "summary-model",
+		Provider:        "aux",
+		ContextWindow:   4096,
+		MaxOutputTokens: 512,
+		Known:           true,
+		Pricing: &provider.Pricing{
+			InputPerMillion:  1,
+			OutputPerMillion: 2,
+		},
+	}
+	runner := newContextRunner(t, store, primary, testModelInfo(), agent.Options{
+		ProtectLastN: 2,
+		SummaryTarget: &provider.Target{
+			Provider:     summary,
+			ProviderName: "aux",
+			Model:        "summary-model",
+			Info:         summaryInfo,
+		},
+	})
+
+	compacted, err := runner.Compact(ctx, testSessionID)
+	if err != nil {
+		t.Fatalf("Compact() error = %v", err)
+	}
+	if !compacted.Compressed {
+		t.Fatal("Compact() did not compact")
+	}
+	if primary.Calls() != 0 {
+		t.Errorf("primary calls = %d, want 0", primary.Calls())
+	}
+	if summary.Calls() != 1 {
+		t.Fatalf("summary calls = %d, want 1", summary.Calls())
+	}
+	requests := summary.Requests()
+	if len(requests) != 1 || requests[0].Model != "summary-model" {
+		t.Errorf("summary request = %#v", requests)
+	}
+
+	usage, err := store.QueryUsage(ctx, model.UsageFilter{SessionID: testSessionID})
+	if err != nil {
+		t.Fatalf("QueryUsage() error = %v", err)
+	}
+	if usage.Calls != 1 || usage.Usage.InputTokens != 40 || usage.Usage.OutputTokens != 10 {
+		t.Fatalf("usage = %#v", usage)
+	}
+	if usage.Usage.CostUSD != 0.00006 {
+		t.Errorf("cost = %v, want 0.00006", usage.Usage.CostUSD)
+	}
+	if len(usage.ByModel) != 1 || usage.ByModel[0].Key != "summary-model" {
+		t.Errorf("by model = %#v", usage.ByModel)
+	}
+}

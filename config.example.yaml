@@ -13,6 +13,9 @@ server:
   # random bearer token, written to <profile>/run/api.token (0600) unless
   # --token-file is given. Only loopback addresses are accepted.
   socket: "${SHELTON_HOME}/run/shelton.sock"
+  # The web dashboard shares this listener: /dashboard/ is public static UI and
+  # /local/dashboard/ requires the bearer token. Browsers need the loopback TCP
+  # mode (`--listen tcp://127.0.0.1:PORT`); the token file is 0600.
   # Reserved: serve is started manually in M2-01. Auto-start is not implemented.
   auto_start: false
 
@@ -38,9 +41,8 @@ model:
       output_per_million: 0.42
 
 providers:
-  # Only type: openai_chat is implemented (SSE streaming with JSON fallback).
-  # The other types can be configured but their adapters are wired in later
-  # milestones.
+  # Supported types: openai_chat, openai_responses, anthropic_messages.
+  # All support SSE streaming with a JSON response fallback.
   openrouter:
     type: openai_chat
     base_url: https://openrouter.ai/api/v1
@@ -49,14 +51,35 @@ providers:
     type: anthropic_messages
     base_url: https://api.anthropic.com
     api_key_env: ANTHROPIC_API_KEY
+    # Prompt-cache lifetime for explicit cache breakpoints: 5m (default) or 1h.
+    # cache_ttl: 1h
+  # openai:
+  #   type: openai_responses
+  #   base_url: https://api.openai.com/v1
+  #   # A list rotates keys least-recently-failed + round-robin; a key that
+  #   # returns 401/403/429 is cooled down for 60s. Prefer environment names;
+  #   # literal `keys:` are supported but trigger a config warning.
+  #   api_key_env: [OPENAI_API_KEY, OPENAI_API_KEY_BACKUP]
+  #   # keys: ["sk-...", "sk-..."]
 
 auxiliary:
+  # Auxiliary tasks may pin their own provider/model and an independent
+  # fallback chain; the chain is not affected by model.fallbacks. `compression`
+  # is wired into the Runner; `curator` enables the optional model review in
+  # `shelton curator review --session <id>` and the runtime idle review.
   compression:
     provider: openrouter
     model: openrouter/deepseek/deepseek-chat
+    # fallbacks:
+    #   - local/qwen3-8b
   title:
     provider: openrouter
     model: openrouter/deepseek/deepseek-chat
+  # Optional memory/skill curator review. Without this block the curator still
+  # runs deterministic checks (memory pressure, stale/failing skills).
+  # curator:
+  #   provider: openrouter
+  #   model: openrouter/deepseek/deepseek-chat
 
 agent:
   max_iterations: 200
@@ -78,6 +101,11 @@ context:
 memory:
   memory_limit_chars: 2200
   user_limit_chars: 1375
+  # auto_curate applies only low-risk memory_add suggestions (<= 500 runes)
+  # produced by curator reviews. Every applied change is backed up so
+  # `shelton curator rollback <id>` can restore the previous entries, and is
+  # recorded in <home>/curator/audit.jsonl. Other suggestion kinds always
+  # need explicit confirmation.
   auto_curate: false
 
 skills:
@@ -86,18 +114,56 @@ skills:
   allow_agent_create: true
 
 terminal:
+  # local: run commands on this host (process groups, timeouts, env whitelist).
+  # docker: run commands in one hardened, long-lived container per runtime/cron
+  # run/subagent. The image must contain /bin/sh. The workspace is bind-mounted
+  # at the same absolute path; file tools keep using PathGuard on the host side.
+  # ssh: run commands and file operations on a remote host through the system
+  # OpenSSH client. Host keys are always checked strictly; approvals and the
+  # hard blacklist remain active. See docs/m3-ssh-backend.md.
   backend: local
   timeout_seconds: 180
   max_output_chars: 50000
   env_passthrough: []
   docker:
     image: debian:bookworm-slim
+    # Keep true unless a specific image fixes /tmp writes another way. The
+    # container drops all capabilities, sets no-new-privileges, limits PIDs,
+    # and mounts /tmp as a bounded tmpfs.
     read_only_root: true
+    # "none" is the safe default for untrusted code. Any other Docker network
+    # restores container egress; add a proxy/egress policy before changing it.
     network: none
   ssh:
+    # Used when backend: ssh. Requires the system ssh client and a POSIX
+    # remote host with realpath/find/tail/head/stat. Host keys are always
+    # checked strictly; key file contents are never read by Shelton.
     host: ""
+    port: 22
     user: ""
-    key: ""
+    key: ""                 # local private key path; empty uses ssh-agent/defaults
+    known_hosts: ""         # local known_hosts; empty uses OpenSSH defaults
+    workspace: ""           # absolute existing remote directory, e.g. /srv/app
+
+checkpoint:
+  # Shadow-git snapshots of the workspace taken before write_file/patch and
+  # terminal commands, so file changes can be rolled back per session or per
+  # path. Records are stored under <home>/checkpoints/<workspace-key>/ and never
+  # touch the project's own .git. Disabled by default. Not supported with the
+  # ssh backend because the workspace lives on the remote host.
+  enabled: false
+  # Files larger than this are skipped and never become rollback targets.
+  max_file_bytes: 8388608
+  # Soft quota for the shadow repository; the oldest closed checkpoints are
+  # pruned and git objects are repacked when it is exceeded.
+  max_repo_bytes: 536870912
+  # Number of checkpoints kept per workspace (1-500).
+  max_checkpoints: 200
+  # Extra workspace-relative glob patterns to exclude. Built-in exclusions
+  # always apply: .env*, secret/credential/key files, VCS metadata, agent state
+  # directories and dependency/build caches.
+  exclude: []
+    # - "fixtures/*.bin"
 
 approvals:
   # manual: prompt for dangerous commands. off: skip prompts but still enforce

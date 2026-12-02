@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"shelton/internal/checkpoint"
 	"shelton/internal/env"
 	"shelton/internal/model"
 	"shelton/internal/security"
@@ -65,6 +66,9 @@ type Options struct {
 	// slice uses common build/cache directories; an empty slice disables the
 	// exclusion list.
 	ExcludeDirs []string
+	// Checkpoints, when non-nil, snapshots the workspace before write_file or
+	// patch modifies a file. A snapshot failure aborts the write.
+	Checkpoints *checkpoint.Manager
 }
 
 type config struct {
@@ -75,6 +79,7 @@ type config struct {
 	maxSearchResults   int
 	maxSearchFileBytes int64
 	excludeDirs        []string
+	checkpoints        *checkpoint.Manager
 }
 
 var defaultExcludeDirs = []string{
@@ -94,6 +99,7 @@ func normalize(options Options) (*config, error) {
 		maxOutputChars:     options.MaxOutputChars,
 		maxSearchResults:   options.MaxSearchResults,
 		maxSearchFileBytes: options.MaxSearchFileBytes,
+		checkpoints:        options.Checkpoints,
 	}
 	if cfg.maxReadLines <= 0 {
 		cfg.maxReadLines = maxReadLines

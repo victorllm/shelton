@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Shelton LaunchAgent for macOS.
+
+  Install (as the user that owns the profile):
+    mkdir -p ~/Library/LaunchAgents
+    cp deploy/launchd/com.shelton.agent.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.shelton.agent.plist
+    launchctl enable gui/$(id -u)/com.shelton.agent
+
+  The wrapper creates ~/shelton-workspace and relies on the default profile
+  (~/.shelton) and binary (~/.local/bin/shelton). Edit the shell command for a
+  custom home or binary directory. Secrets stay in ~/.shelton/.env.
+
+  KeepAlive/SuccessfulExit=false restarts after a crash or non-zero exit; a
+  clean SIGTERM shutdown is not restarted. Application logs live in the profile
+  logs directory.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.shelton.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>mkdir -p "$HOME/shelton-workspace" &amp;&amp; cd "$HOME/shelton-workspace" &amp;&amp; exec "$HOME/.local/bin/shelton" serve</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

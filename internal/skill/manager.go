@@ -22,12 +22,22 @@ const (
 	maxSlashArguments       = 16 << 10
 )
 
+// UsageSink records skill invocations for the background curator. It is
+// optional; implementations must be safe for concurrent use and should bound
+// their own work. A slow sink must not fail the skill call.
+type UsageSink interface {
+	RecordSkillUse(name string, success bool, tokens int)
+}
+
 // Options configures a skill Manager.
 type Options struct {
 	// Dir is the profile's writable skills directory.
 	Dir string
 	// ExternalDirs are additional read-only skill roots.
 	ExternalDirs []string
+	// BundleDir is the optional skill-bundles directory. Bundles are resolved
+	// during slash-command expansion and never enter the prompt index.
+	BundleDir string
 	// IndexTokenBudget bounds the system-prompt index.
 	IndexTokenBudget int
 	// AllowAgentCreate permits the skill_manage create action.
@@ -36,6 +46,9 @@ type Options struct {
 	Platform string
 	// Availability controls requires_* and fallback_for_* conditions.
 	Availability Availability
+	// Usage receives one record per skill_view/load and /<skill> expansion.
+	// Nil disables usage tracking.
+	Usage UsageSink
 }
 
 type skillRoot struct {
@@ -52,10 +65,12 @@ type Manager struct {
 	root         skillRoot
 	external     []skillRoot
 	roots        []skillRoot
+	bundleDir    string
 	budget       int
 	allowCreate  bool
 	platform     string
 	availability Availability
+	usage        UsageSink
 	mu           *sync.Mutex
 }
 
@@ -100,10 +115,12 @@ func New(options Options) (*Manager, error) {
 	m := &Manager{
 		root:         root,
 		roots:        []skillRoot{root},
+		bundleDir:    strings.TrimSpace(options.BundleDir),
 		budget:       budget,
 		allowCreate:  options.AllowAgentCreate,
 		platform:     normalizePlatform(platform),
 		availability: options.Availability,
+		usage:        options.Usage,
 		mu:           lockFor(root.dir),
 	}
 	seen := map[string]bool{root.dir: true}
@@ -174,10 +191,47 @@ func (m *Manager) List() ([]Entry, error) {
 	return m.activeEntries(records), nil
 }
 
-// View returns a skill body (path empty) or a referenced support file.
-func (m *Manager) View(name, path string) (View, error) {
+// ListAll returns every discovered skill without evaluating platform, tool or
+// fallback conditions. It is used by the offline CLI, which has no session
+// toolset to evaluate against.
+func (m *Manager) ListAll() ([]Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	records, err := m.loadAllLocked()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(records))
+	for _, record := range records {
+		entries = append(entries, record.entry)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Category != entries[j].Category {
+			return entries[i].Category < entries[j].Category
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	return entries, nil
+}
+
+// View returns a skill body (path empty) or a referenced support file.
+// Successful and failed loads are reported to the optional usage sink after
+// the manager lock is released.
+func (m *Manager) View(name, path string) (View, error) {
+	m.mu.Lock()
+	view, err := m.viewLocked(name, path)
+	m.mu.Unlock()
+	if m.usage != nil {
+		if err == nil {
+			m.usage.RecordSkillUse(view.Entry.Name, true, ctxmgr.EstimateTokens(view.Content))
+		} else {
+			m.usage.RecordSkillUse(strings.TrimSpace(name), false, 0)
+		}
+	}
+	return view, err
+}
+
+func (m *Manager) viewLocked(name, path string) (View, error) {
 	record, err := m.findActiveLocked(name)
 	if err != nil {
 		return View{}, err
@@ -196,17 +250,44 @@ func (m *Manager) View(name, path string) (View, error) {
 	return View{Entry: record.entry, Path: relative, Content: content}, nil
 }
 
-// Command expands a /<skill> invocation into a user message. It returns
-// found=false when no active skill has that name.
+// Command expands a /<skill> or /<bundle> invocation into a user message. A
+// bundle takes precedence over a skill with the same slug. It returns
+// found=false when neither an active skill nor a bundle has that name.
+// Usage is attributed to every loaded skill (bundle tokens are split evenly)
+// only after the manager lock is released.
 func (m *Manager) Command(name, args string) (string, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	text, found, used, err := m.commandLocked(name, args)
+	m.mu.Unlock()
+	if m.usage != nil {
+		switch {
+		case err != nil:
+			m.usage.RecordSkillUse(strings.TrimSpace(name), false, 0)
+		case found && len(used) > 0:
+			tokens := ctxmgr.EstimateTokens(text)
+			share := tokens / len(used)
+			for index, skillName := range used {
+				value := share
+				if index == 0 {
+					value += tokens % len(used)
+				}
+				m.usage.RecordSkillUse(skillName, true, value)
+			}
+		}
+	}
+	return text, found, err
+}
+
+func (m *Manager) commandLocked(name, args string) (string, bool, []string, error) {
+	if text, found, used, err := m.commandBundleLocked(name, args); err != nil || found {
+		return text, found, used, err
+	}
 	record, err := m.findActiveLocked(name)
 	if err != nil {
 		if CodeOf(err) == CodeNotFound {
-			return "", false, nil
+			return "", false, nil, nil
 		}
-		return "", false, err
+		return "", false, nil, err
 	}
 	args = strings.TrimSpace(args)
 	if runes := []rune(args); len(runes) > maxSlashArguments {
@@ -224,7 +305,7 @@ func (m *Manager) Command(name, args string) (string, bool, error) {
 		out.WriteString("\n\nUser arguments: ")
 		out.WriteString(args)
 	}
-	return out.String(), true, nil
+	return out.String(), true, []string{record.entry.Name}, nil
 }
 
 // View is one loaded skill body or support file.

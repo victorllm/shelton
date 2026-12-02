@@ -15,11 +15,11 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/cron"
 	"shelton/internal/env"
-	"shelton/internal/env/local"
 	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/provider"
+	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/tool"
@@ -137,13 +137,9 @@ func (e *cronExecutor) resolveWorkdir(job model.CronJob) (string, error) {
 }
 
 func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
-	environment, err := local.New(local.Options{
-		WorkspaceRoot:  workdir,
-		EnvWhitelist:   e.cfg.Terminal.EnvPassthrough,
-		MaxOutputBytes: e.cfg.Terminal.MaxOutputChars,
-	})
+	environment, _, err := newExecutionEnvironment(ctx, e.cfg, workdir)
 	if err != nil {
-		return cron.Execution{}, model.WrapError(model.CodeInvalidInput, "app.cron.script", err)
+		return cron.Execution{}, err
 	}
 	defer func() { _ = environment.Close() }()
 
@@ -170,13 +166,13 @@ func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir
 
 func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
 	execution := cron.Execution{}
-	if strings.TrimSpace(e.cfg.Terminal.Backend) != "" && e.cfg.Terminal.Backend != "local" {
-		return execution, model.NewError(model.CodeInvalidInput, "app.cron",
-			fmt.Sprintf("cron requires the local terminal backend; %q is not implemented", e.cfg.Terminal.Backend))
-	}
 	target, err := e.router.Resolve(e.cfg.Model.Default)
 	if err != nil {
 		return execution, err
+	}
+	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	if err != nil {
+		return execution, model.WrapError(model.CodeInvalidInput, "app.cron.auxiliary", err)
 	}
 	tools, cleanup, err := e.buildTools(ctx, workdir)
 	if err != nil {
@@ -217,6 +213,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		ArtifactsDir:       e.paths.ArtifactsDir(),
 		Tools:              tools,
 		ToolAudit:          e.audit,
+		SummaryTarget:      summaryTarget,
 	})
 	if err != nil {
 		return execution, err
@@ -243,13 +240,14 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 // tools cannot escape the job's configured directory. The cronjob and memory
 // tools are excluded by the "cron" preset.
 func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
-	environment, err := local.New(local.Options{
-		WorkspaceRoot:  workdir,
-		EnvWhitelist:   e.cfg.Terminal.EnvPassthrough,
-		MaxOutputBytes: e.cfg.Terminal.MaxOutputChars,
-	})
+	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, workdir)
 	if err != nil {
-		return nil, nil, model.WrapError(model.CodeInvalidInput, "app.cron.tools", err)
+		return nil, nil, err
+	}
+	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workdir, e.logger)
+	if err != nil {
+		_ = environment.Close()
+		return nil, nil, err
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var cleanupOnce sync.Once
@@ -271,10 +269,12 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 		return nil, nil, model.WrapError(model.CodeInternal, "app.cron.tools", err)
 	}
 	if err := terminaltools.Register(registry, terminaltools.Options{
-		Environment:    environment,
-		Processes:      processes,
-		DefaultTimeout: time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
-		Approvals:      e.approvals,
+		Environment:      environment,
+		Processes:        processes,
+		DefaultTimeout:   time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
+		Approvals:        e.approvals,
+		ContainerBackend: containerBackend,
+		Checkpoints:      checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
@@ -284,6 +284,7 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
 		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}

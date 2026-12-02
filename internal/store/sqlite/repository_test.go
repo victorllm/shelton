@@ -232,6 +232,104 @@ func TestActiveSessionNotFound(t *testing.T) {
 	}
 }
 
+func TestListSessionsWithBindingAndLimits(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateConversation(t, store, testConversation())
+
+	older := testSession()
+	older.ID = "sess-old"
+	older.StartedAt = testBaseTime
+	mustCreateSession(t, store, older)
+
+	newer := testSession()
+	newer.ID = "sess-new"
+	newer.StartedAt = testBaseTime.Add(time.Minute)
+	mustCreateSession(t, store, newer)
+
+	if err := store.BindSession(ctx, Binding{
+		SessionKey:      "cli:local:test",
+		ConversationID:  "conv-1",
+		ActiveSessionID: "sess-new",
+		UpdatedAt:       testBaseTime.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("BindSession() error = %v", err)
+	}
+
+	items, err := store.ListSessions(ctx, 1)
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("ListSessions() returned %d items, want 1", len(items))
+	}
+	item := items[0]
+	if item.Session.ID != "sess-new" {
+		t.Errorf("newest session = %q, want sess-new", item.Session.ID)
+	}
+	if item.ConversationTitle != "Test conversation" || item.ConversationKind != model.ConversationCLI {
+		t.Errorf("conversation join = %+v", item)
+	}
+	if item.SessionKey != "cli:local:test" {
+		t.Errorf("session key = %q", item.SessionKey)
+	}
+
+	key, err := store.ActiveSessionKey(ctx, "sess-new")
+	if err != nil {
+		t.Fatalf("ActiveSessionKey() error = %v", err)
+	}
+	if key != "cli:local:test" {
+		t.Errorf("active session key = %q", key)
+	}
+	key, err = store.ActiveSessionKey(ctx, "sess-old")
+	if err != nil {
+		t.Fatalf("ActiveSessionKey(old) error = %v", err)
+	}
+	if key != "" {
+		t.Errorf("historical session key = %q, want empty", key)
+	}
+}
+
+func TestRecentMessagesIsBoundedAndOrdered(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateConversation(t, store, testConversation())
+	mustCreateSession(t, store, testSession())
+	for _, text := range []string{"one", "two", "three", "four"} {
+		if _, err := store.AppendMessage(ctx, "sess-1", model.UserMessage(text)); err != nil {
+			t.Fatalf("AppendMessage(%s) error = %v", text, err)
+		}
+	}
+
+	messages, err := store.RecentMessages(ctx, "sess-1", 2)
+	if err != nil {
+		t.Fatalf("RecentMessages() error = %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %+v", messages)
+	}
+	if messages[0].Text() != "three" || messages[1].Text() != "four" {
+		t.Errorf("texts = %q, %q; want the newest two in append order", messages[0].Text(), messages[1].Text())
+	}
+	if _, err := store.RecentMessages(ctx, "", 2); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty session error = %v", err)
+	}
+}
+
+func TestListSessionsClampsLimit(t *testing.T) {
+	store := testStore(t)
+	mustCreateConversation(t, store, testConversation())
+	mustCreateSession(t, store, testSession())
+
+	items, err := store.ListSessions(context.Background(), 10_000)
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
 func TestAppendMessageRoundTrip(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

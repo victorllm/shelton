@@ -21,6 +21,29 @@ func TestValidateDefaults(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
+	if cfg.Checkpoint.Enabled {
+		t.Error("checkpoint.enabled should default to false")
+	}
+	if cfg.Checkpoint.MaxFileBytes != 8<<20 || cfg.Checkpoint.MaxRepoBytes != 512<<20 {
+		t.Errorf("checkpoint size defaults = %d/%d", cfg.Checkpoint.MaxFileBytes, cfg.Checkpoint.MaxRepoBytes)
+	}
+	if cfg.Checkpoint.MaxCheckpoints != 200 {
+		t.Errorf("checkpoint.max_checkpoints default = %d", cfg.Checkpoint.MaxCheckpoints)
+	}
+}
+
+func TestValidateSSHBackend(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Terminal.Backend = "ssh"
+	cfg.Terminal.SSH.Host = "host.example.com"
+	cfg.Terminal.SSH.Port = 2222
+	cfg.Terminal.SSH.User = "shelton"
+	cfg.Terminal.SSH.Workspace = "/srv/app"
+	cfg.Terminal.SSH.Key = "~/.ssh/id_ed25519"
+	cfg.Terminal.SSH.KnownHosts = "~/.ssh/known_hosts"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
 }
 
 func TestValidationErrors(t *testing.T) {
@@ -51,9 +74,43 @@ func TestValidationErrors(t *testing.T) {
 			c.Terminal.Backend = "docker"
 			c.Terminal.Docker.Image = ""
 		}},
+		{"docker image injection", "terminal.docker.image contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "docker"
+			c.Terminal.Docker.Image = "--privileged"
+		}},
+		{"docker network", "terminal.docker.network contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "docker"
+			c.Terminal.Docker.Network = "bridge; rm -rf /"
+		}},
 		{"ssh host", "terminal.ssh.host", func(c *Config) {
 			c.Terminal.Backend = "ssh"
 			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+		}},
+		{"ssh host injection", "terminal.ssh.host contains unsupported characters", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "-oProxyCommand=bad"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+		}},
+		{"ssh port", "terminal.ssh.port", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "/srv/app"
+			c.Terminal.SSH.Port = 0
+		}},
+		{"ssh workspace empty", "terminal.ssh.workspace", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = ""
+		}},
+		{"ssh relative workspace", "terminal.ssh.workspace must be an absolute remote path", func(c *Config) {
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "user"
+			c.Terminal.SSH.Workspace = "srv/app"
 		}},
 		{"approval mode", "approvals.mode", func(c *Config) { c.Approvals.Mode = "yolo" }},
 		{"approval timeout", "approvals.timeout_seconds", func(c *Config) { c.Approvals.TimeoutSeconds = 0 }},
@@ -123,6 +180,73 @@ func TestValidationErrors(t *testing.T) {
 		{"provider type", "providers.bad.type", func(c *Config) {
 			c.Providers["bad"] = ProviderConfig{Type: "unknown"}
 		}},
+		{"cache ttl value", "providers.anthropic.cache_ttl", func(c *Config) {
+			c.Providers["anthropic"] = ProviderConfig{Type: "anthropic_messages", CacheTTL: "2h"}
+		}},
+		{"cache ttl on other provider", "providers.local.cache_ttl", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{Type: "openai_chat", CacheTTL: "1h"}
+		}},
+		{"fallback empty", "model.fallbacks[0] must not be empty", func(c *Config) {
+			c.Model.Fallbacks = []string{" "}
+		}},
+		{"fallback whitespace", "model.fallbacks[0] must not have surrounding whitespace", func(c *Config) {
+			c.Model.Fallbacks = []string{" other/model"}
+		}},
+		{"fallback repeats default", "model.fallbacks[0] repeats model.default", func(c *Config) {
+			c.Model.Fallbacks = []string{"test/model"}
+		}},
+		{"fallback duplicate", "model.fallbacks[1] duplicates", func(c *Config) {
+			c.Model.Fallbacks = []string{"other/a", "other/a"}
+		}},
+		{"api key env name", "providers.local.api_key_env[0] must be a valid environment variable name", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{"BAD-NAME"},
+			}
+		}},
+		{"api key env whitespace", "providers.local.api_key_env[0] must not have surrounding whitespace", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{" KEY"},
+			}
+		}},
+		{"api key env duplicate", "providers.local.api_key_env[1] duplicates KEY", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeyEnv: StringList{"KEY", "KEY"},
+			}
+		}},
+		{"provider key empty", "providers.local.keys[0] must not be empty", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{" "},
+			}
+		}},
+		{"provider key whitespace", "providers.local.keys[0] must not have surrounding whitespace", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{" key"},
+			}
+		}},
+		{"provider key duplicate", "providers.local.keys[1] duplicates an earlier key", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{"key", "key"},
+			}
+		}},
+		{"provider key newline", "providers.local.keys[0] contains an unsupported character", func(c *Config) {
+			c.Providers["local"] = ProviderConfig{
+				Type: "openai_chat", BaseURL: "http://127.0.0.1:8080/v1", APIKeys: []string{"a\nb"},
+			}
+		}},
+		{"auxiliary reserved endpoint", "auxiliary.compression.base_url/api_key_env are reserved", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", BaseURL: "https://example.com"}
+		}},
+		{"auxiliary fallback empty", "auxiliary.compression.fallbacks[0] must not be empty", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", Fallbacks: []string{""}}
+		}},
+		{"auxiliary fallback whitespace", "auxiliary.compression.fallbacks[0] must not have surrounding whitespace", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{Model: "test/model", Fallbacks: []string{" backup/model"}}
+		}},
+		{"auxiliary fallback duplicate", "auxiliary.compression.fallbacks[1] duplicates", func(c *Config) {
+			c.Auxiliary["compression"] = AuxModelConfig{
+				Model: "test/model", Fallbacks: []string{"backup/model", "backup/model"},
+			}
+		}},
 		{"mcp command", "mcp.servers.local.command", func(c *Config) {
 			c.MCP.Servers["local"] = MCPServerConfig{Enabled: true}
 		}},
@@ -144,6 +268,43 @@ func TestValidationErrors(t *testing.T) {
 			c.MCP.Servers["local"] = MCPServerConfig{
 				Enabled: true, Command: "server", Env: map[string]string{"VALUE": "a\x00b"},
 			}
+		}},
+		{"checkpoint file bytes", "checkpoint.max_file_bytes", func(c *Config) {
+			c.Checkpoint.MaxFileBytes = 0
+		}},
+		{"checkpoint repo bytes", "checkpoint.max_repo_bytes", func(c *Config) {
+			c.Checkpoint.MaxRepoBytes = 0
+		}},
+		{"checkpoint file exceeds repo", "checkpoint.max_file_bytes must not exceed", func(c *Config) {
+			c.Checkpoint.MaxFileBytes = c.Checkpoint.MaxRepoBytes + 1
+		}},
+		{"checkpoint count", "checkpoint.max_checkpoints", func(c *Config) {
+			c.Checkpoint.MaxCheckpoints = 501
+		}},
+		{"checkpoint exclude empty", "checkpoint.exclude[0] must not be empty", func(c *Config) {
+			c.Checkpoint.Exclude = []string{""}
+		}},
+		{"checkpoint exclude whitespace", "checkpoint.exclude[0] must not have surrounding whitespace", func(c *Config) {
+			c.Checkpoint.Exclude = []string{" build/"}
+		}},
+		{"checkpoint exclude absolute", "checkpoint.exclude[0] must be a workspace-relative pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"/etc/passwd"}
+		}},
+		{"checkpoint exclude escape", "checkpoint.exclude[0] must be a workspace-relative pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"../outside"}
+		}},
+		{"checkpoint exclude glob", "checkpoint.exclude[0] is not a valid glob pattern", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"[bad"}
+		}},
+		{"checkpoint exclude duplicate", "checkpoint.exclude[1] duplicates", func(c *Config) {
+			c.Checkpoint.Exclude = []string{"tmp/*", "tmp/*"}
+		}},
+		{"checkpoint ssh backend", "checkpoint.enabled is not supported with the ssh terminal backend", func(c *Config) {
+			c.Checkpoint.Enabled = true
+			c.Terminal.Backend = "ssh"
+			c.Terminal.SSH.Host = "host.example.com"
+			c.Terminal.SSH.User = "shelton"
+			c.Terminal.SSH.Workspace = "/srv/app"
 		}},
 	}
 
@@ -170,6 +331,8 @@ func TestWarnings(t *testing.T) {
 	cfg.Gateway.AllowAllUsers = true
 	cfg.Gateway.Telegram.AllowAllUsers = true
 	cfg.Gateway.Webhook.Enabled = true
+	cfg.Terminal.Backend = "ssh"
+	cfg.Terminal.EnvPassthrough = []string{"PATH"}
 	cfg.Security.ScanMemory = false
 	cfg.Security.RedactSecrets = false
 	cfg.Providers["local"] = ProviderConfig{
@@ -186,9 +349,11 @@ func TestWarnings(t *testing.T) {
 		"gateway.allow_all_users=true",
 		"gateway.telegram.allow_all_users=true",
 		"gateway.webhook is enabled; HMAC-authenticated routes bypass user allowlists",
+		"terminal.env_passthrough is not supported by the ssh backend",
+		"terminal.ssh.key is empty",
 		"security.scan_memory=false",
 		"security.redact_secrets=false",
-		"providers.local.api_key is set",
+		"providers.local has a literal api_key/keys value",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("warnings missing %q:\n%s", want, joined)

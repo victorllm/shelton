@@ -16,6 +16,7 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/cron"
+	"shelton/internal/curator"
 	"shelton/internal/localapi"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
@@ -38,6 +39,9 @@ const (
 	// runtimeSessionBuffer is the per-session event buffer. Slow attach
 	// clients lose progress events rather than stalling a turn.
 	runtimeSessionBuffer = 256
+	// runtimeCuratorTimeout bounds one background review, including the
+	// auxiliary model call.
+	runtimeCuratorTimeout = 2 * time.Minute
 )
 
 // RuntimeOptions configures the resident runtime. Home, Profile and
@@ -48,6 +52,9 @@ type RuntimeOptions struct {
 	ConfigFile string
 	// Version is recorded in the profile lock for diagnostics.
 	Version string
+	// CuratorReviewDelay overrides the idle review debounce; zero uses
+	// curator.DefaultReviewDelay. Tests use a short value.
+	CuratorReviewDelay time.Duration
 }
 
 // Runtime is the resident Shelton runtime: one process per profile that owns
@@ -74,9 +81,17 @@ type Runtime struct {
 	cronService   *cron.Service
 	cronApprovals *approval.Broker
 	subagents     *subagent.Manager
-	lock          *profileLock
-	logClose      io.Closer
-	version       string
+	// curator records skill usage and runs debounced idle reviews.
+	curator            *curator.Service
+	curatorReviewDelay time.Duration
+	curatorWake        chan struct{}
+	curatorDone        chan struct{}
+	curatorCancel      context.CancelFunc
+	curatorMu          sync.Mutex
+	curatorSession     string
+	lock               *profileLock
+	logClose           io.Closer
+	version            string
 
 	approvals      *approval.Broker
 	approvalEvents *approvalEventRouter
@@ -214,6 +229,43 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
 	}
 
+	curatorTarget, err := factory.AuxiliaryTarget(router, cfg.Auxiliary["curator"])
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
+	}
+	// The skills manager is created below; the curator closure only reads it
+	// when a review runs, so the pointer can be assigned afterwards.
+	var skillsManager *skillstore.Manager
+	curatorService, err := curator.New(curator.Options{
+		Dir:        res.Paths.CuratorDir(),
+		Memories:   memories,
+		Transcript: store,
+		Target:     curatorTarget,
+		AutoCurate: cfg.Memory.AutoCurate,
+		Logger:     logger,
+		Skills: func() ([]curator.SkillInfo, error) {
+			if skillsManager == nil {
+				return nil, nil
+			}
+			entries, err := skillsManager.ListAll()
+			if err != nil {
+				return nil, err
+			}
+			infos := make([]curator.SkillInfo, 0, len(entries))
+			for _, entry := range entries {
+				infos = append(infos, curator.SkillInfo{
+					Name:     entry.Name,
+					Source:   string(entry.Source),
+					ReadOnly: entry.ReadOnly,
+				})
+			}
+			return infos, nil
+		},
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.curator", err)
+	}
+
 	cronService, err := newCronService(store)
 	if err != nil {
 		return nil, err
@@ -237,13 +289,16 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	skills, err := skillstore.New(skillstore.Options{
 		Dir:              res.Paths.SkillsDir(),
 		ExternalDirs:     cfg.Skills.ExternalDirs,
+		BundleDir:        res.Paths.SkillBundlesDir(),
 		IndexTokenBudget: cfg.Skills.IndexTokenBudget,
 		AllowAgentCreate: cfg.Skills.AllowAgentCreate,
 		Availability:     composed.Availability(),
+		Usage:            curatorService,
 	})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
 	}
+	skillsManager = skills
 	if err := composed.RegisterSkills(skills); err != nil {
 		return nil, err
 	}
@@ -266,28 +321,33 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	}
 
 	runtime := &Runtime{
-		cfg:            cfg,
-		paths:          res.Paths,
-		env:            res.Env,
-		logger:         logger,
-		store:          store,
-		router:         router,
-		toolSet:        availableTools,
-		memories:       memories,
-		skills:         skills,
-		tools:          composed,
-		mcp:            composed.MCP(),
-		audit:          audit,
-		cronService:    cronService,
-		cronApprovals:  cronApprovals,
-		subagents:      subagents,
-		lock:           lock,
-		logClose:       logClose,
-		version:        options.Version,
-		approvals:      approvals,
-		approvalEvents: approvalRouter,
-		sessions:       make(map[string]*runtimeSession),
+		cfg:                cfg,
+		paths:              res.Paths,
+		env:                res.Env,
+		logger:             logger,
+		store:              store,
+		router:             router,
+		toolSet:            availableTools,
+		memories:           memories,
+		skills:             skills,
+		tools:              composed,
+		mcp:                composed.MCP(),
+		audit:              audit,
+		cronService:        cronService,
+		cronApprovals:      cronApprovals,
+		subagents:          subagents,
+		lock:               lock,
+		logClose:           logClose,
+		version:            options.Version,
+		approvals:          approvals,
+		approvalEvents:     approvalRouter,
+		curator:            curatorService,
+		curatorReviewDelay: options.CuratorReviewDelay,
+		curatorWake:        make(chan struct{}, 1),
+		curatorDone:        make(chan struct{}),
+		sessions:           make(map[string]*runtimeSession),
 	}
+	runtime.startCuratorReviewer()
 	ok = true
 	return runtime, nil
 }
@@ -325,6 +385,22 @@ func (r *Runtime) Close() error {
 		if r.subagents != nil {
 			if err := r.subagents.Close(ctx); err != nil && closeErr == nil {
 				closeErr = err
+			}
+		}
+		if r.curatorCancel != nil {
+			r.curatorCancel()
+		}
+		if r.curatorDone != nil {
+			select {
+			case <-r.curatorDone:
+			case <-ctx.Done():
+			}
+		}
+		if r.curator != nil {
+			if err := r.curator.FlushUsage(ctx); err != nil {
+				r.logger.Warn("flush curator usage",
+					observability.Component("app.runtime"),
+					observability.Err(err))
 			}
 		}
 
@@ -839,6 +915,10 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 	if err != nil {
 		return nil, err
 	}
+	summaryTarget, err := factory.AuxiliaryTarget(r.router, r.cfg.Auxiliary["compression"])
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
+	}
 	temperature := r.cfg.Model.Temperature
 	return agent.NewRunner(r.store, target, agent.Options{
 		MaxIterations: r.cfg.Agent.MaxIterations,
@@ -858,7 +938,104 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		ArtifactsDir:       r.paths.ArtifactsDir(),
 		Tools:              r.toolSet,
 		ToolAudit:          r.audit,
+		SummaryTarget:      summaryTarget,
 	})
+}
+
+// startCuratorReviewer starts the debounced idle-review loop. It is a no-op
+// when no curator service was assembled.
+func (r *Runtime) startCuratorReviewer() {
+	if r.curator == nil || r.curatorWake == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.curatorCancel = cancel
+	go r.curatorLoop(ctx)
+}
+
+// noteCuratorActivity remembers the latest active session and resets the idle
+// review timer. It never blocks the session watch loop.
+func (r *Runtime) noteCuratorActivity(sessionID string) {
+	if r.curator == nil || r.curatorWake == nil {
+		return
+	}
+	if sessionID != "" {
+		r.curatorMu.Lock()
+		r.curatorSession = sessionID
+		r.curatorMu.Unlock()
+	}
+	select {
+	case r.curatorWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runtime) curatorLoop(ctx context.Context) {
+	defer close(r.curatorDone)
+	delay := r.curatorReviewDelay
+	if delay <= 0 {
+		delay = curator.DefaultReviewDelay
+	}
+	var timer *time.Timer
+	var fire <-chan time.Time
+	reset := func() {
+		if timer == nil {
+			timer = time.NewTimer(delay)
+			fire = timer.C
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(delay)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-r.curatorWake:
+			reset()
+		case <-fire:
+			timer = nil
+			fire = nil
+			r.runCuratorReview(ctx)
+		}
+	}
+}
+
+func (r *Runtime) runCuratorReview(parent context.Context) {
+	if r.curator == nil {
+		return
+	}
+	r.curatorMu.Lock()
+	sessionID := r.curatorSession
+	r.curatorMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(parent, runtimeCuratorTimeout)
+	defer cancel()
+	result, err := r.curator.Review(ctx, sessionID)
+	if err != nil {
+		if parent.Err() == nil && !model.IsCode(err, model.CodeCanceled) {
+			r.logger.Warn("curator review failed",
+				observability.Component("app.runtime"),
+				observability.Err(err))
+		}
+		return
+	}
+	if len(result.Suggestions) == 0 {
+		return
+	}
+	r.logger.Info("curator review added suggestions",
+		observability.Component("app.runtime"),
+		slog.Int("suggestions", len(result.Suggestions)),
+		slog.Int("auto_applied", result.AutoApplied),
+		slog.Bool("model_used", result.ModelUsed))
 }
 
 // runtimeSession owns one session key's actor, runner and event bus.
@@ -884,12 +1061,16 @@ func (s *runtimeSession) watch() {
 		if outcome.Turn.SessionID != "" {
 			s.adopt(outcome.Turn.SessionID, true)
 		}
-		if outcome.Err != nil && !model.IsCode(outcome.Err, model.CodeCanceled) {
-			s.runtime.logger.Warn("session turn failed",
-				observability.Component("app.runtime"),
-				observability.SessionID(outcome.Turn.SessionID),
-				observability.Err(outcome.Err))
+		if outcome.Err != nil {
+			if !model.IsCode(outcome.Err, model.CodeCanceled) {
+				s.runtime.logger.Warn("session turn failed",
+					observability.Component("app.runtime"),
+					observability.SessionID(outcome.Turn.SessionID),
+					observability.Err(outcome.Err))
+			}
+			continue
 		}
+		s.runtime.noteCuratorActivity(outcome.Turn.SessionID)
 	}
 }
 

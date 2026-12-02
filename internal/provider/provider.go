@@ -111,6 +111,11 @@ const (
 // Event is one normalized provider event. Deltas carry Text; EventToolCall
 // carries one complete call; EventCompleted carries the authoritative final
 // assistant message; EventError carries Err.
+//
+// ProviderName, Model and Info identify the target that actually produced the
+// event. Fallback and credential-pool wrappers set them so callers can bill
+// and audit the provider that served the request rather than the configured
+// primary.
 type Event struct {
 	Type         EventType
 	Text         string
@@ -119,6 +124,10 @@ type Event struct {
 	Message      *model.Message
 	FinishReason string
 	Err          error
+
+	ProviderName string
+	Model        string
+	Info         *ModelInfo
 }
 
 // Provider streams one model response. Stream may return an error before any
@@ -131,10 +140,16 @@ type Provider interface {
 	Stream(ctx context.Context, request Request) (<-chan Event, error)
 }
 
-// Response is a fully assembled model response.
+// Response is a fully assembled model response. ProviderName, Model and Info
+// report the target that served it when the provider was resolved through a
+// fallback chain; they are zero for direct adapters.
 type Response struct {
 	Message model.Message
 	Usage   model.Usage
+
+	ProviderName string
+	Model        string
+	Info         *ModelInfo
 }
 
 // Collect drains a provider event channel into one response without observing
@@ -199,6 +214,7 @@ func CollectWithHandler(ctx context.Context, events <-chan Event, handler func(E
 					}
 					response.Usage = *event.Usage
 				}
+				response.applyMetadata(event)
 				if handler != nil {
 					handler(event)
 				}
@@ -215,6 +231,7 @@ func CollectWithHandler(ctx context.Context, events <-chan Event, handler func(E
 					return Response{}, model.WrapError(model.CodeProvider, "provider.collect", err)
 				}
 				response.Message = *event.Message
+				response.applyMetadata(event)
 				completed = true
 				if handler != nil {
 					handler(event)
@@ -233,5 +250,20 @@ func CollectWithHandler(ctx context.Context, events <-chan Event, handler func(E
 				return Response{}, model.WrapError(model.CodeProvider, "provider.collect", event.Err)
 			}
 		}
+	}
+}
+
+// applyMetadata records the serving target when an event carries it. Events
+// from direct adapters leave the fields empty, so an earlier usage event's
+// metadata is not cleared by a later completed event.
+func (r *Response) applyMetadata(event Event) {
+	if event.ProviderName != "" {
+		r.ProviderName = event.ProviderName
+	}
+	if event.Model != "" {
+		r.Model = event.Model
+	}
+	if event.Info != nil {
+		r.Info = event.Info
 	}
 }

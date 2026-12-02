@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	// Embed the IANA timezone database so cron schedules with a named zone
+	// work on Windows and in minimal container images without tzdata.
+	_ "time/tzdata"
 )
 
 // Build metadata is injected with -ldflags by the Makefile.
@@ -40,12 +43,22 @@ func main() {
 		os.Exit(runPairingCommand(os.Args[2:]))
 	case "cron":
 		os.Exit(runCronCommand(os.Args[2:]))
+	case "skills":
+		os.Exit(runSkillsCommand(os.Args[2:]))
+	case "curator":
+		os.Exit(runCuratorCommand(os.Args[2:]))
+	case "checkpoint":
+		os.Exit(runCheckpointCommand(os.Args[2:]))
 	case "session":
 		os.Exit(runSessionCommand(os.Args[2:]))
 	case "usage":
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
 		os.Exit(runDoctorCommand(os.Args[2:]))
+	case "backup":
+		os.Exit(runBackupCommand(os.Args[2:]))
+	case "restore":
+		os.Exit(runRestoreCommand(os.Args[2:]))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -71,9 +84,14 @@ func printUsage() {
   shelton chat                Start a standalone conversation session
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
+  shelton skills              Install, verify and bundle profile skills
+  shelton curator             Review skill usage and memory suggestions
+  shelton checkpoint          Inspect and roll back workspace snapshots
   shelton session search      Search past messages in the profile database
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
+  shelton backup              Back up the profile (stop serve first)
+  shelton restore             Restore a profile backup (stop serve first)
   shelton config check        Validate config, home and profile resolution
   shelton help                Show this help
 
@@ -115,6 +133,12 @@ Cron commands:
   Run "shelton cron help" for schedule, prompt, script and delivery flags.
   The profile lock is held, so stop "shelton serve" first.
 
+Skills commands:
+  shelton skills list|install|lock|verify
+  shelton skills bundle list|show|create|delete
+  Import from https/github/official, verify lock.json, and manage bundles.
+  Run "shelton skills help" for sources and flags.
+
 Session commands:
   shelton session search [flags] <query>
   Search raw messages with time/source/session filters and scroll cursors.
@@ -130,6 +154,12 @@ Doctor commands:
   shelton doctor [flags]
   Check config, permissions, database integrity, migrations, lock and disk.
   Add --connectivity to probe the default model. Run "shelton doctor help".
+
+Backup commands:
+  shelton backup [flags]
+  Write a profile archive; stop "shelton serve" first. Run "shelton backup help".
+  shelton restore --from FILE --yes [flags]
+  Restore a profile archive; existing data is moved to backups/pre-restore-*.
 
 Config check flags:
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)

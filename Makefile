@@ -22,7 +22,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo soak
+.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate m4-gate soak release release-sign release-smoke deploy-smoke upgrade-smoke docker
 
 all: check
 
@@ -55,12 +55,39 @@ lint:
 
 build:
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
+	CGO_ENABLED=0 $(GO) build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
 
 check: fmt-check vet test test-race build
 
 mvp-demo:
 	bash scripts/mvp-demo.sh
+
+m3-gate:
+	bash scripts/m3-gate.sh
+
+m4-gate:
+	bash scripts/m4-gate.sh
+
+release:
+	bash scripts/release.sh --version "$(VERSION)" --commit "$(COMMIT)" --date "$(DATE)"
+
+release-sign:
+	bash scripts/release.sh --version "$(VERSION)" --commit "$(COMMIT)" --date "$(DATE)" --sign
+
+release-smoke:
+	$(GO) test ./cmd/shelton -run '^TestReleaseSmoke$$' -count=1 -v
+
+deploy-smoke:
+	bash scripts/deploy-smoke.sh
+
+upgrade-smoke:
+	bash scripts/upgrade-smoke.sh
+
+RELEASE_IMAGE ?= shelton
+
+docker:
+	docker build --build-arg "VERSION=$(VERSION)" --build-arg "COMMIT=$(COMMIT)" \
+		--build-arg "DATE=$(DATE)" -t "$(RELEASE_IMAGE):$(VERSION)" -f Dockerfile .
 
 soak:
 	SOAK_DURATION="$(SOAK_DURATION)" SOAK_INTERVAL="$(SOAK_INTERVAL)" \

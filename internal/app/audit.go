@@ -262,6 +262,22 @@ func (a *auditSink) SubagentEvent(kind, jobID, parentConversationID, sessionID, 
 	})
 }
 
+// DashboardAction records one confirmed dashboard mutation. Detail is
+// redacted and bounded before it reaches the JSONL trail.
+func (a *auditSink) DashboardAction(action, jobID, detail string) {
+	if a == nil {
+		return
+	}
+	a.write(observability.AuditEvent{
+		Time:     time.Now().UTC(),
+		Type:     "dashboard.action",
+		Platform: "dashboard",
+		JobID:    jobID,
+		Status:   action,
+		Detail:   truncateAuditRunes(observability.RedactString(detail), auditCommandSummaryRunes),
+	})
+}
+
 // GatewayDenied records an authorization denial without the message body.
 func (a *auditSink) GatewayDenied(_ context.Context, event gateway.MessageEvent, reason string) {
 	if a == nil {

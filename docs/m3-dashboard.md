@@ -1,0 +1,98 @@
+# M3-05 Web Dashboard
+
+Shelton Dashboard 是嵌入单二进制的本地运维界面，用只读页面查看会话、记忆、技能、cron、配置、审计日志、用量与健康状态，并对 cron 提供确认后的暂停/恢复/立即运行操作。
+
+## 打开方式
+
+Dashboard 与本地 API 共用同一个监听器，没有独立端口：
+
+```bash
+# 浏览器可访问的入口：仅回环 TCP，随机 bearer token 写入 0600 文件
+./bin/shelton serve --listen tcp://127.0.0.1:7788
+# 打开 http://127.0.0.1:7788/dashboard/
+
+# 查看 token；不要把 token 贴进日志或截图
+cat "${SHELTON_HOME:-$HOME/.shelton}/run/api.token"
+```
+
+首次打开会弹出 Token 对话框。粘贴 token 后，它只保存在当前浏览器标签页的 `sessionStorage`，刷新同标签页仍可用，关闭标签页即清除；页面不会再次显示 token。命名 profile 的 token 位于 `<home>/profiles/<name>/run/api.token`。
+
+默认的 Unix socket 模式同样挂载 `/dashboard/`，但浏览器不能直接连接 Unix socket。需要浏览器访问时使用上面的回环 TCP 模式；`shelton attach` 继续使用 Unix socket 时无需 token。
+
+## 页面
+
+| 页面 | 内容 | 数据来源 |
+|---|---|---|
+| Overview | 总体健康、最近用量 | `/healthz`、`/local/dashboard/usage` |
+| Sessions | 会话列表；点开查看最近的 transcript、token/成本、绑定 key；绑定中的会话可实时跟随 SSE | `store.ListSessions`、`store.RecentMessages`、`/local/events` |
+| Memory | `MEMORY.md` 与 `USER.md` 的条目、字符上限与百分比 | memory manager |
+| Skills | 已发现技能、类别、版本、来源、只读标记与标签 | skill manager |
+| Cron | 任务、下一次/上次运行、最近状态；确认后暂停/恢复/立即运行，并查看最近运行 | cron service |
+| Usage | 按模型/UTC 日期/会话聚合；支持 since/until/model/session 过滤 | `usage_events` |
+| Logs | 最新每日 JSONL 审计文件的最近事件 | `logging.audit_file` |
+| Config | 模型、provider、auxiliary 路由与各子系统限制的只读安全视图 | 已加载配置 |
+| Health | `/healthz` 的逐项检查 | localapi health reporter |
+
+会话详情固定最多返回最新 500 条消息（页面默认 300 条）；超出时标记 `truncated`。工具调用消息只显示工具名摘要，不渲染原始参数。消息、技能描述、cron 输出与错误都会再经过凭据脱敏和有界截断。
+
+## 数据 API
+
+静态页面在 `web/static/`，通过 `go:embed` 编入二进制：
+
+- `GET /dashboard/`、`/dashboard/index.html`、`/dashboard/app.js`、`/dashboard/style.css`
+- `GET /local/dashboard/sessions?limit=`
+- `GET /local/dashboard/sessions/{id}?limit=`
+- `GET /local/dashboard/memory`
+- `GET /local/dashboard/skills`
+- `GET /local/dashboard/cron`
+- `GET /local/dashboard/cron/{id}/runs?limit=`
+- `POST /local/dashboard/cron/{id}/pause`
+- `POST /local/dashboard/cron/{id}/resume`
+- `POST /local/dashboard/cron/{id}/run`
+- `GET /local/dashboard/config`
+- `GET /local/dashboard/logs?limit=`
+- `GET /local/dashboard/usage?since=&until=&session=&model=`
+
+时间参数接受 RFC3339、`YYYY-MM-DD` 或 Unix 秒。`limit` 由服务端夹紧（会话 1–200，transcript 1–500，日志 1–500）。
+
+## 安全模型
+
+- **静态外壳无数据且公开**：浏览器导航不能带 `Authorization`，所以外壳必须先能在 token 输入前加载。外壳只含 HTML/CSS/JS，不含会话、配置或密钥。
+- **数据 API 继承本地 API 认证**：TCP 模式下所有 `/local/dashboard/...` 请求必须带 `Authorization: Bearer <token>`；错误 token 返回 401。Unix socket 模式依赖文件权限，与现有 local API 一致。
+- **secret-free 配置视图**：只返回 provider 的 `api_key_env` 名称、key 数量和 `has_key` 布尔值；字面量 `api_key`/`keys` 的值从不复制到响应。`/local/dashboard/config` 的测试会断言响应不含配置中的字面量密钥。
+- **严格 CSP**：`default-src 'none'`、`script-src 'self'`、`style-src 'self'`、`connect-src 'self'`、`frame-ancestors 'none'`；没有 `innerHTML`、内联脚本或内联样式。静态资源 `Cache-Control: no-store`。
+- **CSRF/同源**：变更请求必须带 `X-Shelton-Dashboard: 1`，`Sec-Fetch-Site` 不能是 `cross-site`，若带 `Origin` 必须与 `Host` 完全一致，且 JSON body 必须包含 `{"confirm":true}`。缺少任一条件都会被拒绝。
+- **操作有审计**：cron 暂停/恢复/立即运行成功后写入 `dashboard.action` JSONL 事件（`platform=dashboard`、`job_id`、动作与 job 名）；失败也记录脱敏后的失败原因。secret 不进审计。
+- **不直接打开 SQLite**：Dashboard 只依赖 `dashboard.Data` 接口，由 `app.Runtime` 实现并复用 Store、memory、skill 与 cron service；写操作只经过 cron service。
+
+## 实时事件
+
+会话详情页对当前仍被 `session_bindings` 指向的会话启动 `/local/events?session=<key>` 订阅。由于浏览器 `EventSource` 不能设置 `Authorization` 头，前端使用 `fetch` 读取 SSE 流并手动解析 `event:` / `data:` 帧。可实时看到 `model.delta` 文本、工具开始/结束与 turn 结束；turn 结束后自动重新加载 transcript。历史（已结束或被压缩的）会话不提供实时流，只显示持久化消息。
+
+## 测试与验证
+
+```bash
+go test ./internal/dashboard/...
+go test ./internal/app/ -run Dashboard
+go test ./internal/store/sqlite/ -run 'ListSessions|RecentMessages|ActiveSession'
+```
+
+覆盖：
+
+- 嵌入资源、CSP/缓存头、未知静态路径与非法方法；
+- session limit 夹紧、transcript 有界读取与绑定 key 解析；
+- 无 token / 错误 token 拒绝、静态外壳公开；
+- 同源头、`X-Shelton-Dashboard`、`confirm` 缺失与跨源拒绝；
+- 记忆/技能/cron/配置/日志/用量读取；
+- transcript 与 memory 响应不含 API key；
+- cron 操作写入 `dashboard.action` 并在日志页可读；
+- usage 时间参数解析与错误映射。
+
+## 限制
+
+- 只有 cron 的暂停/恢复/立即运行可写；记忆、技能、配置与会话内容在本版只读。
+- 没有多用户/RBAC；持有 token 的本地进程等价于 profile owner。
+- 只显示最新一份每日审计文件；更早的 `audit-YYYY-MM-DD.jsonl` 需要用文件工具查看。
+- Unicode 日志/transcript 依赖浏览器字体；无分页（每页固定上限），无全文搜索 UI。
+- 配置页不展示 `SOUL.md`、`.env` 内容或任何密钥，也不允许在线修改配置。
+- Dashboard 不替代 `shelton doctor`、`shelton usage` 或审计文件的完整性校验。

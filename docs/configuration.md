@@ -1,0 +1,537 @@
+# 配置参考
+
+> 配置只由 `internal/config` 读取。业务包不直接打开 `config.yaml`，密钥只从
+> `.env` 或进程环境读取。样例见根目录 [`config.example.yaml`](../config.example.yaml)。
+
+## 1. 文件、目录与优先级
+
+### 1.1 Home 与 profile
+
+| 平台 | 默认 home |
+|---|---|
+| Linux/macOS | `~/.shelton` |
+| Windows | `%LOCALAPPDATA%\shelton` |
+
+覆盖顺序（高到低）：
+
+1. `--home DIR`（个别命令也支持 `--config FILE`）；
+2. `SHELTON_HOME`；
+3. 平台默认目录。
+
+profile 通过 `--profile NAME` 或 `SHELTON_PROFILE` 选择：
+
+- `default`：直接使用 `<home>/`；
+- 其他名字：使用 `<home>/profiles/<name>/`。
+
+命名 profile 会先加载 base `<home>/.env`，再加载
+`<home>/profiles/<name>/.env`；后者覆盖前者。`config.yaml` 只从当前 profile
+目录读取，不会继承 base profile 的 `config.yaml`。
+
+### 1.2 配置值的来源顺序
+
+```text
+CLI flags > 进程环境 > profile .env > base .env > config.yaml > 内置默认值
+```
+
+说明：
+
+- `.env` 只用于环境变量和 `${VAR}` 插值，不会覆盖 `config.yaml` 里的普通字段；
+- `${VAR}` 在 YAML 解析前替换。未定义的变量保持字面量 `${VAR}`，不会变成空串；
+- 进程环境始终最高；profile `.env` 覆盖 base `.env`；
+- 密钥建议只放在 `.env`，用 `api_key_env` 引用；直接写 `api_key`/`keys` 也可以，
+  但 `config check` 会警告。
+
+### 1.3 严格解析
+
+- `config_version: 1`；
+- 未知字段直接解析失败（`KnownFields(true)`）；
+- 不支持多 YAML 文档；
+- 配置校验失败时 `shelton config check` 退出码为 1，参数错误为 2；警告不影响退出码。
+
+### 1.4 最小 config
+
+```yaml
+config_version: 1
+model:
+  default: openrouter/anthropic/claude-sonnet-4.6
+providers:
+  openrouter:
+    type: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+logging:
+  level: info
+  format: text
+  file: "${SHELTON_HOME}/logs/shelton.log"
+```
+
+未写的字段使用内置默认值。`chat`/`serve` 会按需创建 home 下的目录、数据库和
+日志，但不会自动创建 `config.yaml` 或 `.env`。
+
+## 2. `server`
+
+```yaml
+server:
+  socket: "${SHELTON_HOME}/run/shelton.sock"
+  auto_start: false
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `socket` | `<home>/run/shelton.sock` | `serve` 的 Unix socket；目录 0700、socket 0600 |
+| `auto_start` | `false` | 预留；尚未实现自动启动 |
+
+`serve --listen tcp://127.0.0.1:PORT` 会覆盖监听方式；只接受回环地址，随机生成
+32 字节 bearer token，写入 `<profile>/run/api.token`（0600）。token 不打印。
+
+## 3. `model`
+
+```yaml
+model:
+  default: openrouter/anthropic/claude-sonnet-4.6
+  fallbacks:
+    - openrouter/deepseek/deepseek-chat
+  max_output_tokens: 8192
+  temperature: 0.7
+  pricing:
+    openrouter/anthropic/claude-sonnet-4.6:
+      input_per_million: 3
+      output_per_million: 15
+      cache_read_per_million: 0.30
+      cache_write_per_million: 3.75
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `default` | 空 | `<provider>/<model>`；必须能在 `providers` 中解析 |
+| `fallbacks` | 空 | 按顺序尝试的模型；可跨 provider |
+| `max_output_tokens` | 8192 | 单次模型调用输出上限 |
+| `temperature` | 0.7 | 传给 provider；范围由 provider 决定 |
+| `pricing` | 空 | 每百万 token 的 USD 价格，用于 usage 成本估算 |
+
+`pricing` 的键必须与 `default`/`fallbacks` 使用同一模型 spec。成本按
+micro-dollar 取舍；未配置价格的模型仍记录 token，但成本为 0。缓存 token 的
+计费方式是：输入总量减去 cache read/write，再分别按各自费率计费。
+
+fallback、熔断和 credential pool 的行为见 [providers.md](./providers.md)。
+
+## 4. `providers`
+
+```yaml
+providers:
+  openrouter:
+    type: openai_chat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  anthropic:
+    type: anthropic_messages
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    cache_ttl: 5m
+```
+
+| 字段 | 说明 |
+|---|---|
+| `type` | `openai_chat`、`openai_responses`、`anthropic_messages` |
+| `base_url` | HTTP(S) 端点；各类型支持裸域名、`/v1` 或完整端点 |
+| `api_key_env` | 环境变量名，标量或列表 |
+| `api_key` | 字面量密钥（不推荐，会触发警告） |
+| `keys` | 字面量密钥列表（不推荐） |
+| `cache_ttl` | 仅 `anthropic_messages`：`5m` 或 `1h` |
+
+`base_url` 不允许 userinfo、query、fragment；协议必须是 HTTP(S)。缺少
+`api_key_env` 指向的变量时启动报错并只显示变量名；完全不配置 key 时按无认证
+端点处理（适合本地 vLLM/LM Studio）。
+
+## 5. `auxiliary`
+
+```yaml
+auxiliary:
+  compression:
+    provider: openrouter
+    model: openrouter/deepseek/deepseek-chat
+    # 可选独立 fallback，不受 model.fallbacks 影响
+    fallbacks:
+      - local/qwen3-8b
+  title:
+    provider: openrouter
+    model: openrouter/deepseek/deepseek-chat
+  curator:
+    provider: openrouter
+    model: openrouter/deepseek/deepseek-chat
+```
+
+保留的辅助任务名：`compression`、`title`、`curator`。未知任务名会导致配置错误。
+
+- `compression`：上下文压缩摘要（已接入 Runner）；
+- `title`：预留给会话标题；
+- `curator`：Curator 的可选模型审查（`shelton curator review --session` 和
+  serve 的空闲审查）。
+
+每个辅助任务可设置 `provider`/`model`/`fallbacks`，也支持 `base_url` 与
+`api_key_env` 覆盖单个任务。辅助路由只影响该任务，不改变主会话模型。
+
+## 6. `agent`
+
+```yaml
+agent:
+  max_iterations: 200
+  max_tokens_per_turn: 120000
+  max_cost_per_session_usd: 5
+  interrupt_behavior: interrupt
+  workspace: "."
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `max_iterations` | 200 | 单个 turn 内最多模型调用次数；耗尽返回 `budget_exceeded` |
+| `max_tokens_per_turn` | 120000 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
+| `max_cost_per_session_usd` | 5 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
+| `interrupt_behavior` | `interrupt` | 运行中收到新消息：`interrupt` 取消当前 turn，`queue` 排队 |
+| `workspace` | `.` | 文件工具与项目上下文发现的根；相对路径按进程 cwd 解析 |
+
+`workspace` 是文件工具的允许根目录。`PathGuard` 仍会解析符号链接并拒绝受保护
+路径。不同后端（local/docker/ssh）的 workspace 语义见 [tools.md](./tools.md)。
+
+## 7. `context`
+
+```yaml
+context:
+  preflight_threshold: 0.50
+  gateway_threshold: 0.85
+  protect_last_n: 20
+  micro_compact_chars: 50000
+  artifact_ttl_days: 30
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `preflight_threshold` | 0.50 | 每次模型调用前，估算输入达到上下文窗口的该比例就压缩 |
+| `gateway_threshold` | 0.85 | 预留的轮次间后台压缩阈值 |
+| `protect_last_n` | 20 | 压缩时保留的最近消息数 |
+| `micro_compact_chars` | 50000 | 单个工具结果触发 artifact/微压缩的字符阈值 |
+| `artifact_ttl_days` | 30 | 预留；artifact TTL 清理尚未实现 |
+
+压缩会创建新的 session segment，不删除历史；原消息仍可用 `session_search`
+检索。`auxiliary.compression` 可把摘要调用路由到独立模型。
+
+## 8. `memory`
+
+```yaml
+memory:
+  memory_limit_chars: 2200
+  user_limit_chars: 1375
+  auto_curate: false
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `memory_limit_chars` | 2200 | `MEMORY.md` 的 rune 上限 |
+| `user_limit_chars` | 1375 | `USER.md` 的 rune 上限 |
+| `auto_curate` | false | 自动应用 ≤500 rune 的 `memory_add` 建议 |
+
+上限按 rune 而不是字节计算。`auto_curate` 只处理低风险记忆新增；其他建议仍需
+人工 `shelton curator apply`。详见 [memory.md](./memory.md) 与
+[m3-curator.md](./m3-curator.md)。
+
+## 9. `skills`
+
+```yaml
+skills:
+  external_dirs: []
+  index_token_budget: 3000
+  allow_agent_create: true
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `external_dirs` | 空 | 只读技能目录；必须是绝对路径，不展开 `~`/`${VAR}` |
+| `index_token_budget` | 3000 | L0 技能索引的 token 预算 |
+| `allow_agent_create` | true | 是否允许 `skill_manage create` |
+
+本地 `skills/` 优先于外部目录；同名技能先到先得。索引在会话开始时冻结，
+`/skills reload` 或新会话才更新。详见 [skills.md](./skills.md)。
+
+## 10. `terminal`
+
+```yaml
+terminal:
+  backend: local
+  timeout_seconds: 180
+  max_output_chars: 50000
+  env_passthrough: []
+  docker:
+    image: debian:bookworm-slim
+    read_only_root: true
+    network: none
+  ssh:
+    host: ""
+    port: 22
+    user: ""
+    key: ""
+    known_hosts: ""
+    workspace: ""
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `backend` | `local` | `local`、`docker`、`ssh` |
+| `timeout_seconds` | 180 | `terminal` 默认超时；模型可请求更短/更长，最多 600 秒 |
+| `max_output_chars` | 50000 | 输出上限；超出部分落 artifact |
+| `env_passthrough` | 空 | 传给子进程的额外宿主环境变量；SSH 后端忽略并警告 |
+
+Docker：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `docker.image` | `debian:bookworm-slim` | 必须包含 `/bin/sh` |
+| `docker.read_only_root` | true | 根文件系统只读，`/tmp` 是受限 tmpfs |
+| `docker.network` | `none` | 默认无网络；改成其他值会恢复容器 egress |
+
+SSH：
+
+| 字段 | 说明 |
+|---|---|
+| `ssh.host` / `ssh.port` / `ssh.user` | 远端连接目标 |
+| `ssh.key` | 本地私钥路径；Shelton 只把路径交给 ssh，不读取内容 |
+| `ssh.known_hosts` | 本地 known_hosts；空使用 OpenSSH 默认 |
+| `ssh.workspace` | 远端已存在的绝对目录，不能是 `/` 或系统目录 |
+
+Docker/SSH 的完整行为与限制见 [m3-docker-backend.md](./m3-docker-backend.md)、
+[m3-ssh-backend.md](./m3-ssh-backend.md) 和 [tools.md](./tools.md)。
+
+## 11. `checkpoint`
+
+```yaml
+checkpoint:
+  enabled: false
+  max_file_bytes: 8388608
+  max_repo_bytes: 536870912
+  max_checkpoints: 200
+  exclude: []
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | false | 开启后自动快照 `write_file`/`patch`/前台 `terminal` |
+| `max_file_bytes` | 8 MiB | 超过此大小的文件跳过，且不能回滚 |
+| `max_repo_bytes` | 512 MiB | shadow git 仓库软配额 |
+| `max_checkpoints` | 200 | 每个 workspace 保留的快照数（1–500） |
+| `exclude` | 空 | workspace 相对 glob；内置排除始终生效 |
+
+Checkpoint 使用独立的 bare shadow git，不触碰项目自己的 `.git`。SSH 后端不能
+启用。详见 [m3-checkpoint.md](./m3-checkpoint.md)。
+
+## 12. `approvals`
+
+```yaml
+approvals:
+  mode: manual
+  timeout_seconds: 300
+  cron_mode: deny
+  command_allowlist: []
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `mode` | `manual` | `manual` 危险命令询问；`smart` 当前等同 manual；`off` 跳过询问但硬黑名单仍生效 |
+| `timeout_seconds` | 300 | 审批等待上限；超时拒绝 |
+| `cron_mode` | `deny` | 无头 cron/subagent：`deny` 拒绝所有需审批命令；`allow_safe` 额外放行 allowlist |
+| `command_allowlist` | 空 | 允许在 headless `allow_safe` 下执行的命令模式 |
+
+硬黑名单永远不能绕过；`off` 只是不弹审批，不是关闭安全检查。审批是纵深防御，
+不是强沙箱。详见 [security.md](./security.md)。
+
+## 13. `gateway`
+
+```yaml
+gateway:
+  enabled: false
+  default_deny: true
+  allowed_users: []
+  allow_all_users: false
+  pairing:
+    enabled: true
+  telegram:
+    enabled: false
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users: []
+    allow_all_users: false
+    group_require_mention: true
+  webhook:
+    enabled: false
+    listen: 127.0.0.1:8787
+    shared_secret_env: WEBHOOK_SECRET
+    routes: []
+```
+
+`gateway.enabled` 是总开关；代码默认为 `true`，但两个 adapter 默认都关闭，因此
+不会监听任何东西。样例文件显式写成 `false` 以示默认不启用。
+
+Telegram：
+
+| 字段 | 说明 |
+|---|---|
+| `telegram.token_env` | 保存 bot token 的环境变量名 |
+| `telegram.allowed_users` | 平台级 allowlist |
+| `telegram.allow_all_users` | 放开所有 Telegram 用户（仅可信部署） |
+| `telegram.group_require_mention` | 群组只响应 @mention 和斜杠命令 |
+
+Webhook：
+
+| 字段 | 说明 |
+|---|---|
+| `webhook.listen` | 设计上应绑定回环地址（代码不强制）；TLS 由反向代理终止 |
+| `webhook.shared_secret_env` | 至少 16 字节的 HMAC 共享密钥变量名 |
+| `webhook.routes[].path` | 精确匹配的路径 |
+| `webhook.routes[].chat_id` | 映射到 `gw:webhook:<chat_type>:<chat_id>[:<thread_id>]` |
+| `webhook.routes[].chat_type` | `private`（默认）、`group`、`channel` |
+| `webhook.routes[].callback_url` | 可选的助手回复回调 |
+
+授权顺序、配对和投递细节见 [gateways.md](./gateways.md)。
+
+## 14. `cron`
+
+```yaml
+cron:
+  enabled: true
+  max_parallel_jobs: 2
+  default_timeout_seconds: 1800
+  catch_up_grace_seconds: 3600
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | true | 是否启动 cron 引擎 |
+| `max_parallel_jobs` | 2 | 全局并行任务上限 |
+| `default_timeout_seconds` | 1800 | 单次 run 超时 |
+| `catch_up_grace_seconds` | 3600 | 错过的循环任务在该窗口内补跑一次 |
+
+调度表达式、脚本模式、投递和恢复语义见 [automation.md](./automation.md) 与
+[m2-cron.md](./m2-cron.md)。
+
+## 15. `delegation`
+
+```yaml
+delegation:
+  enabled: true
+  max_concurrent_children: 3
+  max_iterations: 50
+  max_spawn_depth: 1
+  model: ""
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | true | 是否注册 `delegate_task` 与启动 worker pool |
+| `max_concurrent_children` | 3 | 进程级子 Agent 并发上限 |
+| `max_iterations` | 50 | 每个子 Agent 的 turn 预算 |
+| `max_spawn_depth` | 1 | 预留给 P2；当前只支持深度 1 |
+| `model` | 空 | 子 Agent 模型；空继承父会话 |
+
+子 Agent 不共享父对话历史，不写共享记忆，不创建技能；完成通知在父会话下一轮
+开始时投递。详见 [automation.md](./automation.md) 与 [m2-subagent.md](./m2-subagent.md)。
+
+## 16. `mcp`
+
+```yaml
+mcp:
+  servers:
+    filesystem:
+      enabled: false
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
+      env:
+        MCP_LOG_LEVEL: info
+      timeout_seconds: 60
+      tools:
+        include: []
+        exclude: []
+```
+
+| 字段 | 说明 |
+|---|---|
+| `servers.<name>.command` | 可执行文件；必须是可信来源 |
+| `args` | 参数列表 |
+| `env` | 额外环境变量；只传基线环境 + 此 map |
+| `timeout_seconds` | 单请求超时，0 使用 60s，最大 3600 |
+| `tools.include` / `tools.exclude` | 工具名精确过滤；exclude 优先 |
+
+工具注册为 `mcp__<server>__<tool>`，toolset 为 `mcp:<server>`。所有调用都需要
+审批；headless 默认拒绝。MCP server 不是沙箱。详见 [m2-mcp.md](./m2-mcp.md)。
+
+## 17. `security`
+
+```yaml
+security:
+  scan_context_files: true
+  scan_skills: true
+  scan_memory: true
+  redact_secrets: true
+  ssrf_protection: true
+  protected_paths:
+    - "${SHELTON_HOME}/.env"
+    - "${SHELTON_HOME}/config.yaml"
+    - "${SHELTON_HOME}/memories"
+    - "~/.ssh"
+    - "/etc"
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `scan_context_files` | true | 扫描项目上下文文件 |
+| `scan_skills` | true | 扫描技能正文/支持文件 |
+| `scan_memory` | true | 扫描记忆 |
+| `redact_secrets` | true | 日志/审计脱敏 |
+| `ssrf_protection` | true | 预留；当前没有通用网络抓取工具 |
+| `protected_paths` | home 下 `.env`/`config.yaml`/`memories`、`~/.ssh`、`/etc` | 文件工具拒绝读写的路径 |
+
+扫描目前始终开启；这些开关保留为配置/告警项，关闭不会禁用安全检查。详见
+[security.md](./security.md)。
+
+## 18. `logging`
+
+```yaml
+logging:
+  level: info
+  format: text
+  file: "${SHELTON_HOME}/logs/shelton.log"
+  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `level` | info | `debug`、`info`、`warn`、`error` |
+| `format` | text | `text` 或 `json` |
+| `file` | `<home>/logs/shelton.log` | 文件日志；目录 0700、文件 0600 |
+| `audit_file` | `<home>/logs/audit.jsonl` | 审计基名；实际写入 `audit-YYYY-MM-DD.jsonl` |
+
+日志 message 和字段都经过脱敏 handler；但脱敏只是纵深防御，不能替代“不记录
+密钥”的约定。审计写入是 best-effort，失败只记警告。
+
+## 19. 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `SHELTON_HOME` | 覆盖 home |
+| `SHELTON_PROFILE` | 覆盖 profile 名 |
+| `SHELTON_BASE_HOME` | 加载时由程序设置，指向 base home |
+| provider 的 `api_key_env` | 模型密钥 |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token（默认变量名） |
+| `WEBHOOK_SECRET` | Webhook HMAC 共享密钥（默认变量名） |
+
+应用不会把密钥写进日志、数据库、记忆或 prompt。`.env` 权限过宽会在
+`config check` 中警告。
+
+## 20. 常见配置错误
+
+| 现象 | 原因 |
+|---|---|
+| `field ... not found` | `config.yaml` 有未知字段或拼写错误 |
+| `providers.<name> not found` | `model.default` 的前缀与 `providers` 键不匹配 |
+| `environment variable ... is not set` | `api_key_env` 指向的变量在 `.env`/进程环境中不存在 |
+| `terminal.ssh.workspace must be ...` | SSH 后端要求存在的绝对远端目录 |
+| `checkpoint.enabled is not supported with the ssh terminal backend` | SSH 后端不能启用 checkpoint |
+| `gateway.webhook.listen must not be empty` | webhook 启用但监听地址为空 |
+
+更多运行期错误见 [troubleshooting.md](./troubleshooting.md)。

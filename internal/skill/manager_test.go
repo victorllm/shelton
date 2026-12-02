@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"shelton/internal/ctxmgr"
 )
@@ -434,5 +435,123 @@ func TestManagerSerializesConcurrentWrites(t *testing.T) {
 		if !strings.Contains(view.Content, "# Concurrent") {
 			t.Fatalf("skill %s is incomplete: %q", entry.Name, view.Content)
 		}
+	}
+}
+
+type recordedUse struct {
+	name    string
+	success bool
+	tokens  int
+}
+
+type recordingUsageSink struct {
+	mu     sync.Mutex
+	uses   []recordedUse
+	inside chan struct{}
+}
+
+func (s *recordingUsageSink) RecordSkillUse(name string, success bool, tokens int) {
+	if s.inside != nil {
+		s.inside <- struct{}{}
+	}
+	s.mu.Lock()
+	s.uses = append(s.uses, recordedUse{name: name, success: success, tokens: tokens})
+	s.mu.Unlock()
+}
+
+func (s *recordingUsageSink) snapshot() []recordedUse {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]recordedUse(nil), s.uses...)
+}
+
+func TestManagerRecordsSkillUsage(t *testing.T) {
+	root := t.TempDir()
+	bundleDir := filepath.Join(t.TempDir(), "skill-bundles")
+	writeSkillFile(t, root, "review", testSkill("review", "Review work", nil,
+		"## Procedure\nReview the diff carefully."))
+	writeSkillFile(t, root, "tests", testSkill("tests", "Write tests", nil,
+		"## Procedure\nWrite focused tests."))
+	writeBundleFile(t, bundleDir, "quality.yaml", "skills: [review, tests, missing]\n")
+	sink := &recordingUsageSink{}
+	manager := newTestManager(t, root, Options{BundleDir: bundleDir, Usage: sink})
+
+	if _, err := manager.View("review", ""); err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if _, err := manager.View("nope", ""); err == nil {
+		t.Fatal("View(nope) succeeded, want error")
+	}
+	if _, found, err := manager.Command("review", "now"); err != nil || !found {
+		t.Fatalf("Command(review) = %v, %v", found, err)
+	}
+	if _, found, err := manager.Command("quality", ""); err != nil || !found {
+		t.Fatalf("Command(quality) = %v, %v", found, err)
+	}
+	if _, found, err := manager.Command("unknown", ""); err != nil || found {
+		t.Fatalf("Command(unknown) = %v, %v", found, err)
+	}
+
+	uses := sink.snapshot()
+	if len(uses) != 5 {
+		t.Fatalf("usage records = %+v, want 5", uses)
+	}
+	want := []recordedUse{
+		{name: "review", success: true},
+		{name: "nope", success: false},
+		{name: "review", success: true},
+		{name: "review", success: true},
+		{name: "tests", success: true},
+	}
+	for index, expected := range want {
+		got := uses[index]
+		if got.name != expected.name || got.success != expected.success {
+			t.Errorf("usage[%d] = %+v, want %+v", index, got, expected)
+		}
+		if got.success && got.tokens <= 0 {
+			t.Errorf("usage[%d] tokens = %d, want positive", index, got.tokens)
+		}
+	}
+	bundleTokens := uses[3].tokens + uses[4].tokens
+	if bundleTokens <= 0 {
+		t.Errorf("bundle token attribution = %d, want positive", bundleTokens)
+	}
+	if uses[3].tokens != uses[4].tokens+1 && uses[4].tokens != uses[3].tokens+1 && uses[3].tokens != uses[4].tokens {
+		t.Errorf("bundle token split is uneven beyond remainder: %d/%d", uses[3].tokens, uses[4].tokens)
+	}
+}
+
+func TestManagerUsageSinkDoesNotHoldLock(t *testing.T) {
+	root := t.TempDir()
+	writeSkillFile(t, root, "review", testSkill("review", "Review work", nil, "# Review"))
+	sink := &recordingUsageSink{inside: make(chan struct{}, 1)}
+	manager := newTestManager(t, root, Options{Usage: sink})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.View("review", "")
+		done <- err
+	}()
+	select {
+	case <-sink.inside:
+	case <-time.After(5 * time.Second):
+		t.Fatal("usage sink was not called")
+	}
+	// While the sink is blocked, other manager operations must still proceed.
+	listed := make(chan error, 1)
+	go func() {
+		_, err := manager.List()
+		listed <- err
+	}()
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Fatalf("List while sink blocked: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("List blocked while usage sink was running; manager lock leaked")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("View: %v", err)
 	}
 }

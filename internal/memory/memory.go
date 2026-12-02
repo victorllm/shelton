@@ -368,6 +368,56 @@ func (m *Manager) Remove(target Target, oldText string) (State, error) {
 	return next, nil
 }
 
+// Restore replaces all entries for target with entries. It is used by the
+// curator to roll back a previously applied suggestion and preserves the
+// original entry order exactly. Every entry is normalized and scanned, exact
+// duplicates and over-limit states are rejected, and the file is written
+// atomically under the shared process lock.
+func (m *Manager) Restore(target Target, entries []string) (State, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	spec, ok := m.specFor(target)
+	if !ok {
+		return State{}, invalidTarget()
+	}
+	normalized := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		value, err := normalizeContent(entry)
+		if err != nil {
+			return State{}, attachState(err, newState(target, normalized, spec.limit))
+		}
+		if err := checkText(spec.file, value); err != nil {
+			return State{}, attachState(err, newState(target, normalized, spec.limit))
+		}
+		if _, exists := seen[value]; exists {
+			return State{}, attachState(&Error{
+				Code:    CodeDuplicateEntry,
+				Message: "restored entries contain an exact duplicate",
+			}, newState(target, normalized, spec.limit))
+		}
+		seen[value] = struct{}{}
+		normalized = append(normalized, value)
+	}
+	next := newState(target, normalized, spec.limit)
+	if next.Usage.Chars > spec.limit {
+		return State{}, attachState(&Error{
+			Code: CodeLimitExceeded,
+			Message: fmt.Sprintf("restored entries would use %d/%d characters",
+				next.Usage.Chars, spec.limit),
+		}, next)
+	}
+	current, err := m.loadLocked(target)
+	if err != nil {
+		return State{}, err
+	}
+	if err := m.writeLocked(target, normalized); err != nil {
+		return State{}, attachState(err, current)
+	}
+	return next, nil
+}
+
 func (m *Manager) loadLocked(target Target) (State, error) {
 	spec, ok := m.specFor(target)
 	if !ok {

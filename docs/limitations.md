@@ -1,0 +1,269 @@
+# 已知限制
+
+> 本页对应当前代码（M4-05 完成、v1.0.0 发布材料已准备）。这里列的是**已实现但
+> 有限制**或**明确未实现**的行为；不要按设计文档中的未来能力使用。
+
+## 1. 范围与平台
+
+- 单用户、单 profile、单运行时。不支持多租户、RBAC、多实例共享数据库。
+- 同一 profile 同时只能有一个 `serve`/standalone Runtime；第二个进程报 profile
+  锁冲突，用 `shelton attach` 连接已有运行时。
+- 不使用向量数据库、ORM、Redis/Postgres/Kafka、cgo、Go plugin。
+- v1 以 Linux/macOS 为主；Windows 为 best-effort：
+  - 没有 Unix socket，`serve` 使用回环 TCP；
+  - 没有命名管道；
+  - `terminal`/`process` 只终止直接子进程，不清理整个进程树；
+  - 原生 Windows 服务安装器未提供；
+  - Docker 后端拒绝 Windows 宿主。
+- 没有 ACP 入口；没有 Electron/GUI 客户端；TUI 仍是纯 REPL，未接 Bubble Tea。
+- 仓库当前没有 LICENSE 文件。
+
+## 2. Agent 与会话
+
+- 同一 session key 串行 turn；运行中普通消息默认取消当前 turn 或排队，取决于
+  `agent.interrupt_behavior` 和 queue 模式。
+- 运行时对每个访问过的 session key 常驻 actor、事件总线与 watch goroutine，
+  **没有 LRU/空闲淘汰**（设计 §23 的 LRU 128/45 分钟未实现）。实测 100 个
+  空闲 key 约 +9 MiB RSS、每 key 约 3 个 goroutine；按此推算 1000 个常驻 key
+  会超过 80 MB 目标。长期高频创建新 key 的部署应定期重启，或等待 LRU 实现。
+  详见 [m4-perf-report.md](./m4-perf-report.md)。
+- 排队消息只在进程内存中；退出/重启后不恢复。
+- 退出或 `/new` 不写 session 结束标记；只有压缩把旧段标记为 `ended`
+  （`end_reason=compressed`）；异常退出时运行中的段标记 `interrupted`，下次访问
+  以原 id 重开。
+- 崩溃恢复只恢复已落盘历史，不重放崩溃前未完成的模型/工具调用；半完成序列由
+  `model.Repair` 修复，可能丢失未落盘的 assistant 文本或工具结果。
+- `--resume` 只接受 session id；没有 `session list/show/delete`；`attach` 没有按
+  session id 的 `/resume`，只依赖固定 `--session` key 与 binding。
+- `attach` 与 gateway 只支持命令子集：`/compact`、`/model`、`/resume`、
+  `/skills`、`/memory` 仍需 standalone `shelton chat`。
+- 系统 prompt 在会话内冻结；修改 `SOUL.md`/项目上下文需 `/new`。`/skills reload`
+  只刷新技能索引；独立的 `/reload` 未实现。
+- 项目上下文只加载最近的 `.git` 根（或 workspace）下的**一个**根级文件；子目录
+  上下文不进入 system prompt；不支持 `@path` 导入；上限 20k rune。
+- 内置模型目录未收录 Claude 模型；未收录模型使用保守的 32k 上下文/8k 输出元
+  数据。可能过早触发压缩或低估可用窗口。
+- 压缩在每次模型调用前同步执行，会额外调用一次摘要模型，增加首 token 延迟；
+  gateway 轮次间 85% 后台压缩未接入。
+- 短会话或单个超长 turn 没有可压缩中间段时不会创建新 session。
+- `context.artifact_ttl_days` 未实现，artifacts 不会自动清理。
+- `agent.max_tokens_per_turn` 与 `agent.max_cost_per_session_usd` 只校验/展示，
+  **不会硬停止**。
+- `agent.interrupt_behavior` 只影响默认提交行为；`/queue <msg>` 始终显式排队。
+
+## 3. Provider
+
+- 已实现 `openai_chat`、`openai_responses`、`anthropic_messages`，均支持 SSE 与
+  JSON 降级。
+- Responses adapter 不实现 server-side tools、remote MCP、files API、
+  background mode、stored responses；`prompt_cache_key` 由调用方提供，Runner
+  未自动生成。
+- Anthropic adapter 不实现 server tools、citations、files API、message batches。
+- fallback 不改变会话默认模型；下一轮仍从主模型开始。熔断（3 次/60 秒）与 key
+  冷却只在进程内，重启复位。
+- fallback 链本身不做指数退避重试；429 后立即尝试下一个目标。
+- 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时未实现。
+- 多 key pool 只在 401/403/429 轮换；5xx/超时不换 key。
+- 辅助路由目前只有压缩真正接入；`auxiliary.title` 未接入 Runner，`curator`
+  用于显式审查。
+- 成本依赖 `model.pricing`；未配置价格的模型记 0 成本；修改价格只影响后续调用。
+- 没有预算预警、Prometheus `/metrics` 或硬停止。
+- 真实 provider 的缓存命中率、限流行为和模型质量不在自动化测试范围内。
+
+## 4. 工具与执行环境
+
+- 同批工具并行上限固定为 8（`ToolParallelism` 默认且最大 8），CLI 未暴露配置。
+  interactive 工具整批串行，不是只串行单个调用。
+- 后台进程只保存在内存，重启后不能恢复；PTY 与 `process write` 未实现。
+- `search_files` 使用 Go 遍历/正则回退，未接 ripgrep。
+- `read_file`/`patch` 拒绝超过 2 MiB 的文件，不支持只读大文件片段。
+- 大输出落 artifacts + 头尾预览；artifact 不自动清理。
+- 审批是纵深防御，不是安全边界；静态匹配可被编码、别名、脚本绕过。
+- `smart` 模式当前等同 `manual`；`always` 只保留在 Broker 内存，不写回
+  `config.yaml`。
+- 无审批前端时危险命令 fail-closed；硬黑名单永远不可绕过。
+- 父会话进程 Registry 尚未按会话划分所有权；子 Agent 使用独立 process manager
+  并在结束时清理。
+
+### 4.1 Docker
+
+- 需要 `docker` CLI、可达 daemon 和已拉取镜像；镜像必须含 `/bin/sh`。
+- 只支持 Linux/macOS 宿主；Windows 宿主路径不能直接作为 Linux 容器挂载目标。
+- 每个 runtime/cron run/子 Agent 各自启动一个容器。
+- 容器内根文件系统只读，`/tmp` 为 tmpfs，workspace 是唯一可写持久目录；需要
+  网络时必须显式配置 `terminal.docker.network` 并自担 egress 风险。
+- 文件工具在 bind mount 宿主侧读写，不是容器内 `exec`；`PathGuard`/原子写与 local
+  一致。
+- 容器后端跳过宿主审批但保留硬黑名单；镜像必须可信。
+- 强杀 `docker exec` 客户端不保证立即向容器内进程发信号；PTY/`process write`
+  未实现。
+- 本机无 Docker daemon 时真实容器集成测试 skip；fake docker 只验证参数与命令
+  路径，不提供内核隔离。
+
+### 4.2 SSH
+
+- 需要系统 OpenSSH、严格 `known_hosts`、`BatchMode=yes`；不能交互输入密码/口令。
+- 私钥路径可配置，但 Shelton 不读取/记录私钥内容。
+- 远端 workspace 必须是绝对、已存在目录；拒绝 `/`、系统目录、`$HOME/.ssh`、
+  `$HOME/.shelton`、`/etc` 等路径。
+- 远端需要 POSIX 工具（`realpath`、`find`、`head`、`tail`、`stat`、`mktemp` 等）。
+- 文件操作不是 SFTP；Glob/Grep 候选按 `find` 前 5000 文件截断，Grep 逐文件往返。
+- 不转发环境变量；`terminal.env_passthrough` 被忽略并警告。
+- 远端 workspace 与本地 prompt/记忆/技能/gateway inbox 分离；cron workdir 仍本地
+  解析。
+- 保留宿主审批与硬黑名单；SSH 不是一次性沙箱。
+- 本机无 sshd 时真实集成测试未执行。
+
+## 5. Gateway
+
+- 仅支持 Telegram 与 Webhook；没有 Slack/Discord/Matrix/邮件等 adapter。
+- Telegram 不支持语音发送、消息编辑；轮次间后台压缩未接入。
+- Telegram 当前不提供 `/skills`、`/memory`、`/compact`、`/resume`。
+- Webhook 只接受文本 JSON；不接收/发送媒体，不支持 Markdown；每个 route 一个
+  session。
+- Webhook HMAC 即凭证，绕过用户 allowlist/配对；设计上只监听回环地址，公网
+  必须经反向代理 TLS。
+- gateway 默认拒绝未知用户/群组；未知群组静默丢弃。
+- 配对码 1h TTL、限流/锁定；`pairing list` 不显示码。
+- 投递失败有有界重试；没有持久 outbox/离线队列，进程退出后未投递结果不恢复。
+- 真实 Telegram 端到端和真实网络故障需发布前手工验收。
+
+## 6. Cron 与子 Agent
+
+### 6.1 Cron
+
+- 默认“回原会话投递”未实现：未显式 delivery 的任务只写 `cron_runs`。
+- 失败不自动重试，避免重复副作用。
+- 一次性任务触发后保持 active 且 `next_run_at` 为空，不会自动 paused。
+- 脚本只能由 CLI 创建；`cronjob` 工具不接受 script/workdir。
+- 投递依赖对应 gateway 在启动时可用；不可用只记录警告。
+- 跨 profile 调度、webhook/事件触发未实现。
+- CLI 持有 profile 锁，必须停止 `serve`；运行时内用 `cronjob`/attach。
+- 同 job 重叠记 `skipped_overlap`；停机超过 catch-up 窗口记 `missed`。
+- 脚本模式绕过模型，只应运行可信脚本。
+
+### 6.2 子 Agent
+
+- 固定深度 1，不能继续委派；`delegation.max_spawn_depth` 预留。
+- 不加载父历史、不写共享记忆、不创建全局技能、不加载 `SOUL.md`。
+- 结果通知只在父会话下一轮投递；用户不继续对话时结果停在 `subagent_jobs`。
+- 没有子 Agent 列表 UI/CLI；子 session 保持 active 供审计。
+- worker pool 是进程级上限；队列满返回 `DELEGATION_BUSY`。
+- 单批最多 10 任务；goal 4000/context 20000 rune。
+- 子 Agent 继承父冻结工具名中的 MCP 工具，但使用独立无头审批：默认拒绝 MCP
+  调用，`allow_safe` 只放行 read-only 注解工具。
+- 子 Agent 使用独立 local environment/process manager，结束时清理。
+
+## 7. MCP
+
+- 只支持 stdio；Streamable HTTP/SSE、resources、prompts、sampling、roots、
+  `tools/list_changed` 热刷新未实现。
+- 只导入 tools 能力。
+- 协议版本固定 `2024-11-05`；server 返回其他版本只记日志。
+- 新增/删除工具需重启。
+- 环境隔离只传安全基线 + 显式 `env` + `PWD`，不是沙箱。
+- MCP server 是任意可执行程序，必须保证来源可信。
+- 非法/超长名称、未闭合 schema、命中注入扫描的工具被跳过。
+- headless 默认拒绝所有 MCP 调用；readOnly/destructive 注解仅作参考。
+- Windows 只终止直接 server 进程，不保证清理子进程树。
+- 结果文本 100k/结构化 32k rune 上限；image/audio/resource blob 只返回 MIME
+  与长度。
+
+## 8. 记忆、技能与 Curator
+
+- 记忆是明文 Markdown；注入扫描只拦明显模式和常见凭据格式，不能替代“不写
+  密钥”的约定。
+- `security.scan_*` 目前始终开启；关闭配置不会禁用扫描。
+- 记忆在会话开始时冻结；同一会话内写入不改变当前 system prompt；`--resume`
+  复用旧快照。
+- `memory` 工具在 cron/subagent 预设中被排除。
+- 外部技能目录只读；不展开 `~` 或 `${VAR}`，必须绝对路径。
+- 技能索引在会话开始时冻结；当前会话新建/修改技能会立即反映在
+  `skills_list`/`skill_view`，但 L0 system prompt 需 `/skills reload` 或新会话。
+- `requires_tools`/`requires_toolsets` 按会话冻结前工具快照判断；依赖需审批命令
+  的技能在无头环境可能失败。
+- Skills Hub URL 导入只支持单个 `SKILL.md`；GitHub 只支持 codeload tar.gz；
+  不支持私有仓库认证、LFS、submodule；只复制正文显式引用的支持文件；官方目录
+  当前只有 `skill-authoring`；不自动更新，重装需 `--force`；没有签名元数据，
+  lock 只保证内容未变。
+- 技能脚本不会自动执行；需 `terminal` + 审批。
+- `shelton skills` CLI 不取 profile 锁，但不要与 `serve` 同时写同一技能目录。
+- Curator 只修改 `MEMORY.md`/`USER.md`；模型审查只读最近 40 条消息（单条 2000/
+  总计 30k rune），需要 `auxiliary.curator` 与显式 session；技能建议仅供人工
+  处理。
+- `memory.auto_curate` 只自动应用 ≤500 rune 的 `memory_add`，不合并/重排已有
+  记忆。
+- Curator 审计只读尾部 8 MiB。
+
+## 9. Checkpoint
+
+- 默认 `checkpoint.enabled: false`。
+- 只覆盖内置 `write_file`/`patch` 与**前台** `terminal`；后台命令、MCP、cron
+  脚本、手工修改不覆盖。
+- 崩溃遗留开放式记录只能显式 `--path` 回滚。
+- 空目录、完整权限位、mtime、xattr 不记录；超过 `max_file_bytes` 或被排除的
+  文件无法恢复。
+- 内置排除 `.env*`、密钥/证书/凭据、`.ssh`/`.gnupg`、VCS 元数据、依赖/构建/
+  缓存目录。
+- 配额可能删除旧 session 的最早记录；此时该 session 的会话级回滚 fail-closed
+  （`CONFLICT`）。
+- 压缩产生的新 session 段需分别按 id 回滚。
+- 依赖系统 `git`；SSH 后端不能启用。
+- 单 blob 64 MiB、单次 5000 路径。
+
+## 10. 存储、观测与 Dashboard
+
+- SQLite 明文保存消息、prompt 快照、usage、审批摘要；不是加密数据库。
+- WAL 正常退出会 checkpoint；`kill -9` 后 WAL 可能非空。
+- 审计 JSONL 每日文件，不自动轮转/清理；长期运行需外部 logrotate。
+- 审计写入 best-effort；磁盘满/数据库不可写时可能丢失。
+- `doctor` 磁盘检查在 Windows skip；未单独验证 gateway token 有效性。
+- Dashboard 只有 cron pause/resume/run 可写；记忆/技能/配置/会话只读。
+- Dashboard 只读最新一份每日审计文件；没有多用户/RBAC、分页、全文搜索 UI。
+- Dashboard 需要回环 TCP；Unix socket 模式仅供 CLI/curl。
+- 没有 `/metrics`（Prometheus）、预算预警/硬停止。
+- 没有 `shelton session list/show/delete`；没有结果高亮/正则/布尔查询。
+- FTS `content` 是消息 JSON；按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不
+  匹配；短 CJK 词走 LIKE 扫描。
+- 会话检索每页最多 50 条；CLI 持有 profile 锁。
+- `server.auto_start` 未实现。
+
+## 11. 备份、发布与部署
+
+- 备份需要停止 `serve`（持有 profile 锁）；不包含 `.env`、checkpoint、
+  artifacts、logs、gateway、run、curator。
+- 备份归档仍包含对话、记忆和配置；离机保存前应加密。
+- 恢复要求 `--yes`；会校验 archive/manifest/schema/SQLite；现有数据移到
+  `backups/pre-restore-<UTC>/`。
+- `install.sh` 只接受 HTTPS/`file://`，默认强制 `SHA256SUMS`；`--skip-verify`
+  是显式 opt-out。
+- v1.0.0 升级已用 `make upgrade-smoke` 验证配置、`.env` 与记忆保留；跨大版本
+  升级和降级仍需先备份，未做自动化兼容性保证。
+- v1.0.0 经维护者确认**不添加 LICENSE**，项目默认保留所有权利；发布归档也
+  不包含 LICENSE。
+- M4-01 的 Linux/amd64 已本机构建、校验并完成最小对话；Linux/arm64、macOS、
+  Windows 运行时验证依赖 CI/真机。
+- Docker 镜像未在本机构建（无 Docker daemon）。
+- M4-02 的 `make deploy-smoke` 已在 Linux/amd64 + systemd user manager 通过；
+  macOS launchd、真实 Docker Compose、干净 VM/容器、Windows/WSL2 和真实
+  systemd reboot 仍需在对应主机验收。
+- Windows 原生服务安装器未包含。
+- M3-09 的自动化门禁使用 fake docker CLI；真实 Docker 集成测试在无 daemon 时
+  skip。发布前必须在带 Docker 的主机复跑并人工确认隔离。
+- 72h soak 与真实 Telegram 端到端未在仓库记录中执行；发布前必须按
+  [testing.md](./testing.md) 复跑。
+
+## 12. 不在范围内
+
+按 `design.md` 的非目标：
+
+- 多租户；
+- 20+ 平台；
+- 云沙箱；
+- Python 插件；
+- Electron；
+- 语音唤醒；
+- RL 训练；
+- 向量数据库；
+- ACP（当前版本）；
+- 远程 MCP / MCP resources/prompts。
