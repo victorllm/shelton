@@ -79,6 +79,23 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 	}()
 
+	// Recovery runs before any channel is allowed to receive or any worker is
+	// started, so in-flight rows from the previous process are reclassified
+	// first. While the control-plane flag is off there is no durable work to
+	// recover and the legacy path is untouched.
+	var recovery *gatewayRecoveryRuntime
+	if runtime.cfg.Gateway.ControlPlane.Enabled {
+		recovery, err = startGatewayRecovery(ctx, runtime)
+		if err != nil {
+			return model.WrapError(model.CodeUnavailable, "app.serve.recovery", err)
+		}
+		defer func() {
+			if err := stopGatewayRecovery(recovery); err != nil {
+				fmt.Fprintf(errOut, "shelton serve: recovery shutdown: %v\n", err)
+			}
+		}()
+	}
+
 	messaging, err := startGateway(ctx, runtime)
 	if err != nil {
 		return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
@@ -226,6 +243,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 		if err := stopGateway(messaging); err != nil {
 			runtime.Logger().Warn("gateway shutdown",
+				observability.Component("app.serve"),
+				observability.Err(err))
+		}
+		if err := stopGatewayRecovery(recovery); err != nil {
+			runtime.Logger().Warn("recovery shutdown",
 				observability.Component("app.serve"),
 				observability.Err(err))
 		}

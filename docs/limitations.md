@@ -129,8 +129,14 @@
   outbox，进程退出后未投递结果不恢复；启用控制面后 cron 结果走持久 outbox
   并支持启动恢复（最近 24 小时、单次最多 500 条），子 Agent 通知走持久
   inbox 并支持重放去重。
-- 控制面开启时，崩溃遗留的 `unknown` inbox/outbox 行不会自动重发或关闭；
-  统一和解留给 M5-10。
+- 控制面开启时，启动恢复会把崩溃遗留的 `dispatched`/`running`/`sending` 行
+  标记为 `unknown`；inbox `unknown` 只在子 Agent 批次已投递（`delivered_at`
+  全部置位）时自动关闭，其他行保持 `unknown` 等待人工/策略处理；outbox
+  `unknown` 只对普通消息以 `replay_<id>` 幂等键自动重放一次（可能重复发送），
+  非消息、损坏 payload 和已重放行保持 `unknown`。
+- `gateway_events` 只是有界观测投影（默认保留 7 天、最多 100,000 行），事件
+  游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；它不能替代会话
+  消息历史，且尚未通过 Local API/SSE 暴露。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent

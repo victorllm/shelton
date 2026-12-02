@@ -253,6 +253,37 @@ Gateway 消息按 session key 路由：
 - 投递失败写入日志和审计；
 - 凭据型文件名被阻断，避免泄露密钥。
 
+### 6.1 控制面恢复与幂等
+
+`gateway.control_plane.enabled=true` 时，`shelton serve` 会在任何 Channel 或
+worker 开始接收前执行一次有界启动恢复（30 秒），顺序为：
+
+1. inbox 中遗留的 `dispatched`/`running` 行标记为 `unknown`；超过排队超时的
+   `admitted`/`queued` 行标记为 `expired`；
+2. outbox 中遗留的 `sending` 行标记为 `unknown`；未发送的 `pending` 行保留；
+3. 回收已过期的 worker 租约；
+4. 对 `unknown` 行执行和解；
+5. 按保留期裁剪终态行与 `gateway_events`（默认终态 7 天、失败/`unknown` 30 天，
+   事件 7 天且最多 100,000 行）。
+
+和解策略是确定性的：
+
+- inbox `unknown` 只在能证明副作用已完成时自动关闭。当前唯一实现是子 Agent
+  批次通知：当 `subagent_jobs.delivered_at` 全部置位时，行以
+  `reconciled_delivered` 关闭为 `completed`，不会重写父会话消息。
+- outbox `unknown` 只在 payload 是普通消息（`kind=message`）且不是重放行时自动
+  重放一次：用新的确定性幂等键 `replay_<outbox_id>` 入队同内容的新行，原行保留
+  `unknown`。这带来 at-least-once 语义——如果原发送实际成功，用户可能看到
+  重复消息；平台侧幂等键是唯一收敛手段。重放行再次进入 `unknown` 时不再自动
+  重试。
+- 非消息（cron/subagent/系统事件）、损坏 payload 与重放行保持 `unknown`，需人工
+  或后续策略通过 `ResolveUnknown` 收敛，不会自动重发。
+
+重分类或租约回收失败会阻止 `serve` 启动，避免在不确定状态下接收新事件；裁剪
+失败只记录警告并计入恢复报告的 `errors`。运行期间每分钟回收租约并重试和解，
+每 6 小时裁剪一次；关闭 `serve` 时先停止恢复循环，再关闭 outbox/gateway 与
+Runtime。
+
 ## 7. 排查
 
 | 现象 | 处理 |

@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -10,6 +12,10 @@ import (
 
 	"shelton/internal/model"
 )
+
+// replayKeyPrefix marks a replayed delivery attempt so an ambiguous replay is
+// never replayed again, which would create an unbounded retry chain.
+const replayKeyPrefix = "replay_"
 
 // Outbox defaults from design.md §26.18.4. Callers may tighten or widen them,
 // but the state machine and lease semantics cannot be disabled.
@@ -222,9 +228,9 @@ func (m *OutboxManager) Transition(ctx context.Context, id string, transition mo
 }
 
 // ResolveUnknown closes an unknown row after an operator or channel
-// reconciliation decides what actually happened. Unknown rows are never
-// replayed automatically because the platform may already show the message;
-// the explicit resolution is what makes the outcome auditable.
+// reconciliation decides what actually happened. Only ordinary message
+// deliveries may be replayed automatically (ReplayUnknown); every other kind
+// requires this explicit resolution because a second send is not safe.
 func (m *OutboxManager) ResolveUnknown(ctx context.Context, id, resolution string, receipt Receipt, summary string) (model.GatewayOutbox, error) {
 	const op = "gateway.outbox.resolve_unknown"
 	switch resolution {
@@ -252,6 +258,78 @@ func (m *OutboxManager) ResolveUnknown(ctx context.Context, id, resolution strin
 		transition.ErrorSummary = summary
 	}
 	return m.Transition(ctx, id, transition)
+}
+
+// ReplayUnknown enqueues one new delivery attempt for an unknown ordinary
+// message (design.md §26.18.4 permits at-least-once retry only for `message`).
+// The original row stays unknown: the platform may already have accepted it.
+// The replay key is derived deterministically from the original row, so repeated
+// recovery passes never enqueue a second replay. The new row carries an audit
+// marker (replay_duplicate_risk) and the creation event records it.
+func (m *OutboxManager) ReplayUnknown(ctx context.Context, id string) (model.GatewayOutbox, bool, error) {
+	const op = "gateway.outbox.replay_unknown"
+	item, err := m.store.GatewayOutbox(ctx, id)
+	if err != nil {
+		return model.GatewayOutbox{}, false, mapGatewayStoreError(op, err)
+	}
+	if item.Status != model.GatewayOutboxUnknown {
+		return model.GatewayOutbox{}, false, NewError(ErrorCodeInvalidTransition, op,
+			"only unknown outbox rows can be replayed")
+	}
+	if strings.HasPrefix(item.IdempotencyKey, replayKeyPrefix) {
+		return model.GatewayOutbox{}, false, NewError(ErrorCodeUnsupported, op,
+			"a replayed delivery attempt is never replayed again")
+	}
+	envelope, err := DecodeOutboxEnvelope(item)
+	if err != nil {
+		return model.GatewayOutbox{}, false, WrapError(ErrorCodeInvalidEnvelope, op,
+			"stored outbound envelope is invalid", err)
+	}
+	if envelope.Kind != KindMessage {
+		return model.GatewayOutbox{}, false, NewError(ErrorCodeUnsupported, op,
+			"only message deliveries may be replayed at least once")
+	}
+	replayID, err := NewOutboxID()
+	if err != nil {
+		return model.GatewayOutbox{}, false, WrapError(ErrorCodeInternal, op,
+			"generate outbox id", err)
+	}
+	maxAttempts := item.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = m.maxAttempts
+	}
+	now := m.now().UTC().Truncate(time.Second)
+	record := model.GatewayOutbox{
+		ID:             replayID,
+		IdempotencyKey: replayIdempotencyKey(item.ID),
+		EventID:        item.EventID,
+		Channel:        item.Channel,
+		AccountID:      item.AccountID,
+		PeerID:         item.PeerID,
+		ThreadID:       item.ThreadID,
+		BindingID:      item.BindingID,
+		SessionKey:     item.SessionKey,
+		Payload:        item.Payload,
+		Status:         model.GatewayOutboxPending,
+		Priority:       item.Priority,
+		MaxAttempts:    maxAttempts,
+		ErrorCode:      "replay_duplicate_risk",
+		ErrorSummary:   "at-least-once replay of an unknown send; duplicate delivery is possible",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	stored, duplicate, err := m.store.CreateGatewayOutbox(ctx, record, m.capacity)
+	if err != nil {
+		return model.GatewayOutbox{}, false, mapGatewayStoreError(op, err)
+	}
+	return stored, !duplicate, nil
+}
+
+// replayIdempotencyKey is stable for one original row and fits the 256-byte
+// idempotency key bound (replay_, 32 hex chars).
+func replayIdempotencyKey(originalID string) string {
+	sum := sha256.Sum256([]byte(originalID))
+	return replayKeyPrefix + hex.EncodeToString(sum[:16])
 }
 
 // Recover reclassifies rows orphaned by a previous process. It must run before
@@ -440,7 +518,7 @@ func (w *OutboxWorker) Run(ctx context.Context) error {
 }
 
 func (w *OutboxWorker) process(ctx context.Context, item model.GatewayOutbox) {
-	envelope, err := decodeOutboxEnvelope(item)
+	envelope, err := DecodeOutboxEnvelope(item)
 	if err != nil {
 		w.finish(ctx, item, model.GatewayOutboxFailed, "invalid_payload",
 			"stored outbound envelope is invalid", nil)
@@ -642,14 +720,22 @@ func (w *OutboxWorker) finish(ctx context.Context, item model.GatewayOutbox,
 	}
 }
 
-func decodeOutboxEnvelope(item model.GatewayOutbox) (Envelope, error) {
+// DecodeOutboxEnvelope validates a persisted outbound envelope. Recovery and
+// the worker both use it; a corrupt payload is a terminal failure, never a send.
+func DecodeOutboxEnvelope(item model.GatewayOutbox) (Envelope, error) {
+	const op = "gateway.outbox_envelope"
 	var envelope Envelope
 	if err := json.Unmarshal(item.Payload, &envelope); err != nil {
-		return Envelope{}, err
+		return Envelope{}, WrapError(ErrorCodeInvalidEnvelope, op,
+			"stored envelope is not valid JSON", err)
 	}
 	if envelope.Direction != DirectionOutbound {
-		return Envelope{}, NewError(ErrorCodeInvalidEnvelope, "gateway.outbox_worker",
+		return Envelope{}, NewError(ErrorCodeInvalidEnvelope, op,
 			"stored envelope is not outbound")
+	}
+	if err := envelope.Validate(); err != nil {
+		return Envelope{}, WrapError(ErrorCodeInvalidEnvelope, op,
+			"stored envelope is invalid", err)
 	}
 	return envelope, nil
 }

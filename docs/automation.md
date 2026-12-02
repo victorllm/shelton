@@ -96,6 +96,12 @@ id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`�
 重复发送）；`skipped_overlap`、`missed`、`interrupted` 等未真正执行的 run 不会
 重跑。job 没有 delivery 时结果只保留在 `cron_runs`。
 
+进程崩溃时 outbox 中遗留的 `sending` 行会在下次启动标记为 `unknown`。自动重放
+只针对普通消息（`kind=message`）且只发生一次：cron/subagent 等非消息投递行保持
+`unknown`，需人工或后续策略通过 `ResolveUnknown` 收敛，避免盲目重发内部事件。
+恢复顺序、租约回收与保留期裁剪见
+[gateways.md §6.1](./gateways.md#61-控制面恢复与幂等)。
+
 ### 1.6 调度语义
 
 - 引擎每秒 tick；

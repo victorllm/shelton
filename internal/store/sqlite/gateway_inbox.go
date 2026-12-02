@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -117,6 +118,115 @@ func (s *Store) GatewayInboxByIdempotencyKey(ctx context.Context, key string) (m
 	return inbox, nil
 }
 
+// GatewayInboxUnknown lists rows whose outcome is ambiguous, oldest first. The
+// recovery coordinator reconciles them against durable side-effect records; the
+// listing itself never changes state.
+func (s *Store) GatewayInboxUnknown(ctx context.Context, limit int) ([]model.GatewayInbox, error) {
+	const op = "store.gateway_inbox_unknown"
+	limit = clampGatewayListLimit(limit)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+gatewayInboxColumns+`
+		 FROM gateway_inbox
+		 WHERE status = ?
+		 ORDER BY received_at ASC, id ASC
+		 LIMIT ?`,
+		model.GatewayInboxUnknown, limit)
+	if err != nil {
+		return nil, classifyError(op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var items []model.GatewayInbox
+	for rows.Next() {
+		item, err := scanGatewayInbox(rows)
+		if err != nil {
+			return nil, classifyError(op, err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError(op, err)
+	}
+	return items, nil
+}
+
+// PruneGatewayInbox removes retained terminal rows. Normal terminal states use
+// terminalBefore (7 days by default); ambiguous unknown rows use unknownBefore
+// (30 days by default). Cleanup runs in bounded batches and emits no audit
+// events of its own.
+func (s *Store) PruneGatewayInbox(ctx context.Context, terminalBefore, unknownBefore time.Time) (int64, error) {
+	const op = "store.prune_gateway_inbox"
+	if terminalBefore.IsZero() && unknownBefore.IsZero() {
+		return 0, model.NewError(model.CodeInvalidInput, op,
+			"prune requires a terminal or unknown cutoff")
+	}
+	var total int64
+	if !terminalBefore.IsZero() {
+		deleted, err := s.pruneGatewayInboxStatuses(ctx, op, []string{
+			model.GatewayInboxCompleted, model.GatewayInboxRejected,
+			model.GatewayInboxExpired, model.GatewayInboxFailed,
+			model.GatewayInboxCancelled,
+		}, terminalBefore)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+	}
+	if !unknownBefore.IsZero() {
+		deleted, err := s.pruneGatewayInboxStatuses(ctx, op,
+			[]string{model.GatewayInboxUnknown}, unknownBefore)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+	}
+	return total, nil
+}
+
+func (s *Store) pruneGatewayInboxStatuses(ctx context.Context, op string, statuses []string, before time.Time) (int64, error) {
+	var total int64
+	for batch := 0; batch < gatewayPruneMaxBatches; batch++ {
+		deleted, err := s.deleteGatewayInboxBatch(ctx, op, statuses, before, gatewayPruneBatch)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted < gatewayPruneBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (s *Store) deleteGatewayInboxBatch(ctx context.Context, op string, statuses []string, before time.Time, limit int) (int64, error) {
+	if len(statuses) == 0 || limit <= 0 {
+		return 0, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")
+	var deleted int64
+	err := s.withWriteTx(ctx, op, func(ctx context.Context, tx *sql.Tx) error {
+		args := make([]any, 0, len(statuses)+2)
+		for _, status := range statuses {
+			args = append(args, status)
+		}
+		args = append(args, before.UTC().Unix(), limit)
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM gateway_inbox WHERE id IN (
+				SELECT id FROM gateway_inbox
+				WHERE status IN (`+placeholders+`) AND updated_at < ?
+				ORDER BY received_at ASC, id ASC
+				LIMIT ?)`, args...)
+		if err != nil {
+			return classifyError(op, err)
+		}
+		deleted, err = result.RowsAffected()
+		if err != nil {
+			return classifyError(op, err)
+		}
+		return nil
+	})
+	return deleted, err
+}
+
 // GatewayInboxDepth counts rows awaiting any kind of processing. Terminal rows
 // are excluded so retention cannot exhaust capacity.
 func (s *Store) GatewayInboxDepth(ctx context.Context) (int64, error) {
@@ -208,7 +318,7 @@ func (s *Store) TransitionGatewayInbox(ctx context.Context, id string, transitio
 			return classifyError(op, err)
 		}
 		stored = next
-		if eventType := gatewayInboxEventType(transition.To); eventType != "" {
+		if eventType := gatewayInboxEventType(inbox.Status, transition.To); eventType != "" {
 			return recordGatewayInboxEvent(ctx, tx, eventType, next, now)
 		}
 		return nil
@@ -465,8 +575,13 @@ func scanGatewayInbox(row gatewayRowScanner) (model.GatewayInbox, error) {
 	return inbox, nil
 }
 
-func gatewayInboxEventType(status string) string {
-	switch status {
+func gatewayInboxEventType(from, to string) string {
+	if from == model.GatewayInboxUnknown {
+		// The only allowed exit from unknown is a terminal state reached by an
+		// explicit reconciliation.
+		return "gateway.reconciled"
+	}
+	switch to {
 	case model.GatewayInboxAdmitted:
 		return "gateway.admitted"
 	case model.GatewayInboxRejected:

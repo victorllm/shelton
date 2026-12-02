@@ -6,10 +6,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"shelton/internal/model"
 )
+
+// gatewayPruneBatch bounds one delete statement during retention cleanup so a
+// large backlog cannot hold a write transaction for an unbounded time.
+const (
+	gatewayPruneBatch      = 1000
+	gatewayPruneMaxBatches = 100
+)
+
+// clampGatewayListLimit applies the bounded listing default used by recovery
+// queries (unknown rows, event pages).
+func clampGatewayListLimit(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	if limit > 1000 {
+		return 1000
+	}
+	return limit
+}
 
 const gatewayPrincipalColumns = `
 	principal_id, kind, channel, external_id, display_name, trust, scopes,
@@ -300,12 +320,7 @@ func (s *Store) SetGatewayBindingStatus(ctx context.Context, bindingID, status s
 // GatewayEvents returns the bounded observability projection, oldest first.
 func (s *Store) GatewayEvents(ctx context.Context, limit int) ([]model.GatewayEvent, error) {
 	const op = "store.gateway_events"
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = clampGatewayListLimit(limit)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT seq, event_id, type, channel, principal_id, session_key,
 			inbox_id, outbox_id, summary, created_at
@@ -313,6 +328,135 @@ func (s *Store) GatewayEvents(ctx context.Context, limit int) ([]model.GatewayEv
 	if err != nil {
 		return nil, classifyError(op, err)
 	}
+	return scanGatewayEvents(op, rows)
+}
+
+// GatewayEventsAfter returns retained events with seq strictly greater than
+// afterSeq, optionally restricted to one session key, oldest first. Callers use
+// it to resume an observation stream from an opaque cursor; it is a bounded
+// projection, never the canonical message store.
+func (s *Store) GatewayEventsAfter(ctx context.Context, afterSeq int64, sessionKey string, limit int) ([]model.GatewayEvent, error) {
+	const op = "store.gateway_events_after"
+	if afterSeq < 0 {
+		return nil, model.NewError(model.CodeInvalidInput, op,
+			"event sequence must be non-negative")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	// EventCursor requests limit+1 for has-more detection; allow that one
+	// extra row while keeping the projection bounded.
+	if limit > 1001 {
+		limit = 1001
+	}
+	query := `
+		SELECT seq, event_id, type, channel, principal_id, session_key,
+			inbox_id, outbox_id, summary, created_at
+		FROM gateway_events WHERE seq > ?`
+	args := []any{afterSeq}
+	if key := strings.TrimSpace(sessionKey); key != "" {
+		query += ` AND session_key = ?`
+		args = append(args, key)
+	}
+	query += ` ORDER BY seq ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classifyError(op, err)
+	}
+	return scanGatewayEvents(op, rows)
+}
+
+// GatewayEventBounds returns the oldest and newest retained event sequence
+// numbers, or zero/zero when the projection is empty.
+func (s *Store) GatewayEventBounds(ctx context.Context) (int64, int64, error) {
+	const op = "store.gateway_event_bounds"
+	var oldest, latest int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0)
+		FROM gateway_events`).Scan(&oldest, &latest); err != nil {
+		return 0, 0, classifyError(op, err)
+	}
+	return oldest, latest, nil
+}
+
+// PruneGatewayEvents deletes events older than before and then trims the oldest
+// rows until at most maxRows remain. Both phases run in bounded batches. A zero
+// time skips the age phase; maxRows <= 0 skips the row cap.
+func (s *Store) PruneGatewayEvents(ctx context.Context, before time.Time, maxRows int) (int64, error) {
+	const op = "store.prune_gateway_events"
+	if before.IsZero() && maxRows <= 0 {
+		return 0, model.NewError(model.CodeInvalidInput, op,
+			"prune requires an age cutoff or a row cap")
+	}
+	var total int64
+	if !before.IsZero() {
+		for batch := 0; batch < gatewayPruneMaxBatches; batch++ {
+			deleted, err := s.deleteOldestGatewayEvents(ctx, op, before, gatewayPruneBatch)
+			if err != nil {
+				return total, err
+			}
+			total += deleted
+			if deleted < gatewayPruneBatch {
+				break
+			}
+		}
+	}
+	if maxRows > 0 {
+		var count int64
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM gateway_events`).Scan(&count); err != nil {
+			return total, classifyError(op, err)
+		}
+		excess := count - int64(maxRows)
+		for batch := 0; excess > 0 && batch < gatewayPruneMaxBatches; batch++ {
+			limit := excess
+			if limit > gatewayPruneBatch {
+				limit = gatewayPruneBatch
+			}
+			deleted, err := s.deleteOldestGatewayEvents(ctx, op, time.Time{}, int(limit))
+			if err != nil {
+				return total, err
+			}
+			total += deleted
+			excess -= deleted
+			if deleted == 0 {
+				break
+			}
+		}
+	}
+	return total, nil
+}
+
+func (s *Store) deleteOldestGatewayEvents(ctx context.Context, op string, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	var deleted int64
+	err := s.withWriteTx(ctx, op, func(ctx context.Context, tx *sql.Tx) error {
+		query := `DELETE FROM gateway_events WHERE seq IN (
+			SELECT seq FROM gateway_events`
+		args := []any{}
+		if !before.IsZero() {
+			query += ` WHERE created_at < ?`
+			args = append(args, before.UTC().Unix())
+		}
+		query += ` ORDER BY seq ASC LIMIT ?)`
+		args = append(args, limit)
+		result, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return classifyError(op, err)
+		}
+		deleted, err = result.RowsAffected()
+		if err != nil {
+			return classifyError(op, err)
+		}
+		return nil
+	})
+	return deleted, err
+}
+
+func scanGatewayEvents(op string, rows *sql.Rows) ([]model.GatewayEvent, error) {
 	defer func() { _ = rows.Close() }()
 	var events []model.GatewayEvent
 	for rows.Next() {

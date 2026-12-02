@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"shelton/internal/model"
@@ -114,6 +115,113 @@ func (s *Store) GatewayOutboxByIdempotencyKey(ctx context.Context, key string) (
 		return model.GatewayOutbox{}, classifyError(op, err)
 	}
 	return outbox, nil
+}
+
+// GatewayOutboxUnknown lists outbound deliveries whose send outcome is
+// ambiguous, oldest first. Only ordinary message deliveries are eligible for an
+// at-least-once replay; every other kind is left for an explicit decision.
+func (s *Store) GatewayOutboxUnknown(ctx context.Context, limit int) ([]model.GatewayOutbox, error) {
+	const op = "store.gateway_outbox_unknown"
+	limit = clampGatewayListLimit(limit)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+gatewayOutboxColumns+`
+		 FROM gateway_outbox
+		 WHERE status = ?
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT ?`,
+		model.GatewayOutboxUnknown, limit)
+	if err != nil {
+		return nil, classifyError(op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var items []model.GatewayOutbox
+	for rows.Next() {
+		item, err := scanGatewayOutbox(rows)
+		if err != nil {
+			return nil, classifyError(op, err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError(op, err)
+	}
+	return items, nil
+}
+
+// PruneGatewayOutbox removes retained terminal rows. Successful sends use
+// sentBefore (7 days by default); failed, dead, unknown and cancelled rows use
+// terminalBefore (30 days by default). Cleanup runs in bounded batches.
+func (s *Store) PruneGatewayOutbox(ctx context.Context, sentBefore, terminalBefore time.Time) (int64, error) {
+	const op = "store.prune_gateway_outbox"
+	if sentBefore.IsZero() && terminalBefore.IsZero() {
+		return 0, model.NewError(model.CodeInvalidInput, op,
+			"prune requires a sent or terminal cutoff")
+	}
+	var total int64
+	if !sentBefore.IsZero() {
+		deleted, err := s.pruneGatewayOutboxStatuses(ctx, op,
+			[]string{model.GatewayOutboxSent}, sentBefore)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+	}
+	if !terminalBefore.IsZero() {
+		deleted, err := s.pruneGatewayOutboxStatuses(ctx, op, []string{
+			model.GatewayOutboxFailed, model.GatewayOutboxDead,
+			model.GatewayOutboxUnknown, model.GatewayOutboxCancelled,
+		}, terminalBefore)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+	}
+	return total, nil
+}
+
+func (s *Store) pruneGatewayOutboxStatuses(ctx context.Context, op string, statuses []string, before time.Time) (int64, error) {
+	var total int64
+	for batch := 0; batch < gatewayPruneMaxBatches; batch++ {
+		deleted, err := s.deleteGatewayOutboxBatch(ctx, op, statuses, before, gatewayPruneBatch)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted < gatewayPruneBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (s *Store) deleteGatewayOutboxBatch(ctx context.Context, op string, statuses []string, before time.Time, limit int) (int64, error) {
+	if len(statuses) == 0 || limit <= 0 {
+		return 0, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")
+	var deleted int64
+	err := s.withWriteTx(ctx, op, func(ctx context.Context, tx *sql.Tx) error {
+		args := make([]any, 0, len(statuses)+2)
+		for _, status := range statuses {
+			args = append(args, status)
+		}
+		args = append(args, before.UTC().Unix(), limit)
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM gateway_outbox WHERE id IN (
+				SELECT id FROM gateway_outbox
+				WHERE status IN (`+placeholders+`) AND updated_at < ?
+				ORDER BY created_at ASC, id ASC
+				LIMIT ?)`, args...)
+		if err != nil {
+			return classifyError(op, err)
+		}
+		deleted, err = result.RowsAffected()
+		if err != nil {
+			return classifyError(op, err)
+		}
+		return nil
+	})
+	return deleted, err
 }
 
 // GatewayOutboxDepth counts rows that can still be dispatched or reconciled.

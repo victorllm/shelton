@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
@@ -163,6 +164,27 @@ func (m *InboxManager) Enqueue(ctx context.Context, envelope Envelope, priority 
 		return model.GatewayInbox{}, false, mapGatewayStoreError(op, err)
 	}
 	return stored, duplicate, nil
+}
+
+// DecodeInboxEnvelope validates a persisted inbound envelope. Recovery
+// reconcilers use it to identify the durable side effect a handler would have
+// performed; a corrupt payload is never re-executed.
+func DecodeInboxEnvelope(item model.GatewayInbox) (Envelope, error) {
+	const op = "gateway.inbox_envelope"
+	var envelope Envelope
+	if err := json.Unmarshal(item.Envelope, &envelope); err != nil {
+		return Envelope{}, WrapError(ErrorCodeInvalidEnvelope, op,
+			"stored envelope is not valid JSON", err)
+	}
+	if envelope.Direction == DirectionOutbound {
+		return Envelope{}, NewError(ErrorCodeInvalidEnvelope, op,
+			"stored inbox envelope is outbound")
+	}
+	if err := envelope.Validate(); err != nil {
+		return Envelope{}, WrapError(ErrorCodeInvalidEnvelope, op,
+			"stored envelope is invalid", err)
+	}
+	return envelope, nil
 }
 
 // Claim leases the next queued item. ok=false means the queue is currently

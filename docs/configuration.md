@@ -385,6 +385,12 @@ origin 先进入持久 inbox，再原子追加到父会话（稳定 `subagent:<b
 原有的客户端命令解析路径，cron 继续直接调用 gateway 投递，子 Agent 通知继续
 直接写父会话。
 
+启用控制面后，`serve` 会在 Channel/worker 启动前执行一次有界启动恢复（崩溃行
+重分类、过期租约回收、`unknown` 和解、保留期裁剪），运行期每分钟回收租约、
+每 6 小时裁剪一次；恢复失败会阻止启动。普通消息的 `unknown` outbox 行只自动
+重放一次（`replay_<id>` 幂等键，at-least-once），非消息行保持人工处理。详见
+[gateways.md §6.1](./gateways.md#61-控制面恢复与幂等)。
+
 Telegram：
 
 | 字段 | 说明 |
