@@ -1,0 +1,15 @@
+.git
+.github
+bin
+dist
+docs
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+artifacts
+logs
+soak-report*.json
+coverage.out

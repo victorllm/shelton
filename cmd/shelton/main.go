@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	// Embed the IANA timezone database so cron schedules with a named zone
+	// work on Windows and in minimal container images without tzdata.
+	_ "time/tzdata"
 )
 
 // Build metadata is injected with -ldflags by the Makefile.

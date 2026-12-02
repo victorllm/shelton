@@ -37,7 +37,9 @@ jobs:
         run: make fmt-check
 
       - name: Shell syntax check
-        run: bash -n install.sh
+        run: |
+          bash -n install.sh
+          bash -n scripts/release.sh
 
       - name: Vet
         run: make vet
@@ -89,3 +91,64 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
         run: go build ./...
+
+  package:
+    name: Release packaging (linux/amd64 runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build release artifacts
+        run: |
+          bash scripts/release.sh \
+            --version "ci-${{ github.sha }}" \
+            --commit "${{ github.sha }}" \
+            --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --out "$RUNNER_TEMP/dist"
+
+      - name: Verify artifacts
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          count=$(find . -type f \( -name 'shelton_*.tar.gz' -o -name 'shelton_*.zip' \) | wc -l)
+          test "$count" -eq 5
+
+  smoke:
+    name: Release smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.best_effort }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            best_effort: false
+          - os: macos-latest
+            best_effort: false
+          # Windows is best-effort until the native process-group limitations
+          # are fixed; see docs/windows.md.
+          - os: windows-latest
+            best_effort: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Version and minimal conversation smoke
+        run: go test ./cmd/shelton -run '^TestReleaseSmoke$' -count=1 -v
