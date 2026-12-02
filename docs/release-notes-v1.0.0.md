@@ -1,7 +1,6 @@
 # Shelton v1.0.0 发布说明
 
-> 计划发布日期：2026-12-02 · 版本：`v1.0.0` · 状态：发布材料已准备，tag 与
-> GitHub Release 由维护者执行。发布检查清单见
+> 发布日期：2026-12-02 · 版本：`v1.0.0` · 状态：已发布。发布检查清单见
 > [v1-release-checklist.md](./v1-release-checklist.md)。
 
 Shelton 是一个**本地优先、自托管、单二进制 personal agent**：对话、工具、

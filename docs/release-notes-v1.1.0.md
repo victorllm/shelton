@@ -1,7 +1,8 @@
 # Shelton v1.1.0 发布说明
 
-> 计划发布日期：2026-12-03 · 版本：`v1.1.0` · 状态：release candidate
-> （本地同步边界已确认）。tag 与 GitHub Release 由维护者执行。发布检查清单见
+> 发布日期：2026-12-03 · 版本：`v1.1.0` · 状态：已发布
+> （tag `v1.1.0` → `956f6ef`；本地同步边界已确认）。GitHub Release 包含五平台
+> 归档、`SHA256SUMS` 与 `install.sh`。发布检查清单见
 > [v1.1-release-checklist.md](./v1.1-release-checklist.md)。
 
 v1.1 把 Gateway 从“消息平台适配层”升级为统一控制面：外部渠道、Local API 与
