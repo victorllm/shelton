@@ -1,0 +1,254 @@
+# 测试与验收
+
+> 所有自动化测试只使用临时 home、临时 workspace、本地 fake provider 和
+> `httptest`，不访问真实模型、真实 Telegram、真实 SSH 或用户目录。
+
+## 1. 质量门禁
+
+```bash
+make check        # fmt-check + vet + test + test-race + build
+make lint         # staticcheck（若安装）
+```
+
+等价命令：
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+go test -race ./...
+CGO_ENABLED=0 go build -o bin/shelton ./cmd/shelton
+```
+
+提交前至少 `make check`。并发/取消相关改动必须通过 `-race`；不要用缓存结果
+代替一次未缓存运行：
+
+```bash
+go test -count=1 ./...
+go test -race -count=1 ./...
+```
+
+## 2. 可重复 demo
+
+```bash
+# M2 MVP：真实二进制 + fake provider + 回环 webhook
+make mvp-demo
+
+# M3 集成门禁：fake docker CLI、fallback、缓存成本、Dashboard、技能导入、
+# checkpoint、压缩估算
+make m3-gate
+
+# 当前平台版本注入 + 最小对话
+make release-smoke
+
+# Linux 部署 smoke：file:// 安装、systemd 重启、备份恢复
+make deploy-smoke
+
+# soak：默认 10 分钟
+make soak
+```
+
+这些 demo 不需要真实 API key。`make m3-gate` 在无 Docker daemon 时使用 fake
+docker CLI；真实容器集成测试会 skip。
+
+## 3. 分层测试
+
+### 3.1 CLI 与端到端
+
+```bash
+# 真实 CLI 子进程 + 临时 home + fake OpenAI endpoint：流式、/exit、resume
+go test ./cmd/shelton -run TestChatCLIEndToEndWithTemporaryHome -v
+
+# 真实 serve + attach：Unix socket、/status、/new、断线重连、重启恢复
+go test ./internal/app -run 'TestServeAttach|TestAttachReconnects|TestRuntime|TestTCPEndpoint|TestWriteTokenFile|TestSocketPath' -count=1 -v
+
+# 真实二进制 kill -9 崩溃恢复、并发启动拒绝、WAL/死 socket 清理
+go test ./cmd/shelton -run TestServeCrashRecoveryAfterKill9 -count=1 -v
+
+# M2 MVP demo
+go test ./cmd/shelton -run TestM2 -count=1 -v
+
+# M3 gate demo
+go test ./cmd/shelton -run TestM3 -count=1 -v
+```
+
+CLI E2E 会：
+
+1. 在 `t.TempDir()` 创建 `SHELTON_HOME`、`config.yaml`、`.env`；
+2. 构建真实二进制，启动本地 SSE fake endpoint；
+3. 完成第一轮流式对话并 `/exit`；
+4. 用新进程 `chat --resume <session> -q`，确认历史进入请求；
+5. 检查 SQLite 落盘，并确认模拟 API key 不出现在日志/DB/输出。
+
+### 3.2 核心包
+
+```bash
+go test ./internal/prompt ./internal/security ./internal/memory ./internal/skill \
+  ./internal/ctxmgr ./internal/store/sqlite ./internal/session ./internal/agent \
+  ./internal/env/... ./internal/tool/... ./internal/approval -v
+```
+
+覆盖：
+
+| 包 | 重点 |
+|---|---|
+| `prompt` | 分层 golden、字节稳定、上下文文件优先级、SOUL、截断、符号链接/敏感路径拒绝 |
+| `security` | 注入扫描（中英文）、隐藏指令、凭据读取/外传、不可见 Unicode、脱敏 |
+| `memory` | rune 上限、重复/多匹配/超限、BOM/CRLF、原子 0600、并发、恶意内容 |
+| `skill` | frontmatter、名称/类别/条件、索引预算、本地/外部优先级、支持文件逃逸、manage、扫描 |
+| `ctxmgr` | token 估算、usage 校准、50%/80% 触发、保护尾部、摘要失败兜底、微压缩 |
+| `store/sqlite` | 迁移、恢复、压缩血缘、FTS/trigram/LIKE、usage、审批、审计、只读打开 |
+| `session` | Actor 状态机、mailbox、中断/排队、并发 race |
+| `agent` | 工具循环、并行上限、顺序落盘、取消、usage、审计、压缩 |
+| `env` | 进程组、超时、env 白名单、有界输出；Docker/SSH fake |
+| `tool` | schema、错误、路径、artifact、脱敏 |
+| `approval` | 硬黑名单变体、超时、session 隔离、`always` 二次确认 |
+
+### 3.3 Provider
+
+```bash
+go test ./internal/provider/... -count=1 -v
+```
+
+覆盖：
+
+- OpenAI Chat Completions：SSE/JSON、工具调用、错误分类、取消；
+- Anthropic Messages：system blocks、thinking/redacted 重放、tool_use/result、
+  3 个 cache 断点、5m/1h TTL、SSE、非流式降级；
+- OpenAI Responses：input items、function_call、item id 回放、SSE、usage；
+- fallback：可回退错误表、熔断、可见输出后不切换、MaxTokens 收敛；
+- credential pool：轮换、冷却、least-recently-failed、key 不泄漏；
+- pricing：按百万 token、缓存扣减、micro-dollar 取舍。
+
+### 3.4 Gateway
+
+```bash
+go test ./internal/gateway/... -count=1 -v
+go test -race ./internal/gateway/... -count=1
+
+# Webhook 专项
+go test ./internal/gateway/platform/webhook -count=1 -v
+
+# app 装配
+go test ./internal/app -run 'TestStartGateway|TestStartWebhook|TestWebhookRoutes' -count=1 -v
+```
+
+覆盖长轮询、消息规范化、授权顺序、配对限流/锁定、命令、分片/降级/重试、媒体
+路径、inbox 逃逸、HMAC 固定向量、时间窗、重放、大小限制、回调签名、重定向、
+重试上界。
+
+### 3.5 Cron、子 Agent、MCP
+
+```bash
+go test ./internal/cron -count=1 -v
+go test ./internal/subagent ./internal/tool/builtin/delegate -count=1 -v
+go test ./internal/mcp/... -count=1 -v
+go test ./internal/approval -run RequestTool -count=1 -v
+```
+
+覆盖 schedule parser（五段/every/at/时区）、engine 抢占/重叠/并发/超时/补跑、
+service 校验、store 生命周期、headless 审批、`cronjob` 工具、子 Agent 并发/
+隔离/取消/通知、MCP 分页/过滤/崩溃恢复/超时/env 隔离/结果截断。
+
+### 3.6 检索、可观测性与 Dashboard
+
+```bash
+go test ./internal/store/sqlite -run 'SearchSessionMessages|Usage|ToolAudit|Inspect' -count=1 -v
+go test ./internal/tool/builtin/sessionsearch -count=1 -v
+go test ./internal/app -run 'Audit|Usage|Doctor|Health|Dashboard' -count=1 -v
+go test ./cmd/shelton -run 'Session|Usage|Doctor' -count=1 -v
+```
+
+覆盖 FTS/trigram/LIKE 路由、CJK/特殊字符、过滤、前后文、双向游标、参数校验、
+usage 聚合、审计脱敏、doctor 权限/损坏 DB/锁、healthz 认证旁路、Dashboard
+bearer/CSRF/审计/密钥脱敏。
+
+### 3.7 Checkpoint 与 Skills Hub
+
+```bash
+go test ./internal/checkpoint/... -count=1 -v
+go test ./internal/skill/hub/... -count=1 -v
+go test ./cmd/shelton -run 'Checkpoint|Skills' -count=1 -v
+```
+
+覆盖写前快照、shell 改动发现、排除规则、配额剪枝、符号链接 containment、
+开放式记录、会话级回滚、Hub 导入扫描/lock/verify/审计、bundle 展开。
+
+## 4. 真实依赖验收
+
+以下测试默认 skip，需要显式环境变量或外部服务：
+
+| 测试 | 启用方式 |
+|---|---|
+| Docker 容器 | 需要 `docker` CLI + daemon + 镜像；`make m3-gate` 会自动跑 |
+| SSH | `SHELTON_SSH_TEST_*`（host/port/user/key/known_hosts/workspace） |
+| Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
+| 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
+| 72h soak | `make soak SOAK_DURATION=72h ...` |
+| 部署 | 干净 VM/容器、systemd reboot、macOS launchd、Docker Compose |
+
+### 4.1 真实端点手动验收
+
+```bash
+export SHELTON_HOME=$(mktemp -d)
+cp config.example.yaml "$SHELTON_HOME/config.yaml"
+cp .env.example "$SHELTON_HOME/.env"
+chmod 600 "$SHELTON_HOME/.env"
+# 编辑 config.yaml / .env，填入真实端点和密钥
+./bin/shelton config check
+printf '记住数字 42。\n' | ./bin/shelton chat -q
+printf '我刚才让你记住什么？\n' | ./bin/shelton chat --resume <session-id> -q
+```
+
+最后一条应基于历史回答“42”。
+
+### 4.2 Soak
+
+```bash
+# 短跑
+SOAK_DURATION=15s SOAK_INTERVAL=1s SOAK_WORKERS=2 \
+  SOAK_REPORT=/tmp/shelton-soak-15s.json make soak
+
+# 发布门禁
+make soak SOAK_DURATION=72h SOAK_INTERVAL=5s SOAK_WORKERS=2 \
+  SOAK_REPORT=/var/tmp/shelton-soak-72h.json
+```
+
+Soak 采样 `/proc` RSS/线程/FD、SQLite/WAL、`/healthz` 与 goroutine，断言健康、
+增长上界、SIGTERM 退出 0、WAL ≤1 MiB、usage 调用数、cron 无失败。结果写入
+JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
+
+## 5. 发布前门禁
+
+本机无法完成、必须在对应环境执行：
+
+- [ ] `make check` + 未缓存 race
+- [ ] 五平台交叉编译与归档校验和
+- [ ] macOS/Windows 运行时验证（CI 或真机）
+- [ ] 真实 Docker：无网络、只读根、cap-drop、宿主文件不可读
+- [ ] 真实 SSH：连接/认证/主机密钥/远端 workspace/文件工具
+- [ ] 真实 Telegram 端到端（配对、命令、审批、媒体、重试）
+- [ ] 干净 VM/容器 `install.sh` + systemd/launchd/Compose
+- [ ] 真实 systemd reboot 自动重启
+- [ ] 72h soak
+- [ ] 备份/恢复演练与离机加密
+
+## 6. 测试约定
+
+- 表驱动；错误码用类型判断，不比较字符串。
+- 使用 `t.TempDir()`；显式 `SHELTON_HOME`，不触碰真实 `~/.shelton`。
+- fake provider 用 `httptest.Server`；不访问公网。
+- 安全测试覆盖路径逃逸、审批绕过、注入、gateway 未授权、密钥泄漏。
+- Prompt/消息/压缩改动加 golden 或不变量测试。
+- 并发改动跑 `-race`；不要用 `time.Sleep` 碰运气，使用 channel/条件等待。
+- 测试失败必须修复或 `t.Skip` 并说明原因。
+- 不执行 `rm -rf`、格式化、修改系统配置等破坏性命令。
+
+## 7. 已知盲区
+
+- 自动化测试不验证真实模型质量、真实缓存命中率或真实网络故障。
+- fake Docker 验证参数和命令路径，不验证内核隔离。
+- 本机无 sshd 时 SSH 真实集成未执行。
+- Windows 只做交叉编译和部分测试；进程树清理、PTY、Unix socket 行为不同。
+- Dashboard 只测 API 与静态资源，不做浏览器视觉回归。
+- 审计/日志轮转依赖外部工具，测试不覆盖长期磁盘压力。

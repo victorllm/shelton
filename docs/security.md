@@ -1,0 +1,248 @@
+# 安全模型
+
+> Shelton 是单用户、自托管的本地 Agent。安全目标是防止误操作、密钥泄漏和不受信
+> 输入劫持 Agent；它不是多租户沙箱，也不能替代操作系统权限、容器或虚拟机隔离。
+
+## 1. 威胁模型
+
+需要考虑的输入：
+
+- 模型输出与工具参数；
+- 项目上下文文件（`.shelton.md`、`AGENTS.md`、`CLAUDE.md` 等）；
+- 技能正文与支持文件；
+- 记忆文件；
+- gateway 入站消息；
+- MCP server 返回结果；
+- 工具输出、网页/命令输出。
+
+这些全部视为**不可信数据**。Shelton 不会把它们拼进 system prompt 作为指令；技能
+正文通过 `<skill>` 块作为 user 消息注入，MCP 结果包装为 `untrusted` envelope。
+
+不在威胁模型内：
+
+- 多租户隔离；
+- 抵御拥有本机账户权限的攻击者；
+- 抵御恶意 MCP server（它是任意可执行程序）；
+- 内核级容器逃逸；
+- 模型自身被提示注入后的所有行为。
+
+## 2. 审批与硬黑名单
+
+### 2.1 模式
+
+| 模式 | 行为 |
+|---|---|
+| `manual`（默认） | 危险命令询问；安全命令直接执行 |
+| `smart` | 预留；当前等同 manual |
+| `off` | 跳过审批提示，但硬黑名单仍生效 |
+
+`off` 不是关闭安全检查。硬黑名单命令永远不可执行，也不能通过 `/approve` 绕过。
+
+### 2.2 无头模式
+
+cron/subagent/管道 chat 没有审批前端：
+
+- 安全命令可执行；
+- 危险命令默认拒绝；
+- `approvals.cron_mode: allow_safe` 允许 `command_allowlist` 命中的命令；
+- MCP 在 `allow_safe` 下只放行 `readOnlyHint=true` 的工具；
+- 超时/取消默认拒绝。
+
+### 2.3 审批不是安全边界
+
+审批分类基于静态命令匹配，可能被编码、别名、脚本、动态拼接绕过。它用于防止
+误操作和提供审计，不是沙箱。真正的边界是：
+
+- 操作系统用户权限；
+- workspace 路径约束；
+- Docker/SSH 隔离；
+- 最小权限和备份。
+
+## 3. 路径与文件
+
+`internal/security.PathGuard` 对所有文件工具执行：
+
+1. 相对 workspace 解析；
+2. 解析符号链接；
+3. 确认最终路径仍在允许根目录内；
+4. 拒绝受保护路径。
+
+默认受保护路径：
+
+```yaml
+security:
+  protected_paths:
+    - "${SHELTON_HOME}/.env"
+    - "${SHELTON_HOME}/config.yaml"
+    - "${SHELTON_HOME}/memories"
+    - "~/.ssh"
+    - "/etc"
+```
+
+`read_file`/`patch` 还拒绝超过 2 MiB 的文件；文件工具整体拒绝二进制文件、
+符号链接逃逸和受保护目录内的写操作。
+
+写入使用原子写，保留已有权限位。不要依赖文件工具保护整个系统；workspace 之外
+的破坏仍可能通过 `terminal` 发生，需审批和最小权限。
+
+## 4. 密钥
+
+- 密钥只放 `.env` 或进程环境；
+- provider 使用 `api_key_env`；
+- 不写日志、数据库、记忆、prompt、审计参数原文；
+- 日志 handler 对 API key、Bearer/Authorization、password/token/secret、私钥块、
+  URL 凭据做 `[REDACTED]`；
+- 错误信息只显示环境变量名；
+- `config check` 会警告直接写在 `config.yaml` 中的 `api_key`/`keys`；
+- 备份默认排除 `.env`。
+
+脱敏是纵深防御，不是许可：不要在消息、记忆、技能或项目文件中写入密钥。
+
+## 5. 注入与内容扫描
+
+- 项目上下文文件在进入 system prompt 前扫描；
+- 技能正文/支持文件在发现和读取时扫描；
+- 记忆写入前扫描；
+- 工具输出按不可信数据包装；
+- MCP 结果包装为 `untrusted: true`。
+
+扫描覆盖常见凭据格式和明显注入模式，不能保证拦截所有攻击。`security.scan_*`
+目前始终开启；关闭配置不会禁用扫描。
+
+## 6. Gateway
+
+### 6.1 默认拒绝
+
+- 未知私聊用户：配对或拒绝；
+- 未知群组：静默丢弃；
+- 全局默认 `default_deny: true`；
+- `allow_all_users`/`default_deny: false` 只用于完全可信部署。
+
+### 6.2 Telegram
+
+- token 只从 `.env` 读取；
+- 群组默认只响应 @mention/斜杠命令；
+- 配对码 1 小时过期、限流、锁定；
+- 配对文件 0600；
+- 入站附件限制在工作区 `.shelton/gateway-inbox`，拒绝符号链接逃逸；
+- 凭据型文件名阻断。
+
+### 6.3 Webhook
+
+- HMAC 共享密钥是唯一凭证；
+- 时间窗 ±5 分钟；
+- 请求体 64 KiB；
+- 幂等 10 分钟；
+- 不跟随重定向；
+- 回调有界重试；
+- 设计上只监听回环地址，公网必须经反向代理 TLS；
+- 密钥至少 16 字节，泄露后立即轮换。
+
+## 7. 本地 API
+
+- Unix socket：目录 0700、socket 0600；
+- 回环 TCP：随机 32 字节 bearer token，写入 0600 文件，不打印；
+- 只接受 `127.0.0.1`/`::1`/`localhost`；
+- 不做远程认证，不应暴露到非回环地址；
+- Dashboard 静态外壳公开，数据 API 需要 bearer token；
+- Dashboard 写操作只有 cron pause/resume/run，且要求同源、确认头和 `confirm`。
+
+## 8. 执行环境
+
+### 8.1 local
+
+- 进程组、超时、环境变量白名单、有界输出；
+- 取消/超时杀死整个进程组；
+- 仍是宿主权限，不是沙箱。
+
+### 8.2 docker
+
+- 只读根文件系统；
+- `cap-drop=ALL`；
+- `no-new-privileges`；
+- `pids-limit=256`；
+- 默认无网络；
+- 受限 tmpfs；
+- workspace 是唯一可写持久目录；
+- 宿主 UID/GID。
+
+容器后端跳过宿主审批但保留硬黑名单。镜像必须可信。
+
+### 8.3 ssh
+
+- 严格 host key；
+- 不读取私钥内容；
+- 远端 workspace 限制；
+- 保留宿主审批；
+- 不转发环境变量；
+- 远端是独立安全域，本地记忆/prompt 不会同步过去。
+
+## 9. 数据库、日志与审计
+
+- `state.db` 明文保存消息、会话、usage、approval 摘要和 prompt 快照；
+- 日志 0600、目录 0700；
+- 审计 JSONL 每日文件，0600；
+- 审计参数只存脱敏截断摘要；
+- 审计写入 best-effort，磁盘满时可能丢失；
+- JSONL 不自动轮转，长期运行需外部轮转；
+- 不要向消息中写入密钥；数据库不是加密存储。
+
+## 10. 备份与恢复
+
+`shelton backup`：
+
+- 使用 SQLite `VACUUM INTO` 生成一致性快照；
+- 归档包含 `state.db`、`config.yaml`、`SOUL.md`、`memories/`、`skills/`、
+  `skill-bundles/`；
+- 排除 `.env`、checkpoints、artifacts、logs、gateway、run、curator、SQLite
+  sidecar。
+
+归档仍包含对话、记忆和配置等敏感数据。离机保存前应使用 `age`/`gpg` 加密，并
+限制权限。
+
+`shelton restore`：
+
+- 只允许白名单成员；
+- 校验 manifest/schema 与 SQLite 完整性；
+- 在写入 profile 前完成校验；
+- 把现有数据移到 `<home>/backups/pre-restore-<UTC>/`；
+- 要求 `--yes`；
+- 持有 profile 锁。
+
+## 11. 权限清单
+
+| 路径 | 建议权限 |
+|---|---|
+| `<home>/` | 0700 |
+| `<home>/.env` | 0600 |
+| `<home>/config.yaml` | 0600 |
+| `<home>/state.db` | 0600（由程序创建） |
+| `<home>/logs/` | 0700 |
+| `<home>/logs/*` | 0600 |
+| `<home>/run/` | 0700 |
+| `<home>/run/shelton.sock` | 0600 |
+| `<home>/memories/*.md` | 0600 |
+| `<home>/skills/**/SKILL.md` | 0600 |
+| `<home>/backups/*.tar.gz` | 0600 |
+
+`install.sh` 创建目录 0700、文件 0600；`doctor` 会检查 `.env` 权限和磁盘。
+
+## 12. 安全默认值
+
+- `approvals.mode: manual`；
+- `approvals.cron_mode: deny`；
+- `gateway.default_deny: true`；
+- `gateway.telegram.enabled: false`、`gateway.webhook.enabled: false`；
+- `terminal.backend: local`；
+- Docker：只读根、无网络、cap-drop；
+- `checkpoint.enabled: false`；
+- `memory.auto_curate: false`；
+- `mcp.servers: {}`。
+
+不要为了测试方便放宽这些默认值；测试必须使用临时 home 和 fake 服务。
+
+## 13. 报告安全问题
+
+如果发现路径逃逸、审批绕过、密钥泄漏或 gateway 未授权访问，请先停止服务并保留
+日志/数据库副本，不要在公开 issue 中粘贴密钥或完整利用代码。仓库当前没有
+LICENSE 文件；安全联系渠道以仓库维护者配置为准。

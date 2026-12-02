@@ -1,0 +1,269 @@
+# Gateway：Telegram 与 Webhook
+
+> Gateway 把外部消息接入常驻运行时。所有平台共用同一套授权、命令、会话和投递
+> 逻辑；默认拒绝未知用户。Gateway 只在 `shelton serve` 中启动。
+
+## 1. 总开关
+
+```yaml
+gateway:
+  enabled: true
+  default_deny: true
+  allowed_users: []
+  allow_all_users: false
+  pairing:
+    enabled: true
+  telegram:
+    enabled: true
+  webhook:
+    enabled: false
+```
+
+`gateway.enabled` 是总开关。代码默认 true，但 Telegram/Webhook 两个 adapter 默认
+关闭；未启用任何 adapter 时不会监听端口。`gateway.default_deny: false` 是文档化
+的 opt-out，会放开未匹配用户；只应在完全可信的部署中使用。
+
+## 2. 授权
+
+### 2.1 顺序
+
+对每条入站消息：
+
+1. 平台全放行（`<platform>.allow_all_users`）；
+2. 已批准的 DM 配对（仅私聊，且 `pairing.enabled`）；
+3. 平台 allowlist（`<platform>.allowed_users`）；
+4. 全局 allowlist（`gateway.allowed_users`，支持 `telegram:<id>` 前缀）；
+5. 全局全放行（`gateway.allow_all_users`）；
+6. 未被以上规则授权的私聊（且 `pairing.enabled`）：发放配对码；
+7. 默认拒绝。
+
+### 2.2 用户标识
+
+- 优先使用数字 user id；
+- 用户名可以被修改或回收，不建议作为唯一凭证；
+- 全局 allowlist 的裸值匹配任意平台，带 `<platform>:` 前缀只匹配该平台；
+- 未知群组消息静默丢弃，不回复。
+
+### 2.3 DM 配对
+
+未授权私聊用户会收到一次性 8 位配对码。管理员在本机：
+
+```bash
+shelton pairing list
+shelton pairing approve telegram <code>
+shelton pairing revoke telegram <user-id>
+```
+
+规则：
+
+- 8 位无歧义码；
+- 1 小时 TTL；
+- 每用户 10 分钟限流；
+- 每平台最多 3 个 pending；
+- 5 次错误锁定 1 小时；
+- 状态文件 `<home>/gateway/pairings.json`，0600，跨进程文件锁；
+- `pairing list` 不显示码，也不显示平台 token。
+
+Webhook 不走配对：HMAC 签名通过即视为可信集成。
+
+## 3. Telegram
+
+### 3.1 配置
+
+```yaml
+gateway:
+  enabled: true
+  telegram:
+    enabled: true
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_users: []
+    allow_all_users: false
+    group_require_mention: true
+```
+
+```bash
+# ~/.shelton/.env
+TELEGRAM_BOT_TOKEN=123456:...
+```
+
+token 只从 `.env`/进程环境读取；错误信息只显示变量名。启动后 `serve` 使用
+long polling 接收消息。
+
+### 3.2 消息类型
+
+- 私聊、群组、超级群组、forum topic；
+- 文本、caption、photo、document、audio、video；
+- 群组默认只响应 @bot 和斜杠命令；
+- `@otherbot` 消息过滤；
+- 入站附件写入 workspace 内 `.shelton/gateway-inbox`（0700/0600），拒绝符号
+  链接逃逸；
+- 入站附件只以不可信文本注释（类型、文件名、大小、保存路径）加到 user 消息，
+  不作为模型原生图片/音频内容块；模型需用工具处理这些文件；
+- 出站图片按图片发送；不支持的媒体降级为文档；
+- 出站分片按 UTF-16 安全上限，保护围栏代码块；Markdown 发送失败降级纯文本。
+
+### 3.3 命令
+
+| 命令 | 说明 |
+|---|---|
+| `/new` | 新会话 |
+| `/stop` | 停止当前 turn |
+| `/status` | 状态 |
+| `/queue [msg]` | 查看/设置排队模式，或排队一条消息 |
+| `/approve [id] [once\|session\|always\|confirm]` | 批准 |
+| `/deny [id]` | 拒绝 |
+| `/help` | 帮助 |
+| `/<skill> [args]` | 注入技能正文 |
+
+运行中普通消息默认中断当前 turn；queue 模式排队。审批/停止/状态命令旁路
+Actor。`/model`、`/compact` 等 idle-only 命令在运行中被拒绝。
+
+Telegram 当前不提供 `/skills`、`/memory`、`/compact`、`/resume`；这些仍用
+standalone `shelton chat`。
+
+### 3.4 投递
+
+- 按平台上限分片；
+- Markdown 失败降级纯文本；
+- 429 使用 `Retry-After`，指数退避，有界重试；
+- 媒体单独发送；
+- 凭据型文件名阻断；
+- reply/topic 支持。
+
+### 3.5 限制
+
+- 不支持语音发送、消息编辑；
+- 轮次间后台压缩未接入；
+- 真实 Telegram 端到端需要在发布前手工验收；
+- Webhook 不能替代 Telegram 的媒体能力。
+
+详见 [m2-telegram-gateway.md](./m2-telegram-gateway.md)。
+
+## 4. Webhook
+
+### 4.1 配置
+
+```yaml
+gateway:
+  enabled: true
+  webhook:
+    enabled: true
+    listen: 127.0.0.1:8787
+    shared_secret_env: WEBHOOK_SECRET
+    routes:
+      - path: /hooks/ci
+        chat_id: ci
+        chat_type: group
+        thread_id: builds
+        user_id: ci-bot
+        user_name: CI Bot
+        callback_url: https://ci.example.com/shelton/callback
+```
+
+```bash
+# ~/.shelton/.env，至少 16 字节
+WEBHOOK_SECRET=...
+```
+
+路由：
+
+- `path` 精确匹配；
+- `chat_id` 映射到 session key
+  `gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`；
+- `chat_type`：`private`（默认）、`group`、`channel`；
+- `callback_url` 可选，用于接收助手回复；
+- 路径、chat_id/thread_id 组合必须唯一。
+
+### 4.2 签名
+
+调用方对以下字节串做 HMAC-SHA256：
+
+```text
+timestamp + "\n" + request-uri + "\n" + body
+```
+
+请求头：
+
+```text
+X-Shelton-Timestamp: <unix seconds>
+X-Shelton-Signature: sha256=<hex>
+```
+
+示例：
+
+```bash
+TS=$(date +%s)
+BODY='{"message_id":"evt-1","text":"build failed"}'
+SIG=$(printf '%s\n%s\n%s' "$TS" "/hooks/ci" "$BODY" \
+  | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $NF}')
+curl -sS http://127.0.0.1:8787/hooks/ci \
+  -H 'Content-Type: application/json' \
+  -H "X-Shelton-Timestamp: $TS" \
+  -H "X-Shelton-Signature: sha256=$SIG" \
+  --data-binary "$BODY"
+```
+
+### 4.3 协议
+
+- 时间戳必须在 ±5 分钟内；
+- 请求体上限 64 KiB；
+- `Content-Type: application/json`，严格 JSON；
+- 同一 route 的同一 `message_id` 在 10 分钟内幂等；
+- 只接受 `POST`；
+- 状态码：401（签名）、400（JSON/字段）、413（超限）、415（Content-Type）、
+  404（route）、405（方法）、500（内部）、503（关闭）；
+- 入站不接收附件、编辑、typing 或 Markdown。
+
+### 4.4 回调
+
+助手回复签名 POST 到 `callback_url`：
+
+- 签名算法相同；
+- 不跟随重定向；
+- 429/408/5xx/网络错误映射为 `RetryableError`，由 `Delivery` 有界重试（默认
+  3 次）；
+- 按 route 绑定 query；
+- 不发送媒体。
+
+### 4.5 安全
+
+- HMAC 即凭证：签名有效即授权，绕过用户 allowlist/配对；
+- 共享密钥只从 `.env` 读取，不写日志；
+- 设计上只监听回环地址，公网暴露必须经反向代理终止 TLS；
+- 密钥泄露后立即轮换；
+- 每个 route 的 `chat_id` 是独立会话，不要把不同信任级别混在同一 route。
+
+详见 [m2-webhook-gateway.md](./m2-webhook-gateway.md)。
+
+## 5. 会话与命令
+
+Gateway 消息按 session key 路由：
+
+- Telegram：`gw:telegram:<chat_type>:<chat_id>[:<thread_id>]`；
+- Webhook：`gw:webhook:<chat_type>:<chat_id>[:<thread_id>]`。
+
+同一 session key 同时只有一个运行中 turn。Gateway 复用 Runtime 的 Actor、工具
+冻结、审批 Broker 和记忆/技能快照。`/new` 创建新会话，`/stop` 取消当前 turn，
+`/status` 查看状态。
+
+## 6. 投递失败
+
+- Telegram：分片、Markdown 降级、指数退避、`Retry-After`；
+- Webhook：签名回调、有界重试、不跟随重定向；
+- 投递失败写入日志和审计；
+- 凭据型文件名被阻断，避免泄露密钥。
+
+## 7. 排查
+
+| 现象 | 处理 |
+|---|---|
+| Telegram 无响应 | token 变量是否存在；`gateway.enabled`/`telegram.enabled` 是否为 true；查看日志 |
+| 私聊只回配对码 | 用户未授权；`shelton pairing approve telegram <code>` |
+| 群组不响应 | 默认只响应 @mention/斜杠命令；检查 allowlist |
+| 401 | Webhook 签名/时间戳错误；检查 `request-uri` 是否包含 query |
+| 413 | 请求体超过 64 KiB |
+| 重放被忽略 | 同一 route + message_id 在 10 分钟内已处理 |
+| 回调失败 | 检查 callback_url、TLS、签名和重试日志 |
+| 未知群组静默 | 设计如此；先加入 allowlist |
+
+更多见 [troubleshooting.md](./troubleshooting.md)。
