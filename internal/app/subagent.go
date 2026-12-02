@@ -64,10 +64,22 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		logger:    logger,
 		audit:     audit,
 	}
+	// With the control plane enabled, completion notices are admitted through
+	// the durable gateway inbox before they reach the parent session. The
+	// deliverer still falls back to the direct path for unbound sessions.
+	var notices subagent.NoticeDeliverer
+	if cfg.Gateway.ControlPlane.Enabled {
+		deliverer, err := newSubagentNoticeDeliverer(store, logger)
+		if err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.subagent.control_plane", err)
+		}
+		notices = deliverer
+	}
 	manager, err := subagent.NewManager(subagent.Options{
 		Store:         store,
 		Executor:      executor,
 		Logger:        logger,
+		Notices:       notices,
 		MaxConcurrent: cfg.Delegation.MaxConcurrentChildren,
 	})
 	if err != nil {

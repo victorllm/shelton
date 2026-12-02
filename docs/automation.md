@@ -198,6 +198,21 @@ id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`�
 - 只包含 summary，不包含子会话完整 transcript；
 - 如果用户不再继续对话，结果停在 `subagent_jobs`。
 
+`gateway.control_plane.enabled=false`（开发期默认）时，通知由 subagent manager
+直接原子写入父会话（`subagent_jobs.delivered_at` 标记已投递）。
+
+`gateway.control_plane.enabled=true` 时，通知作为 `subagent` internal origin
+事件先进入持久 gateway inbox：系统 principal（无 scope）解析到父会话 key 的
+路由级 binding，inbox 行走完 `received → … → running → completed` 后，同一
+原子写把通知追加到父会话并标记 `delivered_at`。稳定幂等键
+`subagent:<batch_id>:notice` 保证重放（父会话重试、进程重启）不会写第二次。
+sink 失败时 inbox 行置 `unknown`（`sink_error`），下个父 turn 重新投递；
+启动时 `dispatched/running` 的遗留行经 inbox recovery 变为 `unknown`，由
+M5-10 的统一和解处理。没有 gateway binding 的会话（standalone chat）继续走
+直接写入路径，行为不变。可选外部投递由 `SubagentOriginRouter.EnqueueResult`
+解析 binding 后写入 outbox；当前没有配置项提供子 Agent 的外部投递目标，
+因此该路径仅在 gateway 层可用，尚未由 app 接线。
+
 ### 2.5 取消
 
 `/stop`、`/new`、`/resume`、Runtime 的 `Interrupt`/`NewSession`/`Close` 会取消
@@ -211,7 +226,10 @@ id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`�
 - 没有子 Agent 列表 UI/CLI；
 - 子 session 保持 active 供审计；
 - worker pool 是进程级上限，不按父会话隔离；
-- 子 Agent 不写共享记忆、不创建全局技能。
+- 子 Agent 不写共享记忆、不创建全局技能；
+- 控制面开启时通知文本按 Envelope 上限截断到 64 KiB（旧路径上限为 20000
+  rune）；崩溃遗留的 `unknown` inbox 行在 M5-10 统一和解前不会自动关闭；
+- 子 Agent 外部投递目标尚无配置入口，`EnqueueResult` 只在 gateway 层可用。
 
 详见 [m2-subagent.md](./m2-subagent.md)。
 

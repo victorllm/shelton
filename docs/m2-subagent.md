@@ -97,6 +97,16 @@ delegation:
 
 失败/取消也会投递，并带原因；不会静默丢失。父历史只包含这条通知，不包含子 Agent 的工具调用、工具结果或中间 assistant 文本。
 
+v1.1 控制面（`gateway.control_plane.enabled=true`）下，步骤 4–5 之间多一层
+持久 inbox：通知先以 `subagent` internal origin 的 `subagent_event` 入队
+（system principal、空 scope、父会话 key 的路由级 binding，稳定幂等键
+`subagent:<batch_id>:notice`），再调用同一个原子 `DeliverSubagentBatch`
+写入父会话并把 inbox 行关闭为 `completed`。写入失败时 inbox 行记 `unknown`
+供下个父 turn 重试；崩溃遗留的 `running` 行在启动恢复时变为 `unknown`。
+有 gateway binding 的父会话走这条路径，standalone `chat` 等无绑定会话仍走
+上面的直接写入路径。控制面通知正文受 Envelope 上限约束（64 KiB）。
+子 Agent 的外部投递（notification 之外的平台推送）尚无配置入口。
+
 ## 5. 取消与所有权
 
 - standalone `chat`：`/stop` 取消当前父 turn 后取消该 conversation 的所有子批次；`/new`、`/resume` 切换会话前取消；退出时关闭 manager 并取消所有剩余子 Agent。

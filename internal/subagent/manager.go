@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -113,6 +112,9 @@ type Options struct {
 	Store    Store
 	Executor Executor
 	Logger   *slog.Logger
+	// Notices optionally routes completion notices through the gateway control
+	// plane. Nil selects the direct SQLite delivery path.
+	Notices NoticeDeliverer
 	// MaxConcurrent caps running child turns across all parents.
 	MaxConcurrent int
 	Now           func() time.Time
@@ -125,6 +127,7 @@ type Manager struct {
 	executor Executor
 	logger   *slog.Logger
 	now      func() time.Time
+	notices  NoticeDeliverer
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -173,12 +176,17 @@ func NewManager(options Options) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
+	notices := options.Notices
+	if notices == nil {
+		notices = StoreNoticeDeliverer{Store: options.Store, Now: now}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := &Manager{
 		store:    options.Store,
 		executor: options.Executor,
 		logger:   logger,
 		now:      now,
+		notices:  notices,
 		ctx:      ctx,
 		cancel:   cancel,
 		tasks:    make(chan *work, taskQueueBuffer),
@@ -479,9 +487,10 @@ func (m *Manager) cancelQueued(parentConversationID string) {
 	}
 }
 
-// DeliverPending implements the agent notice provider. It atomically appends
-// the oldest ready batch's summary to the parent session and marks it
-// delivered. It returns true when a notice was written.
+// DeliverPending implements the agent notice provider. It builds the oldest
+// ready batch's ordered summary and hands it to the configured notice
+// deliverer, which appends it to the parent session and marks the batch
+// delivered atomically. It returns true when a notice was written.
 func (m *Manager) DeliverPending(ctx context.Context, sessionID string) (bool, error) {
 	if m == nil {
 		return false, nil
@@ -500,17 +509,16 @@ func (m *Manager) DeliverPending(ctx context.Context, sessionID string) (bool, e
 	if len(jobs) == 0 {
 		return false, nil
 	}
-	notice := buildNotice(jobs)
-	userMessage := model.UserMessage(notice)
-	extras, err := json.Marshal(struct {
-		BatchID string `json:"batch_id"`
-	}{BatchID: jobs[0].BatchID})
-	if err != nil {
-		return false, model.WrapError(model.CodeInternal, "subagent.deliver", err)
+	deliverer := m.notices
+	if deliverer == nil {
+		deliverer = StoreNoticeDeliverer{Store: m.store, Now: m.now}
 	}
-	userMessage.Extras = map[string]json.RawMessage{"subagent_batch": extras}
-	messages := []model.Message{userMessage, model.AssistantMessage("Subagent results received.")}
-	delivered, err := m.store.DeliverSubagentBatch(ctx, jobs[0].BatchID, sessionID, messages, m.now().UTC())
+	delivered, err := deliverer.DeliverNotice(ctx, BatchNotice{
+		BatchID:         jobs[0].BatchID,
+		ParentSessionID: sessionID,
+		CompletedAt:     m.now().UTC(),
+		Text:            buildNotice(jobs),
+	})
 	if err != nil {
 		return false, err
 	}

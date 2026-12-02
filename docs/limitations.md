@@ -127,7 +127,10 @@
 - 配对码 1h TTL、限流/锁定；`pairing list` 不显示码。
 - `gateway.control_plane.enabled=false` 时投递失败只有有界重试，没有持久
   outbox，进程退出后未投递结果不恢复；启用控制面后 cron 结果走持久 outbox
-  并支持启动恢复（最近 24 小时、单次最多 500 条）。
+  并支持启动恢复（最近 24 小时、单次最多 500 条），子 Agent 通知走持久
+  inbox 并支持重放去重。
+- 控制面开启时，崩溃遗留的 `unknown` inbox/outbox 行不会自动重发或关闭；
+  统一和解留给 M5-10。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent
@@ -155,6 +158,12 @@
 - 子 Agent 继承父冻结工具名中的 MCP 工具，但使用独立无头审批：默认拒绝 MCP
   调用，`allow_safe` 只放行 read-only 注解工具。
 - 子 Agent 使用独立 local environment/process manager，结束时清理。
+- 控制面开启时通知文本按 Envelope 上限截断到 64 KiB（旧路径为 20000 rune）；
+  无 gateway binding 的会话（standalone chat）仍走直接写入，不产生 inbox 行。
+- 子 Agent 的外部结果投递（`SubagentOriginRouter.EnqueueResult`）尚无配置
+  入口，app 只接线了父会话通知。
+- `subagent` internal origin 的 system principal 没有 scope，不进入任何审批
+  路径；子 session 审计与取消语义与旧路径一致。
 
 ## 7. MCP
 

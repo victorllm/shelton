@@ -379,8 +379,11 @@ inbox/outbox 记录会保留，不回滚数据库结构。启用后，Local API 
 `POST /local/sessions/{key}/commands`；`attach` 与交互式 `chat` 的斜杠命令
 改由统一 Command Service 执行（`/exit` 仍在客户端处理）。启用后 cron 结果也
 经 `cron` internal origin 写入持久 outbox（稳定 job/run 幂等键），启动时恢复
-最近 24 小时内已结束但未入队的 run；关闭时 attach/chat 保持原有的客户端命令
-解析路径，cron 继续直接调用 gateway 投递。
+最近 24 小时内已结束但未入队的 run；子 Agent 完成通知经 `subagent` internal
+origin 先进入持久 inbox，再原子追加到父会话（稳定 `subagent:<batch_id>:notice`
+幂等键，父会话无 gateway binding 时回退为直接写入）；关闭时 attach/chat 保持
+原有的客户端命令解析路径，cron 继续直接调用 gateway 投递，子 Agent 通知继续
+直接写父会话。
 
 Telegram：
 
