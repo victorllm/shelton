@@ -155,11 +155,24 @@ func (g gatewayRuntime) SkillCommand(ctx context.Context, name, args string) (st
 	return g.runtime.skills.Command(name, args)
 }
 
-// gatewayRunner owns the started gateway routers for graceful shutdown and the
-// per-platform deliveries cron jobs use to report results.
+// gatewayRunner owns the started gateway routers for graceful shutdown, the
+// per-platform deliveries cron jobs use to report results on the legacy path,
+// and the outbox senders used when the control plane is enabled.
 type gatewayRunner struct {
 	routers    []*gateway.Router
 	deliveries map[gateway.Platform]*gateway.Delivery
+	senders    map[string]gateway.OutboxSender
+}
+
+// SenderForChannel implements gateway.OutboxSenderResolver. The sender wraps
+// the same Delivery used by the legacy path, so outbox retries inherit text
+// splitting and Markdown fallback. Adapter lifecycle stays with the router.
+func (g *gatewayRunner) SenderForChannel(channel string) (gateway.OutboxSender, bool) {
+	if g == nil {
+		return nil, false
+	}
+	sender, ok := g.senders[strings.ToLower(strings.TrimSpace(channel))]
+	return sender, ok
 }
 
 // Stop stops every adapter and closes session subscriptions.
@@ -206,7 +219,10 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 		return nil, nil
 	}
 
-	runner := &gatewayRunner{deliveries: make(map[gateway.Platform]*gateway.Delivery)}
+	runner := &gatewayRunner{
+		deliveries: make(map[gateway.Platform]*gateway.Delivery),
+		senders:    make(map[string]gateway.OutboxSender),
+	}
 	if cfg.Gateway.Telegram.Enabled {
 		router, delivery, err := startTelegramGateway(ctx, runtime)
 		if err != nil {
@@ -214,6 +230,7 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 		}
 		runner.routers = append(runner.routers, router)
 		runner.deliveries[gateway.PlatformTelegram] = delivery
+		runner.senders[string(gateway.PlatformTelegram)] = newDeliveryOutboxSender(string(gateway.PlatformTelegram), delivery)
 	}
 	if cfg.Gateway.Webhook.Enabled {
 		router, delivery, err := startWebhookGateway(ctx, runtime)
@@ -223,6 +240,7 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 		}
 		runner.routers = append(runner.routers, router)
 		runner.deliveries[gateway.PlatformWebhook] = delivery
+		runner.senders[string(gateway.PlatformWebhook)] = newDeliveryOutboxSender(string(gateway.PlatformWebhook), delivery)
 	}
 	if len(runner.routers) == 0 {
 		return nil, nil

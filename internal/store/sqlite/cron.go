@@ -381,6 +381,45 @@ func (s *Store) CronRuns(ctx context.Context, jobID string, limit int) ([]model.
 	return runs, nil
 }
 
+// RecoverableCronRuns returns finished execution runs that may still need
+// delivery after a restart. Only success/error/timeout runs are eligible:
+// skipped, missed and interrupted runs never execute and are not delivery
+// obligations. Callers re-enqueue them with a stable idempotency key, so runs
+// already recorded in the outbox are returned as duplicates instead of being
+// sent twice.
+func (s *Store) RecoverableCronRuns(ctx context.Context, since time.Time, limit int) ([]model.CronRun, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, job_id, session_id, started_at, ended_at, status, output, error
+		FROM cron_runs
+		WHERE ended_at IS NOT NULL AND ended_at >= ?
+		  AND status IN (?, ?, ?)
+		ORDER BY ended_at DESC, id DESC LIMIT ?`,
+		since.UTC().Unix(), string(model.CronRunSuccess), string(model.CronRunError),
+		string(model.CronRunTimeout), limit)
+	if err != nil {
+		return nil, classifyError("store.recoverable_cron_runs", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var runs []model.CronRun
+	for rows.Next() {
+		run, err := scanCronRun(rows)
+		if err != nil {
+			return nil, classifyError("store.recoverable_cron_runs", err)
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.recoverable_cron_runs", err)
+	}
+	return runs, nil
+}
+
 func scanCronJob(row interface{ Scan(...any) error }) (model.CronJob, error) {
 	var (
 		job        model.CronJob

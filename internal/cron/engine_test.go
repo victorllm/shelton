@@ -592,6 +592,95 @@ func TestEngineDeliveryIncludesFailure(t *testing.T) {
 	}
 }
 
+type deliveryRunCall struct {
+	job  model.CronJob
+	run  model.CronRun
+	text string
+}
+
+type recordingRunDeliverer struct {
+	calls []deliveryRunCall
+}
+
+func (d *recordingRunDeliverer) Deliver(_ context.Context, _, _, _, _ string) error {
+	return fmt.Errorf("legacy Deliver must not be used when RunDeliverer is available")
+}
+
+func (d *recordingRunDeliverer) DeliverRun(_ context.Context, job model.CronJob, run model.CronRun, text string) error {
+	d.calls = append(d.calls, deliveryRunCall{job: job, run: run, text: text})
+	return nil
+}
+
+func TestEngineDeliversRunIdentity(t *testing.T) {
+	t.Parallel()
+	store := newFakeEngineStore()
+	job := dueJob("job-1", engineTestBase)
+	job.Delivery = &model.CronDelivery{Platform: "telegram", ChatID: "42", ThreadID: "7"}
+	store.addJob(job)
+	executor := &recordingExecutor{run: func(context.Context, model.CronJob, string) (Execution, error) {
+		return Execution{SessionID: "sess-1", Output: "report"}, nil
+	}}
+	deliverer := &recordingRunDeliverer{}
+	engine := newEngineForTest(t, store, executor, func(options *EngineOptions) {
+		options.Deliverer = deliverer
+	})
+
+	engine.tick(context.Background())
+	waitInflight(t, engine)
+
+	if len(deliverer.calls) != 1 {
+		t.Fatalf("delivery calls = %d, want 1", len(deliverer.calls))
+	}
+	call := deliverer.calls[0]
+	runs := store.runsFor("job-1")
+	if len(runs) != 1 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if call.run.ID != runs[0].ID {
+		t.Errorf("delivered run id = %q, want %q", call.run.ID, runs[0].ID)
+	}
+	if call.run.Status != model.CronRunSuccess || call.run.SessionID != "sess-1" ||
+		call.run.Output != "report" || call.run.EndedAt == nil {
+		t.Errorf("delivered run = %+v", call.run)
+	}
+	if call.job.ID != job.ID || call.job.Delivery == nil ||
+		call.job.Delivery.Platform != "telegram" {
+		t.Errorf("delivered job = %+v", call.job)
+	}
+	if call.text != "report" {
+		t.Errorf("delivery text = %q", call.text)
+	}
+}
+
+func TestEngineRunDelivererIncludesFailure(t *testing.T) {
+	t.Parallel()
+	store := newFakeEngineStore()
+	job := dueJob("job-1", engineTestBase)
+	job.Delivery = &model.CronDelivery{Platform: "webhook", ChatID: "ci"}
+	store.addJob(job)
+	executor := &recordingExecutor{run: func(context.Context, model.CronJob, string) (Execution, error) {
+		return Execution{Output: "partial"}, fmt.Errorf("boom")
+	}}
+	deliverer := &recordingRunDeliverer{}
+	engine := newEngineForTest(t, store, executor, func(options *EngineOptions) {
+		options.Deliverer = deliverer
+	})
+
+	engine.tick(context.Background())
+	waitInflight(t, engine)
+
+	if len(deliverer.calls) != 1 {
+		t.Fatalf("delivery calls = %d, want 1", len(deliverer.calls))
+	}
+	call := deliverer.calls[0]
+	if call.run.Status != model.CronRunError || call.run.Error == "" {
+		t.Errorf("delivered run = %+v", call.run)
+	}
+	if !strings.Contains(call.text, "partial") || !strings.Contains(call.text, "boom") {
+		t.Errorf("delivery text = %q", call.text)
+	}
+}
+
 func TestEngineRecoversMissingSchedules(t *testing.T) {
 	t.Parallel()
 	store := newFakeEngineStore()

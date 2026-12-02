@@ -312,6 +312,71 @@ func TestFinishCronRunAndSetResult(t *testing.T) {
 	}
 }
 
+func TestRecoverableCronRuns(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateCronJob(t, store, cronTestJob("job-1", "one", testBaseTime))
+
+	claim := func(runID string, expectedNext, next time.Time) {
+		t.Helper()
+		run := model.CronRun{
+			ID: runID, JobID: "job-1", StartedAt: expectedNext, Status: model.CronRunRunning,
+		}
+		claimed, err := store.ClaimCronRun(ctx, "job-1", expectedNext, next, run)
+		if err != nil || !claimed {
+			t.Fatalf("claim %s = %v, %v", runID, claimed, err)
+		}
+	}
+	finish := func(runID string, status model.CronRunStatus, ended time.Time) {
+		t.Helper()
+		updated, err := store.FinishCronRun(ctx, runID, status, "output", "", "sess-1", ended)
+		if err != nil || !updated {
+			t.Fatalf("finish %s = %v, %v", runID, updated, err)
+		}
+	}
+
+	claim("run-1", testBaseTime, testBaseTime.Add(time.Minute))
+	finish("run-1", model.CronRunSuccess, testBaseTime.Add(10*time.Second))
+	claim("run-2", testBaseTime.Add(time.Minute), testBaseTime.Add(2*time.Minute))
+	finish("run-2", model.CronRunError, testBaseTime.Add(70*time.Second))
+	claim("run-3", testBaseTime.Add(2*time.Minute), testBaseTime.Add(3*time.Minute))
+	finish("run-3", model.CronRunTimeout, testBaseTime.Add(130*time.Second))
+	claim("run-4", testBaseTime.Add(3*time.Minute), testBaseTime.Add(4*time.Minute))
+	claim("run-5", testBaseTime.Add(4*time.Minute), testBaseTime.Add(5*time.Minute))
+	finish("run-5", model.CronRunSuccess, testBaseTime.Add(-time.Hour))
+	claim("run-6", testBaseTime.Add(5*time.Minute), testBaseTime.Add(6*time.Minute))
+	finish("run-6", model.CronRunSkippedOverlap, testBaseTime.Add(6*time.Minute))
+
+	runs, err := store.RecoverableCronRuns(ctx, testBaseTime, 10)
+	if err != nil {
+		t.Fatalf("RecoverableCronRuns() error = %v", err)
+	}
+	want := []string{"run-3", "run-2", "run-1"}
+	if len(runs) != len(want) {
+		t.Fatalf("runs = %+v, want %v", runs, want)
+	}
+	for i, id := range want {
+		if runs[i].ID != id {
+			t.Errorf("runs[%d] = %q, want %q", i, runs[i].ID, id)
+		}
+	}
+
+	limited, err := store.RecoverableCronRuns(ctx, testBaseTime, 2)
+	if err != nil || len(limited) != 2 || limited[0].ID != "run-3" || limited[1].ID != "run-2" {
+		t.Fatalf("limited runs = %+v, %v", limited, err)
+	}
+
+	windowed, err := store.RecoverableCronRuns(ctx, testBaseTime.Add(70*time.Second), 10)
+	if err != nil || len(windowed) != 2 || windowed[0].ID != "run-3" || windowed[1].ID != "run-2" {
+		t.Fatalf("windowed runs = %+v, %v", windowed, err)
+	}
+
+	none, err := store.RecoverableCronRuns(ctx, testBaseTime.Add(time.Hour), 10)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("future window runs = %+v, %v", none, err)
+	}
+}
+
 func TestDeleteCronJobRetainsRuns(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

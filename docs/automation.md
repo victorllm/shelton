@@ -84,8 +84,17 @@ shelton cron add report \
 ```
 
 `--deliver-platform` 支持 `telegram` 和 `webhook`；`--deliver-chat` 是目标 chat
-id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`。投递依赖
-对应 gateway 在启动时可用；不可用只记录警告。
+id，`--deliver-thread` 可选。未配置 delivery 时结果只写 `cron_runs`。
+
+`gateway.control_plane.enabled=false`（开发期默认）时，投递依赖对应 gateway
+在启动时可用，不可用只记录警告，进程退出后未投递结果不恢复。
+
+`gateway.control_plane.enabled=true` 时，cron 结果作为 `cron` internal origin
+事件交给 Gateway：系统 principal（无 scope）解析 job 级 binding，结果先写入
+持久 outbox，再由 outbox worker 经对应 adapter 发送。启动时会把最近 24 小时内
+已结束但可能未入队的 run 重新入队（同一 job/run 使用稳定幂等键，已入队的不会
+重复发送）；`skipped_overlap`、`missed`、`interrupted` 等未真正执行的 run 不会
+重跑。job 没有 delivery 时结果只保留在 `cron_runs`。
 
 ### 1.6 调度语义
 

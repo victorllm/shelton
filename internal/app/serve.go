@@ -19,6 +19,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/cron"
 	"shelton/internal/dashboard"
+	"shelton/internal/gateway"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -88,10 +89,40 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 	}()
 
+	// Durable outbound delivery belongs to the control plane. It starts after
+	// the adapters so outbox senders wrap a live Delivery, and before cron so
+	// recovered results can send immediately. While the flag is off the legacy
+	// gateway deliverer stays authoritative and no outbox worker runs.
+	var outbox *outboxRuntime
+	if runtime.cfg.Gateway.ControlPlane.Enabled {
+		var senders gateway.OutboxSenderResolver
+		if messaging != nil {
+			senders = messaging
+		}
+		outbox, err = startOutbox(ctx, runtime, senders)
+		if err != nil {
+			return model.WrapError(model.CodeUnavailable, "app.serve.outbox", err)
+		}
+		defer func() {
+			if err := stopOutbox(outbox); err != nil {
+				fmt.Fprintf(errOut, "shelton serve: outbox shutdown: %v\n", err)
+			}
+		}()
+	}
+
 	// The scheduler starts after the gateway so cron delivery targets are
 	// available, and stops before it on shutdown.
 	var deliverer cron.Deliverer
-	if messaging != nil {
+	if runtime.cfg.Gateway.ControlPlane.Enabled && runtime.cfg.Cron.Enabled {
+		internal, err := newCronInternalDeliverer(runtime)
+		if err != nil {
+			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
+		}
+		if err := recoverCronDeliveries(ctx, runtime, internal); err != nil {
+			return model.WrapError(model.CodeUnavailable, "app.serve.cron_recovery", err)
+		}
+		deliverer = internal
+	} else if messaging != nil {
 		deliverer = messaging
 	}
 	scheduler, err := startCron(ctx, runtime, deliverer)
@@ -185,6 +216,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 		defer cancel()
 		if err := stopCron(scheduler); err != nil {
 			runtime.Logger().Warn("cron shutdown",
+				observability.Component("app.serve"),
+				observability.Err(err))
+		}
+		if err := stopOutbox(outbox); err != nil {
+			runtime.Logger().Warn("outbox shutdown",
 				observability.Component("app.serve"),
 				observability.Err(err))
 		}

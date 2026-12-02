@@ -57,13 +57,13 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 	}
 	channel, err := gateway.NewLocalChannel(gateway.LocalChannelOptions{})
 	if err != nil {
-		return nil, gatewayToModelError(err)
+		return nil, gatewayToModelError("app.local_command", err)
 	}
 	principals, err := gateway.NewStorePrincipalResolver(gateway.StorePrincipalResolverOptions{
 		Store: runtime.store,
 	})
 	if err != nil {
-		return nil, gatewayToModelError(err)
+		return nil, gatewayToModelError("app.local_command", err)
 	}
 	workspace := strings.TrimSpace(runtime.cfg.Agent.Workspace)
 	bindings, err := gateway.NewStoreBindingResolver(gateway.StoreBindingResolverOptions{
@@ -80,7 +80,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		},
 	})
 	if err != nil {
-		return nil, gatewayToModelError(err)
+		return nil, gatewayToModelError("app.local_command", err)
 	}
 
 	plane := &localCommandPlane{
@@ -102,7 +102,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		State:     localCommandState{runtime: runtime},
 	})
 	if err != nil {
-		return nil, gatewayToModelError(err)
+		return nil, gatewayToModelError("app.local_command", err)
 	}
 	plane.service = service
 	return plane, nil
@@ -122,15 +122,15 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 	}
 	inbound, err := p.channel.Inbound(gateway.LocalInbound{SessionKey: key, Text: text})
 	if err != nil {
-		return localapi.CommandResponse{}, gatewayToModelError(err)
+		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 	principal, err := p.principals.Resolve(ctx, inbound.Claims, inbound.Origin)
 	if err != nil {
-		return localapi.CommandResponse{}, gatewayToModelError(err)
+		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 	binding, err := p.bindings.Resolve(ctx, principal, inbound.Origin)
 	if err != nil {
-		return localapi.CommandResponse{}, gatewayToModelError(err)
+		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 	if binding.SessionKey != inbound.Origin.Peer {
 		return localapi.CommandResponse{}, model.NewError(model.CodeForbidden,
@@ -138,7 +138,7 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 	}
 	envelope, err := gateway.NewInboundEnvelope(inbound, principal, binding)
 	if err != nil {
-		return localapi.CommandResponse{}, gatewayToModelError(err)
+		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 
 	p.gate.setPrincipal(principal.ID)
@@ -147,7 +147,7 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		context.WithValue(ctx, localCommandEffectKey{}, effect),
 		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding})
 	if err != nil {
-		return localapi.CommandResponse{}, gatewayToModelError(err)
+		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
 	}
 
 	response := localapi.CommandResponse{
@@ -440,14 +440,13 @@ func mapApprovalGatewayError(err error) error {
 	}
 }
 
-// gatewayToModelError maps gateway error codes to the model codes the local
-// HTTP layer knows how to translate. The transport stays independent of the
-// gateway package.
-func gatewayToModelError(err error) error {
+// gatewayToModelError maps gateway error codes to model codes the transport,
+// cron and outbox layers know how to translate. Callers pass their own
+// operation name so startup and request failures stay attributable.
+func gatewayToModelError(op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	const op = "app.local_command"
 	code := gateway.CodeOf(err)
 	modelCode := model.CodeInternal
 	switch code {

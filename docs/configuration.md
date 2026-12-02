@@ -377,8 +377,10 @@ gateway:
 inbox/outbox 记录会保留，不回滚数据库结构。启用后，Local API 会在
 `/local/health` 广告 `control_plane` feature 并提供
 `POST /local/sessions/{key}/commands`；`attach` 与交互式 `chat` 的斜杠命令
-改由统一 Command Service 执行（`/exit` 仍在客户端处理）。关闭时
-attach/chat 保持原有的客户端命令解析路径。
+改由统一 Command Service 执行（`/exit` 仍在客户端处理）。启用后 cron 结果也
+经 `cron` internal origin 写入持久 outbox（稳定 job/run 幂等键），启动时恢复
+最近 24 小时内已结束但未入队的 run；关闭时 attach/chat 保持原有的客户端命令
+解析路径，cron 继续直接调用 gateway 投递。
 
 Telegram：
 

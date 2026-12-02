@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -469,10 +468,16 @@ func (e *Engine) execute(ctx context.Context, job model.CronJob, run model.CronR
 		observability.SessionID(execution.SessionID),
 		slog.String("status", string(status)))
 
-	e.deliver(job, status, output, errText)
+	finished := run
+	finished.Status = status
+	finished.Output = output
+	finished.Error = errText
+	finished.SessionID = execution.SessionID
+	finished.EndedAt = &ended
+	e.deliver(job, finished)
 }
 
-func (e *Engine) deliver(job model.CronJob, status model.CronRunStatus, output, errText string) {
+func (e *Engine) deliver(job model.CronJob, run model.CronRun) {
 	if job.Delivery == nil {
 		return
 	}
@@ -483,19 +488,16 @@ func (e *Engine) deliver(job model.CronJob, status model.CronRunStatus, output, 
 			slog.String("platform", job.Delivery.Platform))
 		return
 	}
-	text := strings.TrimSpace(output)
-	if errText != "" {
-		if text != "" {
-			text += "\n\n"
-		}
-		text += fmt.Sprintf("cron job %q failed (%s): %s", job.Name, status, errText)
-	}
-	if text == "" {
-		text = fmt.Sprintf("cron job %q finished with status %s", job.Name, status)
-	}
+	text := DeliveryText(job, run.Status, run.Output, run.Error)
 	ctx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
 	defer cancel()
-	if err := e.deliverer.Deliver(ctx, job.Delivery.Platform, job.Delivery.ChatID, job.Delivery.ThreadID, text); err != nil {
+	var err error
+	if runDeliverer, ok := e.deliverer.(RunDeliverer); ok {
+		err = runDeliverer.DeliverRun(ctx, job, run, text)
+	} else {
+		err = e.deliverer.Deliver(ctx, job.Delivery.Platform, job.Delivery.ChatID, job.Delivery.ThreadID, text)
+	}
+	if err != nil {
 		e.logger.Warn("cron delivery failed",
 			observability.Component("cron"),
 			slog.String("job_id", job.ID),

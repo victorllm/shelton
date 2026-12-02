@@ -125,7 +125,9 @@
   必须经反向代理 TLS。
 - gateway 默认拒绝未知用户/群组；未知群组静默丢弃。
 - 配对码 1h TTL、限流/锁定；`pairing list` 不显示码。
-- 投递失败有有界重试；没有持久 outbox/离线队列，进程退出后未投递结果不恢复。
+- `gateway.control_plane.enabled=false` 时投递失败只有有界重试，没有持久
+  outbox，进程退出后未投递结果不恢复；启用控制面后 cron 结果走持久 outbox
+  并支持启动恢复（最近 24 小时、单次最多 500 条）。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent
