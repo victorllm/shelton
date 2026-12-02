@@ -111,6 +111,7 @@ make soak       # 10 分钟缩放 soak
 make release    # 五平台归档 + SHA256SUMS
 make release-smoke
 make deploy-smoke
+make upgrade-smoke
 make docker
 ```
 

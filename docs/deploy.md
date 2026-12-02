@@ -278,7 +278,7 @@ cp "$(command -v shelton)" ~/.local/bin/shelton.prev
 shelton backup --out ~/shelton-pre-upgrade.tar.gz
 
 # 安装新版本（也可以 curl 下载）
-bash install.sh --version v1.1.0
+bash install.sh --version v1.0.0
 
 # 再次检查后启动
 shelton doctor
@@ -376,20 +376,23 @@ shelton doctor --connectivity
 
 ## 8. 验收与发布门禁
 
-本机（Linux/amd64，systemd user manager）已执行：
+本机（Linux/amd64，systemd user manager）已执行（v1.0.0，2026-12-02）：
 
 ```bash
-make release
-make deploy-smoke
+make release VERSION=v1.0.0
+DEPLOY_SMOKE_VERSION=v1.0.0 make deploy-smoke
+UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke
 ```
 
 `deploy-smoke` 使用临时 profile 与临时二进制目录，从 release 归档安装，
 校验错误 checksum 会被拒绝；随后运行 `doctor`、用 `systemd-run --user`
 启动 `serve`、SIGKILL 主进程并确认 systemd 以新 PID 重启、备份并恢复 profile。
-结果：
+`upgrade-smoke` 先安装上一版本，再覆盖安装 v1.0.0，验证配置、`.env` 与
+记忆逐字节保留，并再次执行备份/恢复。结果：
 
 ```
 deploy-smoke: PASS (linux/amd64)
+upgrade-smoke: PASS (linux/amd64, v0.9.0-upgrade-smoke -> v1.0.0)
 ```
 
 仍需在发布前人工执行的门禁：

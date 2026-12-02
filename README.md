@@ -10,10 +10,11 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M4-02 已完成，M4-03 文档完整化**（2026-12-02）。M2 是 MVP 切割
-线；M3 增加 Docker/SSH 后端、Anthropic/Responses、fallback、Dashboard、Skills
-Hub、Curator、Checkpoint；M4 增加跨平台发布、安装器和常驻部署。发布前仍需在
-真实 Docker/macOS/Windows/干净 VM 上完成门禁，见 [docs/limitations.md](./docs/limitations.md)。
+当前状态：**M0–M4-05 已完成，v1.0.0 发布材料已准备**（2026-12-02）。M2 是 MVP
+切割线；M3 增加 Docker/SSH 后端、Anthropic/Responses、fallback、Dashboard、
+Skills Hub、Curator、Checkpoint；M4 增加跨平台发布、安装器、常驻部署、完整
+文档、性能与故障演练、v1.0 发布清单。发布前仍需在真实 Docker/macOS/Windows/
+干净 VM 上完成门禁，见 [docs/limitations.md](./docs/limitations.md)。
 
 ## 能做什么
 
@@ -59,6 +60,14 @@ bash install.sh --home /srv/shelton --bin-dir /usr/local/bin
 `install.sh` 只接受 HTTPS/`file://`，默认校验 `SHA256SUMS`，用严格成员白名单
 解包；创建 0700 目录和 0600 文件，不覆盖已有 `config.yaml`/`.env`，安装后运行
 `version`、`config check` 和首次 `doctor`。不会自动启动服务。
+
+升级时先备份，再用相同方式覆盖安装；配置、`.env`、记忆与数据库会保留：
+
+```bash
+shelton backup --out ~/shelton-pre-v1.0.0.tar.gz
+bash install.sh --version v1.0.0
+shelton doctor
+```
 
 从源码构建：
 
@@ -325,6 +334,10 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md) | Webhook 签名与状态码 |
 | [docs/m3-gate-report.md](./docs/m3-gate-report.md) | M3 门禁方法与结果 |
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
+| [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
+| [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
+| [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
+| [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
 
 ### 开发
 
@@ -394,7 +407,8 @@ make m3-gate      # M3 集成门禁
 make m4-gate      # M4 性能与故障演练（约 90 秒）
 make release      # 五平台归档 + SHA256SUMS
 make release-smoke
-make deploy-smoke # Linux
+make deploy-smoke # 干净安装、systemd 重启、备份/恢复
+make upgrade-smoke # 升级并验证配置/.env/记忆保留
 make soak         # 默认 10 分钟
 ```
 
@@ -420,4 +434,5 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 
 ## 许可证
 
-仓库当前**没有** LICENSE 文件；在添加许可证前，默认保留所有权利。
+v1.0.0 经维护者确认**不添加** LICENSE 文件；默认保留所有权利。第三方依赖
+仍按各自许可证授权，详见 `go.mod`/`go.sum` 与依赖仓库。

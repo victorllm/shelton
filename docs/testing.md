@@ -48,6 +48,9 @@ make release-smoke
 # Linux 部署 smoke：file:// 安装、systemd 重启、备份恢复
 make deploy-smoke
 
+# 升级 smoke：上一版本 → v1.0.0，配置/.env/记忆保留 + 备份恢复
+UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke
+
 # soak：默认 10 分钟
 make soak
 ```
@@ -196,6 +199,7 @@ go test ./cmd/shelton -run 'Checkpoint|Skills' -count=1 -v
 | Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
+| 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |
 | 72h soak | `make soak SOAK_DURATION=72h ...` |
 | 部署 | 干净 VM/容器、systemd reboot、macOS launchd、Docker Compose |
 

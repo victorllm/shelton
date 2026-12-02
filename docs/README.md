@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 适用版本：M0–M4-04（2026-12-02）。本页是文档入口；README 提供最短上手路径，
-> 本目录提供完整参考、运维手册和开发约定。
+> 适用版本：M0–M4-05，v1.0.0（2026-12-02）。本页是文档入口；README 提供最短
+> 上手路径，本目录提供完整参考、运维手册和开发约定。
 
 ## 1. 第一次使用
 
@@ -14,6 +14,7 @@
 | [troubleshooting.md](./troubleshooting.md) | 常见错误、日志、锁、数据库、provider、gateway、权限 |
 | [faq.md](./faq.md) | 常见问题与设计取舍 |
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
+| [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 
 ## 2. 使用手册
 
@@ -37,9 +38,11 @@
 | 文档 | 内容 |
 |---|---|
 | [security.md](./security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
+| [../SECURITY.md](../SECURITY.md) | 漏洞报告、支持版本与安全范围 |
 | [limitations.md](./limitations.md) | v1.0 前的已知限制与发布门禁 |
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
+| [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
 | [windows.md](./windows.md) | Windows 原生限制与 WSL2 验收 |
 
 ## 4. 开发与贡献
@@ -49,6 +52,7 @@
 | [development.md](./development.md) | 环境、目录、依赖规则、质量门禁、扩展点 |
 | [testing.md](./testing.md) | 自动化 demo、测试覆盖与手工验收 |
 | [ARCH.md](../ARCH.md) | 当前实现的架构总结 |
+| [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录 |
 | [design.md](../design.md) | 架构、数据模型与安全模型的唯一事实来源 |
 | [PLAN.md](../PLAN.md) | 任务状态、验收标准与进度日志 |
 | [CLAUDE.md](../CLAUDE.md) | Claude Code 在本仓库的工作约定 |

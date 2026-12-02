@@ -163,9 +163,14 @@ Windows 原生冒烟若在 CI 中失败，发布前必须至少按 `windows.md` 
 
 ## 7. 发布检查清单
 
+v1.0.0 的完整清单与发布日步骤见
+[v1-release-checklist.md](./v1-release-checklist.md)。通用门禁：
+
 - [ ] 干净 checkout，tag 已创建并推送。
 - [ ] `make check` 通过；`make release-smoke` 在目标平台通过。
 - [ ] `make release` 产出五个归档与 `SHA256SUMS`，`sha256sum -c` 通过。
+- [ ] 干净 profile 安装：`make deploy-smoke`。
+- [ ] 升级保留配置/记忆：`make upgrade-smoke`。
 - [ ] 可选：`make release-sign`，验证 `SHA256SUMS.asc`。
 - [ ] 可选：在有 Docker 的主机 `make docker`，用 `docker run ... version`
       与一次 `chat -q` 冒烟。
@@ -180,4 +185,5 @@ Windows 原生冒烟若在 CI 中失败，发布前必须至少按 `windows.md` 
   首次发布前需人工确认 distroless 运行时与挂载权限。
 - 交叉编译产物无法在 Linux 开发机上原生执行；macOS/Windows 的运行时验证
   依赖 CI runner 或人工机器。
-- 归档不含 LICENSE（项目尚未添加 LICENSE，见 `CLAUDE.md` D2）。
+- 归档不含 LICENSE：v1.0.0 经维护者确认不添加 LICENSE（保留所有权利，
+  2026-12-02）。第三方依赖仍按各自许可证授权。
