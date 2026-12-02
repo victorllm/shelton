@@ -437,7 +437,9 @@ func TestGatewayBindingValidationRejectsUnsafeRecords(t *testing.T) {
 		{"empty key", func(b *model.GatewayBinding) { b.SessionKey = "" }},
 		{"bad mode", func(b *model.GatewayBinding) { b.Mode = "shared" }},
 		{"bad status", func(b *model.GatewayBinding) { b.Status = "deleted" }},
-		{"non-utc", func(b *model.GatewayBinding) { b.CreatedAt = time.Now() }},
+		{"non-utc", func(b *model.GatewayBinding) {
+			b.CreatedAt = time.Now().In(time.FixedZone("offset", 3600))
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
