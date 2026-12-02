@@ -22,7 +22,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate soak release release-sign release-smoke deploy-smoke docker
+.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate m4-gate soak release release-sign release-smoke deploy-smoke docker
 
 all: check
 
@@ -64,6 +64,9 @@ mvp-demo:
 
 m3-gate:
 	bash scripts/m3-gate.sh
+
+m4-gate:
+	bash scripts/m4-gate.sh
 
 release:
 	bash scripts/release.sh --version "$(VERSION)" --commit "$(COMMIT)" --date "$(DATE)"

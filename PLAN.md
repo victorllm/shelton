@@ -5,7 +5,7 @@
 - 日期：2026-12-01
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M5（v1.1）计划已追加但尚未开始，下一步为 M4-04 性能、稳定性与崩溃恢复演练
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M5（v1.1）计划已追加但尚未开始，下一步为 M4-05 v1.0 发布清单
 
 ---
 
@@ -903,7 +903,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 #### M4-04 性能、稳定性与崩溃恢复演练
 
-- [ ] 状态：todo
+- [x] 状态：done（2026-12-02）
 - 依赖：M4-01
 - 设计依据：design.md §23、§4.3
 - 内容：
@@ -913,6 +913,21 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 - 产出：benchmark + 故障演练报告。
 - 验收：空闲内存 < 80MB；无严重泄漏；恢复流程有效。
 - 预估：2d
+- 完成备注（2026-12-02）：新增 `internal/store/sqlite/m4_bench_test.go`
+  （100 会话搜索 benchmark、200 次 append 延迟、`SQLITE_FULL` 恢复、损坏 DB
+  fail-closed）、`internal/ctxmgr/m4_bench_test.go`（估算/压缩规划）与
+  `cmd/shelton/m4_gate_test.go`（真实二进制冷启动/RSS/100 会话/8 并行工具、
+  provider 全挂、webhook 回调断网、DB 损坏 + 备份恢复）；新增
+  `scripts/m4-gate.sh` 与 `make m4-gate`（含既有 kill -9 测试和 60s soak）。
+  实测：冷启动 42ms（目标 <300ms）、空闲 RSS 21.4 MiB（目标 <80MB）、100
+  空闲会话 30.4 MiB/317 goroutines、8 个并行 `sleep 1` 工具 1.02s、SQLite
+  append P50 0.41ms/P95 0.86ms（目标 <5ms）、搜索 ASCII/trigram/LIKE
+  5.23/5.71/0.29ms、60s soak 120 turns/0 失败、WAL 0；所有故障演练通过，
+  未发现需要修复的生产代码性能问题。已知限制：运行时 session actor 无
+  LRU/空闲淘汰（设计 LRU 128/45 分钟未实现），内存随不同 key 数增长
+  （100 key 约 +9 MiB）；磁盘满用 SQLite 页数限制模拟；Telegram 断网与 72h
+  soak 仍为发布门禁。验证：`make m4-gate` PASS、`make check`、Markdown
+  链接/围栏检查；报告见 `docs/m4-perf-report.md`；下一步 M4-05。
 
 #### M4-05 v1.0 发布清单
 
@@ -1412,6 +1427,7 @@ make check
 | 2026-12-02 | M4 | M4-01 跨平台构建与打包 | done | 新增 `scripts/release.sh`：`CGO_ENABLED=0` 交叉编译 linux/darwin amd64+arm64 与 windows/amd64，`-trimpath -buildvcs=false` + `-ldflags` 注入 version/commit/date；Unix 确定性 tar.gz（`gzip -n`/固定 mtime/0755）、Windows zip（zip 或 python3 回退）、`SHA256SUMS` 自检、可选 GPG `SHA256SUMS.asc`、可选 Docker 构建；同一 commit/日期重复构建五归档校验和完全一致。新增 `TestReleaseSmoke`（按发布参数构建当前平台二进制，校验 version 输出并完成回环 fake provider 最小对话与 SQLite 落盘）与 `make release/release-sign/release-smoke/docker`；`main.go` 嵌入 `time/tzdata` 以支持 Windows/distroless 的 IANA cron 时区；新增 Dockerfile（golang:1.25-bookworm → distroless/static nonroot，`/data` 卷）与 `.dockerignore`。CI 新增 `package`（五归档 + checksum）与 `smoke`（Ubuntu/macOS 必过、Windows best-effort）；新增 `release.yml`（`v*` tag → `make check` → GitHub Release 上传 + GHCR 推送）。新增 `docs/release.md`、`docs/windows.md`，README 增加发布章节。验证：Linux 本机 release 归档解包运行与最小对话通过、GPG 临时密钥签名验证通过、五平台 ELF/Mach-O/PE32+ 构建与 Windows/darwin 测试二进制交叉编译通过；`make check`、未缓存 race 通过。偏差/发布门禁：本机无 Wine/qemu/macOS/Windows/WSL 与 Docker daemon，非 Linux 运行时验收依赖 GitHub macOS/Windows runner（Windows best-effort）或人工 WSL；Docker 镜像未在本机构建/运行；下一步 M4-02 |
 | 2026-12-02 | M4 | M4-02 安装与常驻部署 | done | `install.sh` 支持 release 下载安装（`--version`/`latest`/`--base-url`/`--archive`），只接受 HTTPS 或 `file://`，按 `SHA256SUMS`/`--sha256` 校验，归档成员仅允许 `shelton`、`config.example.yaml`、`.env.example` 并拒绝符号链接/路径穿越；创建 0700 profile、0600 配置，保留已有配置，安装后运行 `version`、`config check`、首次 `doctor`。`scripts/release.sh` 将两个模板加入五平台归档，release workflow 上传 `install.sh`。新增 `internal/store/sqlite/backup.go`、`internal/app/backup.go` 与 `shelton backup|restore`：`VACUUM INTO` 快照 + manifest，归档含 state.db/config/SOUL/memories/skills/skill-bundles，排除 `.env`、checkpoint、artifacts、logs、gateway、run、curator 与 SQLite sidecar；恢复先校验路径/manifest/schema/SQLite，再移走现有托管数据到 `backups/pre-restore-<UTC>`，要求 `--yes`，备份/恢复持有 profile 锁。新增 systemd 用户 unit、launchd plist、Docker Compose 示例与 `docs/deploy.md`；新增 `scripts/deploy-smoke.sh`/`make deploy-smoke`，用 `file://` release 安装、拒绝篡改归档、校验权限与 doctor、以 `systemd-run --user` 启动 serve 后 SIGKILL 并确认新 PID 重启、备份恢复；Linux/amd64 输出 `deploy-smoke: PASS`。验证：`make check`、未缓存 race、五平台交叉编译、五归档 `sha256sum -c`、归档解包运行与 GPG 签名通过。偏差/发布门禁：本机无 Docker daemon、macOS、Windows 与干净 VM，真实 systemd reboot、launchd、Compose、干净 VM 安装与 Windows 原生服务需发布前人工验收；下一步 M4-03 |
 | 2026-12-02 | M4 | M4-03 用户与开发者文档 | done | 新增 `docs/getting-started.md`、`configuration.md`、`providers.md`、`tools.md`、`memory.md`、`skills.md`、`automation.md`、`gateways.md`、`security.md`、`troubleshooting.md`、`faq.md`、`migration.md`、`development.md`、`testing.md`、`limitations.md` 与 `docs/README.md` 索引；重写 `README.md`（状态、5 分钟快速开始、安装、命令表、配置要点、文档导航、安全默认值、开发/测试、限制）与 `ARCH.md`（当前架构速览，更新到 M4-02）；明确标注 webhook loopback 未强制、预算不硬停止、Dashboard 写边界、checkpoint/SSH 限制和发布前门禁；Markdown 相对链接与代码围栏检查通过；验证 `make check`；下一步 M4-04 |
+| 2026-12-02 | M4 | M4-04 性能、稳定性与崩溃恢复演练 | done | 新增 `internal/store/sqlite/m4_bench_test.go`：100 会话 × 10 消息 fixture 的 ASCII FTS/trigram/短 CJK LIKE 搜索 benchmark、200 次 append 延迟、用 `PRAGMA max_page_count` 触发真实 `SQLITE_FULL` 并验证类型化错误/恢复/`quick_check`、损坏 DB `Open` fail-closed 且不改写文件；新增 `internal/ctxmgr/m4_bench_test.go`（200 条消息估算与压缩规划）；新增 `cmd/shelton/m4_gate_test.go`（`SHELTON_M4_GATE=1` opt-in，Windows skip）：真实二进制冷启动到 `/healthz`、`/proc` RSS、100 会话、8 个并行 `sleep 1` terminal 调用、provider 503 全挂与恢复、webhook 回调断网与恢复、DB 损坏后 `doctor`/`serve` fail-closed + `restore --yes` + `chat -q` 恢复；新增 `scripts/m4-gate.sh`、`make m4-gate`，串联 M4 测试、既有 kill -9 测试、存储故障测试、benchmark 与 60s soak。实测（4 vCPU Linux）：冷启动 42ms（目标 <300ms）、空闲 RSS 21.4 MiB（目标 <80MB）、100 空闲会话 30.4 MiB/317 goroutines、100 turns/1.32s、8 并行工具 1.02s（串行约 8s）、SQLite append P50 0.41ms/P95 0.86ms、搜索 ASCII 5.23ms/trigram 5.71ms/LIKE 0.29ms、`EstimateMessages` 157µs、`PlanCompaction` 27µs、60s soak 120 turns/0 失败/WAL 0；所有故障演练通过，未修改生产代码。新增 `docs/m4-perf-report.md` 并更新 `docs/README.md`/`README.md`/`docs/testing.md`/`docs/limitations.md`。偏差：session actor 无 LRU/空闲淘汰（100 key 约 +9 MiB，1000 key 会超 80MB 目标）；磁盘满为 SQLite 模拟而非真实 ENOSPC；Telegram 网络故障与 72h soak 仍为发布门禁。验证：`make m4-gate` PASS、`make check`、Markdown 链接/围栏检查；下一步 M4-05 |
 
 ---
 

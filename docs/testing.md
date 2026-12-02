@@ -38,6 +38,10 @@ make mvp-demo
 # checkpoint、压缩估算
 make m3-gate
 
+# M4 性能与故障演练：冷启动、RSS、100 会话、并行工具、provider/gateway/
+# 数据库故障、SQLITE_FULL、kill -9、benchmark、60s soak（约 90 秒）
+make m4-gate
+
 # 当前平台版本注入 + 最小对话
 make release-smoke
 
@@ -49,7 +53,9 @@ make soak
 ```
 
 这些 demo 不需要真实 API key。`make m3-gate` 在无 Docker daemon 时使用 fake
-docker CLI；真实容器集成测试会 skip。
+docker CLI；真实容器集成测试会 skip。`make m4-gate` 的结果与方法记录在
+[m4-perf-report.md](./m4-perf-report.md)；真实二进制测试通过
+`SHELTON_M4_GATE=1` opt-in（`make check` 保持快速），Windows 上 skip。
 
 ## 3. 分层测试
 
@@ -70,6 +76,11 @@ go test ./cmd/shelton -run TestM2 -count=1 -v
 
 # M3 gate demo
 go test ./cmd/shelton -run TestM3 -count=1 -v
+
+# M4 性能/故障演练（opt-in）与 benchmark
+SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
+go test ./internal/store/sqlite -run '^$' -bench '^BenchmarkM4' -benchmem
+go test ./internal/ctxmgr -run '^$' -bench '^BenchmarkM4' -benchmem
 ```
 
 CLI E2E 会：
@@ -184,6 +195,7 @@ go test ./cmd/shelton -run 'Checkpoint|Skills' -count=1 -v
 | SSH | `SHELTON_SSH_TEST_*`（host/port/user/key/known_hosts/workspace） |
 | Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
+| M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
 | 72h soak | `make soak SOAK_DURATION=72h ...` |
 | 部署 | 干净 VM/容器、systemd reboot、macOS launchd、Docker Compose |
 
@@ -247,6 +259,8 @@ JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
 ## 7. 已知盲区
 
 - 自动化测试不验证真实模型质量、真实缓存命中率或真实网络故障。
+- M4 磁盘满用 SQLite `max_page_count` 触发 `SQLITE_FULL`，不是真实磁盘 ENOSPC；
+  M4 gateway 断网只覆盖 Webhook 回调，Telegram 网络故障未自动演练。
 - fake Docker 验证参数和命令路径，不验证内核隔离。
 - 本机无 sshd 时 SSH 真实集成未执行。
 - Windows 只做交叉编译和部分测试；进程树清理、PTY、Unix socket 行为不同。

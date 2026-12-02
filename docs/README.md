@@ -1,6 +1,6 @@
 # Shelton 文档
 
-> 适用版本：M0–M4-03（2026-12-02）。本页是文档入口；README 提供最短上手路径，
+> 适用版本：M0–M4-04（2026-12-02）。本页是文档入口；README 提供最短上手路径，
 > 本目录提供完整参考、运维手册和开发约定。
 
 ## 1. 第一次使用
@@ -62,6 +62,7 @@
 | [m2-mvp-demo.md](./m2-mvp-demo.md) | M2 真实二进制 MVP demo |
 | [m2-soak-report.md](./m2-soak-report.md) | Soak 方法、10 分钟结果与 72h 门禁 |
 | [m3-gate-report.md](./m3-gate-report.md) | M3 集成门禁、测量与验收映射 |
+| [m4-perf-report.md](./m4-perf-report.md) | M4-04 性能基线、故障演练与已知限制 |
 | [m2-cron.md](./m2-cron.md) | Cron 详细配置、调度语义与限制 |
 | [m2-subagent.md](./m2-subagent.md) | 子 Agent 隔离、结果回传与取消 |
 | [m2-telegram-gateway.md](./m2-telegram-gateway.md) | Telegram 详细配置与验收 |

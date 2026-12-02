@@ -324,6 +324,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md) | Telegram 验收 |
 | [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md) | Webhook 签名与状态码 |
 | [docs/m3-gate-report.md](./docs/m3-gate-report.md) | M3 门禁方法与结果 |
+| [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 
 ### 开发
 
@@ -390,6 +391,7 @@ make check        # 全部质量门禁
 
 make mvp-demo     # M2 demo
 make m3-gate      # M3 集成门禁
+make m4-gate      # M4 性能与故障演练（约 90 秒）
 make release      # 五平台归档 + SHA256SUMS
 make release-smoke
 make deploy-smoke # Linux
@@ -408,6 +410,8 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 - `agent.max_tokens_per_turn`/`max_cost_per_session_usd` 不硬停止。
 - Checkpoint 默认关闭，只覆盖前台文件/terminal 改动；依赖系统 `git`，SSH 后端
   不可用。
+- 运行时会话 actor 不淘汰（设计中的 LRU 128/45 分钟未实现）；内存随不同
+  session key 数量增长，长期高频创建新 key 需定期重启。
 - 发布/部署的 macOS、Windows、真实 Docker、干净 VM、72h soak 与真实 Telegram
   验收仍列为发布前门禁。
 

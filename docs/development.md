@@ -106,6 +106,7 @@ make check      # fmt-check + vet + test + test-race + build
 
 make mvp-demo   # M2 MVP demo
 make m3-gate    # M3 集成门禁
+make m4-gate    # M4 性能、稳定性与崩溃恢复演练
 make soak       # 10 分钟缩放 soak
 make release    # 五平台归档 + SHA256SUMS
 make release-smoke
