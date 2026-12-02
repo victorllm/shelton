@@ -22,7 +22,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo soak
+.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate soak
 
 all: check
 
@@ -61,6 +61,9 @@ check: fmt-check vet test test-race build
 
 mvp-demo:
 	bash scripts/mvp-demo.sh
+
+m3-gate:
+	bash scripts/m3-gate.sh
 
 soak:
 	SOAK_DURATION="$(SOAK_DURATION)" SOAK_INTERVAL="$(SOAK_INTERVAL)" \
