@@ -48,5 +48,10 @@ v1.2.1 与 v1.2.0 的数据和配置完全兼容；需要回滚时安装 v1.2.0 
 - `go test ./internal/store/sqlite -count=1`、`go test -race
   ./internal/store/sqlite -count=1`、`GOOS=windows GOARCH=amd64 go build ./...`
   与 `make check` 通过。
+- `UPGRADE_SMOKE_NEW_VERSION=v1.2.1 make upgrade-smoke` PASS
+  （v0.9.0-upgrade-smoke → v1.2.1，配置/`.env`/记忆保留）与
+  `DEPLOY_SMOKE_VERSION=v1.2.1 make deploy-smoke` PASS（安装、systemd
+  SIGKILL 后重启、备份/恢复）。
 - v1.2.1 发布 workflow 在发布前于 `windows-latest` 运行
-  `TestReleaseSmoke`；结果见 GitHub Actions。
+  `TestReleaseSmoke`；run 47130479558 的 verify、verify-windows、publish
+  与 Docker 全部成功。
