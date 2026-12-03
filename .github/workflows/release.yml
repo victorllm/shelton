@@ -32,9 +32,31 @@ jobs:
       - name: Check
         run: make check
 
+  verify-windows:
+    name: Verify release smoke (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # v1.2.0 shipped a Windows binary that could not open its SQLite
+      # database (file:C:/... was parsed with the drive as a URI authority).
+      # CI caught it only after the release was public; gate publishing on
+      # this smoke so a broken Windows artifact cannot be released again.
+      - name: Version and minimal conversation smoke
+        run: go test ./cmd/shelton -run '^TestReleaseSmoke$' -count=1 -v
+
   publish:
     name: Build and publish release assets
-    needs: verify
+    needs: [verify, verify-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -71,7 +93,7 @@ jobs:
 
   docker:
     name: Build and publish Docker image
-    needs: verify
+    needs: [verify, verify-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
