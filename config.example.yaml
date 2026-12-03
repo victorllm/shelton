@@ -3,6 +3,10 @@
 # Copy to $SHELTON_HOME/config.yaml (default ~/.shelton/config.yaml) and edit.
 # Secrets belong in $SHELTON_HOME/.env, not in this file.
 # Environment references use ${VAR}; they are expanded before YAML decoding.
+# Quote path values with YAML single quotes (for example
+# '${SHELTON_HOME}/logs/shelton.log'). On Windows the expanded home contains
+# backslashes such as C:\Users\..., and \U inside a double-quoted scalar is an
+# invalid YAML escape.
 
 config_version: 1
 profile: default
@@ -12,7 +16,7 @@ server:
   # directory. `shelton serve --listen tcp://127.0.0.1:PORT` instead requires a
   # random bearer token, written to <profile>/run/api.token (0600) unless
   # --token-file is given. Only loopback addresses are accepted.
-  socket: "${SHELTON_HOME}/run/shelton.sock"
+  socket: '${SHELTON_HOME}/run/shelton.sock'
   # The web dashboard shares this listener: /dashboard/ is public static UI and
   # /local/dashboard/ requires the bearer token. Browsers need the loopback TCP
   # mode (`--listen tcp://127.0.0.1:PORT`); the token file is 0600.
@@ -261,7 +265,7 @@ mcp:
   #  filesystem:
   #    enabled: false
   #    command: npx
-  #    args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
+  #    args: ["-y", "@modelcontextprotocol/server-filesystem", '${HOME}/notes']
   #    env:
   #      MCP_LOG_LEVEL: info
   #    timeout_seconds: 60        # per request; 0 uses the 60s default
@@ -279,16 +283,16 @@ security:
   # File tools refuse to read or write these paths. Relative entries resolve
   # against the workspace; ~ and ${VAR} are expanded.
   protected_paths:
-    - "${SHELTON_HOME}/.env"
-    - "${SHELTON_HOME}/config.yaml"
-    - "${SHELTON_HOME}/memories"
+    - '${SHELTON_HOME}/.env'
+    - '${SHELTON_HOME}/config.yaml'
+    - '${SHELTON_HOME}/memories'
     - "~/.ssh"
     - "/etc"
 
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
+  file: '${SHELTON_HOME}/logs/shelton.log'
   # Base path for the JSONL audit trail. The directory and file-name prefix are
   # used for daily files: logs/audit.jsonl -> logs/audit-YYYY-MM-DD.jsonl.
-  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+  audit_file: '${SHELTON_HOME}/logs/audit.jsonl'

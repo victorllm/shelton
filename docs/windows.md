@@ -1,6 +1,7 @@
 # Windows 支持与限制
 
-> 适用版本：M4-01（2026-12-02）。Windows 构建为“尽力支持”（best effort）；
+> 适用版本：M4-01（2026-12-02）；M6-05（2026-12-03）修复配置样例的 Windows
+> 路径插值并恢复 CI 原生冒烟。Windows 构建为“尽力支持”（best effort）；
 > 完整功能的推荐运行方式是 WSL2。跨平台构建与发布流程见
 > [`release.md`](./release.md)。
 
@@ -8,7 +9,7 @@
 
 | 能力 | Windows 原生 | WSL2 |
 |---|---|---|
-| 构建/启动、`version`、最小对话 | 支持，CI 原生冒烟（best-effort） | 支持 |
+| 构建/启动、`version`、最小对话 | 支持，CI 原生冒烟（必过） | 支持 |
 | `chat` 行式 REPL、`serve`/`attach` | 支持；`serve` 使用回环 TCP | 支持；Unix socket 或 TCP |
 | 文件工具、记忆、技能、cron、gateway | 支持，路径/权限语义不同 | 与 Linux 相同 |
 | `terminal`/`process` | 通过 `cmd.exe /C`，进程树终止受限 | 完整支持 |
@@ -58,6 +59,10 @@ shelton attach --server http://127.0.0.1:8787 `
 - 创建符号链接通常需要开发者模式或管理员权限；`PathGuard` 会解析已存在的链接。
 - POSIX 权限位在 Windows 上只能部分模拟；`0600`/`0700` 的实际保护由 ACL 决定。
   原子写（临时文件 + rename）仍可用。
+- `config.yaml` 中引用 `${VAR}` 的路径值请使用 YAML 单引号，例如
+  `'${SHELTON_HOME}/logs/shelton.log'`。Windows home 形如 `C:\Users\...`，
+  双引号标量会把 `\U` 当作 YAML 转义并导致解析失败；`config.example.yaml`
+  与文档示例已统一使用单引号。
 - 超过 260 字符的路径需要启用 Windows LongPathsEnabled，或在
   `git config --system core.longpaths true` 后使用 checkpoint。建议把 workspace
   放在较短的路径下。
@@ -160,8 +165,8 @@ WSL2 默认启用 localhost 转发，Windows 浏览器打开
 6. 如需 `serve`，使用第 2.2 节的回环 TCP 命令。
 
 CI 在 `windows-latest` 上自动执行 `TestReleaseSmoke`（版本 + 最小对话），
-但标记为 best-effort。发布前若该 job 失败，至少完成一次上述 WSL 验收并在发布
-记录中注明。
+该 job 为必过项。若失败，先修复回归；确认属于已知平台限制时，记录原因并至少
+完成一次上述 WSL 验收。
 
 ## 5. 已知缺口（后续任务）
 

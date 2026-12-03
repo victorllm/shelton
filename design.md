@@ -3297,7 +3297,7 @@ profile: default
 
 server:
   # serve 模式监听本地 Unix socket；默认不监听 TCP
-  socket: "${SHELTON_HOME}/run/shelton.sock"
+  socket: '${SHELTON_HOME}/run/shelton.sock'
   auto_start: false
 
 model:
@@ -3424,8 +3424,8 @@ security:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
-  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+  file: '${SHELTON_HOME}/logs/shelton.log'
+  audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
 ```
 
 ---

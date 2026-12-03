@@ -198,7 +198,7 @@ providers:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
+  file: '${SHELTON_HOME}/logs/shelton.log'
 `, server.URL)
 	writeE2EFile(t, filepath.Join(home, "config.yaml"), config, 0o600)
 	envFile := filepath.Join(home, ".env")

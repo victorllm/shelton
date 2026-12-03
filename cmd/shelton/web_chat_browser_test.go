@@ -642,7 +642,7 @@ gateway:
 logging:
   level: warn
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
+  file: '${SHELTON_HOME}/logs/shelton.log'
 `, providerURL, workspace, enabled)
 	writeE2EFile(t, filepath.Join(home, "config.yaml"), config, 0o600)
 	writeE2EFile(t, filepath.Join(home, ".env"), "E2E_API_KEY="+e2eAPIKey+"\n", 0o600)

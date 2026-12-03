@@ -85,6 +85,10 @@ SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
 
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
+
+# Windows 路径插值回归：config.example.yaml 在 C:\Users\... home 下可解析
+go test ./internal/config -run TestExampleConfigLoadsWithWindowsStyleHome -count=1 -v
+
 go test ./internal/store/sqlite -run '^$' -bench '^BenchmarkM4' -benchmem
 go test ./internal/ctxmgr -run '^$' -bench '^BenchmarkM4' -benchmem
 ```
@@ -253,6 +257,7 @@ principal/inbox/outbox/payload 与具体敏感 id）。
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
+| Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |
 | 72h soak | `make soak SOAK_DURATION=72h ...` |
 | 部署 | 干净 VM/容器、systemd reboot、macOS launchd、Docker Compose |

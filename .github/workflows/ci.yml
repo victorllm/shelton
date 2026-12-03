@@ -126,19 +126,16 @@ jobs:
     name: Release smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.best_effort }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            best_effort: false
           - os: macos-latest
-            best_effort: false
-          # Windows is best-effort until the native process-group limitations
-          # are fixed; see docs/windows.md.
+          # Windows smoke covers build/version/minimal chat. Native shell
+          # process-group limitations are documented in docs/windows.md and do
+          # not affect this test.
           - os: windows-latest
-            best_effort: true
 
     steps:
       - name: Checkout

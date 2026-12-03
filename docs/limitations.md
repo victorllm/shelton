@@ -1,6 +1,6 @@
 # 已知限制
 
-> 本页对应当前代码（v1.1.0 已发布；v1.2 的 M6-01/M6-02/M6-03/M6-04 已完成）。
+> 本页对应当前代码（v1.1.0 已发布；v1.2 的 M6-01/M6-02/M6-03/M6-04/M6-05 已完成）。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -15,7 +15,9 @@
   - 没有命名管道；
   - `terminal`/`process` 只终止直接子进程，不清理整个进程树；
   - 原生 Windows 服务安装器未提供；
-  - Docker 后端拒绝 Windows 宿主。
+  - Docker 后端拒绝 Windows 宿主；
+  - `Release smoke (windows-latest)` 已是 CI 必过项，但只覆盖构建/版本/最小
+    对话；完整单元与安全路径语料仍只在 Linux 运行。
 - 入口限于 CLI、attach、Serve Local API、ACP、Dashboard Chat、Telegram 与
   Webhook；没有 Electron/GUI 客户端；TUI 仍是纯 REPL，未接 Bubble Tea。
 - 仓库当前没有 LICENSE 文件。

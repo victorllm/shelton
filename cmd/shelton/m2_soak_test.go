@@ -319,8 +319,8 @@ agent:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
-  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+  file: '${SHELTON_HOME}/logs/shelton.log'
+  audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
 gateway:
   enabled: false
 `, baseURL, workspace)

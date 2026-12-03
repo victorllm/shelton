@@ -37,6 +37,8 @@ CLI flags > 进程环境 > profile .env > base .env > config.yaml > 内置默认
 
 - `.env` 只用于环境变量和 `${VAR}` 插值，不会覆盖 `config.yaml` 里的普通字段；
 - `${VAR}` 在 YAML 解析前替换。未定义的变量保持字面量 `${VAR}`，不会变成空串；
+- 路径值请使用 YAML 单引号，例如 `'${SHELTON_HOME}/logs/shelton.log'`。Windows
+  home 形如 `C:\Users\...`，双引号标量会把 `\U` 当作非法转义；
 - 进程环境始终最高；profile `.env` 覆盖 base `.env`；
 - 密钥建议只放在 `.env`，用 `api_key_env` 引用；直接写 `api_key`/`keys` 也可以，
   但 `config check` 会警告。
@@ -62,7 +64,7 @@ providers:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
+  file: '${SHELTON_HOME}/logs/shelton.log'
 ```
 
 未写的字段使用内置默认值。`chat`/`serve` 会按需创建 home 下的目录、数据库和
@@ -72,7 +74,7 @@ logging:
 
 ```yaml
 server:
-  socket: "${SHELTON_HOME}/run/shelton.sock"
+  socket: '${SHELTON_HOME}/run/shelton.sock'
   auto_start: false
   session_cache_size: 128
   session_idle_timeout_seconds: 2700
@@ -513,9 +515,9 @@ security:
   redact_secrets: true
   ssrf_protection: true
   protected_paths:
-    - "${SHELTON_HOME}/.env"
-    - "${SHELTON_HOME}/config.yaml"
-    - "${SHELTON_HOME}/memories"
+    - '${SHELTON_HOME}/.env'
+    - '${SHELTON_HOME}/config.yaml'
+    - '${SHELTON_HOME}/memories'
     - "~/.ssh"
     - "/etc"
 ```
@@ -538,8 +540,8 @@ security:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
-  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+  file: '${SHELTON_HOME}/logs/shelton.log'
+  audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
 ```
 
 | 字段 | 默认 | 说明 |

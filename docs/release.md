@@ -133,9 +133,10 @@ docker exec -it shelton /usr/local/bin/shelton attach
    `-ldflags` 构建二进制，断言 `shelton version` 的 version/commit/date/
    OS/arch，并对回环 fake OpenAI provider 完成一次 `chat -q` 最小对话，
    检查 SQLite 已写入。
-   - Windows 目前标记为 best-effort（`continue-on-error`），因为进程树终止
-     等限制尚未修复；原生冒烟通过也比 WSL 更接近真实使用。
-   - macOS 为必过项。
+   - Windows 与 macOS 均为必过项。Windows 冒烟覆盖构建、版本与最小对话；
+     原生进程树终止等运行限制见 [windows.md](./windows.md)，不影响该测试。
+   - `config.example.yaml` 的路径值使用 YAML 单引号，避免 Windows home
+     （`C:\Users\...`）在双引号标量中触发 `\U` 非法转义。
 
 `.github/workflows/release.yml` 由 `v*` tag 触发：
 
@@ -156,10 +157,11 @@ docker exec -it shelton /usr/local/bin/shelton attach
 | linux/arm64 | 本机交叉编译通过 | 本机无法执行 | CI 构建；无 arm64 runner | 交叉编译产物由 CI 校验 |
 | darwin/amd64 | 本机交叉编译通过 | 本机无法执行 | GitHub macOS runner | 代码在 CI 运行 |
 | darwin/arm64 | 本机交叉编译通过 | 本机无法执行 | GitHub macOS runner | 代码在 CI 运行 |
-| windows/amd64 | 本机交叉编译通过 | 本机无法执行 | GitHub Windows runner（best-effort） | 另见 WSL 手工步骤 |
+| windows/amd64 | 本机交叉编译通过 | 本机无法执行 | GitHub Windows runner（CI 必过） | 另见 WSL 手工步骤 |
 
-Windows 原生冒烟若在 CI 中失败，发布前必须至少按 `windows.md` 的 WSL
-步骤完成一次 `shelton version` 与 `chat -q` 最小对话，并在发布记录中注明。
+Windows 原生冒烟若在 CI 中失败，先修复回归；确认属于已知平台限制时，记录
+原因并至少按 `windows.md` 的 WSL 步骤完成一次 `shelton version` 与 `chat -q`
+最小对话。
 
 ## 7. 发布检查清单
 

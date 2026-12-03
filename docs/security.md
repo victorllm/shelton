@@ -72,12 +72,15 @@ cron/subagent/管道 chat 没有审批前端：
 ```yaml
 security:
   protected_paths:
-    - "${SHELTON_HOME}/.env"
-    - "${SHELTON_HOME}/config.yaml"
-    - "${SHELTON_HOME}/memories"
+    - '${SHELTON_HOME}/.env'
+    - '${SHELTON_HOME}/config.yaml'
+    - '${SHELTON_HOME}/memories'
     - "~/.ssh"
     - "/etc"
 ```
+
+引用 `${VAR}` 的路径请用 YAML 单引号；Windows home 中的 `C:\Users\...` 在双引号
+标量里会触发 `\U` 非法转义。
 
 `read_file`/`patch` 还拒绝超过 2 MiB 的文件；文件工具整体拒绝二进制文件、
 符号链接逃逸和受保护目录内的写操作。

@@ -41,13 +41,20 @@ v1.2 多入口与本地连续性（开发中）。
 - Local API 命令面的 `message`/`skill` 结果已由命令端点提交；ACP 桥不再
   重复调用 `/messages`，避免同一 turn 执行两次。
 
+### Fixed
+
+- Windows 配置 smoke：`config.example.yaml`、文档示例与测试夹具中引用
+  `${SHELTON_HOME}` 的路径改用 YAML 单引号，避免 Windows home
+  （`C:\Users\...`）在双引号标量中触发 `\U` 非法转义；新增 Windows 风格
+  home 的配置加载回归测试，并恢复 `Release smoke (windows-latest)` 为必过项。
+
 ### Limitations
 
 - ACP 仅文本；无 `loadSession`/历史重放、ACP MCP、client 文件系统/终端能力；
   单 workspace；无多用户。
 - Web chat 仅纯文本、最多 100 条历史、单 session key；不写
   `gateway_inbox`/`gateway_outbox`；需要回环 TCP。
-- v1.2 其余任务（Windows 配置 smoke、集成与发布门禁等）尚未完成。
+- v1.2 其余任务（集成与发布门禁等）尚未完成。
 
 ## [1.1.0] - 2026-12-03
 

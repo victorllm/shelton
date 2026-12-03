@@ -590,6 +590,45 @@ func TestExampleConfigLoadsAndValidates(t *testing.T) {
 	}
 }
 
+func TestExampleConfigLoadsWithWindowsStyleHome(t *testing.T) {
+	// Regression for the Windows release smoke failure: expanding a Windows
+	// home such as C:\Users\... inside a YAML double-quoted scalar makes \U an
+	// invalid escape. config.example.yaml quotes ${SHELTON_HOME} paths with
+	// single quotes so interpolation stays literal on every platform.
+	const windowsHome = `C:\Users\runneradmin\AppData\Local\shelton`
+	res, err := LoadAndValidate(Options{
+		Home:       windowsHome,
+		ConfigFile: filepath.Join("..", "..", "config.example.yaml"),
+		Environ:    map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("LoadAndValidate example with Windows-style home: %v", err)
+	}
+	home := res.Env["SHELTON_HOME"]
+	if !strings.Contains(home, windowsHome) {
+		t.Fatalf("SHELTON_HOME = %q, want it to contain %q", home, windowsHome)
+	}
+	if got, want := res.Config.Server.Socket, home+"/run/shelton.sock"; got != want {
+		t.Errorf("server.socket = %q, want %q", got, want)
+	}
+	if got, want := res.Config.Logging.File, home+"/logs/shelton.log"; got != want {
+		t.Errorf("logging.file = %q, want %q", got, want)
+	}
+	if got, want := res.Config.Logging.AuditFile, home+"/logs/audit.jsonl"; got != want {
+		t.Errorf("logging.audit_file = %q, want %q", got, want)
+	}
+	protected := strings.Join(res.Config.Security.ProtectedPaths, "\n")
+	for _, want := range []string{
+		home + "/.env",
+		home + "/config.yaml",
+		home + "/memories",
+	} {
+		if !strings.Contains(protected, want) {
+			t.Errorf("security.protected_paths = %v, want %q", res.Config.Security.ProtectedPaths, want)
+		}
+	}
+}
+
 func TestLoadProviderCredentialsAndFallbacks(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

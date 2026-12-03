@@ -539,8 +539,8 @@ checkpoint:
 logging:
   level: info
   format: text
-  file: "${SHELTON_HOME}/logs/shelton.log"
-  audit_file: "${SHELTON_HOME}/logs/audit.jsonl"
+  file: '${SHELTON_HOME}/logs/shelton.log'
+  audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
 `, primaryURL, backupURL, workspace)
 	writeE2EFile(t, filepath.Join(home, "config.yaml"), content, 0o600)
 	writeE2EFile(t, filepath.Join(home, ".env"),
