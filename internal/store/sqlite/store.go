@@ -92,7 +92,7 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 		return nil, model.WrapErrorf(model.CodeStore, "store.open_readonly", err, "%s", abs)
 	}
 
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	u := fileURI(abs)
 	values := u.Query()
 	values.Set("mode", "ro")
 	values.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
@@ -130,11 +130,24 @@ func (s *Store) Close() error {
 // Path returns the absolute database path.
 func (s *Store) Path() string { return s.path }
 
+// fileURI builds a file URI for a local database path. Windows absolute drive
+// paths need a leading slash: net/url renders C:/dir as "file:C:/dir", which
+// SQLite rejects because it treats "C:" as a URI authority. Unix absolute
+// paths already start with a slash.
+func fileURI(path string) url.URL {
+	slash := filepath.ToSlash(path)
+	if len(slash) >= 2 && slash[1] == ':' &&
+		((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z')) {
+		slash = "/" + slash
+	}
+	return url.URL{Scheme: "file", Path: slash}
+}
+
 // dataSourceName builds a SQLite URI whose pragmas apply to every pooled
 // connection. journal_mode is persistent; the others are per-connection and
 // must therefore live in the DSN rather than a one-off Exec.
 func dataSourceName(path string) string {
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	u := fileURI(path)
 	values := u.Query()
 	values.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
 	values.Add("_pragma", "journal_mode(WAL)")

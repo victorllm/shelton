@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"shelton/internal/model"
@@ -137,5 +138,33 @@ func TestOpenRejectsNewerSchema(t *testing.T) {
 	_, err = Open(context.Background(), path)
 	if !model.IsCode(err, model.CodeStore) {
 		t.Fatalf("error = %v, want store error", err)
+	}
+}
+
+func TestFileURIEscapesWindowsDrivePaths(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"C:/Users/runneradmin/AppData/Local/shelton/state.db",
+			"file:///C:/Users/runneradmin/AppData/Local/shelton/state.db"},
+		{"c:/shelton/state.db", "file:///c:/shelton/state.db"},
+		{"/home/user/state.db", "file:///home/user/state.db"},
+	}
+	for _, tc := range cases {
+		u := fileURI(tc.path)
+		if got := u.String(); got != tc.want {
+			t.Errorf("fileURI(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestDataSourceNameKeepsDrivePathOutOfAuthority(t *testing.T) {
+	dsn := dataSourceName("C:/Users/runneradmin/state.db")
+	if !strings.HasPrefix(dsn, "file:///C:/Users/runneradmin/state.db?") {
+		t.Fatalf("dataSourceName() = %q, want file:///C:/... prefix", dsn)
+	}
+	if strings.Contains(dsn, "file:C:") {
+		t.Fatalf("dataSourceName() = %q, drive is still parsed as authority", dsn)
 	}
 }
