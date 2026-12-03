@@ -1,11 +1,11 @@
 # Shelton 执行计划（Implementation Plan）
 
 - 依据：[design.md](./design.md) v0.1
-- 计划版本：v0.3（2026-12-02 M5-00 设计冻结：5 表迁移、Envelope 契约、开发期开关默认 false / v1.1.0 默认 true）
-- 日期：2026-12-01
+- 计划版本：v0.4（2026-12-03 M6-00 设计冻结：ACP v1 瘦客户端、Web chat shell、本地事件游标、session actor LRU、零迁移）
+- 日期：2026-12-03
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
-- 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）
-- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5-00（v1.1 Gateway Foundation 设计冻结与任务切分）已完成（2026-12-02；design.md §26.18 定稿，用户确认全量 M5、迁移 0005 五表与开关默认策略；契约 fixture/测试就绪）；M5-01（Gateway Core 契约与骨架）已完成（2026-12-02；Envelope/Principal/Binding/Channel/Admission/Route/OutboundDelivery 接口与校验、14 个错误码、严格 JSON 解码、敏感 metadata 拒绝、fake channel 闭环测试与 `gateway.control_plane.enabled` 配置；`make check` 通过；开关未接入运行时，旧路径行为不变）；M5-02（Telegram 与 Webhook 包装为 Channel）已完成（2026-12-02；`NewInboundFromEvent` 映射与稳定幂等键、`PlatformChannel` Channel 实现、能力降级/结构化失败、webhook 失败 withholding ack、Telegram/Webhook 契约与旧 Router 行为对照测试）；M5-03（Principal 与 Binding 持久化）已完成（2026-12-02；迁移 0005 五表与索引、v4→v5 备份/幂等测试、canonical `session_bindings`/消息保持可读；`internal/model/gateway.go` 持久化记录、`internal/store/sqlite/gateway.go` principal/binding repository 与同事务 `gateway_events` 审计；`internal/gateway/resolver.go` 按 AuthKind 映射 principal、精确/thread 回退/unified/新建 binding 策略、跨 principal 显式授权；`make check` 与 `-race` 通过；未接入 `app`，开发期开关仍默认 `false`）；M5-04（持久 Inbox）已完成（2026-12-02；`gateway_inbox` 幂等/容量/状态机/租约/启动恢复与 kill -9 持久性测试；`InboxManager`/`InboxWorker` 消费者与续租；`make check` 与 `-race` 通过；未接入 `app`，开关仍默认 `false`；下一步 M5-05）；M5-05（统一 Command Service）已完成（2026-12-02；`CommandService` 以 Envelope 为输入统一解析/优先级/运行策略/审批绑定，`ApprovalPresenter` 与 `ApprovalGate` 分离展示与决策，local/Telegram 跨入口对照测试通过；`make check` 与 `-race` 通过）；M5-06（Local Channel 与 CLI/attach 接入）已完成（2026-12-02；`LocalChannel` + canonical `local_owner` 解析、`localCommandPlane` 统一命令面与 session 级审批门禁、`POST /local/sessions/{key}/commands` 与 `FeatureControlPlane`、attach/chat 控制面接线、跨 session 审批拒绝与嵌入式 chat 测试；开关默认 `false` 时旧路径与协议不变；`make check` 与 `-race` 通过；本地入站尚未经 `gateway_inbox` 持久化，留待 M5-10；下一步 M5-07）；M5-07（持久 Outbox）已完成（2026-12-02；`gateway_outbox` 幂等/容量/优先级 claim/租约续租/启动恢复/过期租约/死信与 `gateway_events` 审计；`OutboxManager` 实现 `OutboundDelivery`（outbound Envelope 稳定 JSON、按 kind 优先级、`ResolveUnknown` 仅 sent/failed/dead）；`OutboxWorker` 探测渠道健康、30s 发送超时、20s 续租并在租约丢失时取消发送，成功写 receipt，限流尊重 `Retry-After`（封顶 15m），指数退避 1s×2 封顶 5m，永久/不支持→failed，未分类/超时/停止→unknown，耗尽→dead；`gateway_outbox` 测试覆盖 64 条转移边、恢复/对账、17 类非法记录与 kill -9 持久性，gateway 测试覆盖重试/死信/幂等/损坏 payload；`make check` 与三包 `-race` 通过；未接入 `app` 与实际发送路径（切换留 M5-08/M5-10/M5-12），开关仍默认 `false`；死信按冻结转移表经 `sending → unknown → dead`；下一步 M5-08）；M5-08（Cron Internal Origin）已完成（2026-12-02；`internal/gateway/internal_origin.go` 新增 `InternalOriginRouter`，cron 结果以 `cron` internal origin（system principal、空 scope、job 级 `cron:<jobID>` binding）构造 outbound `job_event` 并写入持久 outbox，默认幂等键 `cron:<jobID>:<runID>:delivery`；`internal/app/outbox.go` 新增 `startOutbox`/`stopOutbox` 与包装 legacy `Delivery` 的 `deliveryOutboxSender`，`gatewayRunner` 暴露 `SenderForChannel`；`internal/app/cron_control_plane.go` 新增 `cronInternalDeliverer` 与 `recoverCronDeliveries`（24h/500 条），`internal/store/sqlite/cron.go` 新增 `RecoverableCronRuns`，`serve.go` 仅在控制面开启时接入 outbox、恢复与 internal deliverer，关闭时旧路径不变；`make check` 通过；M5-09（Subagent Internal Origin）已完成（2026-12-02；`internal/gateway/subagent_origin.go` 新增 `SubagentOriginRouter`：批次完成通知以 `subagent` internal origin（system principal、空 scope、父会话 key 的路由级 binding）构造 internal `subagent_event` 进入持久 inbox，稳定幂等键 `subagent:<batchID>:notice`，优先级 bulk；`DeliverNotice` 驱动 `received→…→running` 后调用可注入 sink，成功关闭为 `completed`，sink 失败置 `unknown`（`sink_error`）供下轮重试；`EnqueueResult` 为可选外部投递解析 binding 后写 outbox（`subagent:<batchID>:delivery`）；`internal/subagent/notice.go` 抽取 `BatchNotice`/`NoticeDeliverer`/`StoreNoticeDeliverer`/`NoticeMessages`，`Manager` 默认仍直接写 SQLite；`internal/app/subagent_control_plane.go` 仅在 `gateway.control_plane.enabled` 时装配，经 `ActiveSessionKey` 判定有 binding 的会话走 gateway inbox、无 binding（standalone chat）回退直接写入，并在启动时先执行 inbox recovery；测试覆盖身份/绑定/幂等重放/sink 失败转 unknown/崩溃遗留 unknown/文本清洗与 64 KiB 截断/外部投递 outbox、manager 注入 deliverer、app 有 binding 与无 binding 两条路径及重启去重；`make check` 通过；限制：子 Agent 外部投递目标尚无配置入口，控制面通知上限 64 KiB，崩溃遗留 unknown 行的统一和解留待 M5-10）；M5-10（恢复、幂等与事件游标）已完成（2026-12-02；`internal/gateway/recovery.go` 新增 `RecoveryCoordinator`/`RetentionPolicy`：`Startup` 在 Channel 与 worker 启动前依次做 inbox/outbox 崩溃重分类、过期租约回收、unknown 和解与保留期裁剪（失败语义明确），`Reap`/`Prune` 供运行期每分钟/每 6h 调用；inbox unknown 仅在能证明副作用已完成时关闭（app 侧 `subagentNoticeReconciler` 依据 `subagent_jobs.delivered_at` 以 `reconciled_delivered` 关闭且不重跑 sink），outbox unknown 仅 `KindMessage` 以确定性 `replay_<id>` 幂等键自动重放一次、非消息/损坏/replay 行保持人工；`internal/gateway/event_cursor.go` 新增 `evt_<seq>` 有界游标（limit 1–1000、fresh reader 从最老保留事件开始、裁剪/超前/空投影返回 `Reset` 与可续传游标，仅读 `gateway_events` 观测投影）；`internal/app/gateway_recovery.go` 仅在控制面开关开启时于 `serve` 启动前执行 30s 有界恢复并在关闭时先停止；store/gateway/app 三层测试覆盖启动顺序/中止/裁剪失败/和解矩阵/重放去重/跨数据库重启续传/生命周期；`make check` 与四包 `-race` 通过；偏差：Runtime 为取得 Store 先打开，但恢复在无在途 turn 的窗口内完成；事件游标暂未挂 Local API SSE，留 M5-11；`startOutbox`/`newSubagentNoticeDeliverer` 的 `Recover` 保留为幂等安全网）；M5-11（可观测性、安全与限流）已完成（2026-12-02；`internal/gateway/ratelimit.go` 新增 per-principal/channel 入站限流（60/120 每分钟、突发 1/4、key 上限 10,000），`CommandService` 仅对消息/技能消耗配额并返回结构化 `GATEWAY_RATE_LIMITED` + `RetryAfter`，命令/审批旁路；`CommandAuditSink` 记录 `gateway.command.rejected` 且不含正文；`GatewayInboxStats`/`GatewayOutboxStats` 暴露全状态计数、深度与最老等待；`/healthz` 在控制面开启时新增 inbox/outbox 积压与 worker/恢复检查、已启用渠道与限流计数（阈值 8,000/5m，关闭开关行为不变）；附件引用拒绝绝对路径/`~`/盘符/`..` 并经 PathGuard 解析；Channel receipt 校验与错误摘要脱敏；outbox 观测事件按 §26.14 对齐 `gateway.delivery.*`（failed/dead/unknown 分开）；`m5_security_test.go` 覆盖伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 七类语料；`make check` 与四包 `-race` 通过；偏差：限流/容量/健康阈值硬编码、重试率仅以 `retry_wait` 计数呈现、限流尚未接 Telegram/Webhook 控制面、事件游标未挂 SSE、审批 `gateway.approval.*` 的 `gateway_events` 投影，均留 M5-12；下一步 M5-12）；M5-12（集成、迁移与 v1.1 门禁）已完成（2026-12-03；`internal/app/gateway_channels.go` 抽取共享 external channel spec，`internal/app/gateway_control_plane.go` 装配外部渠道/inbox worker/outbox 入队/审批投影/渠道健康，`serve.go` 按 recovery→local plane→channels→outbox→cron 顺序接线且关闭开关保持 legacy 路径，`local_control_plane.go` 改用 context 传递已验证 principal，`gateway.control_plane.enabled` 默认改为 `true`；`m5_12_test.go` 覆盖 Telegram fake/Webhook/审批投影/健康聚合/回滚备份/未授权零状态/重复 stop，`make check`、`go test -race ./...`、15s soak（60 turns/0 失败/WAL 0）、kill -9 持久性与安全语料通过；文档新增 v1.1 发布说明/检查清单并更新 gateways/configuration/automation/limitations/CHANGELOG/README；边界（2026-12-03 用户确认）：CLI/attach/Local API 保留 v1.0 同步请求/响应，不写 `gateway_inbox`/`gateway_outbox`；design.md §26.18.9 已记录理由与影响，§26.15 第 2 条按“外部渠道与 internal origin”限定。剩余仅为发布日人工门禁）
+- 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）；v1.2 追加约 10.5 人日（M6）
+- 状态：M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5-00（v1.1 Gateway Foundation 设计冻结与任务切分）已完成（2026-12-02；design.md §26.18 定稿，用户确认全量 M5、迁移 0005 五表与开关默认策略；契约 fixture/测试就绪）；M5-01（Gateway Core 契约与骨架）已完成（2026-12-02；Envelope/Principal/Binding/Channel/Admission/Route/OutboundDelivery 接口与校验、14 个错误码、严格 JSON 解码、敏感 metadata 拒绝、fake channel 闭环测试与 `gateway.control_plane.enabled` 配置；`make check` 通过；开关未接入运行时，旧路径行为不变）；M5-02（Telegram 与 Webhook 包装为 Channel）已完成（2026-12-02；`NewInboundFromEvent` 映射与稳定幂等键、`PlatformChannel` Channel 实现、能力降级/结构化失败、webhook 失败 withholding ack、Telegram/Webhook 契约与旧 Router 行为对照测试）；M5-03（Principal 与 Binding 持久化）已完成（2026-12-02；迁移 0005 五表与索引、v4→v5 备份/幂等测试、canonical `session_bindings`/消息保持可读；`internal/model/gateway.go` 持久化记录、`internal/store/sqlite/gateway.go` principal/binding repository 与同事务 `gateway_events` 审计；`internal/gateway/resolver.go` 按 AuthKind 映射 principal、精确/thread 回退/unified/新建 binding 策略、跨 principal 显式授权；`make check` 与 `-race` 通过；未接入 `app`，开发期开关仍默认 `false`）；M5-04（持久 Inbox）已完成（2026-12-02；`gateway_inbox` 幂等/容量/状态机/租约/启动恢复与 kill -9 持久性测试；`InboxManager`/`InboxWorker` 消费者与续租；`make check` 与 `-race` 通过；未接入 `app`，开关仍默认 `false`；下一步 M5-05）；M5-05（统一 Command Service）已完成（2026-12-02；`CommandService` 以 Envelope 为输入统一解析/优先级/运行策略/审批绑定，`ApprovalPresenter` 与 `ApprovalGate` 分离展示与决策，local/Telegram 跨入口对照测试通过；`make check` 与 `-race` 通过）；M5-06（Local Channel 与 CLI/attach 接入）已完成（2026-12-02；`LocalChannel` + canonical `local_owner` 解析、`localCommandPlane` 统一命令面与 session 级审批门禁、`POST /local/sessions/{key}/commands` 与 `FeatureControlPlane`、attach/chat 控制面接线、跨 session 审批拒绝与嵌入式 chat 测试；开关默认 `false` 时旧路径与协议不变；`make check` 与 `-race` 通过；本地入站尚未经 `gateway_inbox` 持久化，留待 M5-10；下一步 M5-07）；M5-07（持久 Outbox）已完成（2026-12-02；`gateway_outbox` 幂等/容量/优先级 claim/租约续租/启动恢复/过期租约/死信与 `gateway_events` 审计；`OutboxManager` 实现 `OutboundDelivery`（outbound Envelope 稳定 JSON、按 kind 优先级、`ResolveUnknown` 仅 sent/failed/dead）；`OutboxWorker` 探测渠道健康、30s 发送超时、20s 续租并在租约丢失时取消发送，成功写 receipt，限流尊重 `Retry-After`（封顶 15m），指数退避 1s×2 封顶 5m，永久/不支持→failed，未分类/超时/停止→unknown，耗尽→dead；`gateway_outbox` 测试覆盖 64 条转移边、恢复/对账、17 类非法记录与 kill -9 持久性，gateway 测试覆盖重试/死信/幂等/损坏 payload；`make check` 与三包 `-race` 通过；未接入 `app` 与实际发送路径（切换留 M5-08/M5-10/M5-12），开关仍默认 `false`；死信按冻结转移表经 `sending → unknown → dead`；下一步 M5-08）；M5-08（Cron Internal Origin）已完成（2026-12-02；`internal/gateway/internal_origin.go` 新增 `InternalOriginRouter`，cron 结果以 `cron` internal origin（system principal、空 scope、job 级 `cron:<jobID>` binding）构造 outbound `job_event` 并写入持久 outbox，默认幂等键 `cron:<jobID>:<runID>:delivery`；`internal/app/outbox.go` 新增 `startOutbox`/`stopOutbox` 与包装 legacy `Delivery` 的 `deliveryOutboxSender`，`gatewayRunner` 暴露 `SenderForChannel`；`internal/app/cron_control_plane.go` 新增 `cronInternalDeliverer` 与 `recoverCronDeliveries`（24h/500 条），`internal/store/sqlite/cron.go` 新增 `RecoverableCronRuns`，`serve.go` 仅在控制面开启时接入 outbox、恢复与 internal deliverer，关闭时旧路径不变；`make check` 通过；M5-09（Subagent Internal Origin）已完成（2026-12-02；`internal/gateway/subagent_origin.go` 新增 `SubagentOriginRouter`：批次完成通知以 `subagent` internal origin（system principal、空 scope、父会话 key 的路由级 binding）构造 internal `subagent_event` 进入持久 inbox，稳定幂等键 `subagent:<batchID>:notice`，优先级 bulk；`DeliverNotice` 驱动 `received→…→running` 后调用可注入 sink，成功关闭为 `completed`，sink 失败置 `unknown`（`sink_error`）供下轮重试；`EnqueueResult` 为可选外部投递解析 binding 后写 outbox（`subagent:<batchID>:delivery`）；`internal/subagent/notice.go` 抽取 `BatchNotice`/`NoticeDeliverer`/`StoreNoticeDeliverer`/`NoticeMessages`，`Manager` 默认仍直接写 SQLite；`internal/app/subagent_control_plane.go` 仅在 `gateway.control_plane.enabled` 时装配，经 `ActiveSessionKey` 判定有 binding 的会话走 gateway inbox、无 binding（standalone chat）回退直接写入，并在启动时先执行 inbox recovery；测试覆盖身份/绑定/幂等重放/sink 失败转 unknown/崩溃遗留 unknown/文本清洗与 64 KiB 截断/外部投递 outbox、manager 注入 deliverer、app 有 binding 与无 binding 两条路径及重启去重；`make check` 通过；限制：子 Agent 外部投递目标尚无配置入口，控制面通知上限 64 KiB，崩溃遗留 unknown 行的统一和解留待 M5-10）；M5-10（恢复、幂等与事件游标）已完成（2026-12-02；`internal/gateway/recovery.go` 新增 `RecoveryCoordinator`/`RetentionPolicy`：`Startup` 在 Channel 与 worker 启动前依次做 inbox/outbox 崩溃重分类、过期租约回收、unknown 和解与保留期裁剪（失败语义明确），`Reap`/`Prune` 供运行期每分钟/每 6h 调用；inbox unknown 仅在能证明副作用已完成时关闭（app 侧 `subagentNoticeReconciler` 依据 `subagent_jobs.delivered_at` 以 `reconciled_delivered` 关闭且不重跑 sink），outbox unknown 仅 `KindMessage` 以确定性 `replay_<id>` 幂等键自动重放一次、非消息/损坏/replay 行保持人工；`internal/gateway/event_cursor.go` 新增 `evt_<seq>` 有界游标（limit 1–1000、fresh reader 从最老保留事件开始、裁剪/超前/空投影返回 `Reset` 与可续传游标，仅读 `gateway_events` 观测投影）；`internal/app/gateway_recovery.go` 仅在控制面开关开启时于 `serve` 启动前执行 30s 有界恢复并在关闭时先停止；store/gateway/app 三层测试覆盖启动顺序/中止/裁剪失败/和解矩阵/重放去重/跨数据库重启续传/生命周期；`make check` 与四包 `-race` 通过；偏差：Runtime 为取得 Store 先打开，但恢复在无在途 turn 的窗口内完成；事件游标暂未挂 Local API SSE，留 M5-11；`startOutbox`/`newSubagentNoticeDeliverer` 的 `Recover` 保留为幂等安全网）；M5-11（可观测性、安全与限流）已完成（2026-12-02；`internal/gateway/ratelimit.go` 新增 per-principal/channel 入站限流（60/120 每分钟、突发 1/4、key 上限 10,000），`CommandService` 仅对消息/技能消耗配额并返回结构化 `GATEWAY_RATE_LIMITED` + `RetryAfter`，命令/审批旁路；`CommandAuditSink` 记录 `gateway.command.rejected` 且不含正文；`GatewayInboxStats`/`GatewayOutboxStats` 暴露全状态计数、深度与最老等待；`/healthz` 在控制面开启时新增 inbox/outbox 积压与 worker/恢复检查、已启用渠道与限流计数（阈值 8,000/5m，关闭开关行为不变）；附件引用拒绝绝对路径/`~`/盘符/`..` 并经 PathGuard 解析；Channel receipt 校验与错误摘要脱敏；outbox 观测事件按 §26.14 对齐 `gateway.delivery.*`（failed/dead/unknown 分开）；`m5_security_test.go` 覆盖伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 七类语料；`make check` 与四包 `-race` 通过；偏差：限流/容量/健康阈值硬编码、重试率仅以 `retry_wait` 计数呈现、限流尚未接 Telegram/Webhook 控制面、事件游标未挂 SSE、审批 `gateway.approval.*` 的 `gateway_events` 投影，均留 M5-12；下一步 M5-12）；M5-12（集成、迁移与 v1.1 门禁）已完成（2026-12-03；`internal/app/gateway_channels.go` 抽取共享 external channel spec，`internal/app/gateway_control_plane.go` 装配外部渠道/inbox worker/outbox 入队/审批投影/渠道健康，`serve.go` 按 recovery→local plane→channels→outbox→cron 顺序接线且关闭开关保持 legacy 路径，`local_control_plane.go` 改用 context 传递已验证 principal，`gateway.control_plane.enabled` 默认改为 `true`；`m5_12_test.go` 覆盖 Telegram fake/Webhook/审批投影/健康聚合/回滚备份/未授权零状态/重复 stop，`make check`、`go test -race ./...`、15s soak（60 turns/0 失败/WAL 0）、kill -9 持久性与安全语料通过；文档新增 v1.1 发布说明/检查清单并更新 gateways/configuration/automation/limitations/CHANGELOG/README；边界（2026-12-03 用户确认）：CLI/attach/Local API 保留 v1.0 同步请求/响应，不写 `gateway_inbox`/`gateway_outbox`；design.md §26.18.9 已记录理由与影响，§26.15 第 2 条按“外部渠道与 internal origin”限定。剩余仅为发布日人工门禁）；M6-00（v1.2 多入口与本地连续性设计冻结）已完成（2026-12-03；design.md §27 定稿 ACP v1 瘦客户端、Web chat shell、本地 gateway 事件游标、session actor LRU 128/45m、零迁移与 Windows 配置 smoke 修复；PLAN 新增 M6-00..M6-06、里程碑、依赖与 v1.2 门禁；无代码/运行时/schema 变化；下一步 M6-01）
 
 ---
 
@@ -1233,6 +1233,261 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 ---
 
+### M6：多入口与本地连续性（v1.2，v1.1 之后）
+
+**版本定位**：v1.2 完成 §26 预留的 G5（ACP/Web shell），并补齐本地长跑所需
+的 session actor LRU、`gateway_events` 观测游标与 Windows 配置 smoke 修复。
+核心约束：`serve` 仍是唯一 runtime；ACP/Web 只是 Local API 客户端；零数据库
+迁移（schema 保持 v5）。
+
+**目标**：
+
+- 提供 ACP v1 瘦客户端 `shelton acp`：附着已有 `serve`，支持
+  `initialize`、`session/new`、`session/prompt`、流式 update、审批与取消；
+  不打开 SQLite、不取得 profile 锁、不内嵌第二套 Agent 循环。
+- 提供 Web chat shell：浏览器经现有 Local API 完成历史加载、发送、SSE
+  流式、工具状态、审批、停止与新会话；不直接访问 SQLite。
+- 新增 `GET /local/gateway/events`：复用 `gateway.EventCursor` 暴露有界
+  `gateway_events` 观测游标（`evt_<seq>`，limit 1–1000，`Reset` 语义）。
+- 实现 session actor LRU：默认 128 个活跃 actor / 空闲 45 分钟驱逐；仅驱逐
+  完全空闲且无排队、订阅、审批或子 Agent 的会话；重开从 SQLite 恢复。
+- 修复 `config.example.yaml` 的 Windows `${SHELTON_HOME}` YAML 转义问题，
+  恢复 Windows release smoke。
+- 保持 v1.1 行为与数据兼容；v1.2 与 v1.1 二进制可互相打开数据库。
+
+**范围**：
+
+- `internal/app`：Runtime session registry 的 LRU、lastUsed、后台清理、
+  健康计数；`internal/agent/event` 暴露订阅者计数。
+- `internal/acp` + `cmd/shelton`：JSON-RPC 2.0/stdio 协议桥、session key
+  映射、Local API 客户端调用、SSE 事件映射、审批桥、取消与错误码。
+- `web/`：Dashboard 内的 chat 面板/页面；仅新增聊天/审批/停止/新会话写操作。
+- `internal/localapi`：`/local/health.workspace` 加法字段、gateway 事件游标
+  端点与客户端方法。
+- 配置：`server.session_cache_size`、`server.session_idle_timeout_seconds`
+  及校验/样例/文档。
+- Windows 配置样例与测试修正；v1.2 集成 demo、回归、文档与发布清单。
+
+**非目标**：
+
+- ACP v2 preview、`session/load`/resume、ACP 客户端 `fs/*`/`terminal/*`、
+  image/audio/embedded resource、ACP `mcpServers`、单进程多 workspace、
+  自动启动 `serve`。
+- Web 富 Markdown/附件/语音/多用户/RBAC/移动端/离线消息队列。
+- 本地消息级 delivery cursor/ack/replay；游标仅用于 `gateway_events` 观测。
+- 新消息平台、远程 MCP、legacy 路径删除、预算硬停止、Prometheus
+  `/metrics`、可配置限流/队列阈值（后两项留 v1.3）。
+- SSH 后端的 ACP；Web 聊天可用，但 ACP 在 v1.2 返回 unsupported。
+
+**迁移原则**：Zero schema change（不新增表/列/索引/迁移）、Additive Local
+API（仅加字段/端点）、No second runtime（ACP/Web 不打开 DB）、Feature
+detection（控制面关闭时降级）、Reopen from SQLite（LRU 不持久化会话状态）、
+Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27。
+
+#### M6-00 设计冻结与任务切分
+
+- [x] 状态：done（2026-12-03）
+- 依赖：M5-12、v1.1.0 发布
+- 设计依据：design.md §27（新增）、§26.15、§26.18.7–§26.18.9
+- 内容：
+  - 冻结 ACP v1 传输、能力、session key、prompt/update、审批与错误契约。
+  - 冻结 Web chat shell 的 token、端点、审批、渲染与降级边界。
+  - 冻结本地 gateway 事件游标的端点、投影、Reset 与非目标。
+  - 冻结 session actor LRU 默认值、可驱逐条件、软上限与重开语义。
+  - 冻结零迁移、Windows YAML 修复与 v1.2 验收标准。
+  - 新增 M6-00..M6-06 任务、依赖、里程碑与 v1.2 发布门禁。
+- 产出：`design.md` §27；`PLAN.md` M6；跨章节引用同步。
+- 验收：设计与计划一致；无代码/运行时/schema 变化；不宣称 ACP/Web 已实现。
+- 预估：0.5d
+- 备注：2026-12-03 完成。用户确认 v1.2 范围（ACP/Web P0、LRU、事件游标、
+  Windows 修复、v1.2 门禁）。`design.md` 新增 §27：ACP v1 瘦客户端只附着
+  已有 `serve`，仅文本、拒绝 `mcpServers` 与 client `fs/*`/`terminal/*`，
+  `sessionId=acp_<hex>` ↔ `acp:local:<hex>`，`loadSession=false`，审批
+  `allow_always` 映射为 `session`；Web chat 走 Local API、默认
+  `web:local:default`、token 仅 `sessionStorage`、无 `innerHTML`；事件游标
+  `GET /local/gateway/events` 只读 `gateway_events`，不做 local ack/replay；
+  LRU 默认 128/45m，仅驱逐 idle、无排队、无订阅、无审批、无子 Agent 的
+  actor，软上限并从 SQLite 重开；schema 保持 v5；Windows 样例改单引号 YAML。
+  §26.18.7 第 5 条、§26.18.8 删除旧路径条目、§26.18.9 的 v1.2 表述已同步。
+  `PLAN.md` 新增 M6-00..M6-06、里程碑、依赖与 v1.2 门禁。无代码/运行时/
+  schema 变化；下一步 M6-01。
+
+#### M6-01 Session actor LRU 与健康计数
+
+- [ ] 状态：pending
+- 依赖：M6-00
+- 设计依据：design.md §27.6、§4、§23；PLAN §6 不变量 1/2
+- 内容：
+  - 配置 `server.session_cache_size`（0=默认 128，1–10000）与
+    `server.session_idle_timeout_seconds`（0=默认 2700，60–86400），更新
+    默认值、严格校验、样例与文档。
+  - Runtime 为 `runtimeSession` 维护 `lastUsed`；在 Submit/Subscribe/Status/
+    Messages/Interrupt/NewSession/命令/审批访问时刷新。
+  - 事件总线暴露订阅者计数；LRU 只驱逐 idle、`Pending()==0`、无订阅、
+    无 pending approval、无未完成子 Agent 批次的 actor。
+  - 获取/创建后按容量驱逐最旧可驱逐项；后台 tick 执行 idle 超时清理；
+    删除 map 与 `beginClose` 在同一临界区，close 在锁外；竞争调用重开。
+  - 软上限：无可驱逐项时保留超额并记录 warning/计数，不阻塞新会话；
+    `/healthz` runtime 检查增加 active sessions/evictions/over-cap（仅计数）。
+  - 测试覆盖容量、idle、运行中/排队/订阅/审批/子 Agent 保护、软上限、
+    重开历史、关闭与并发 `-race`。
+- 产出：LRU 实现、配置、健康计数、测试、文档。
+- 验收：默认 128/45m；受保护会话永不驱逐；驱逐后重开保留同一
+  conversation/session/历史；`/healthz` 可读；`go test -race` 通过；现有
+  attach/serve 行为不回归。
+- 预估：2d
+- 备注：
+
+#### M6-02 ACP v1 瘦客户端
+
+- [ ] 状态：pending
+- 依赖：M6-00、M6-01；M5-06/M5-12 的 Local API 命令面
+- 设计依据：design.md §27.2–§27.3、§27.8
+- 内容：
+  - 新增 `internal/acp`：按行 JSON-RPC 2.0 编解码、请求 id 路由、串行写、
+    大小上限、stdin EOF/SIGINT 清理；不依赖 Agent/Store 具体实现。
+  - `cmd/shelton` 增加 `acp` 子命令：只读 profile 配置与 token，构造
+    `localapi.Client`；不打开 SQLite、不取 profile 锁、不自动 start serve。
+  - `initialize` 能力（v1、loadSession=false、文本-only、无 MCP）；拒绝
+    ACP v2/未知方法。
+  - `session/new`：cwd 绝对化+符号链接解析后必须等于
+    `/local/health.workspace`；拒绝非空 mcpServers；生成 `acp_<hex>` 与
+    `acp:local:<hex>`，创建 runtime session 并返回 `_meta`。
+  - `session/prompt`：仅 text blocks、≤64 KiB、idle-only；控制面开启时先走
+    `/commands`（handled/rejected 直接回复，message/skill 再提交），关闭时
+    仅普通文本；提交前订阅 SSE，按 turn/session 过滤。
+  - update 映射（text/reasoning/tool_call/tool_call_update/审批/压缩/错误）
+    与 stopReason（end_turn/cancelled/max_turn_requests；failed 用 JSON-RPC
+    error）。
+  - `session/request_permission` 桥：once/session/deny；`allow_always` →
+    `session`；不暴露 `always`/`confirm`；跨 session 由服务端拒绝。
+  - `session/cancel` 调 `/stop`；并发 prompt 返回 busy；错误码按 §27.3.6。
+  - 测试：fake Local API 的契约/错误/超限/workspace/mcp/审批/取消；真实
+    `serve` + `acp` stdio 端到端（fake provider）；确认无 DB/锁、日志无
+    prompt/参数/密钥。
+- 产出：ACP 包、CLI、Local API client 扩展、契约与安全测试、文档。
+- 验收：§27.9 第 1–2 条；ACP 客户端可完成多轮文本、工具、审批与取消；
+  控制面关闭/ssh 后端/workspace 不匹配结构化拒绝；`make check` 与
+  `-race` 通过。
+- 预估：3d
+- 备注：
+
+#### M6-03 Web chat shell
+
+- [ ] 状态：pending
+- 依赖：M6-00、M6-01；M5-06/M5-12 的 Local API 命令面
+- 设计依据：design.md §27.4、§27.8；§26.18.9
+- 内容：
+  - `web/` 增加 chat 面板：token 仅 `sessionStorage`；健康/feature/workspace
+    探测；默认 key `web:local:default`，允许合法 key 切换。
+  - 加载 `/local/sessions/{key}` 与 `/messages`；用 `fetch` + Authorization
+    读取 `/local/events` SSE；重连后重拉历史。
+  - 发送走 `/commands`（feature 开启）或 `/messages`（降级）；渲染文本增量、
+    工具状态、审批卡片、错误；停止/新会话；审批 once/session/deny。
+  - 全部输出用 `textContent`/`pre`，禁用 `innerHTML`/第三方脚本；无 cookie/
+    localStorage/URL token；不直接访问 SQLite。
+  - 测试：静态资源/CSP/无 innerHTML 扫描；Go httptest 覆盖 token/feature/
+    降级路径；浏览器回环 TCP 手工或脚本验收并记录。
+- 产出：chat 静态资源、必要的 Local API 接线、测试与文档。
+- 验收：§27.9 第 3 条；控制面开启/关闭两条路径可用；审批与停止/新会话
+  正常；无 XSS/密钥泄漏；现有 Dashboard 只读页面不回归。
+- 预估：2.5d
+- 备注：
+
+#### M6-04 本地 gateway 事件游标
+
+- [ ] 状态：pending
+- 依赖：M6-00；M5-10 的 `EventCursor`、M5-12 的 Local API 接线
+- 设计依据：design.md §27.5、§26.10、§26.14
+- 内容：
+  - `GET /local/gateway/events`：bearer、必填合法 session key、cursor
+    （`evt_<seq>`）、limit 1–1000（默认 100）；仅控制面开启时挂载。
+  - 复用 `gateway.EventCursor.Read`；响应含 events/cursor/has_more/reset/
+    oldest_seq/latest_seq；投影仅 seq/event_id/type/channel/session_key/
+    summary/created_at。
+  - 不返回 principal/inbox/outbox/payload/原始错误；不创建 session、不触发
+    turn、不写数据库；控制面关闭返回 404。
+  - `localapi.Client` 增加方法与类型；测试覆盖分页、过滤、Reset、空投影、
+    裁剪、超前 cursor、非法 cursor、无认证、关闭开关与投影脱敏。
+- 产出：端点、客户端方法、测试、文档。
+- 验收：§27.9 第 4 条；与 `EventCursor` 语义一致；无聊天重放/ack 宣称。
+- 预估：1d
+- 备注：
+
+#### M6-05 Windows 配置 smoke 修复
+
+- [ ] 状态：pending
+- 依赖：M6-00
+- 设计依据：design.md §27.7、§27.11；`docs/v1.1-release-checklist.md` §5.1
+- 内容：
+  - `config.example.yaml` 中所有 `${SHELTON_HOME}` 路径改为 YAML 单引号，
+    避免 Windows 路径反斜杠在双引号标量中触发 `\U` 非法转义。
+  - 检查测试/fixture 中同类双引号写法；必要时改为单引号或块标量。
+  - 增加 `SHELTON_HOME` 为 Windows 风格路径时的配置加载测试；确认
+    Linux/macOS 解析不变。
+  - 恢复 `Release smoke (windows-latest)`；若 CI 环境仍有限制，记录明确
+    原因与替代验证。
+- 产出：配置样例/测试修正、CI 结果、文档记录。
+- 验收：Windows 路径插值下 `config.example.yaml` 可解析；Windows release
+  smoke 通过（或平台限制被记录）；其他平台不回归。
+- 预估：0.5d
+- 备注：
+
+#### M6-06 v1.2 集成与门禁
+
+- [ ] 状态：pending
+- 依赖：M6-01..M6-05
+- 设计依据：design.md §27.9
+- 内容：
+  - M6 集成 demo：真实 `serve` + fake provider，覆盖 ACP 多轮/工具/审批/
+    取消、Web 聊天、gateway 事件游标、LRU 驱逐/重开。
+  - 零迁移验证：v1.1 数据库直接启动 v1.2，schema 仍 v5；备份/恢复与
+    `doctor`；v1.2 数据可被 v1.1 打开。
+  - 回归：CLI/attach/Telegram/Webhook/cron/subagent；控制面开启/关闭；
+    LRU 在 attach/SSE/审批/运行中场景不误驱逐。
+  - 安全：ACP workspace 逃逸/mcpServers/非文本/跨 session 审批；Web token/
+    XSS/无 DB；游标投影无 principal/queue/payload。
+  - 发布材料：CHANGELOG、v1.2 发布说明/检查清单、README/docs/
+    limitations 更新；明确未实现项。
+  - 门禁：`make check`、`go test -race ./...`、15s soak、安全语料、
+    Markdown 检查；Windows smoke（M6-05）。
+- 产出：集成 demo、门禁报告、文档与 v1.2 release candidate。
+- 验收：§27.9 全部满足；无已知 P0；v1.2 与 v1.1 回滚安全。
+- 预估：1.5d
+- 备注：
+
+**M6 内部里程碑**：
+
+| 里程碑 | 包含任务 | 结果 |
+|---|---|---|
+| M6-A 设计冻结 | M6-00 | §27 定稿，M6 任务与门禁就绪 |
+| M6-B 本地连续性 | M6-01、M6-04、M6-05 | LRU、事件游标、Windows smoke |
+| M6-C 多入口 | M6-02、M6-03 | ACP 与 Web chat 可用 |
+| M6-D 发布 | M6-06 | v1.2 集成、回归与发布材料 |
+
+**M6 依赖与并行**：
+
+- M6-00 完成后，M6-01、M6-04、M6-05 可并行。
+- M6-02 依赖 M6-01（idle/驱逐语义）与 Local API；协议骨架可先于 M6-01
+  后半段开始。
+- M6-03 依赖 M6-01；事件游标不是 Web chat 的硬依赖。
+- M6-06 依赖全部任务；预计总工期约 10.5 人日。
+
+**v1.2 发布门禁**：
+
+- [ ] ACP v1 入口可用且只附着已有 `serve`；无第二 runtime/SQLite/锁。
+- [ ] Web chat shell 经 Local API 完成聊天/审批/停止/新会话；无直接 DB。
+- [ ] `GET /local/gateway/events` 语义、脱敏与关闭开关行为符合 §27.5。
+- [ ] Session actor LRU 默认 128/45m，受保护会话不驱逐，重开历史不丢。
+- [ ] 零迁移：schema 仍 v5；v1.1/v1.2 数据库可互开；备份/恢复通过。
+- [ ] Windows `config.example.yaml` 可解析，release smoke 通过或限制已记录。
+- [ ] CLI/attach/Telegram/Webhook/cron/subagent 不回归；`make check`、
+  `go test -race ./...`、15s soak、安全语料与 Markdown 检查通过。
+- [ ] 文档明确 ACP/Web 用法、workspace/文本限制、本地同步边界、LRU 配置、
+  游标语义与未实现项。
+
+---
+
 ## 5. 关键路径与依赖
 
 ### 5.1 关键路径
@@ -1474,6 +1729,7 @@ make check
 | 2026-12-02 | M5 | M5-05 统一 Command Service | done | 新增 `internal/gateway/command_service.go`：`CommandService.Execute` 以已校验 Envelope + verified Principal/Binding 为输入，交叉校验身份/目标/通道/方向（outbound、暂停 binding、伪造 principal、跨 session 目标拒绝），复用 `command.Default()`；单次结果是 `message`/`skill`/`handled`/`rejected` 之一，命令行不会重复落入模型；未知斜杠先 `SkillExpander`，找不到返回 `unknown_command`，歧义/非法参数/非法 envelope/运行中/不可用/越权/未找到均有稳定 rejection 与 gateway 错误码；优先级 approval/deny/stop=100、status/help=90（新增 `InboxPriorityStatus`）、其他命令=80、消息/技能=50；idle-only 经 `CommandStateReader` 检查 running/queued，reader 缺失 fail-closed；`/help` 由注册表生成。审批新增 consumer 侧 `ApprovalGate`（`PendingApprovals` 按 session；`ResolveApproval(sessionKey, principalID, approvalID, decision)` 携带已校验绑定）与 `ApprovalPresenter`/`DefaultApprovalPresenter`（仅格式化，不决策）；服务只接受同时匹配当前 session+principal 的 approval id，外部 id 返回 `unauthorized` 且 Broker 零调用，`/approve`/`/deny` 文法与旧 Router 一致。测试 `command_service_test.go` 覆盖 local vs Telegram 逐字段对照、技能展开、idle-only、跨 session/principal 审批、Presenter、身份/binding 不一致、kind=command 必含斜杠、单动作、internal origin、handler 错误与优先级；`make check`（含 test-race）通过。偏差：未接入 `app`，副作用仍由 handler 执行，`/new` 中断通过结果 `Policy` 交给调用方；下一步 M5-06 |
 | 2026-12-03 | M5 | M5-12 集成、迁移与 v1.1 门禁 | done | 新增 `internal/app/gateway_channels.go`（共享 external channel spec：Telegram/Webhook 校验、adapter、Authorizer、附件 inbox/fetcher、workspace/artifacts `MediaMount`）与 `internal/app/gateway_control_plane.go`（外部渠道组合根：principal/binding resolver、启动前 inbox recovery、`PlatformChannel`、单 `InboxWorker`、Runtime 事件订阅/去重、最终回复与审批写 outbox、`ChannelHealth`）；`serve.go` 按 recovery → local plane → external channels → outbox → cron internal origin 装配，开关关闭时 legacy 路径不变；`local_control_plane.go` 用 context 传递本调用 principal，审批门禁被 local/external 共用也不串身份；新增审批 `gateway.approval.requested/resolved` 投影（不含命令正文）。`internal/gateway` 新增 `SendPlain`、`MediaMounts`、共享 `PrepareInboundAttachments`、`PrincipalFromRecord`/`BindingFromRecord`；`Store.GatewayBinding`/`RecordGatewayEvent` 支撑执行时重读权限与审批事件。`gateway.control_plane.enabled` 默认改 `true`，配置样例/文档注明 `false` 回滚保留队列行。`m5_12_test.go` 覆盖 Telegram fake、Webhook HMAC、审批投影、健康聚合、回滚/备份、未授权零状态、重复 stop；`make check`、`go test -race ./...`、15s soak（60 turns/0 失败/WAL 0）、kill -9 持久性、安全语料与 Markdown 检查通过。文档新增 v1.1 发布说明/检查清单并更新 gateways §1.1/configuration/automation/limitations/CHANGELOG/README。边界（2026-12-03 用户确认）：CLI/attach/Local API 保留 v1.0 同步请求/响应，产生 Envelope 并走 CommandService，但不写 `gateway_inbox`/`gateway_outbox`；design.md §26.18.9 已记录理由与影响，§26.15 第 2 条据此限定为外部渠道与 internal origin。剩余仅为发布日人工门禁。 |
 | 2026-12-03 | — | v1.1.0 发布 | done | 首次 tag `v1.1.0` 指向 `a00b20a`，release workflow run 46996392837 因 UTC 时区依赖测试失败；修复为显式非 UTC 时区（`956f6ef`）并重建 tag。最终 tag `v1.1.0` → `956f6ef`；run 46997791785 verify/publish/Docker 全部成功；GitHub Release 含五平台归档、`SHA256SUMS` 与 `install.sh`，下载后 5/5 校验通过，Linux 二进制报告 v1.1.0/956f6ef；`DEPLOY_SMOKE_VERSION=v1.1.0 make deploy-smoke` PASS；`UPGRADE_SMOKE_OLD_VERSION=v1.0.0 UPGRADE_SMOKE_NEW_VERSION=v1.1.0 make upgrade-smoke` PASS，另以真实 v1.0.0 归档手工升级验证 config/.env/MEMORY.md/USER.md 逐字节不变、cron 保留、schema 4→5、doctor 通过；仍未执行：真实 Telegram/Webhook、Docker/SSH、macOS/Windows/WSL、干净 VM、真实 systemd reboot、72h soak、离机加密备份。 |
+| 2026-12-03 | M6 | M6-00 v1.2 设计冻结与任务切分 | done | 用户确认 v1.2 范围：ACP v1 瘦客户端、Web chat shell、本地 gateway 事件游标、session actor LRU、Windows 配置 smoke 修复、v1.2 门禁。`design.md` 新增 §27：ACP 只附着已有 `serve`（不打开 SQLite/profile 锁、不内嵌第二 runtime），仅文本 prompt、拒绝非空 `mcpServers` 与 client `fs/*`/`terminal/*`，`sessionId=acp_<hex>` ↔ `acp:local:<hex>`，workspace 必须等于 `/local/health.workspace`，`loadSession=false`，审批 `allow_always` 映射为 `session`；Web chat 走 Local API、默认 `web:local:default`、token 仅 `sessionStorage`、无 `innerHTML`、控制面关闭时可降级；`GET /local/gateway/events` 复用 `gateway.EventCursor` 只读 `gateway_events`，投影不含 principal/queue id/payload，不做 local ack/replay；LRU 默认 128/45m，仅驱逐 idle、无排队、无订阅、无审批、无未完成子 Agent 的 actor，软上限并从 SQLite 重开；schema 保持 v5（零迁移）；Windows `config.example.yaml` 改单引号 YAML。同步 §26.18.7 第 5 条、§26.18.8 旧路径删除评审、§26.18.9 的 v1.2 表述。`PLAN.md` 新增 M6-00..M6-06、里程碑、依赖与 v1.2 发布门禁；无代码/运行时/schema 变化。下一步 M6-01。 |
 
 ---
 
@@ -1501,6 +1757,7 @@ make check
 | §19 可观测性 | M0-04、M2-09、M3-05、M5-11 |
 | §22 测试 | 所有门禁 |
 | §23 性能 | M4-04 |
-| §24 路线图 | M0–M5（M5 为 v1.1） |
+| §24 路线图 | M0–M6（M5 为 v1.1，M6 为 v1.2） |
 | §25 风险 | 第 7 节 |
 | §26 Gateway-centric / §26.11 迁移 | M5-00..M5-12 |
+| §27 v1.2 多入口/本地连续性 | M6-00..M6-06 |

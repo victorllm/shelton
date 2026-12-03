@@ -2130,7 +2130,7 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 ## 26. 架构变更提案：Gateway-centric Personal Agent
 
-> **状态**：设计冻结（M5-00，2026-12-02）；方向、契约、表结构与开关策略已定稿，见 §26.18。M5-12 已于 2026-12-03 实现并完成本地验证；§26.18.9 记录用户确认的本地同步边界。落地状态以 `PLAN.md` 为准。
+> **状态**：设计冻结（M5-00，2026-12-02）；方向、契约、表结构与开关策略已定稿，见 §26.18。M5-12 已于 2026-12-03 实现并完成本地验证；§26.18.9 记录用户确认的本地同步边界。v1.2 的 ACP/Web 入口与本地连续性设计见 §27（M6-00，2026-12-03）。落地状态以 `PLAN.md` 为准。
 >
 > **关系**：§13 描述当前“消息平台 Gateway”；本节把它演进为“统一控制面”。未完成迁移前，旧路径继续工作，不删除、不双写。
 
@@ -2855,8 +2855,8 @@ JSON 为 TEXT。gateway 表之间使用逻辑引用，不向 canonical 表加外
    界；不承诺 exactly-once。
 4. **`gateway_events` 保留期**：7 天且最多 100,000 行，按批清理，不作为
    canonical。
-5. **ACP 无内核行为**：v1.1 不实现 ACP（G5 留到 v1.2）；未来只允许附着已有
-   `serve`，绝不内嵌第二套 runtime。
+5. **ACP 无内核行为**：v1.1 不实现 ACP（G5 留到 v1.2）；v1.2 由 §27 实现，
+   只允许附着已有 `serve`，绝不内嵌第二套 runtime。
 6. **Dashboard 写权限**：继续只通过 Local API，默认仅 `local_owner`；不直接
    打开 SQLite；M5 不扩大 Dashboard 写范围。
 7. **Job 模型**：保留 `cron_jobs`，在其上增加 trigger/delivery 抽象；v1.1
@@ -2869,7 +2869,8 @@ JSON 为 TEXT。gateway 表之间使用逻辑引用，不向 canonical 表加外
   幂等（M5-10）→ G6 加固/观测（M5-11）→ M5-12 集成与 v1.1 门禁。
 - 旧路径在 v1.1 全部保留；开关关闭时不得运行任何新 worker，不得双写。
 - 同一阶段内先加新路径并通过契约/行为对照测试，再禁用旧路径。
-- 删除旧路径留到 v1.2 单独评审，不与 v1.1 功能迁移同批删除。
+- v1.2 只增加 ACP/Web 入口，不删除旧路径；旧路径删除评估留到 v1.3 或单独
+  变更。
 - v1.1 发布同时验证开关关闭回归与开启验收；若开启路径未过门禁，发布默认值
   保持 `false` 并记录偏差。
 
@@ -2890,8 +2891,394 @@ CLI/attach/Local API 保留 v1.0 的同步请求/响应协议：
 
 影响：`gateway.control_plane.enabled=true` 不再字面满足 §26.15 第 2 条对本地
 路径的“所有出站”要求；§26.1/§26.9/§26.15 已按此限定。若未来需要本地断线
-重放或多客户端投递，应在 v1.2 增加 local delivery cursor/ack/replay，而不是
-把同步回复直接塞入 outbox。
+重放或多客户端投递，应在未来增加 local delivery cursor/ack/replay，而不是
+把同步回复直接塞入 outbox。v1.2 只增加 `gateway_events` 观测游标（§27.5），
+不提供本地消息级 ack/重放。
+
+---
+
+## 27. 架构变更提案：v1.2 多入口与本地连续性（M6）
+
+> **状态**：设计冻结（M6-00，2026-12-03）。用户已确认 v1.2 范围：ACP v1
+> 瘦客户端、Web chat shell、本地 gateway 事件游标、session actor LRU 与
+> Windows 配置 smoke 修复；不新增数据库迁移。实现状态以 `PLAN.md` 为准。
+> 本章兑现 §26.18.7 第 5 条预留的 ACP 能力；§26.18.9 的本地同步边界继续
+> 适用于 ACP/Web。
+
+### 27.1 目标与边界
+
+**目标**：
+
+1. 在不增加第二个 runtime 的前提下，为编辑器提供 ACP v1 入口，为浏览器提供
+   chat shell。
+2. 为本地客户端提供 `gateway_events` 观测游标，支持断线后追赶；不把它伪装
+   成消息级可靠投递。
+3. 实现 §4/§23 定义的 session actor LRU（默认 128 个、空闲 45 分钟驱逐），
+   长跑内存不随 session key 数量无界增长。
+4. 修复 Windows 下 `config.example.yaml` 的 `${SHELTON_HOME}` YAML 转义
+   问题，恢复 Windows release smoke。
+5. 保持 v1.1 数据与协议兼容：schema 仍为 v5，零迁移，v1.1 二进制可回滚
+   打开 v1.2 数据。
+
+**边界**：
+
+- ACP/Web 是前端，不是 runtime。Agent 循环、工具、审批、SQLite 写、cron 与
+  subagent 全部留在 `serve`。
+- 两者都是 §26.18.9 的本地同步客户端：命令与普通消息经 Local API；不创建
+  `gateway_inbox`/`gateway_outbox`，不承诺断线重放。
+- ACP 只支持文本 prompt；不接受 ACP client 的 `fs/*`/`terminal/*`，不接受
+  `mcpServers`。
+- Web shell 只做聊天/审批/停止/新会话；不扩大为通用管理后台。
+- 不删除 v1.0/v1.1 旧路径；旧路径删除评审留到 v1.3 或单独变更。
+- 不实现 ACP v2 preview、本地消息级 ack/replay、新消息平台、远程 MCP、
+  预算硬停止或 Prometheus `/metrics`。
+
+### 27.2 入口拓扑与共享接口
+
+```text
+编辑器 ACP client
+   │ stdio: JSON-RPC 2.0（按行）
+   ▼
+shelton acp（瘦客户端；不打开 SQLite/profile 锁）
+   │ Local API: Unix socket 或回环 TCP + bearer
+   ▼
+shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
+   ▲
+   │ Local API（同一 bearer/feature 探测）
+浏览器 Dashboard shell（/dashboard/ 静态资源 + /local/* 数据面）
+```
+
+- `shelton acp` 与 `shelton attach` 同为 Local API 客户端：只读 profile 配置
+  与 token 文件，不打开数据库、不取得 profile 锁、不启动 `serve`。`serve`
+  不可达时返回结构化错误，不做自动拉起。
+- `serve` 仍是唯一写者；ACP/Web 的每条命令/消息都走现有 Local API 路径，
+  因此 §6 的会话串行、审批与路径约束不变。
+- 复用端点：
+  - `GET /local/health`（feature/版本；v1.2 增加 `workspace` 绝对路径）
+  - `POST /local/sessions/{key}/commands`（控制面开启时）
+  - `POST/GET /local/sessions/{key}/messages`
+  - `GET /local/sessions/{key}`、`POST .../stop`、`POST .../new`
+  - `GET /local/events`（SSE）
+  - `POST /local/approvals/{id}`
+- 新增端点仅一个：`GET /local/gateway/events`（§27.5）。`/local/health` 的
+  `workspace` 为加法字段，旧客户端忽略。
+- `workspace` 是 `serve` 解析后的本地绝对 workspace；`terminal.backend=ssh`
+  时不提供（ACP 拒绝），`local`/`docker` 提供。`docker` 的 workspace 是
+  宿主路径，可与 ACP `cwd` 直接比较。
+- ACP 协议桥实现放在新包 `internal/acp`，只依赖 `config`、`localapi` 客户端
+  约定、`model` 与 `observability`；不依赖 `agent`/`store`/`gateway` 具体
+  实现，避免形成第二条执行路径。
+
+### 27.3 ACP v1 契约
+
+#### 27.3.1 传输与生命周期
+
+- 目标协议版本 1（稳定）；ACP v2 preview 不支持。JSON-RPC 2.0、UTF-8、
+  按行分隔，不发送 JSON-RPC batch；stdout 只写协议帧，日志/诊断写 stderr。
+- CLI：`shelton acp [--home ...] [--profile ...]`；不新增监听参数。连接信息
+  来自 profile 配置（Unix socket 或回环 TCP bearer token 文件）。
+- `initialize` 可离线完成（只读配置/版本）；`session/new`、`session/prompt`
+  需要可达的 `serve`，不可达返回 `-32002`（server unavailable），不自动启动
+  `serve`。
+- 单请求 ≤1 MiB；单条 prompt 文本 ≤64 KiB；超过返回 `-32602`。stdin EOF
+  时取消本进程内的活跃 prompt、关闭 Local API 客户端并按 CLI 约定退出；
+  SIGINT/SIGTERM 走同一清理路径。
+- 允许多个 ACP session 并存；每个 session 同时最多一个 in-flight prompt。
+  并发 prompt 返回 `-32000`（busy）；不做隐式排队。
+- 输出帧串行写；stdin 读取与请求分发分离；`session/request_permission` 的
+  响应按 JSON-RPC id 路由到等待中的 prompt。
+
+#### 27.3.2 initialize 与能力
+
+- 只接受 `protocolVersion=1`；返回：
+  - `protocolVersion: 1`
+  - `agentInfo: {name: "Shelton", version: <build version>}`
+  - `agentCapabilities: {loadSession: false, promptCapabilities: {image:
+    false, audio: false, embeddedContext: false}, mcpCapabilities: {http:
+    false, sse: false}}`
+  - `authMethods: []`
+- 不调用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
+  `terminal/*`；`clientCapabilities` 仅解析不信任。
+- 不支持 `session/load`、`session/resume`、`session/set_mode`、
+  `session/set_model` 等可选方法；返回 `-32601`。ACP 进程重启后需新建
+  session；持久化历史仍可用 CLI/attach 访问（见 §27.3.3）。
+
+#### 27.3.3 session/new 与 key 映射
+
+- 参数：`cwd` 必须为非空绝对路径；`mcpServers` 必须为空数组或省略。非空
+  `mcpServers` 返回 `-32602`（v1.2 不把 ACP MCP 配置注入 Shelton）。
+- `cwd` 与 `/local/health.workspace` 分别做绝对化与符号链接解析后必须相等；
+  不接受仅位于 workspace 子目录。`workspace` 为空（ssh 后端或旧服务）返回
+  `-32001`（unsupported）。错误消息只含规范化路径，不回显文件内容。
+- 生成 `sessionId = "acp_" + 32 位小写十六进制`（crypto/rand），对应 Shelton
+  key `acp:local:<32 位十六进制>`；该 key 满足 `session.ValidateKey`。调用
+  `GET /local/sessions/{key}` 创建/确认 runtime session，然后返回：
+  - `sessionId`
+  - `_meta: {"shelton.sessionKey": "<key>", "shelton.workspace": "<abs>"}`
+- sessionId 与 key 一一对应且进程内不再复用；不写入新表。ACP session 的
+  历史写入现有 `conversations/sessions/messages/session_bindings`。
+- ACP 进程重启后旧 sessionId 不能通过 `session/load` 恢复；用户可用
+  `shelton attach --session acp:local:<id>` 继续同一会话（文档说明）。
+  `loadSession` 与历史重放留待 v1.3 评估。
+
+#### 27.3.4 prompt、update 与 stopReason
+
+- `session/prompt` 参数：已知 `sessionId`；`prompt` 必须是非空 content block
+  数组，且每块 `type=text`。只拼接 text，块间插入 `\n`；缺失/空文本、
+  image/audio/resource_link/embedded resource 一律 `-32602`。总文本
+  ≤64 KiB。
+- 进入前用 `GET /local/sessions/{key}` 检查状态：`idle` 才接受；
+  `running`/`compressing`/`queued>0` 返回 `-32000`，由客户端先
+  `session/cancel` 或等待。
+- 控制面 feature 开启时，所有输入先走 `POST .../commands`：
+  - `handled`/`rejected`：把服务端文本作为 `agent_message_chunk` 发出，
+    `stopReason=end_turn`；拒绝是正常回复，不是 JSON-RPC error。
+  - `message`/`skill`：把结果文本用 `POST .../messages` 提交，进入流式 turn。
+  - 控制面关闭（无 feature）：仅允许普通文本，直接 `POST .../messages`；
+    斜杠输入返回 `-32001`，提示启用控制面。
+- 提交前先 `GET /local/events?session=<key>` 建立 SSE；从 `turn.started`
+  记录 turn id，只转发该 session/turn 的事件；`turn.finished` 结束 prompt。
+- `session/update` 映射：
+  - `model.delta` → `agent_message_chunk`（text）
+  - `model.reasoning` → `agent_thought_chunk`（text；无 reasoning 不发）
+  - `tool.started` → `tool_call`（`toolCallId`、`title=<tool>`、
+    `status="in_progress"`；不发 rawInput）
+  - `tool.progress` / `tool.finished` → `tool_call_update`（status
+    `in_progress`/`completed`/`failed`，content 为脱敏截断文本 ≤8 KiB）
+  - `approval.requested` → `session/request_permission`（§27.3.5）
+  - `context.compressed` → `agent_thought_chunk`（固定文案，不带摘要正文）
+  - `session.error` → 记录并让 prompt 以 `-32603` 结束（已发送的 update
+    不撤回）
+- `turn.finished` 状态映射：
+  - `completed` → `end_turn`
+  - `canceled` → `cancelled`
+  - `budget_exceeded` → `max_turn_requests`
+  - `failed` → `-32603`（错误摘要脱敏；不伪造 `end_turn`）
+  - `max_tokens`/`refusal` 仅在 runtime 提供明确信号时使用；v1.2 不根据
+    文本猜测。
+- `session/cancel`（notification）：对活跃 prompt 调 `POST .../stop`；prompt
+  响应 `stopReason=cancelled`。无活跃 prompt 时为 no-op。取消不删除已持久化
+  的 user/tool 消息；与 CLI `/stop` 语义一致。
+- 不把 tool 参数、审批命令正文、prompt 正文写日志或审计；沿用既有审计脱敏。
+
+#### 27.3.5 审批
+
+- 收到 `approval.requested` 时，仅当事件属于本 ACP session 的已知 session id
+  才发起 `session/request_permission`；参数含 `sessionId`、toolCall
+  （id/title）、options：
+  - `allow_once` → `once`
+  - `allow_always` → `session`（仅本会话内授权，不是跨会话 `always`）
+  - `reject_once`/`reject_always` → `deny`
+- 客户端选择分别调用 `POST /local/approvals/{id}` 的 `once`/`session`/
+  `deny`。不暴露两步 `always`/`confirm`。
+- 客户端取消/关闭 session 或超时：调用 `deny`；若 Broker 已超时拒绝则忽略
+  “已解决”错误。
+- 服务端仍按 `(sessionKey, principalID, approvalID)` 校验；ACP 不能批准其他
+  session 的审批。跨 session 请求由服务端拒绝，ACP 只展示脱敏错误文本。
+- 审批等待不阻塞其他 ACP session；同一 session 的模型/工具事件在审批期间
+  暂停是预期行为。
+
+#### 27.3.6 错误与限制
+
+- JSON-RPC 错误码：
+  - `-32600` invalid request
+  - `-32601` method not found
+  - `-32602` invalid params（含 workspace/mcp/content/超限）
+  - `-32603` internal（runtime error、Local API 5xx）
+  - `-32000` busy（session 运行中/已有 prompt）
+  - `-32001` unsupported（无控制面、ssh 后端、非文本）
+  - `-32002` server unavailable（serve 不可达/鉴权失败）
+- 错误 data 仅含稳定 code、session key 与脱敏摘要；不含 token、敏感绝对
+  路径、prompt/tool 参数。
+- 限制：单 workspace、仅文本、无 ACP MCP/客户端文件/终端能力、无
+  loadSession、无多用户。
+
+### 27.4 Web chat shell
+
+- 位置：`web/` 新增 chat 页面/面板，仍由 `go:embed` 提供；静态外壳公开，
+  聊天数据全部走 `/local/*` bearer。不新增服务器端渲染、不新增数据库。
+- 默认 session key `web:local:default`；允许用户切换 key（服务端
+  `ValidateKey`，客户端预校验由 2–20 个 `[A-Za-z0-9._-]` 段组成且 ≤200
+  字节）。不同 key 只是本地会话命名空间，不构成授权边界。
+- 启动流程：
+  1. 用户在 Dashboard 输入 bearer token（仅 `sessionStorage`）。
+  2. `GET /local/health` 获取版本/feature/workspace；显示控制面是否可用。
+  3. `GET /local/sessions/{key}` + `GET /local/sessions/{key}/messages?limit=100`
+     加载状态与历史。
+  4. `fetch` 读取 `/local/events?session=<key>` SSE（Authorization header；
+     不使用 EventSource）。
+- 发送：feature 开启时先 `POST .../commands`；`handled`/`rejected` 直接显示
+  文本；`message`/`skill` 再 `POST .../messages`。feature 关闭时普通文本
+  直接提交，斜杠命令提示不可用。输入为空/超 64 KiB 时客户端拒绝。
+- 事件：文本增量渲染到当前 assistant 气泡；工具进度显示为可折叠状态行；
+  `approval.requested` 渲染为审批卡片；`turn.finished` 结束流式状态；
+  `session.error` 显示脱敏错误。重连后重新拉取 `/messages`，不依赖丢失的
+  SSE 帧。
+- 审批：按钮 `once`/`session`/`deny`，调用 `POST /local/approvals/{id}`；
+  不提供 `always` 两步流程；跨 session 审批由服务端拒绝并显示错误。
+- 停止/新会话：`POST .../stop`、`POST .../new`；新会话后重新加载消息。
+- 渲染安全：不使用 `innerHTML`/`insertAdjacentHTML`；消息与工具输出用
+  `textContent`/`pre`；不渲染任意 HTML/Markdown；不执行模型输出中的脚本/
+  链接。CSP 与现有 Dashboard 一致，不引入第三方脚本/CDN。
+- 认证/CSRF：token 只存 `sessionStorage`，不放 URL、cookie、localStorage 或
+  日志；所有请求同源相对路径，无 CORS；POST 依赖 bearer，跨站页面无法读取
+  token。若未来引入 cookie，必须另做 CSRF 设计。
+- 边界：Dashboard 原有 cron 操作保留自己的同源/`confirm` 检查；chat 新增写
+  操作只限消息/命令/停止/新会话/审批，不新增记忆/技能/配置写入口。
+
+### 27.5 本地 gateway 事件游标
+
+- 端点：`GET /local/gateway/events?session=<key>&cursor=<evt_N>&limit=<1..1000>`，
+  bearer 认证；`session` 必填且必须通过 `session.ValidateKey`；`limit`
+  默认 100。
+- 仅当 `gateway.control_plane.enabled=true` 时挂载；关闭时返回 404（客户端
+  按不可用处理），不读取旧事件。
+- 复用 `gateway.EventCursor.Read` 语义：`evt_<seq>`、正向 keyset、fresh
+  reader 从最老保留事件开始、裁剪/超前/空投影 `Reset`、`HasMore`、
+  `OldestSeq`/`LatestSeq`。响应：
+  ```json
+  {"events":[{"seq":1,"event_id":"gwe_...","type":"gateway.inbound","channel":"telegram","session_key":"...","summary":"...","created_at":"..."}],"cursor":"evt_1","has_more":false,"reset":false,"oldest_seq":1,"latest_seq":1}
+  ```
+- 投影只含 `seq/event_id/type/channel/session_key/summary/created_at`；不返回
+  `principal_id`、`inbox_id`、`outbox_id`、envelope/payload 或原始错误。
+  `summary` 已按 §26.14 脱敏/截断。
+- 端点不创建 session、不触发 turn、不写数据库；只是 `gateway_events` 观测
+  投影的读取面。
+- 不是聊天消息重放：SSE 负责在线增量，`/messages` 负责会话历史；游标用于
+  运维/客户端追赶 `gateway_events`。v1.2 不实现 local delivery cursor/ack/
+  replay。
+- 客户端收到 `reset=true` 时丢弃本地事件位置，从返回的 `cursor` 继续；不得
+  把事件游标当作消息 id。
+
+### 27.6 Session actor LRU
+
+- 默认：`server.session_cache_size=128`，
+  `server.session_idle_timeout_seconds=2700`（45 分钟）。`0` 表示使用默认值；
+  size 允许 1–10000，idle 允许 60–86400；其他值配置校验失败。关闭缓存用大值
+  而非负数。
+- 记账：Runtime 为每个 `runtimeSession` 维护 `lastUsed`，在 `Submit`、
+  `Subscribe`、`Status`、`Messages`、`Interrupt`、`NewSession`、命令/审批
+  访问时更新；创建时初始化。
+- 触发：`session()` 获取/创建后检查容量；后台每分钟 tick 检查 idle。两者都
+  只做扫描与移除决策，关闭在锁外执行。
+- 可驱逐条件（全部满足）：
+  1. actor 状态 `idle`（非 running/compressing/closing）；
+  2. `actor.Pending()==0`（无排队消息）；
+  3. 事件总线订阅者数为 0（无 attach/Web/SSE 活跃连接）；
+  4. 无该 session 段的 pending approval；
+  5. 无未完成子 Agent 批次挂在该父 conversation；
+  6. 不是当前正在关闭/已从 map 移除的对象。
+- 算法：按 `lastUsed` 升序选最旧可驱逐项，直到 `len(sessions) <= size`；
+  没有可驱逐项时保留超额并记录 warning/计数（软上限），不阻塞新 session。
+  移除时在同一把 `r.mu` 下删除 map 并 `beginClose`，防止新提交进入；锁外
+  `close`（actor、审批路由、事件总线）。竞争中的调用若看到 closing，重新
+  `session()` 从 SQLite 重开。
+- 重开：`openManagedSession` 继续走 `session_bindings`/active segment；历史、
+  压缩摘要、prompt 快照按既有恢复逻辑加载；不新建 conversation，不丢消息。
+- 关闭/退出：Runtime shutdown 关闭全部 session，LRU ticker 先停；不得与关闭
+  并发驱逐。
+- 可观测性：`/healthz` 的 `runtime` 检查增加 active session 数、累计驱逐数、
+  当前是否超过软上限；只含计数，不含 key。测试覆盖容量、idle、运行中/排队/
+  订阅/审批保护、软上限、重开历史、并发 `-race`。
+- 与 §4 设计一致：默认 128/45 分钟；这是内存缓存，不是会话生命周期/数据
+  保留策略。
+
+### 27.7 数据与迁移边界
+
+- v1.2 **不新增/修改表、列、索引或迁移**；schema 保持 v5。
+- ACP/Web 复用现有 canonical 表；ACP key `acp:local:*`、Web key
+  `web:local:*` 仅作为命名空间，写入既有
+  `conversations/sessions/messages/session_bindings`。
+- 命令面可能按现有逻辑写 `gateway_principals`/`gateway_bindings`/
+  `gateway_events`；不新增表。
+- 事件游标只读既有 `gateway_events`；LRU 纯内存；Windows 修复只改 YAML
+  样例/测试。
+- 回滚：v1.2 与 v1.1 数据库可直接互开；无降级迁移。若实现中发现必须新增
+  表/列，停止实现，回到设计评审并更新本章与 `PLAN.md`；不得临时加迁移。
+
+### 27.8 安全模型
+
+- ACP：
+  - 本地 stdio 继承启动者权限；`shelton acp` 不打开 DB/profile 锁，不新增
+    网络监听。
+  - `cwd` 必须等于 runtime workspace 根；符号链接解析后比较；ssh 后端拒绝。
+  - 拒绝 `mcpServers`，不调用客户端 `fs/*`/`terminal/*`；工具一律在 Shelton
+    runtime 执行并受既有审批/硬黑名单/PathGuard 约束。
+  - 审批只针对本 session；服务端 `(sessionKey, principalID, approvalID)`
+    绑定仍是唯一决策点。ACP 的 `allow_always` 映射为 `session`，不产生跨
+    会话授权。
+  - 不记录 prompt/tool 参数/审批命令正文；错误与 update 文本脱敏并截断。
+- Web：
+  - bearer 仅 `sessionStorage`；无 cookie、无 localStorage、无 URL 参数；
+    同源请求、无 CORS、无第三方脚本。
+  - 不用 `innerHTML`；模型/工具输出全部按纯文本渲染。
+  - 不直接打开 SQLite；所有读写经 Local API；审批仍由服务端校验 session。
+  - Dashboard 静态外壳公开但不含数据；token 错误返回 401，UI 清除 token 并
+    提示。
+- 游标：bearer + 必填 session 过滤；投影不含 principal/queue id/payload；
+  控制面关闭时不可用。
+- LRU：不改变认证/绑定/审批；不驱逐有订阅/审批/运行中/排队/子 Agent 的
+  session；重开复用同一 binding。
+- 本地同步边界不变：ACP/Web 断线后不会自动重放已提交消息；客户端必须重新
+  加载历史/重新提交，UI 不得宣称“已持久送达”。
+
+### 27.9 验收标准
+
+1. ACP v1 完成 `initialize`、`session/new`、`session/prompt`、
+   `session/update`、`session/request_permission`、`session/cancel` 的契约
+   测试；文本流、工具状态、审批、取消与 stopReason 正确；无第二
+   runtime/SQLite/锁。
+2. ACP 安全：workspace 越界/子目录/符号链接逃逸、非空 mcpServers、
+   image/audio/resource、超限、ssh 后端、跨 session 审批、serve 不可达均
+   结构化拒绝；日志无 prompt/参数/密钥。
+3. Web shell：浏览器通过回环 TCP 完成加载历史→发送→流式→工具状态→审批→
+   停止→新会话；token 仅 sessionStorage；无 `innerHTML`；控制面关闭时可
+   降级基础聊天；无直接 DB。
+4. 事件游标：分页/limit/会话过滤/`Reset`/空投影/裁剪/非法 cursor/无认证/
+   控制面关闭行为符合 §27.5；响应不含 principal/queue/payload。
+5. LRU：默认 128/45m；容量、idle、运行中/排队/订阅/审批/子 Agent 保护、
+   软上限、重开历史与并发 `-race` 通过；`/healthz` 计数可读；内存不再随
+   空闲 key 无界增长。
+6. 零迁移：v1.1 数据库直接启动 v1.2，schema 仍 v5；备份/恢复与 `doctor`
+   通过；v1.2 数据可被 v1.1 打开（无降级迁移）。
+7. Windows：`config.example.yaml` 在 Windows 路径插值下可解析，release
+   smoke 通过（或 CI 平台限制被明确记录）。
+8. 回归与门禁：CLI/attach/Telegram/Webhook/cron/subagent 行为不回归；
+   `make check`、`go test -race ./...`、M6 集成 demo、15s soak、安全语料与
+   Markdown 检查通过；无已知 P0。
+9. 文档：ACP/Web 使用方法、workspace 限制、本地同步边界、LRU 配置、游标
+   语义、Windows 修复与已知限制更新；不宣称未实现能力。
+
+### 27.10 非目标
+
+- ACP v2 preview、`session/load`/resume、ACP 客户端文件/终端能力、
+  image/audio/embedded resource、ACP MCP servers、单进程多 workspace、
+  自动启动 `serve`。
+- Web 富 Markdown/附件/语音/多用户/RBAC/移动端/离线消息队列。
+- 本地消息级 delivery cursor/ack/replay；事件游标仅观测。
+- 新消息平台、远程 MCP、legacy 路径删除、预算硬停止、Prometheus
+  `/metrics`、可配置限流/队列阈值（后两项留 v1.3）。
+- SSH 后端的 ACP（Web 聊天可用，但工具仍在远端；ACP 在 v1.2 拒绝）。
+
+### 27.11 决策记录
+
+1. **ACP 只做瘦客户端**：附着已有 `serve`，复用 Local API；不嵌入第二套
+   runtime，不打开 SQLite/profile 锁。
+2. **ACP v1 只支持文本**：拒绝 mcpServers 与 client fs/terminal；避免绕过
+   Shelton 的工具审批与路径策略。
+3. **ACP session 用确定性 key**：`acp_<hex>` ↔ `acp:local:<hex>`；不新增
+   映射表；`loadSession=false`，重启后新建，历史可用 CLI 继续。
+4. **Web chat 走 Local API**：默认 `web:local:default`；不直接读 SQLite；
+   写范围仅消息/命令/停止/新会话/审批。
+5. **事件游标是观测面**：复用 `gateway_events` 与 `EventCursor`；不把游标
+   当聊天重放，不做 local ack/replay。
+6. **LRU 默认 128/45m**：只驱逐完全空闲且无订阅/审批/排队/子 Agent 的
+   actor；软上限，重开从 SQLite 恢复。
+7. **零迁移**：schema 保持 v5；需要新表/列时停止并重新评审。
+8. **Windows 修复用单引号 YAML**：`config.example.yaml` 中
+   `${SHELTON_HOME}` 全部改为单引号，避免 Windows 路径反斜杠被双引号转义。
+9. **本地同步边界延续**：ACP/Web 不写 inbox/outbox，不承诺断线重放；外部
+   渠道与 internal origin 的持久保证不变。
 
 ---
 
