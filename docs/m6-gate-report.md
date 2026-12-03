@@ -1,8 +1,8 @@
 # M6 / v1.2 集成门禁报告
 
 > 执行日期：2026-12-03 · 平台：Linux x86_64 · Go 1.27.3
-> 状态：release candidate 本地门禁通过；tag、GitHub Release 与真实平台/长稳
-> 人工门禁待发布日执行。
+> 状态：v1.2.0 已发布；发布后 Windows 冒烟暴露 SQLite URI 启动缺陷，由
+> v1.2.1 修复。真实平台/长稳人工门禁仍待发布日执行。
 
 本报告记录 M6-06 的自动化集成 demo、零迁移与 v1.1 互开验证、安全/回归语料
 与质量门禁结果。所有测试使用临时 `SHELTON_HOME`、临时 workspace、fake
@@ -94,5 +94,6 @@ OpenAI-compatible SSE provider 驱动全部 v1.2 入口。单次运行约 1.3 �
 - v1.1 应用回滚需移除 v1.2 专属配置键（严格 YAML 解码）；数据库仍为 v5，可
   直接互开。
 
-未发现 P0。v1.2 release candidate 可以进入发布日流程；发布前仍需按
-[v1.2-release-checklist.md](./v1.2-release-checklist.md) 完成人工门禁。
+未发现 P0。v1.2.0 已发布，Windows 启动缺陷由 v1.2.1 修复；仍有一些真实
+平台/长稳人工门禁，需按
+[v1.2-release-checklist.md](./v1.2-release-checklist.md) 完成。
