@@ -121,7 +121,7 @@ user message
 | CLI REPL | `cmd/shelton/chat.go`、`internal/tui` | 流式、斜杠命令、审批 |
 | attach | `cmd/shelton/attach.go` | 无 DB 瘦客户端，SSE、重连 |
 | ACP | `internal/acp`、`cmd/shelton/acp.go` | stdio JSON-RPC ↔ Local API；无 DB，事件映射与审批桥 |
-| local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer |
+| local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer；gateway 事件游标（控制面开启时） |
 | Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token；Chat 面板经 Local API 会话/事件端点工作 |
 | Telegram | `internal/gateway/platform/telegram` | 长轮询、媒体、配对、命令 |
 | Webhook | `internal/gateway/platform/webhook` | HMAC、幂等、签名回调 |
@@ -206,8 +206,8 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 
 已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
 cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
-Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、session LRU、跨平台发布、
-安装与部署。
+Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标、
+session LRU、跨平台发布、安装与部署。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
@@ -215,7 +215,7 @@ Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、session LRU、跨�
 - Telegram/Webhook 之外的平台、语音发送、消息编辑；
 - 多级子 Agent、轮次间后台压缩；
 - 预算硬停止、artifact 自动清理、JSONL 自动轮转；
-- 本地 gateway 事件游标（M6-04）、Windows 原生服务、命名管道、进程树清理；
+- Windows 原生服务、命名管道、进程树清理；
 - 真实 Docker/macOS/Windows/干净 VM/72h soak/Telegram 发布门禁。
 
 下一项计划任务以 [PLAN.md](./PLAN.md) 为准。

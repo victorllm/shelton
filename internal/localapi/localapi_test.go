@@ -818,3 +818,167 @@ func TestWebChatFlowFeatureAndDegradedPaths(t *testing.T) {
 		t.Fatalf("legacy submissions = %+v", legacySubmissions)
 	}
 }
+
+type gatewayEventCall struct {
+	cursor     string
+	sessionKey string
+	limit      int
+}
+
+type fakeGatewayEventReader struct {
+	mu    sync.Mutex
+	calls []gatewayEventCall
+	page  localapi.GatewayEventPage
+	err   error
+}
+
+func (f *fakeGatewayEventReader) Read(_ context.Context, cursor, sessionKey string, limit int) (localapi.GatewayEventPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, gatewayEventCall{cursor: cursor, sessionKey: sessionKey, limit: limit})
+	return f.page, f.err
+}
+
+func (f *fakeGatewayEventReader) lastCall(t *testing.T) gatewayEventCall {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) == 0 {
+		t.Fatal("gateway event reader was not called")
+	}
+	return f.calls[len(f.calls)-1]
+}
+
+func TestGatewayEventsCursorEndpoint(t *testing.T) {
+	createdAt := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	reader := &fakeGatewayEventReader{page: localapi.GatewayEventPage{
+		Events: []localapi.GatewayEvent{{
+			Seq: 4, EventID: "gwe_0123456789abcdef0123456789abcdef",
+			Type: "gateway.inbound", Channel: "telegram",
+			SessionKey: "gw:telegram:private:1", Summary: "inbound message",
+			CreatedAt: createdAt,
+		}},
+		Cursor: "evt_4", HasMore: true, Reset: true, OldestSeq: 2, LatestSeq: 4,
+	}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", Version: "test",
+		GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	get := func(path, token string) (int, []byte) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, httpServer.URL+path, nil)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer response.Body.Close()
+		payload, _ := io.ReadAll(response.Body)
+		return response.StatusCode, payload
+	}
+
+	const base = "/local/gateway/events?session=gw:telegram:private:1"
+	if status, _ := get(base, ""); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d, want 401", status)
+	}
+	for name, path := range map[string]string{
+		"missing session": "/local/gateway/events",
+		"invalid session": "/local/gateway/events?session=bad",
+		"zero limit":      base + "&limit=0",
+		"too large limit": base + "&limit=1001",
+		"non-numeric":     base + "&limit=ten",
+	} {
+		if status, body := get(path, "secret-token"); status != http.StatusBadRequest {
+			t.Fatalf("%s status = %d body=%s, want 400", name, status, body)
+		}
+	}
+
+	client, err := localapi.NewTCPClient(httpServer.URL, "secret-token")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	page, err := client.GatewayEvents(context.Background(), "gw:telegram:private:1", "evt_3", 50)
+	if err != nil {
+		t.Fatalf("GatewayEvents() error = %v", err)
+	}
+	if call := reader.lastCall(t); call.cursor != "evt_3" ||
+		call.sessionKey != "gw:telegram:private:1" || call.limit != 50 {
+		t.Fatalf("reader call = %+v", call)
+	}
+	if len(page.Events) != 1 || page.Events[0].Seq != 4 ||
+		page.Events[0].EventID != "gwe_0123456789abcdef0123456789abcdef" ||
+		page.Events[0].Summary != "inbound message" ||
+		!page.Events[0].CreatedAt.Equal(createdAt) {
+		t.Fatalf("page events = %+v", page.Events)
+	}
+	if page.Cursor != "evt_4" || !page.HasMore || !page.Reset ||
+		page.OldestSeq != 2 || page.LatestSeq != 4 {
+		t.Fatalf("page metadata = %+v", page)
+	}
+
+	// The client defaults an omitted limit to 100 and omits an empty cursor.
+	if _, err := client.GatewayEvents(context.Background(), "gw:telegram:private:1", " ", 0); err != nil {
+		t.Fatalf("default GatewayEvents() error = %v", err)
+	}
+	if call := reader.lastCall(t); call.cursor != "" || call.limit != 100 {
+		t.Fatalf("default call = %+v, want empty cursor and limit 100", call)
+	}
+
+	// The response projection must not carry principal, queue or payload keys.
+	status, body := get(base+"&cursor=evt_3&limit=1", "secret-token")
+	if status != http.StatusOK {
+		t.Fatalf("cursor status = %d body=%s", status, body)
+	}
+	for _, forbidden := range []string{"principal_id", "inbox_id", "outbox_id", "payload", "envelope"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("response leaks %q: %s", forbidden, body)
+		}
+	}
+
+	// A reader error is surfaced through the normal error mapping.
+	reader.err = model.NewError(model.CodeInvalidInput, "fake.cursor", "bad cursor")
+	status, body = get(base+"&cursor=broken", "secret-token")
+	if status != http.StatusBadRequest {
+		t.Fatalf("reader error status = %d body=%s, want 400", status, body)
+	}
+	var problem struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if problem.Error.Code != string(model.CodeInvalidInput) {
+		t.Fatalf("error code = %q", problem.Error.Code)
+	}
+
+	// Without a reader (control plane disabled) the endpoint is unavailable.
+	disabled, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token",
+	})
+	if err != nil {
+		t.Fatalf("disabled NewServer() error = %v", err)
+	}
+	disabledServer := httptest.NewServer(disabled.Handler())
+	defer disabledServer.Close()
+	request, _ := http.NewRequest(http.MethodGet, disabledServer.URL+base, nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("disabled GET: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("disabled status = %d, want 404", response.StatusCode)
+	}
+}

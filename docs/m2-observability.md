@@ -154,7 +154,58 @@ curl http://127.0.0.1:8788/healthz
 
 超时为 3 秒，避免数据库卡死拖住探针。
 
-## 6. `shelton doctor`
+## 6. Gateway 事件游标 (`GET /local/gateway/events`)
+
+控制面开启时（`gateway.control_plane.enabled=true`），Local API 提供一个只读的
+`gateway_events` 观测游标，用于运维脚本或客户端追赶事件投影：
+
+```bash
+curl -H "Authorization: Bearer $(cat ~/.shelton/run/api.token)" \
+  "http://127.0.0.1:8788/local/gateway/events?session=gw:telegram:private:123&limit=100"
+```
+
+参数：
+
+| 参数 | 规则 |
+|---|---|
+| `session` | 必填，必须通过 `session.ValidateKey`（至少两段，`[A-Za-z0-9._-]+`） |
+| `cursor` | 可选，`evt_<seq>`；省略表示从最老保留事件开始 |
+| `limit` | 可选，1–1000，默认 100 |
+
+响应：
+
+```json
+{
+  "events": [
+    {"seq": 4, "event_id": "gwe_...", "type": "gateway.inbound",
+     "channel": "telegram", "session_key": "gw:telegram:private:123",
+     "summary": "inbound message", "created_at": "2026-12-03T10:00:00Z"}
+  ],
+  "cursor": "evt_4",
+  "has_more": false,
+  "reset": false,
+  "oldest_seq": 2,
+  "latest_seq": 4
+}
+```
+
+语义：
+
+- 正向 keyset 分页，`has_more` 由 `limit+1` 探测；`oldest_seq`/`latest_seq` 是
+  整个投影的全局边界。
+- `reset=true` 表示原 cursor 已不可续读（保留期裁剪、投影为空、cursor 超前或
+  数据库被替换）。客户端应丢弃本地事件位置，从返回的 `cursor` 继续。
+- 控制面关闭（或服务端未装配 reader）时返回 404；不会回退读取旧事件。
+- 端点不创建 session、不触发 turn、不写数据库；它不是聊天消息重放，也不提供
+  local ack/replay。在线增量用 `/local/events` SSE，会话历史用
+  `/local/sessions/{key}/messages`。
+- 投影只含 `seq/event_id/type/channel/session_key/summary/created_at`；不返回
+  `principal_id`、inbox/outbox id、envelope/payload 或原始错误。`summary` 在写入
+  `gateway_events` 时已脱敏并截断。
+
+Go 客户端可使用 `localapi.Client.GatewayEvents(ctx, key, cursor, limit)`。
+
+## 7. `shelton doctor`
 
 ```bash
 shelton doctor
@@ -182,7 +233,7 @@ doctor 以只读方式打开数据库，不会触发迁移，也不启动运行�
 运行时诊断。锁被持有是正常状态，doctor 只报告占用进程信息。`--connectivity` 会
 消耗少量 token，默认关闭。
 
-## 7. 限制与后续
+## 8. 限制与后续
 
 - `/metrics`（Prometheus）尚未实现（design.md 标记为 P1）。
 - 预算预警与自动停止尚未接入；当前仅记录成本。
@@ -196,10 +247,12 @@ doctor 以只读方式打开数据库，不会触发迁移，也不启动运行�
 - 审计写入 best-effort，磁盘满或 SQLite 不可写时可能丢失；关键合规场景需配合
   SQLite 备份与外部日志收集。
 
-## 8. 验证
+## 9. 验证
 
 ```bash
-go test ./internal/app -run 'TestUsage|TestDoctor|TestHealth|TestAudit' -count=1
+go test ./internal/app -run 'TestUsage|TestDoctor|TestHealth|TestAudit|TestLocalGatewayEvents' -count=1
+go test ./internal/localapi -run 'TestGatewayEvents' -count=1
+go test ./internal/gateway -run 'TestEventCursor' -count=1
 go test ./internal/store/sqlite -run 'TestUsage|TestToolAudit|TestInspect' -count=1
 go test ./cmd/shelton -run 'TestRunUsage|TestRunDoctor' -count=1
 go test ./... -count=1

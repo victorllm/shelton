@@ -201,21 +201,31 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// shared with the external gateway so both entries derive identity from the
 	// same resolvers.
 	var (
-		commands localapi.CommandRuntime
-		limiter  inboundLimiterStats
+		commands      localapi.CommandRuntime
+		gatewayEvents localapi.GatewayEventReader
+		limiter       inboundLimiterStats
 	)
 	if plane != nil {
 		commands = plane
 		limiter = plane.limiter
+		// The events cursor reads only the observation projection. It is
+		// mounted together with the control plane; with the flag off the route
+		// answers 404 and no projection is read.
+		cursor, err := gateway.NewEventCursor(runtime.store)
+		if err != nil {
+			return model.WrapError(model.CodeInternal, "app.serve.gateway_events", err)
+		}
+		gatewayEvents = localGatewayEventReader{cursor: cursor}
 	}
 
 	api, err := localapi.NewServer(localapi.Options{
-		Runtime:   runtime,
-		Commands:  commands,
-		Token:     token,
-		Version:   options.Version,
-		Logger:    runtime.Logger(),
-		Workspace: localHealthWorkspace(runtime.cfg),
+		Runtime:       runtime,
+		Commands:      commands,
+		GatewayEvents: gatewayEvents,
+		Token:         token,
+		Version:       options.Version,
+		Logger:        runtime.Logger(),
+		Workspace:     localHealthWorkspace(runtime.cfg),
 		Health: healthReporter{
 			runtime:          runtime,
 			gateway:          messaging,

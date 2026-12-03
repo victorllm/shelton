@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/session"
 )
 
 const (
@@ -25,6 +26,10 @@ const (
 	maxMessageLimit = 200
 	// heartbeatInterval keeps idle SSE streams and intermediaries alive.
 	heartbeatInterval = 15 * time.Second
+	// defaultGatewayEventLimit is the default page size for the gateway event
+	// cursor; maxGatewayEventLimit bounds one page (design.md §27.5).
+	defaultGatewayEventLimit = 100
+	maxGatewayEventLimit     = 1000
 )
 
 // EventStream is one live event subscription owned by the runtime. The
@@ -113,6 +118,38 @@ type CommandResponse struct {
 	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
 	Queued       bool  `json:"queued,omitempty"`
 	QueueMode    bool  `json:"queue_mode"`
+}
+
+// GatewayEvent is one row of the bounded gateway observability projection. It
+// deliberately excludes principal, inbox/outbox ids and payload fields; the
+// summary is already sanitized and truncated at write time (design.md §26.14).
+type GatewayEvent struct {
+	Seq        int64     `json:"seq"`
+	EventID    string    `json:"event_id"`
+	Type       string    `json:"type"`
+	Channel    string    `json:"channel"`
+	SessionKey string    `json:"session_key"`
+	Summary    string    `json:"summary"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// GatewayEventPage is one bounded page of the gateway event projection.
+type GatewayEventPage struct {
+	Events    []GatewayEvent `json:"events"`
+	Cursor    string         `json:"cursor"`
+	HasMore   bool           `json:"has_more"`
+	Reset     bool           `json:"reset"`
+	OldestSeq int64          `json:"oldest_seq"`
+	LatestSeq int64          `json:"latest_seq"`
+}
+
+// GatewayEventReader reads resumable pages of the gateway observability
+// projection. It is implemented by the composition root on top of
+// gateway.EventCursor; the interface is declared here by the consumer.
+type GatewayEventReader interface {
+	// Read returns events after cursor (oldest first) for one session key.
+	// limit is already validated by the transport.
+	Read(ctx context.Context, cursor, sessionKey string, limit int) (GatewayEventPage, error)
 }
 
 // PendingApproval is one approval waiting for a frontend decision.
@@ -222,6 +259,10 @@ type Options struct {
 	// FeatureControlPlane. Without it the server keeps the pre-control-plane
 	// protocol only.
 	Commands CommandRuntime
+	// GatewayEvents, when set, enables GET /local/gateway/events. The endpoint
+	// is only wired while the gateway control plane is enabled; without it the
+	// route returns 404 so clients treat the cursor as unavailable.
+	GatewayEvents GatewayEventReader
 	// Token enables bearer authentication when non-empty. Unix socket
 	// listeners rely on file permissions instead.
 	Token   string
@@ -243,14 +284,15 @@ type Options struct {
 
 // Server serves the local runtime API. It is safe for concurrent use.
 type Server struct {
-	runtime   Runtime
-	commands  CommandRuntime
-	token     string
-	version   string
-	logger    *slog.Logger
-	health    HealthReporter
-	workspace string
-	handler   http.Handler
+	runtime       Runtime
+	commands      CommandRuntime
+	gatewayEvents GatewayEventReader
+	token         string
+	version       string
+	logger        *slog.Logger
+	health        HealthReporter
+	workspace     string
+	handler       http.Handler
 }
 
 // NewServer validates options and builds the HTTP handler.
@@ -263,13 +305,14 @@ func NewServer(options Options) (*Server, error) {
 		logger = slog.Default()
 	}
 	server := &Server{
-		runtime:   options.Runtime,
-		commands:  options.Commands,
-		token:     strings.TrimSpace(options.Token),
-		version:   options.Version,
-		logger:    logger,
-		health:    options.Health,
-		workspace: strings.TrimSpace(options.Workspace),
+		runtime:       options.Runtime,
+		commands:      options.Commands,
+		gatewayEvents: options.GatewayEvents,
+		token:         strings.TrimSpace(options.Token),
+		version:       options.Version,
+		logger:        logger,
+		health:        options.Health,
+		workspace:     strings.TrimSpace(options.Workspace),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", server.handleHealth)
@@ -280,6 +323,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
+	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
 	if options.Dashboard != nil {
 		mux.Handle("/local/dashboard/", http.StripPrefix("/local/dashboard", options.Dashboard.APIHandler()))
@@ -356,6 +400,44 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// handleGatewayEvents returns one bounded page of the gateway observation
+// projection. It is a read-only cursor surface: it never creates a session,
+// triggers a turn, or writes to the database. When the control plane is off
+// (reader nil) the route answers 404 so clients treat it as unavailable.
+func (s *Server) handleGatewayEvents(w http.ResponseWriter, r *http.Request) {
+	if s.gatewayEvents == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.gateway_events",
+			"gateway control plane is not enabled"))
+		return
+	}
+	key := strings.TrimSpace(r.URL.Query().Get("session"))
+	if key == "" {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.gateway_events",
+			"session query parameter is required"))
+		return
+	}
+	if err := session.ValidateKey(key); err != nil {
+		writeError(w, err)
+		return
+	}
+	limit := defaultGatewayEventLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > maxGatewayEventLimit {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.gateway_events",
+				fmt.Sprintf("limit must be between 1 and %d", maxGatewayEventLimit)))
+			return
+		}
+		limit = value
+	}
+	page, err := s.gatewayEvents.Read(r.Context(), strings.TrimSpace(r.URL.Query().Get("cursor")), key, limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // handleHealthz reports readiness. A database failure or another hard error

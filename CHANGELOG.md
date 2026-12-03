@@ -29,6 +29,12 @@ v1.2 多入口与本地连续性（开发中）。
 - `docs/web-chat.md` 与 README/文档索引；新增 opt-in 浏览器回环验收
   `TestWebChatBrowserSmoke`（真实 serve + fake provider + headless Chrome
   DevTools pipe，覆盖控制面/降级、审批、取消、新会话与无重复提交）。
+- 本地 gateway 事件游标：`GET /local/gateway/events`（bearer、`session` 必填、
+  `cursor=evt_<seq>`、`limit` 1–1000 默认 100），仅在控制面开启时可用，关闭
+  返回 404；复用 `gateway.EventCursor`，响应含 `events/cursor/has_more/reset/
+  oldest_seq/latest_seq`，投影仅 `seq/event_id/type/channel/session_key/
+  summary/created_at`，不返回 principal/queue/payload；`localapi.Client` 新增
+  `GatewayEvents` 方法。
 
 ### Changed
 
@@ -41,7 +47,7 @@ v1.2 多入口与本地连续性（开发中）。
   单 workspace；无多用户。
 - Web chat 仅纯文本、最多 100 条历史、单 session key；不写
   `gateway_inbox`/`gateway_outbox`；需要回环 TCP。
-- v1.2 其余任务（本地 gateway 事件游标等）尚未完成。
+- v1.2 其余任务（Windows 配置 smoke、集成与发布门禁等）尚未完成。
 
 ## [1.1.0] - 2026-12-03
 

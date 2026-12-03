@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -127,6 +128,24 @@ func (c *Client) Command(ctx context.Context, key, text string, queue bool) (Com
 	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/commands"),
 		commandRequest{Text: text, Queue: queue}, &response)
 	return response, err
+}
+
+// GatewayEvents returns one bounded page of the gateway observation projection
+// for a session key. It is a read-only cursor surface; a runtime without the
+// control plane answers 404.
+func (c *Client) GatewayEvents(ctx context.Context, key, cursor string, limit int) (GatewayEventPage, error) {
+	if limit <= 0 {
+		limit = defaultGatewayEventLimit
+	}
+	query := url.Values{}
+	query.Set("session", key)
+	query.Set("limit", strconv.Itoa(limit))
+	if cursor = strings.TrimSpace(cursor); cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	var page GatewayEventPage
+	err := c.doJSON(ctx, http.MethodGet, "/local/gateway/events?"+query.Encode(), nil, &page)
+	return page, err
 }
 
 // SessionStatus returns the runtime's status snapshot for a session key.

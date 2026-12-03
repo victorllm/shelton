@@ -16,8 +16,8 @@ outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应�
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
 `gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`，可设回 `false`
 回滚到 v1.0 路径。v1.2 已完成 session actor LRU/空闲回收、ACP v1 编辑器桥
-（`shelton acp`）与浏览器 Web chat（Dashboard 的 Chat 面板），其余多入口工作
-仍在进行。发布前仍需在真实
+（`shelton acp`）、浏览器 Web chat（Dashboard 的 Chat 面板）与本地 gateway
+事件游标，其余多入口工作仍在进行。发布前仍需在真实
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
 [docs/limitations.md](./docs/limitations.md) 与
 [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md)。
@@ -37,7 +37,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
 | MCP | stdio server tools，`mcp__<server>__<tool>`，env 白名单与审批 |
 | 执行环境 | local / Docker（只读根、cap-drop、无网络）/ SSH（严格 host key） |
-| 观测 | usage/成本、每日 JSONL 审计、`/healthz`、`doctor`、soak |
+| 观测 | usage/成本、每日 JSONL 审计、`/healthz`、`doctor`、gateway 事件游标、soak |
 | 数据保护 | Checkpoint/rollback、`backup`/`restore`、发布归档 + SHA256 |
 
 ## 要求

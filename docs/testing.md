@@ -228,6 +228,19 @@ Stop 取消、New session、SSE 断线重载历史，以及控制面关闭时降
 `/messages` 且斜杠命令客户端拒绝。浏览器测试驱动真实二进制 `serve`、fake
 OpenAI-compatible provider 与 headless Chrome（DevTools pipe），默认 skip。
 
+### 3.10 Gateway 事件游标
+
+```bash
+go test ./internal/gateway -run 'TestEventCursor' -count=1 -v
+go test ./internal/localapi -run 'TestGatewayEvents' -count=1 -v
+go test ./internal/app -run 'TestLocalGatewayEvents' -count=1 -v
+```
+
+覆盖 `evt_<seq>` 解析、分页/`has_more`、会话过滤、fresh reader 从最老保留事件
+开始、裁剪/超前 cursor/空投影的 `Reset`、非法 cursor→400、limit/会话校验、
+bearer 认证、控制面关闭时 404，以及真实 store 上的投影脱敏（响应不含
+principal/inbox/outbox/payload 与具体敏感 id）。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
