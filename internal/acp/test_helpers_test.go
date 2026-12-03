@@ -38,7 +38,8 @@ type fakeAPI struct {
 	commandOutcome     string
 	commandText        string
 	runSessionID       string
-	events             map[string]chan model.Event
+	eventSubs          map[string]map[uint64]chan model.Event
+	nextSubID          uint64
 	eventsClosed       map[string]bool
 	healthStatus       int
 	healthErrorMessage string
@@ -61,7 +62,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	fake := &fakeAPI{
 		statuses:       make(map[string]string),
 		runSessionID:   "sess-run-1",
-		events:         make(map[string]chan model.Event),
+		eventSubs:      make(map[string]map[uint64]chan model.Event),
 		eventsClosed:   make(map[string]bool),
 		commandOutcome: "",
 	}
@@ -253,20 +254,35 @@ func (f *fakeAPI) handleApproval(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (f *fakeAPI) channel(key string) chan model.Event {
+// subscribeEvents registers one SSE reader. Unlike a single shared channel,
+// each connection gets its own buffer: a closed client whose handler has not
+// noticed cancellation yet can no longer steal events from the next prompt.
+func (f *fakeAPI) subscribeEvents(key string) (uint64, chan model.Event, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	events := f.events[key]
-	if events == nil {
-		events = make(chan model.Event, 64)
-		f.events[key] = events
+	if f.eventsClosed[key] {
+		return 0, nil, false
 	}
-	return events
+	f.nextSubID++
+	id := f.nextSubID
+	events := make(chan model.Event, 64)
+	if f.eventSubs[key] == nil {
+		f.eventSubs[key] = make(map[uint64]chan model.Event)
+	}
+	f.eventSubs[key][id] = events
+	return id, events, true
+}
+
+func (f *fakeAPI) unsubscribeEvents(key string, id uint64) {
+	f.mu.Lock()
+	delete(f.eventSubs[key], id)
+	f.mu.Unlock()
 }
 
 func (f *fakeAPI) handleEvents(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("session")
-	events := f.channel(key)
+	id, events, live := f.subscribeEvents(key)
+	defer f.unsubscribeEvents(key, id)
 	f.record("subscribe:" + key)
 
 	flusher, ok := w.(http.Flusher)
@@ -278,6 +294,9 @@ func (f *fakeAPI) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
+	if !live {
+		return
+	}
 
 	for {
 		select {
@@ -301,23 +320,36 @@ func (f *fakeAPI) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeAPI) sendEvent(t *testing.T, key string, event model.Event) {
 	t.Helper()
-	events := f.channel(key)
-	select {
-	case events <- event:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out sending event %s", event.Type)
+	f.mu.Lock()
+	subs := make([]chan model.Event, 0, len(f.eventSubs[key]))
+	for _, events := range f.eventSubs[key] {
+		subs = append(subs, events)
+	}
+	f.mu.Unlock()
+	if len(subs) == 0 {
+		t.Fatalf("no live SSE subscriber for %q (event %s)", key, event.Type)
+	}
+	deadline := time.After(3 * time.Second)
+	for _, events := range subs {
+		select {
+		case events <- event:
+		case <-deadline:
+			t.Fatalf("timed out sending event %s", event.Type)
+		}
 	}
 }
 
 func (f *fakeAPI) closeEvents(key string) {
 	f.mu.Lock()
-	if !f.eventsClosed[key] {
-		f.eventsClosed[key] = true
-		if events := f.events[key]; events != nil {
-			close(events)
-		}
+	defer f.mu.Unlock()
+	if f.eventsClosed[key] {
+		return
 	}
-	f.mu.Unlock()
+	f.eventsClosed[key] = true
+	for id, events := range f.eventSubs[key] {
+		close(events)
+		delete(f.eventSubs[key], id)
+	}
 }
 
 func (f *fakeAPI) commandSnapshot() []fakeCommandCall {

@@ -1,6 +1,7 @@
 # 已知限制
 
-> 本页对应当前代码（v1.1.0 已发布；v1.2 的 M6-01/M6-02/M6-03/M6-04/M6-05 已完成）。
+> 本页对应当前代码（v1.1.0 已发布；v1.2 为 release candidate，M6-01..M6-06
+> 已完成，本地门禁通过，tag 与发布日人工门禁未执行）。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -68,7 +69,9 @@
 - `cwd` 必须等于 runtime workspace；`terminal.backend=ssh` 时 health 不暴露
   workspace，ACP 返回 `-32001`。
 - 单个 ACP session 同时只允许一个 prompt；多个 session 可并行，但共享同一
-  runtime 的模型/工具资源。
+  runtime 的模型/工具资源。`turn.finished` 可能先于 actor 回到 idle 到达，
+  紧随 end_turn 的下一条 prompt 可能收到 `-32000`；客户端应轮询 session 状态
+  到 idle 再发送。
 - 审批安全网等待 5 分 30 秒；正常情况下 Broker 的 `approval.resolved` 更早
   释放。ACP 只暴露 once/session/deny，不暴露两步 `always`/`confirm`。
 - 只能连接本机 Unix socket 或回环 TCP，不支持远端 Local API。
@@ -318,6 +321,9 @@
   是显式 opt-out。
 - v1.0.0 升级已用 `make upgrade-smoke` 验证配置、`.env` 与记忆保留；跨大版本
   升级和降级仍需先备份，未做自动化兼容性保证。
+- v1.2 零迁移（schema 仍 v5），`TestM6VersionInterop` 已验证 v1.1 二进制可读
+  v1.2 profile；但 v1.1 使用严格 YAML 解码，应用回滚前必须移除 v1.2 专属键
+  `server.session_cache_size` / `server.session_idle_timeout_seconds`。
 - v1.0.0 经维护者确认**不添加 LICENSE**，项目默认保留所有权利；发布归档也
   不包含 LICENSE。
 - M4-01 的 Linux/amd64 已本机构建、校验并完成最小对话；Linux/arm64、macOS、
@@ -344,5 +350,4 @@
 - 语音唤醒；
 - RL 训练；
 - 向量数据库；
-- ACP（当前版本）；
 - 远程 MCP / MCP resources/prompts。

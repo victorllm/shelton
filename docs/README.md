@@ -1,8 +1,8 @@
 # Shelton 文档
 
 > 适用版本：M0–M5，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
-> 已确认）；v1.2 开发中（M6-01 session LRU、M6-02 ACP 编辑器桥、M6-03 Web chat、
-> M6-04 gateway 事件游标、M6-05 Windows 配置 smoke 修复已完成）。
+> 已确认）；v1.2 为 release candidate（M6-01..M6-06 已完成，本地门禁通过；
+> tag/发布动作待发布日）。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -19,7 +19,9 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.2.0.md](./release-notes-v1.2.0.md) | v1.2.0 ACP/Web/事件游标/LRU、升级/回滚与已知限制 |
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
+| [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2 release candidate 门禁与发布日步骤 |
 
 ## 2. 使用手册
 
@@ -74,6 +76,7 @@
 | [m2-soak-report.md](./m2-soak-report.md) | Soak 方法、10 分钟结果与 72h 门禁 |
 | [m3-gate-report.md](./m3-gate-report.md) | M3 集成门禁、测量与验收映射 |
 | [m4-perf-report.md](./m4-perf-report.md) | M4-04 性能基线、故障演练与已知限制 |
+| [m6-gate-report.md](./m6-gate-report.md) | M6/v1.2 集成 demo、零迁移、回归与门禁结果 |
 | [m2-cron.md](./m2-cron.md) | Cron 详细配置、调度语义与限制 |
 | [m2-subagent.md](./m2-subagent.md) | 子 Agent 隔离、结果回传与取消 |
 | [m2-telegram-gateway.md](./m2-telegram-gateway.md) | Telegram 详细配置与验收 |

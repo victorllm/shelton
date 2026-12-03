@@ -83,6 +83,9 @@ go test ./cmd/shelton -run TestM3 -count=1 -v
 # M4 性能/故障演练（opt-in）与 benchmark
 SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
 
+# M6/v1.2 集成门禁：真实 serve + fake provider（ACP/Web/游标/LRU/零迁移）
+make m6-gate
+
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 
@@ -245,6 +248,24 @@ go test ./internal/app -run 'TestLocalGatewayEvents' -count=1 -v
 bearer 认证、控制面关闭时 404，以及真实 store 上的投影脱敏（响应不含
 principal/inbox/outbox/payload 与具体敏感 id）。
 
+### 3.11 M6 集成门禁与零迁移
+
+```bash
+make m6-gate
+# 只跑 demo：
+go test ./cmd/shelton -run '^TestM6GateDemo$' -count=1 -v -timeout 20m
+```
+
+`TestM6GateDemo` 用真实二进制启动一个 `serve`（Unix socket、控制面开启、
+`server.session_cache_size=2`），由脚本化 SSE provider 驱动：Web chat 的
+`/commands` + SSE 单次提交与历史、gateway 事件游标的原始投影键、
+ACP 的 initialize/workspace/mcpServers 拒绝、多轮历史、LRU 驱逐与重开、
+terminal 工具审批、`session/cancel`、以及 `doctor`/`backup`/`restore` 的
+schema v5 零迁移。`scripts/m6-gate.sh` 在有 `v1.1.0` tag 时构建 v1.1 二进制并
+运行 `TestM6VersionInterop`，验证 v1.1 可对 v1.2 profile 执行 `doctor` 与
+`session search`；无 tag 时明确 SKIPPED。详见
+[m6-gate-report.md](./m6-gate-report.md)。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
@@ -256,6 +277,7 @@ principal/inbox/outbox/payload 与具体敏感 id）。
 | Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
+| M6/v1.2 集成门禁 | `make m6-gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |

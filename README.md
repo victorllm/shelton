@@ -10,17 +10,19 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M5 已完成，v1.1.0 已发布；v1.2 开发中**（2026-12-03）。
+当前状态：**M0–M5 已完成，v1.1.0 已发布；v1.2 为 release candidate**
+（2026-12-03；本地门禁通过，tag/发布动作待发布日）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
 `gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`，可设回 `false`
-回滚到 v1.0 路径。v1.2 已完成 session actor LRU/空闲回收、ACP v1 编辑器桥
+回滚到 v1.0 路径。v1.2 新增 session actor LRU/空闲回收、ACP v1 编辑器桥
 （`shelton acp`）、浏览器 Web chat（Dashboard 的 Chat 面板）、本地 gateway
-事件游标与 Windows 配置 smoke 修复，其余集成与发布门禁仍在进行。发布前仍需在真实
-Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
-[docs/limitations.md](./docs/limitations.md) 与
-[docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md)。
+事件游标、Windows 配置 smoke 修复与 M6 集成门禁（零迁移，schema 仍 v5）。
+发布前仍需在真实 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak
+上完成人工门禁，见 [docs/limitations.md](./docs/limitations.md)、
+[docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) 与
+[docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md)。
 
 ## 能做什么
 
@@ -365,8 +367,11 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
+| [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2 release candidate 门禁与发布日步骤 |
+| [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
 
@@ -436,6 +441,7 @@ make check        # 全部质量门禁
 make mvp-demo     # M2 demo
 make m3-gate      # M3 集成门禁
 make m4-gate      # M4 性能与故障演练（约 90 秒）
+make m6-gate      # M6/v1.2 集成门禁（ACP/Web/游标/LRU/零迁移 + v1.1 互开）
 make release      # 五平台归档 + SHA256SUMS
 make release-smoke
 make deploy-smoke # 干净安装、systemd 重启、备份/恢复
@@ -450,7 +456,9 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 ## 已知限制
 
 - 单用户/单 profile；同一 profile 同时只能有一个运行时。
-- 没有 ACP、Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`。
+- ACP 仅支持文本 prompt 与单一 workspace，无 `loadSession`/历史重放、ACP
+  MCP 与 client 文件/终端能力；Web chat 仅纯文本、单 session key。
+- 没有 Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`。
 - Telegram/Webhook 之外的平台、语音发送、消息编辑、轮次间后台压缩未实现。
 - `agent.max_tokens_per_turn`/`max_cost_per_session_usd` 不硬停止。
 - Checkpoint 默认关闭，只覆盖前台文件/terminal 改动；依赖系统 `git`，SSH 后端

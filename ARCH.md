@@ -1,8 +1,8 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-03，M0–M5 与 v1.2 M6-01..M6-05 已完成，v1.1.0 已发布。本文是
-> **当前实现的速览**，不是路线图；架构意图与取舍以 [design.md](./design.md) 为
-> 唯一事实来源，任务状态以 [PLAN.md](./PLAN.md) 为准。
+> 基线：2026-12-03，M0–M5 与 v1.2 M6-01..M6-06 已完成，v1.1.0 已发布，v1.2 为
+> release candidate。本文是**当前实现的速览**，不是路线图；架构意图与取舍以
+> [design.md](./design.md) 为唯一事实来源，任务状态以 [PLAN.md](./PLAN.md) 为准。
 
 ## 1. 一句话架构
 
@@ -207,7 +207,8 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
 cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
 Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标、
-session LRU、跨平台发布、安装与部署、Windows 配置 smoke。
+session LRU、M6 集成门禁（含 v1.1 互开验证）、跨平台发布、安装与部署、
+Windows 配置 smoke。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 

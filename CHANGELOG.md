@@ -6,7 +6,8 @@
 
 ## [Unreleased]
 
-v1.2 多入口与本地连续性（开发中）。
+v1.2 多入口与本地连续性（release candidate；本地门禁通过，tag 与发布动作
+待发布日执行）。
 
 ### Added
 
@@ -35,6 +36,11 @@ v1.2 多入口与本地连续性（开发中）。
   oldest_seq/latest_seq`，投影仅 `seq/event_id/type/channel/session_key/
   summary/created_at`，不返回 principal/queue/payload；`localapi.Client` 新增
   `GatewayEvents` 方法。
+- M6 集成门禁：新增 `TestM6GateDemo`、`TestM6VersionInterop`、
+  `scripts/m6-gate.sh` 与 `make m6-gate`。真实二进制 + fake provider 覆盖
+  ACP 多轮/工具审批/取消、Web chat、gateway 事件游标、LRU 驱逐与历史重开；
+  零迁移验证 schema 仍为 v5、`doctor`、备份/恢复，以及 v1.1 二进制打开
+  v1.2 profile。
 
 ### Changed
 
@@ -54,7 +60,10 @@ v1.2 多入口与本地连续性（开发中）。
   单 workspace；无多用户。
 - Web chat 仅纯文本、最多 100 条历史、单 session key；不写
   `gateway_inbox`/`gateway_outbox`；需要回环 TCP。
-- v1.2 其余任务（集成与发布门禁等）尚未完成。
+- 发布日人工门禁未执行：v1.2 tag/GitHub Release、真实 Docker/macOS/Windows/
+  WSL、真实 Telegram/Webhook、72h soak 与离机加密备份。
+- `make m6-gate` 的 v1.1 互开检查依赖本地 `v1.1.0` tag；没有该 tag 时该项
+  报告 skipped，不伪造通过。
 
 ## [1.1.0] - 2026-12-03
 

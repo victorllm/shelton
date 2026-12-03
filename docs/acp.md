@@ -110,6 +110,9 @@ ACP 进程重启后旧 `sessionId` 不能通过 `session/load` 恢复；可用
   总文本不超过 64 KiB。
 - 发送前检查 runtime session：只有 `idle` 且无排队输入才接受；
   `running`/`compressing`/`queued>0` 返回 `-32000`，先 `session/cancel` 或等待。
+  `turn.finished` 可能先于 actor 回到 idle 到达编辑器；紧接着 end_turn 发送
+  下一条 prompt 收到 `-32000` 属正常，客户端应轮询
+  `GET /local/sessions/{key}` 直到 `state=idle` 再发送。
 - 每个 ACP session 同时只允许一个 in-flight prompt；并发请求返回 `-32000`。
   多个 ACP session 可以并行。
 - 控制面开启时（v1.1+ 默认），输入先走统一命令面：
