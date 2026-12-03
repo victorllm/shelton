@@ -293,6 +293,108 @@ func TestStreamSSEAggregatesToolCalls(t *testing.T) {
 	}
 }
 
+func TestStreamSSECumulativeToolArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(t, w,
+			`data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\""}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.txt"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.txt\",\"content\":\"hello\"}"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n",
+			`data: [DONE]`+"\n\n",
+		)
+	}))
+	defer server.Close()
+
+	client, err := New(Options{BaseURL: server.URL, APIKey: testAPIKey})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	events, err := client.Stream(context.Background(), minimalRequest())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err := provider.Collect(context.Background(), events)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if len(response.Message.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %#v", response.Message.ToolCalls)
+	}
+	if got := string(response.Message.ToolCalls[0].Arguments); got != `{"content":"hello","path":"a.txt"}` {
+		t.Errorf("arguments = %s, want the final cumulative snapshot", got)
+	}
+}
+
+func TestStreamSSEIncrementalToolArgumentsAreNotCollapsed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(t, w,
+			`data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"a"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"a.txt\"}"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n",
+			`data: [DONE]`+"\n\n",
+		)
+	}))
+	defer server.Close()
+
+	client, err := New(Options{BaseURL: server.URL, APIKey: testAPIKey})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	events, err := client.Stream(context.Background(), minimalRequest())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err := provider.Collect(context.Background(), events)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if len(response.Message.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %#v", response.Message.ToolCalls)
+	}
+	if got := string(response.Message.ToolCalls[0].Arguments); got != `{"path":"aaa.txt"}` {
+		t.Errorf("arguments = %s, want incremental fragments concatenated", got)
+	}
+}
+
+func TestStreamSSETruncatedToolArgumentsReportFinishReason(t *testing.T) {
+	log := &requestLog{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.add(seenRequest{stream: decodeStreamFlag(t, r)})
+		writeSSE(t, w,
+			`data: {"choices":[{"index":0,"delta":{"reasoning_content":"planning"}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"terminal","arguments":"{\"command\":\"cat > x"}}]}}]}`+"\n\n",
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`+"\n\n",
+			`data: [DONE]`+"\n\n",
+		)
+	}))
+	defer server.Close()
+
+	client, err := New(Options{BaseURL: server.URL, APIKey: testAPIKey})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	events, err := client.Stream(context.Background(), minimalRequest())
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	_, err = provider.Collect(context.Background(), events)
+	if !model.IsCode(err, model.CodeProvider) {
+		t.Fatalf("Collect() = %v, want provider error", err)
+	}
+	for _, want := range []string{"finish_reason=length", "truncated"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want substring %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "cat > x") {
+		t.Errorf("error echoes tool arguments: %v", err)
+	}
+	if requests := log.snapshot(); len(requests) != 1 {
+		t.Errorf("requests = %d, want no fallback after reasoning", len(requests))
+	}
+}
+
 func TestStreamSSEStopsAtResponseSizeLimit(t *testing.T) {
 	log := &requestLog{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

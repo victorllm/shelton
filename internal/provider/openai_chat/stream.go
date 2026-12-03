@@ -56,6 +56,13 @@ type streamToolState struct {
 	callType  string
 	name      strings.Builder
 	arguments strings.Builder
+	// Some OpenAI-compatible endpoints resend the complete arguments-so-far
+	// in every chunk instead of sending only the new suffix. Track whether
+	// every non-empty fragment has extended the previous one; only then can
+	// the final fragment replace the concatenation.
+	lastFragment string
+	fragments    int
+	cumulative   bool
 }
 
 type streamState struct {
@@ -185,7 +192,7 @@ func (c *Client) consumeSSE(ctx context.Context, body io.Reader, events chan<- p
 
 	message, err := state.message()
 	if err != nil {
-		return visible, c.contractErrorf("invalid assistant message: %v", err)
+		return visible, c.contractErrorf("invalid assistant message: %v%s", err, finishReasonDetail(state.finishReason))
 	}
 	for _, call := range message.ToolCalls {
 		callCopy := call
@@ -257,8 +264,39 @@ func (s *streamState) mergeToolCall(call chatStreamToolCall) error {
 			return fmt.Errorf("tool call %d has malformed argument fragments", call.Index)
 		}
 		state.arguments.WriteString(argument)
+		if argument != "" {
+			if state.fragments == 0 {
+				state.cumulative = true
+			} else if !strings.HasPrefix(argument, state.lastFragment) {
+				state.cumulative = false
+			}
+			state.lastFragment = argument
+			state.fragments++
+		}
 	}
 	return nil
+}
+
+// mergedArguments combines the streamed argument fragments. Most providers
+// send incremental suffixes. Some compatible endpoints (DeepSeek thinking mode)
+// resend the complete arguments so far, so concatenating every chunk produces
+// invalid JSON; for those, use the final fragment when it is a complete JSON
+// object and every earlier fragment was one of its prefixes. The recovery only
+// runs after concatenation fails, so it cannot alter a valid incremental
+// stream.
+func (s *streamToolState) mergedArguments() string {
+	merged := s.arguments.String()
+	if merged == "" {
+		return "{}"
+	}
+	if json.Valid([]byte(merged)) || !s.cumulative || s.fragments < 2 {
+		return merged
+	}
+	candidate := bytes.TrimSpace([]byte(s.lastFragment))
+	if len(candidate) == 0 || candidate[0] != '{' || !json.Valid(candidate) {
+		return merged
+	}
+	return s.lastFragment
 }
 
 func decodeStreamArguments(raw json.RawMessage) (string, error) {
@@ -301,10 +339,7 @@ func (s *streamState) message() (model.Message, error) {
 		wireCalls := make([]chatResponseToolCall, 0, len(indexes))
 		for _, index := range indexes {
 			state := s.toolCalls[index]
-			arguments := state.arguments.String()
-			if arguments == "" {
-				arguments = "{}"
-			}
+			arguments := state.mergedArguments()
 			wireCalls = append(wireCalls, chatResponseToolCall{
 				ID:   state.id,
 				Type: state.callType,
