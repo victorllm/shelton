@@ -1,8 +1,8 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-02，M0–M4-05 已完成，v1.0.0 发布材料已准备。本文是**当前实现的速览**，
-> 不是路线图；架构意图与取舍以 [design.md](./design.md) 为唯一事实来源，任务状态
-> 以 [PLAN.md](./PLAN.md) 为准。
+> 基线：2026-12-03，M0–M5 与 v1.2 M6-01..M6-03 已完成，v1.1.0 已发布。本文是
+> **当前实现的速览**，不是路线图；架构意图与取舍以 [design.md](./design.md) 为
+> 唯一事实来源，任务状态以 [PLAN.md](./PLAN.md) 为准。
 
 ## 1. 一句话架构
 
@@ -28,7 +28,7 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 | 直接第三方依赖 | `gopkg.in/yaml.v3`、`modernc.org/sqlite`（纯 Go，含 FTS5） |
 | 持久化 | SQLite WAL + FTS5；Markdown 记忆/技能；文件 artifacts/checkpoints |
 | 进程模型 | 一个 profile 一个运行时；CLI 通过 Unix socket/回环 TCP attach |
-| 前端 | 纯 REPL；本地 Web Dashboard（只读为主） |
+| 前端 | 纯 REPL；本地 Web Dashboard（只读数据页 + Chat 面板） |
 | 执行环境 | `local`、`docker`、`ssh` |
 | 发布 | 五平台 CGO-free 归档 + SHA256SUMS；Docker/GHCR |
 
@@ -122,7 +122,7 @@ user message
 | attach | `cmd/shelton/attach.go` | 无 DB 瘦客户端，SSE、重连 |
 | ACP | `internal/acp`、`cmd/shelton/acp.go` | stdio JSON-RPC ↔ Local API；无 DB，事件映射与审批桥 |
 | local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer |
-| Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token |
+| Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token；Chat 面板经 Local API 会话/事件端点工作 |
 | Telegram | `internal/gateway/platform/telegram` | 长轮询、媒体、配对、命令 |
 | Webhook | `internal/gateway/platform/webhook` | HMAC、幂等、签名回调 |
 | Cron | `internal/cron` | 调度、抢占、无头执行、投递 |
@@ -206,15 +206,16 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 
 已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
 cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
-Curator、Checkpoint、跨平台发布、安装与部署。
+Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、session LRU、跨平台发布、
+安装与部署。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
-- ACP、Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`；
+- Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`；
 - Telegram/Webhook 之外的平台、语音发送、消息编辑；
-- 多级子 Agent、持久 outbox、轮次间后台压缩；
+- 多级子 Agent、轮次间后台压缩；
 - 预算硬停止、artifact 自动清理、JSONL 自动轮转；
-- Windows 原生服务、命名管道、进程树清理；
+- 本地 gateway 事件游标（M6-04）、Windows 原生服务、命名管道、进程树清理；
 - 真实 Docker/macOS/Windows/干净 VM/72h soak/Telegram 发布门禁。
 
 下一项计划任务以 [PLAN.md](./PLAN.md) 为准。

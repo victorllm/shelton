@@ -1,7 +1,7 @@
 # 已知限制
 
-> 本页对应当前代码（M4-05 完成、v1.0.0 发布材料已准备）。这里列的是**已实现但
-> 有限制**或**明确未实现**的行为；不要按设计文档中的未来能力使用。
+> 本页对应当前代码（v1.1.0 已发布；v1.2 的 M6-01/M6-02/M6-03 已完成）。这里列
+> 的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来能力使用。
 
 ## 1. 范围与平台
 
@@ -15,7 +15,8 @@
   - `terminal`/`process` 只终止直接子进程，不清理整个进程树；
   - 原生 Windows 服务安装器未提供；
   - Docker 后端拒绝 Windows 宿主。
-- 没有 ACP 入口；没有 Electron/GUI 客户端；TUI 仍是纯 REPL，未接 Bubble Tea。
+- 入口限于 CLI、attach、Serve Local API、ACP、Dashboard Chat、Telegram 与
+  Webhook；没有 Electron/GUI 客户端；TUI 仍是纯 REPL，未接 Bubble Tea。
 - 仓库当前没有 LICENSE 文件。
 
 ## 2. Agent 与会话
@@ -68,6 +69,16 @@
 - 审批安全网等待 5 分 30 秒；正常情况下 Broker 的 `approval.resolved` 更早
   释放。ACP 只暴露 once/session/deny，不暴露两步 `always`/`confirm`。
 - 只能连接本机 Unix socket 或回环 TCP，不支持远端 Local API。
+
+### 2.2 Web chat shell
+
+- 纯文本渲染；不渲染 Markdown，不支持图片/附件上传或富文本。
+- 历史固定最多 100 条；同一页面只跟随一个 session key，没有多会话标签。
+- 审批只提供 once/session/deny；不提供两步 `always`/`confirm`。
+- 仍属 v1.0 本地同步边界：不写 `gateway_inbox`/`gateway_outbox`，不参与外部
+  渠道的持久重试；见 design.md §26.18.9。
+- SSE 帧只作实时提示；断线重连或 turn 结束后重拉历史，中间帧不逐条补齐。
+- 需要回环 TCP（浏览器无法使用 Unix socket）；没有浏览器视觉回归测试。
 
 ## 3. Provider
 
@@ -180,7 +191,9 @@
   只存在于当次发送调用，不写回 outbox、事件或日志。
 - 子 Agent 外部投递尚无配置入口：通知只回父会话，`EnqueueResult` 的 outbox
   路径仅在 gateway 层可用。
-- ACP、Web 入口与新的消息平台未实现；Dashboard 仍只通过 Local API 读取。
+- Web chat 已支持浏览器对话，但仍只通过 Local API 工作，不写 gateway 队列；
+  Slack/Discord/Matrix 等新的消息平台仍未实现。Dashboard 其余页面的写边界
+  不变（仅 cron pause/resume/run）。
 - 真实 Telegram 端到端和真实网络故障需发布前手工验收。
 
 ## 6. Cron 与子 Agent
@@ -279,9 +292,11 @@
 - 审计 JSONL 每日文件，不自动轮转/清理；长期运行需外部 logrotate。
 - 审计写入 best-effort；磁盘满/数据库不可写时可能丢失。
 - `doctor` 磁盘检查在 Windows skip；未单独验证 gateway token 有效性。
-- Dashboard 只有 cron pause/resume/run 可写；记忆/技能/配置/会话只读。
+- Dashboard 数据 API 只有 cron pause/resume/run 可写；记忆/技能/配置/会话
+  历史只读。Chat 面板通过 Local API 的会话端点产生对话 turn，这是原有的
+  本地同步边界，不是 Dashboard 数据 API 的写扩展。
 - Dashboard 只读最新一份每日审计文件；没有多用户/RBAC、分页、全文搜索 UI。
-- Dashboard 需要回环 TCP；Unix socket 模式仅供 CLI/curl。
+- Dashboard（含 Chat）需要回环 TCP；Unix socket 模式仅供 CLI/curl。
 - 没有 `/metrics`（Prometheus）、预算预警/硬停止。
 - 没有 `shelton session list/show/delete`；没有结果高亮/正则/布尔查询。
 - FTS `content` 是消息 JSON；按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不

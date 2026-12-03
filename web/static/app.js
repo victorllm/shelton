@@ -2,11 +2,32 @@
   "use strict";
 
   const TOKEN_KEY = "shelton.token";
+  const CHAT_DEFAULT_KEY = "web:local:default";
+  const CHAT_MAX_PROMPT_BYTES = 64 * 1024;
+  const CHAT_REFRESH_DELAY = 400;
   const state = {
     token: "",
     tab: "overview",
     liveAbort: null,
     sessionID: "",
+  };
+
+  // The chat panel is a thin Local API client: it never talks to SQLite and
+  // everything it renders is plain text. The token stays in sessionStorage.
+  const chatState = {
+    key: "",
+    connected: false,
+    feature: false,
+    workspace: "",
+    knownSessions: new Set(),
+    abort: null,
+    reconnectTimer: 0,
+    reconnectDelay: 1000,
+    generation: 0,
+    streaming: false,
+    turn: null,
+    activeSessionID: "",
+    approvals: new Map(),
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -185,6 +206,7 @@
   function unauthorized() {
     state.token = "";
     sessionStorage.removeItem(TOKEN_KEY);
+    chatResetForToken();
     setStatus("Token required", "warn");
     openTokenDialog("Token rejected. Enter the current token.");
   }
@@ -210,7 +232,10 @@
     }
     if (!response.ok) {
       const message = payload?.error?.message || "Request failed (" + response.status + ")";
-      throw new Error(message);
+      const error = new Error(message);
+      error.status = response.status;
+      error.payload = payload;
+      throw error;
     }
     return payload;
   }
@@ -341,18 +366,22 @@
     $("#sessions-list").replaceChildren(table);
   }
 
+  function messageArticle(message) {
+    const role = message.role || "unknown";
+    const head = el("div", { class: "message-head" },
+      el("span", { class: "badge", text: role }),
+      message.tool_name ? el("span", { class: "mono", text: message.tool_name }) : null,
+      message.has_tool_calls ? el("span", { text: "tool calls" }) : null,
+      el("span", { text: formatTime(message.created_at) }));
+    return el("article", { class: "message role-" + role }, head,
+      el("pre", { class: "message-text", text: message.text || "" }));
+  }
+
   function renderMessages(messages) {
     if (!messages || messages.length === 0) return empty("No messages in this session segment.");
     const list = el("div", { class: "stack" });
     for (const message of messages) {
-      const role = message.role || "unknown";
-      const head = el("div", { class: "message-head" },
-        el("span", { class: "badge", text: role }),
-        message.tool_name ? el("span", { class: "mono", text: message.tool_name }) : null,
-        message.has_tool_calls ? el("span", { text: "tool calls" }) : null,
-        el("span", { text: formatTime(message.created_at) }));
-      list.append(el("article", { class: "message role-" + role }, head,
-        el("pre", { class: "message-text", text: message.text || "" })));
+      list.append(messageArticle(message));
     }
     return list;
   }
@@ -822,8 +851,601 @@
       ], bySession, { empty: "No usage events." })));
   }
 
+  // --- Chat panel ---------------------------------------------------------
+  //
+  // The panel talks only to /local/* endpoints. History is reloaded after
+  // reconnects and after every finished turn; individual SSE frames are never
+  // treated as durable delivery.
+
+  function chatTextBytes(value) {
+    return new TextEncoder().encode(value).length;
+  }
+
+  function validChatKey(value) {
+    const key = String(value || "").trim();
+    if (!key || chatTextBytes(key) > 200) return false;
+    const parts = key.split(":");
+    if (parts.length < 2) return false;
+    return parts.every((part) => /^[A-Za-z0-9._-]+$/.test(part));
+  }
+
+  function chatSetMode(text, kind) {
+    const badge = $("#chat-mode");
+    badge.textContent = text;
+    badge.className = "badge " + (kind || "");
+  }
+
+  function chatSetStatus(text, kind) {
+    const node = $("#chat-status");
+    node.textContent = text;
+    node.className = kind === "error" ? "banner error" : "hint";
+  }
+
+  function chatClearError() {
+    const node = $("#chat-error");
+    node.hidden = true;
+    node.textContent = "";
+  }
+
+  function chatShowError(message) {
+    const node = $("#chat-error");
+    node.hidden = false;
+    node.textContent = String(message || "Request failed.");
+  }
+
+  function chatScroll() {
+    const log = $("#chat-log");
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function chatRenderHistory(messages) {
+    chatState.turn = null;
+    const log = $("#chat-log");
+    if (!messages || messages.length === 0) {
+      log.replaceChildren(empty("No messages in this session yet."));
+    } else {
+      log.replaceChildren(...messages.map(messageArticle));
+    }
+    chatScroll();
+  }
+
+  function chatAppendMessage(role, text) {
+    $("#chat-log").append(messageArticle({ role, text }));
+    chatScroll();
+  }
+
+  function chatNotice(text) {
+    $("#chat-log").append(el("article", { class: "message chat-notice" },
+      el("div", { class: "message-head" }, el("span", { class: "badge", text: "local" })),
+      el("pre", { class: "message-text", text: String(text || "") })));
+    chatScroll();
+  }
+
+  function chatTurnNode() {
+    if (chatState.turn && chatState.turn.finished) chatState.turn = null;
+    if (chatState.turn) return chatState.turn;
+    const status = el("span", { class: "hint", text: "Running…" });
+    const thinking = el("pre", { class: "chat-thinking", text: "" });
+    const thinkingBox = el("details", { class: "chat-thinking-box" },
+      el("summary", { text: "Thinking" }), thinking);
+    thinkingBox.hidden = true;
+    const tools = el("div", { class: "chat-tools" });
+    const toolsSummary = el("summary", { text: "Tool activity" });
+    const toolsBox = el("details", { class: "chat-tool-box" }, toolsSummary, tools);
+    toolsBox.hidden = true;
+    const body = el("pre", { class: "message-text chat-text", text: "" });
+    const article = el("article", { class: "message role-assistant chat-turn" },
+      el("div", { class: "message-head" },
+        el("span", { class: "badge", text: "assistant" }), status),
+      thinkingBox, toolsBox, body);
+    $("#chat-log").append(article);
+    chatScroll();
+    chatState.turn = {
+      article, status, thinking, thinkingBox, tools, toolsSummary, toolsBox, body,
+      toolMap: new Map(), finished: false,
+    };
+    return chatState.turn;
+  }
+
+  function chatToolUpdate(event, stateText, outputText) {
+    const turn = chatTurnNode();
+    const id = event.tool_call_id || event.tool_name || "tool";
+    let row = turn.toolMap.get(id);
+    if (!row) {
+      row = {
+        status: el("span", { class: "hint", text: "" }),
+        output: el("pre", { class: "chat-tool-output", text: "" }),
+      };
+      turn.tools.append(el("div", { class: "chat-tool" },
+        el("div", { class: "chat-tool-name mono", text: event.tool_name || "tool" }),
+        row.status, row.output));
+      turn.toolMap.set(id, row);
+      turn.toolsBox.hidden = false;
+      turn.toolsSummary.textContent = "Tool activity (" + turn.toolMap.size + ")";
+    }
+    row.status.textContent = stateText;
+    if (outputText) row.output.textContent = String(outputText).slice(0, 8192);
+    chatScroll();
+  }
+
+  function chatApprovalCard(event) {
+    const data = event.data || {};
+    const id = data.approval_id;
+    if (!id || chatState.approvals.has(id)) return;
+    const reasons = Array.isArray(data.reasons) ? data.reasons : [];
+    const summary = el("p", { class: "meta", text: [data.risk, ...reasons].filter(Boolean).join(" · ") });
+    const actions = el("div", { class: "chat-approval-actions" });
+    const status = el("p", { class: "hint", text: "Waiting for your decision." });
+    const record = { id, actions, status, busy: false, resolved: false };
+    const option = (label, decision, kind) => el("button", {
+      type: "button",
+      class: "button " + (kind || ""),
+      text: label,
+      onclick: () => { chatResolveApproval(record, decision); },
+    });
+    actions.append(
+      option("Allow once", "once"),
+      option("Allow session", "session"),
+      option("Deny", "deny", "danger"));
+    chatState.approvals.set(id, record);
+    $("#chat-log").append(el("article", { class: "card chat-approval" },
+      el("h3", { text: "Approval required" }),
+      el("pre", { class: "chat-approval-command", text: data.command || "(command unavailable)" }),
+      summary, actions, status));
+    chatScroll();
+  }
+
+  async function chatResolveApproval(record, decision) {
+    if (!record || record.busy || record.resolved) return;
+    record.busy = true;
+    for (const button of record.actions.querySelectorAll("button")) button.disabled = true;
+    record.status.textContent = "Submitting " + decision + "…";
+    try {
+      await api("/local/approvals/" + encodeURIComponent(record.id), {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+      record.resolved = true;
+      record.status.textContent = "Resolved: " + decision;
+    } catch (error) {
+      if (error.unauthorized) return;
+      if (error.status === 404 || error.status === 409) {
+        record.resolved = true;
+        record.status.textContent = "Already resolved elsewhere.";
+        return;
+      }
+      record.busy = false;
+      for (const button of record.actions.querySelectorAll("button")) button.disabled = false;
+      record.status.textContent = "Failed: " + error.message;
+      chatShowError(error.message);
+    }
+  }
+
+  function chatApprovalResolved(event) {
+    const data = event.data || {};
+    const record = chatState.approvals.get(data.approval_id);
+    if (!record) return;
+    record.resolved = true;
+    for (const button of record.actions.querySelectorAll("button")) button.disabled = true;
+    record.status.textContent = data.decision ? "Resolved: " + data.decision : "Resolved.";
+  }
+
+  function chatFinishTurn(event, generation) {
+    const status = event.status || "completed";
+    if (chatState.turn) {
+      chatState.turn.status.textContent = "Finished: " + status;
+      if (!chatState.turn.body.textContent && status === "canceled") {
+        chatState.turn.body.textContent = "[canceled before a reply]";
+      }
+      chatState.turn.finished = true;
+    }
+    chatState.streaming = false;
+    chatSetStatus("Connected to " + chatState.key + " · turn " + status);
+    chatScheduleRefresh(generation);
+  }
+
+  function chatSessionError(event, generation) {
+    const message = String(event.error?.message || "Session failed.").slice(0, 2000);
+    chatShowError(message);
+    if (chatState.turn) {
+      chatState.turn.status.textContent = "Error";
+      chatState.turn.finished = true;
+    }
+    chatState.streaming = false;
+    chatScheduleRefresh(generation);
+  }
+
+  function chatHandleEvent(event, generation) {
+    if (generation !== chatState.generation) return;
+    const type = event.type || "";
+    const sid = typeof event.session_id === "string" ? event.session_id : "";
+    // Terminal events are always adopted so a missed turn.started cannot wedge
+    // the panel; compression switches to a new child session id.
+    const adopted = type === "turn.started" || type === "context.compressed" ||
+      type === "turn.finished" || type === "session.error";
+    if (sid && !adopted && chatState.knownSessions.size > 0 && !chatState.knownSessions.has(sid)) return;
+    if (sid && adopted) chatState.knownSessions.add(sid);
+    switch (type) {
+      case "turn.started":
+        chatState.streaming = true;
+        chatTurnNode().status.textContent = "Running…";
+        break;
+      case "model.delta": {
+        if (!event.text) break;
+        const turn = chatTurnNode();
+        turn.body.textContent += event.text;
+        chatScroll();
+        break;
+      }
+      case "model.reasoning": {
+        if (!event.text) break;
+        const turn = chatTurnNode();
+        turn.thinking.textContent += event.text;
+        turn.thinkingBox.hidden = false;
+        chatScroll();
+        break;
+      }
+      case "tool.started":
+        chatToolUpdate(event, event.status || "running", "");
+        break;
+      case "tool.progress":
+        chatToolUpdate(event, event.status || "running", event.text || "");
+        break;
+      case "tool.finished":
+        chatToolUpdate(event, event.status || "finished", event.text || "");
+        break;
+      case "approval.requested":
+        chatApprovalCard(event);
+        break;
+      case "approval.resolved":
+        chatApprovalResolved(event);
+        break;
+      case "context.compressed":
+        chatNotice(event.text || "Context compacted; continuing in a new session segment.");
+        break;
+      case "turn.finished":
+        chatFinishTurn(event, generation);
+        break;
+      case "session.error":
+        chatSessionError(event, generation);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function chatHandleBlock(block, generation) {
+    let eventType = "message";
+    const dataLines = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event: ")) eventType = line.slice(7);
+      else if (line.startsWith("data: ")) dataLines.push(line.slice(6));
+    }
+    if (dataLines.length === 0) return;
+    let event;
+    try {
+      event = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    if (!event.type) event.type = eventType;
+    chatHandleEvent(event, generation);
+  }
+
+  async function chatRefresh(generation) {
+    if (!chatState.key || generation !== chatState.generation) return;
+    const key = chatState.key;
+    const status = await api("/local/sessions/" + encodeURIComponent(key));
+    if (generation !== chatState.generation) return;
+    if (status.session_id) {
+      chatState.activeSessionID = status.session_id;
+      chatState.knownSessions.add(status.session_id);
+    }
+    const messages = await api("/local/sessions/" + encodeURIComponent(key) + "/messages?limit=100");
+    if (generation !== chatState.generation) return;
+    if (messages.session_id) chatState.knownSessions.add(messages.session_id);
+    if (chatState.streaming) return; // a live turn owns the DOM
+    chatRenderHistory(messages.messages || []);
+    chatSetStatus("Connected to " + key + " · " + (chatState.feature ? "control plane" : "legacy messages"));
+  }
+
+  function chatScheduleRefresh(generation) {
+    setTimeout(() => {
+      if (generation !== chatState.generation || chatState.streaming) return;
+      chatRefresh(generation).catch(() => {});
+    }, CHAT_REFRESH_DELAY);
+  }
+
+  function chatStopStream() {
+    chatState.generation++;
+    if (chatState.abort) {
+      chatState.abort.abort();
+      chatState.abort = null;
+    }
+    if (chatState.reconnectTimer) {
+      clearTimeout(chatState.reconnectTimer);
+      chatState.reconnectTimer = 0;
+    }
+  }
+
+  function chatResetForToken() {
+    chatStopStream();
+    chatState.connected = false;
+    chatState.feature = false;
+    chatState.streaming = false;
+    chatState.turn = null;
+    chatState.activeSessionID = "";
+    chatState.approvals.clear();
+    chatSetMode("not connected", "");
+    chatSetStatus("Enter the local API token to chat.", "warn");
+  }
+
+  function chatReconnect(generation) {
+    if (generation !== chatState.generation || chatState.reconnectTimer) return;
+    const delay = chatState.reconnectDelay;
+    chatState.reconnectDelay = Math.min(delay * 2, 5000);
+    chatState.reconnectTimer = setTimeout(() => {
+      chatState.reconnectTimer = 0;
+      if (generation !== chatState.generation) return;
+      chatRefresh(generation).catch(() => {}).finally(() => {
+        if (generation === chatState.generation) startChatStream(generation);
+      });
+    }, delay);
+  }
+
+  async function startChatStream(generation) {
+    if (generation !== chatState.generation || !state.token) return;
+    const controller = new AbortController();
+    chatState.abort = controller;
+    let response;
+    try {
+      response = await fetch("/local/events?session=" + encodeURIComponent(chatState.key), {
+        headers: { Authorization: "Bearer " + state.token },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+    } catch {
+      if (!controller.signal.aborted && generation === chatState.generation) chatReconnect(generation);
+      return;
+    }
+    if (generation !== chatState.generation) {
+      controller.abort();
+      return;
+    }
+    if (response.status === 401) {
+      unauthorized();
+      return;
+    }
+    if (!response.ok || !response.body) {
+      chatSetStatus("Event stream unavailable (" + response.status + "); reconnecting…", "warn");
+      chatReconnect(generation);
+      return;
+    }
+    chatState.reconnectDelay = 1000;
+    chatSetStatus("Connected to " + chatState.key + " · listening for events");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          chatHandleBlock(block, generation);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } catch {
+      // Aborts and network failures are handled below.
+    }
+    if (controller.signal.aborted || generation !== chatState.generation) return;
+    chatState.abort = null;
+    if (chatState.turn) {
+      chatState.turn.status.textContent = "Connection lost";
+      chatState.turn.finished = true;
+    }
+    chatState.streaming = false;
+    chatSetStatus("Event stream disconnected; reconnecting…", "warn");
+    chatReconnect(generation);
+  }
+
+  async function chatConnect(key) {
+    chatStopStream();
+    const generation = chatState.generation;
+    chatState.key = key;
+    chatState.connected = false;
+    chatState.feature = false;
+    chatState.workspace = "";
+    chatState.streaming = false;
+    chatState.turn = null;
+    chatState.activeSessionID = "";
+    chatState.approvals.clear();
+    chatState.knownSessions = new Set();
+    chatState.reconnectDelay = 1000;
+    chatClearError();
+    chatSetMode("connecting", "");
+    chatSetStatus("Connecting to " + key + "…");
+    $("#chat-log").replaceChildren(empty("Loading history…"));
+    try {
+      const health = await api("/local/health");
+      if (generation !== chatState.generation) return;
+      chatState.feature = Array.isArray(health.features) && health.features.includes("control_plane");
+      chatState.workspace = health.workspace || "";
+      $("#chat-workspace").textContent = chatState.workspace ? "workspace " + chatState.workspace : "";
+      chatSetMode(chatState.feature ? "control plane" : "legacy", chatState.feature ? "good" : "warn");
+      const status = await api("/local/sessions/" + encodeURIComponent(key));
+      if (generation !== chatState.generation) return;
+      if (status.session_id) {
+        chatState.activeSessionID = status.session_id;
+        chatState.knownSessions.add(status.session_id);
+      }
+      const messages = await api("/local/sessions/" + encodeURIComponent(key) + "/messages?limit=100");
+      if (generation !== chatState.generation) return;
+      if (messages.session_id) chatState.knownSessions.add(messages.session_id);
+      chatRenderHistory(messages.messages || []);
+      chatState.connected = true;
+      chatSetStatus("Connected to " + key + " · " + (chatState.feature ? "control plane" : "legacy messages"));
+      startChatStream(generation);
+    } catch (error) {
+      if (error.unauthorized) return;
+      if (generation !== chatState.generation) return;
+      chatState.connected = false;
+      chatSetMode("offline", "error");
+      chatSetStatus("Could not connect.", "error");
+      chatShowError(error.message);
+    }
+  }
+
+  async function loadChat() {
+    clearError();
+    if (!state.token) {
+      chatSetStatus("Enter the local API token to chat.", "warn");
+      return;
+    }
+    const input = $("#chat-key");
+    const key = (input.value || CHAT_DEFAULT_KEY).trim();
+    if (!validChatKey(key)) {
+      chatShowError("Session key needs at least 2 colon-separated segments " +
+        "using only A-Z, a-z, 0-9, dot, underscore or dash (max 200 bytes).");
+      return;
+    }
+    input.value = key;
+    if (chatState.connected && chatState.key === key) return;
+    await chatConnect(key);
+  }
+
+  async function chatSend(event) {
+    event.preventDefault();
+    chatClearError();
+    if (!state.token) {
+      openTokenDialog("");
+      return;
+    }
+    if (!chatState.connected) {
+      await loadChat();
+      if (!chatState.connected) return;
+    }
+    const input = $("#chat-input");
+    const text = input.value;
+    if (!text.trim()) {
+      chatShowError("Message is empty.");
+      return;
+    }
+    if (chatTextBytes(text) > CHAT_MAX_PROMPT_BYTES) {
+      chatShowError("Message exceeds 64 KiB.");
+      return;
+    }
+    const queue = $("#chat-queue").checked;
+    const isCommand = text.trimStart().startsWith("/");
+    if (chatState.streaming && !queue && !isCommand) {
+      chatShowError("A turn is running. Enable queueing or press Stop first.");
+      return;
+    }
+    const key = chatState.key;
+    const generation = chatState.generation;
+    try {
+      if (chatState.feature) {
+        const response = await api("/local/sessions/" + encodeURIComponent(key) + "/commands", {
+          method: "POST",
+          body: JSON.stringify({ text, queue }),
+        });
+        if (generation !== chatState.generation) return;
+        if (response.outcome === "message" || response.outcome === "skill") {
+          // The command endpoint already submitted this turn; never call
+          // /messages here or the model would run the same prompt twice.
+          chatState.streaming = true;
+          if (response.session_id) chatState.knownSessions.add(response.session_id);
+          chatAppendMessage("user", text);
+          chatSetStatus(response.queued ? "Queued; it will run after the current turn." : "Running…");
+        } else if (response.outcome === "handled" || response.outcome === "rejected") {
+          chatAppendMessage("user", text);
+          chatNotice(response.text || (response.outcome === "rejected" ? "Command rejected." : "Done."));
+          if (response.session_id) {
+            chatState.knownSessions.add(response.session_id);
+            if (response.outcome === "handled" && response.session_id !== chatState.activeSessionID) {
+              // /new and friends switch the active segment; clear the transcript
+              // without guessing which command ran.
+              chatState.activeSessionID = response.session_id;
+              chatState.turn = null;
+              chatState.approvals.clear();
+              chatRenderHistory([]);
+              chatSetStatus("Started a new session.");
+            }
+          }
+        } else {
+          throw new Error("unexpected command outcome: " + String(response.outcome || "unknown"));
+        }
+      } else {
+        if (isCommand) {
+          chatShowError("Control plane is disabled; slash commands are unavailable. Use plain text.");
+          return;
+        }
+        await api("/local/sessions/" + encodeURIComponent(key) + "/messages", {
+          method: "POST",
+          body: JSON.stringify({ text, queue }),
+        });
+        if (generation !== chatState.generation) return;
+        chatState.streaming = true;
+        chatAppendMessage("user", text);
+        chatSetStatus(queue ? "Queued." : "Running…");
+      }
+      input.value = "";
+    } catch (error) {
+      if (error.unauthorized) return;
+      const retry = Number(error.payload?.retry_after_ms || 0);
+      const suffix = retry > 0 ? " Retry after " + Math.ceil(retry / 1000) + "s." : "";
+      chatShowError(error.message + suffix);
+    }
+  }
+
+  async function chatStop() {
+    if (!state.token || !chatState.key) return;
+    chatClearError();
+    try {
+      const result = await api("/local/sessions/" + encodeURIComponent(chatState.key) + "/stop", {
+        method: "POST",
+      });
+      chatSetStatus(result?.stopped ? "Stop requested; waiting for the turn to end." : "No turn is running.");
+    } catch (error) {
+      if (!error.unauthorized) chatShowError(error.message);
+    }
+  }
+
+  async function chatNew() {
+    if (!state.token) {
+      openTokenDialog("");
+      return;
+    }
+    if (!chatState.connected) {
+      chatShowError("Connect to a session before starting a new one.");
+      return;
+    }
+    chatClearError();
+    try {
+      const result = await api("/local/sessions/" + encodeURIComponent(chatState.key) + "/new", {
+        method: "POST",
+      });
+      if (result?.session_id) {
+        chatState.activeSessionID = result.session_id;
+        chatState.knownSessions.add(result.session_id);
+      }
+      chatState.streaming = false;
+      chatState.turn = null;
+      chatState.approvals.clear();
+      chatRenderHistory([]);
+      chatSetStatus("Started a new session.");
+    } catch (error) {
+      if (!error.unauthorized) chatShowError(error.message);
+    }
+  }
+
   const loaders = {
     overview: loadOverview,
+    chat: loadChat,
     sessions: loadSessions,
     memory: loadMemory,
     skills: loadSkills,
@@ -894,6 +1516,27 @@
       event.preventDefault();
       loadUsage().catch((error) => {
         if (!error.unauthorized) showError(error.message);
+      });
+    });
+    $("#chat-key-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadChat().catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
+      });
+    });
+    $("#chat-form").addEventListener("submit", (event) => {
+      chatSend(event).catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
+      });
+    });
+    $("#chat-new").addEventListener("click", () => {
+      chatNew().catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
+      });
+    });
+    $("#chat-stop").addEventListener("click", () => {
+      chatStop().catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
       });
     });
 

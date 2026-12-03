@@ -15,8 +15,9 @@ M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
 `gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`，可设回 `false`
-回滚到 v1.0 路径。v1.2 已完成 session actor LRU/空闲回收与 ACP v1 编辑器桥
-（`shelton acp`），其余多入口工作仍在进行。发布前仍需在真实
+回滚到 v1.0 路径。v1.2 已完成 session actor LRU/空闲回收、ACP v1 编辑器桥
+（`shelton acp`）与浏览器 Web chat（Dashboard 的 Chat 面板），其余多入口工作
+仍在进行。发布前仍需在真实
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
 [docs/limitations.md](./docs/limitations.md) 与
 [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md)。
@@ -31,7 +32,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | 技能 | `SKILL.md` 发现/索引/正文加载、Hub 导入、bundles、只读外部目录 |
 | 常驻 | `shelton serve` + `attach`，本地 HTTP API + SSE，单 profile 锁 |
 | 编辑器 | `shelton acp`：ACP v1 stdio 瘦客户端，复用运行中的 serve |
-| Dashboard | 只读会话/记忆/技能/cron/配置/日志/用量/健康；cron 操作需确认 |
+| Dashboard | 只读会话/记忆/技能/cron/配置/日志/用量/健康；cron 操作需确认；Chat 面板经 Local API 对话 |
 | Gateway | Telegram 长轮询、Webhook HMAC；配对、allowlist、默认拒绝；v1.1 持久 inbox/outbox 控制面 |
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
 | MCP | stdio server tools，`mcp__<server>__<tool>`，env 白名单与审批 |
@@ -203,6 +204,10 @@ shelton attach --server http://127.0.0.1:7788
 
 TCP 只接受回环地址，随机 bearer token 写入 `0600` 的 `<profile>/run/api.token`，
 不打印。浏览器打开 `http://127.0.0.1:7788/dashboard/`，粘贴 token 文件内容。
+Dashboard 的 **Chat** 面板可以直接对话：默认 key `web:local:default`，支持
+流式文本、工具活动、审批 once/session/deny、Stop 与 New session；控制面开启时
+走 `/commands`，关闭时降级为 `/messages`（斜杠命令提示不可用）。token 仅保存在
+当前标签页的 `sessionStorage`。详见 [docs/web-chat.md](./docs/web-chat.md)。
 
 ### 4. 编辑器（ACP，可选）
 
@@ -343,6 +348,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/windows.md](./docs/windows.md) | Windows 限制与 WSL2 |
 | [docs/m2-serve-attach.md](./docs/m2-serve-attach.md) | serve/attach、本地 API、崩溃恢复 |
 | [docs/m3-dashboard.md](./docs/m3-dashboard.md) | Dashboard 页面、token、CSRF |
+| [docs/web-chat.md](./docs/web-chat.md) | Dashboard Chat 面板、session key、控制面/降级、审批、浏览器验收 |
 | [docs/m2-observability.md](./docs/m2-observability.md) | usage、定价、审计、doctor、healthz |
 | [docs/m3-checkpoint.md](./docs/m3-checkpoint.md) | 快照、回滚、配额、排除 |
 | [docs/m3-curator.md](./docs/m3-curator.md) | 记忆/技能建议与回滚 |

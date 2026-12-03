@@ -3113,8 +3113,10 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   4. `fetch` 读取 `/local/events?session=<key>` SSE（Authorization header；
      不使用 EventSource）。
 - 发送：feature 开启时先 `POST .../commands`；`handled`/`rejected` 直接显示
-  文本；`message`/`skill` 再 `POST .../messages`。feature 关闭时普通文本
-  直接提交，斜杠命令提示不可用。输入为空/超 64 KiB 时客户端拒绝。
+  文本；`message`/`skill` 已由命令端点提交给 runtime，前端**不再**调用
+  `/messages`（避免同一 turn 执行两次），只等待该 turn 的 SSE 事件。feature
+  关闭时普通文本直接 `POST .../messages`，斜杠命令提示不可用。输入为空/超
+  64 KiB 时客户端拒绝。
 - 事件：文本增量渲染到当前 assistant 气泡；工具进度显示为可折叠状态行；
   `approval.requested` 渲染为审批卡片；`turn.finished` 结束流式状态；
   `session.error` 显示脱敏错误。重连后重新拉取 `/messages`，不依赖丢失的

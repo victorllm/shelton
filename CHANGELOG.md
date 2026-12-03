@@ -20,7 +20,15 @@ v1.2 多入口与本地连续性（开发中）。
   `session/cancel`、`session/request_permission`；文本 prompt ≤64 KiB；
   workspace 必须等于 runtime workspace；会话 key 为 `acp:local:<hex>`。
 - `/local/health` 新增 `workspace` 加法字段（ssh 后端为空）。
-- `docs/acp.md` 与 README/文档索引。
+- Web chat shell：Dashboard `web/` 新增 Chat 面板，只通过 Local API 工作。
+  token 仅存 `sessionStorage`；默认 key `web:local:default` 并校验切换；
+  `fetch` + Authorization 读取 SSE；控制面开启时走 `/commands`（`message`/
+  `skill` 不重复提交 `/messages`），关闭时降级为 `/messages` 且斜杠命令客户端
+  拒绝；渲染流式文本、thinking、工具活动、审批 once/session/deny、压缩提示、
+  错误、Stop 与 New session；全部输出用 `textContent`/`pre`。
+- `docs/web-chat.md` 与 README/文档索引；新增 opt-in 浏览器回环验收
+  `TestWebChatBrowserSmoke`（真实 serve + fake provider + headless Chrome
+  DevTools pipe，覆盖控制面/降级、审批、取消、新会话与无重复提交）。
 
 ### Changed
 
@@ -31,7 +39,9 @@ v1.2 多入口与本地连续性（开发中）。
 
 - ACP 仅文本；无 `loadSession`/历史重放、ACP MCP、client 文件系统/终端能力；
   单 workspace；无多用户。
-- v1.2 其余任务（Web chat shell、本地 gateway 事件游标）尚未完成。
+- Web chat 仅纯文本、最多 100 条历史、单 session key；不写
+  `gateway_inbox`/`gateway_outbox`；需要回环 TCP。
+- v1.2 其余任务（本地 gateway 事件游标等）尚未完成。
 
 ## [1.1.0] - 2026-12-03
 

@@ -23,6 +23,7 @@
 
   <nav class="tabs" aria-label="Dashboard sections">
     <button type="button" class="tab" data-tab="overview">Overview</button>
+    <button type="button" class="tab" data-tab="chat">Chat</button>
     <button type="button" class="tab" data-tab="sessions">Sessions</button>
     <button type="button" class="tab" data-tab="memory">Memory</button>
     <button type="button" class="tab" data-tab="skills">Skills</button>
@@ -43,6 +44,42 @@
       </div>
       <div id="overview-health" class="stack"></div>
       <div id="overview-usage" class="stack"></div>
+    </section>
+
+    <section id="tab-chat" class="panel" hidden>
+      <div class="section-head">
+        <h2>Chat</h2>
+        <div class="section-actions">
+          <span id="chat-mode" class="badge">not connected</span>
+          <span id="chat-workspace" class="meta"></span>
+        </div>
+      </div>
+      <form id="chat-key-form" class="filters">
+        <label>Session key
+          <input type="text" id="chat-key" value="web:local:default" spellcheck="false"
+            autocomplete="off" maxlength="200" size="32">
+        </label>
+        <button type="submit" class="button">Use key</button>
+        <button type="button" class="button ghost" id="chat-new">New session</button>
+        <button type="button" class="button danger" id="chat-stop">Stop</button>
+      </form>
+      <p id="chat-status" class="hint" role="status" aria-live="polite">
+        Enter the local API token, then send a message.
+      </p>
+      <p id="chat-error" class="banner error" role="alert" hidden></p>
+      <section id="chat-log" class="chat-log card" aria-live="polite"></section>
+      <form id="chat-form" class="chat-compose">
+        <label class="field">Message
+          <textarea id="chat-input" rows="3" spellcheck="false"
+            placeholder="Type a message. Slash commands work when the control plane is enabled."></textarea>
+        </label>
+        <div class="chat-actions">
+          <label class="inline-field">
+            <input type="checkbox" id="chat-queue"> Queue while a turn is running
+          </label>
+          <button type="submit" class="button" id="chat-send">Send</button>
+        </div>
+      </form>
     </section>
 
     <section id="tab-sessions" class="panel" hidden>

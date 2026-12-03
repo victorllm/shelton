@@ -208,6 +208,26 @@ busy/并发、审批选项映射与取消/错误/EOF 一律 deny、跨 session �
 进程在 `serve` 持有 profile 锁时可运行、不写 SQLite、stderr 不含 prompt
 或密钥。
 
+### 3.9 Web chat shell
+
+```bash
+# 静态资源安全边界：无 innerHTML/外部脚本/cookie/localStorage/URL token
+go test ./internal/dashboard -run TestChatShellUsesSafeRenderingAndLocalEndpoints -count=1 -v
+
+# Local API feature 与降级路径：/commands 单动作不重复提交 /messages
+go test ./internal/localapi -run TestWebChatFlowFeatureAndDegradedPaths -count=1 -v
+
+# 浏览器回环验收（opt-in，需要 Chrome/Chromium）
+SHELTON_WEB_BROWSER_SMOKE=1 go test ./cmd/shelton -run TestWebChatBrowserSmoke -count=1 -v
+```
+
+覆盖：token 只经表单进入 `sessionStorage`、`/local/health` feature/workspace
+探测、默认 key `web:local:default` 校验、`/commands` 的 `message` 结果不再
+POST `/messages`（provider 请求数证明只执行一次 turn）、审批 once、工具活动、
+Stop 取消、New session、SSE 断线重载历史，以及控制面关闭时降级为
+`/messages` 且斜杠命令客户端拒绝。浏览器测试驱动真实二进制 `serve`、fake
+OpenAI-compatible provider 与 headless Chrome（DevTools pipe），默认 skip。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
@@ -219,6 +239,7 @@ busy/并发、审批选项映射与取消/错误/EOF 一律 deny、跨 session �
 | Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
+| Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |
 | 72h soak | `make soak SOAK_DURATION=72h ...` |
 | 部署 | 干净 VM/容器、systemd reboot、macOS launchd、Docker Compose |
@@ -288,5 +309,6 @@ JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
 - fake Docker 验证参数和命令路径，不验证内核隔离。
 - 本机无 sshd 时 SSH 真实集成未执行。
 - Windows 只做交叉编译和部分测试；进程树清理、PTY、Unix socket 行为不同。
-- Dashboard 只测 API 与静态资源，不做浏览器视觉回归。
+- Dashboard 的浏览器验收只覆盖 Chat 面板功能（opt-in），没有视觉回归、可访问性
+  审计或非 Chrome 浏览器矩阵。
 - 审计/日志轮转依赖外部工具，测试不覆盖长期磁盘压力。

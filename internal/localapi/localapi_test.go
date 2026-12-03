@@ -671,3 +671,150 @@ func TestServerCommandEndpointForwardsAndValidates(t *testing.T) {
 		t.Fatalf("infrastructure error = %T %v, want 503", err, err)
 	}
 }
+
+// chatCommandRuntime mimics app.localCommandPlane: a message outcome has
+// already been submitted by the command endpoint. The web shell must therefore
+// wait for SSE and never call /messages for the same input.
+type chatCommandRuntime struct {
+	runtime *fakeRuntime
+}
+
+func (c chatCommandRuntime) Command(ctx context.Context, key, text string, queue bool) (localapi.CommandResponse, error) {
+	submitted, err := c.runtime.Submit(ctx, key, text, queue)
+	if err != nil {
+		return localapi.CommandResponse{}, err
+	}
+	return localapi.CommandResponse{
+		Key:       key,
+		SessionID: submitted.SessionID,
+		Outcome:   localapi.CommandOutcomeMessage,
+		Text:      text,
+		Queued:    submitted.Queued,
+	}, nil
+}
+
+func TestWebChatFlowFeatureAndDegradedPaths(t *testing.T) {
+	runtime := newFakeRuntime()
+	modern, err := localapi.NewServer(localapi.Options{
+		Runtime:   runtime,
+		Commands:  chatCommandRuntime{runtime: runtime},
+		Token:     "secret-token",
+		Workspace: "/tmp/workspace",
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	modernServer := httptest.NewServer(modern.Handler())
+	defer modernServer.Close()
+
+	get := func(base, path, token string) (int, []byte) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatalf("build GET %s: %v", path, err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return response.StatusCode, body
+	}
+	post := func(base, path, token, body string) (int, []byte) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build POST %s: %v", path, err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer response.Body.Close()
+		payload, _ := io.ReadAll(response.Body)
+		return response.StatusCode, payload
+	}
+
+	// The browser must authenticate every chat request; only /healthz is public.
+	if status, _ := get(modernServer.URL, "/local/health", ""); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous health status = %d, want 401", status)
+	}
+	status, body := get(modernServer.URL, "/local/health", "secret-token")
+	if status != http.StatusOK {
+		t.Fatalf("health status = %d body=%s", status, body)
+	}
+	var health localapi.Health
+	if err := json.Unmarshal(body, &health); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if !health.HasFeature(localapi.FeatureControlPlane) || health.Workspace != "/tmp/workspace" {
+		t.Fatalf("health = %+v, want control_plane and workspace", health)
+	}
+	if status, _ := get(modernServer.URL, "/local/sessions/cli:local:test", "secret-token"); status != http.StatusOK {
+		t.Fatalf("status endpoint = %d", status)
+	}
+	if status, _ := get(modernServer.URL, "/local/sessions/cli:local:test/messages?limit=100", "secret-token"); status != http.StatusOK {
+		t.Fatalf("messages endpoint = %d", status)
+	}
+
+	// Feature path: /commands submits once; the shell does not call /messages.
+	status, body = post(modernServer.URL, "/local/sessions/cli:local:test/commands", "secret-token",
+		`{"text":"hello from the web shell"}`)
+	if status != http.StatusOK {
+		t.Fatalf("command status = %d body=%s", status, body)
+	}
+	var command localapi.CommandResponse
+	if err := json.Unmarshal(body, &command); err != nil {
+		t.Fatalf("decode command: %v", err)
+	}
+	if command.Outcome != localapi.CommandOutcomeMessage || command.SessionID != "sess-1" {
+		t.Fatalf("command response = %+v", command)
+	}
+	runtime.mu.Lock()
+	submissions := append([]submitCall(nil), runtime.submissions...)
+	runtime.mu.Unlock()
+	if len(submissions) != 1 || submissions[0].text != "hello from the web shell" {
+		t.Fatalf("submissions = %+v, want exactly the command submission", submissions)
+	}
+
+	// Degraded path: no command runtime advertises no feature, /commands fails
+	// closed, and plain text goes through /messages (the only submission).
+	legacyRuntime := newFakeRuntime()
+	legacy, err := localapi.NewServer(localapi.Options{Runtime: legacyRuntime, Token: "secret-token"})
+	if err != nil {
+		t.Fatalf("legacy NewServer() error = %v", err)
+	}
+	legacyServer := httptest.NewServer(legacy.Handler())
+	defer legacyServer.Close()
+	status, body = get(legacyServer.URL, "/local/health", "secret-token")
+	if status != http.StatusOK {
+		t.Fatalf("legacy health status = %d body=%s", status, body)
+	}
+	health = localapi.Health{}
+	if err := json.Unmarshal(body, &health); err != nil {
+		t.Fatalf("decode legacy health: %v", err)
+	}
+	if health.HasFeature(localapi.FeatureControlPlane) {
+		t.Fatalf("legacy health advertises control plane: %+v", health)
+	}
+	if status, _ := post(legacyServer.URL, "/local/sessions/cli:local:test/commands", "secret-token", `{"text":"hello"}`); status != http.StatusNotFound {
+		t.Fatalf("legacy command status = %d, want 404", status)
+	}
+	if status, body := post(legacyServer.URL, "/local/sessions/cli:local:test/messages", "secret-token", `{"text":"hello"}`); status != http.StatusAccepted {
+		t.Fatalf("legacy message status = %d body=%s", status, body)
+	}
+	legacyRuntime.mu.Lock()
+	legacySubmissions := append([]submitCall(nil), legacyRuntime.submissions...)
+	legacyRuntime.mu.Unlock()
+	if len(legacySubmissions) != 1 || legacySubmissions[0].text != "hello" {
+		t.Fatalf("legacy submissions = %+v", legacySubmissions)
+	}
+}

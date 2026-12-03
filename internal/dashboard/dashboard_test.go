@@ -176,6 +176,44 @@ func TestStaticAssetsAreEmbeddedAndHardened(t *testing.T) {
 	}
 }
 
+func TestChatShellUsesSafeRenderingAndLocalEndpoints(t *testing.T) {
+	dashboard := newTestDashboard(t, &fakeData{})
+
+	index := request(t, dashboard.StaticHandler(), http.MethodGet, "/", "", nil).Body.String()
+	for _, want := range []string{
+		`data-tab="chat"`, `id="tab-chat"`, `id="chat-input"`, `id="chat-log"`,
+		`value="web:local:default"`, `id="chat-queue"`,
+	} {
+		if !strings.Contains(index, want) {
+			t.Errorf("chat shell missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"innerHTML", "http://", "https://"} {
+		if strings.Contains(index, forbidden) {
+			t.Errorf("chat shell contains forbidden %q", forbidden)
+		}
+	}
+
+	js := request(t, dashboard.StaticHandler(), http.MethodGet, "/app.js", "", nil).Body.String()
+	for _, forbidden := range []string{
+		"innerHTML", "insertAdjacentHTML", "outerHTML", "document.write",
+		"localStorage", "document.cookie", "EventSource", "?token=", "&token=",
+	} {
+		if strings.Contains(js, forbidden) {
+			t.Errorf("chat script contains forbidden %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		"sessionStorage", "web:local:default", "/local/sessions/",
+		"/local/events?session=", "/commands", "/local/approvals/",
+		"control_plane", "Authorization",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("chat script missing %q", want)
+		}
+	}
+}
+
 func TestSessionsAndDetailLimits(t *testing.T) {
 	var gotLimit int
 	var gotSessionLimit int
