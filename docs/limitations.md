@@ -1,7 +1,8 @@
 # 已知限制
 
-> 本页对应当前代码（v1.1.0 已发布；v1.2 为 release candidate，M6-01..M6-06
-> 已完成，本地门禁通过，tag 与发布日人工门禁未执行）。
+> 本页对应当前代码（v1.2.1 已发布；M6-01..M6-06 已完成）。v1.2.0 的
+> Windows 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；真实平台与长稳
+> 人工门禁仍未执行。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -324,6 +325,9 @@
 - v1.2 零迁移（schema 仍 v5），`TestM6VersionInterop` 已验证 v1.1 二进制可读
   v1.2 profile；但 v1.1 使用严格 YAML 解码，应用回滚前必须移除 v1.2 专属键
   `server.session_cache_size` / `server.session_idle_timeout_seconds`。
+- v1.2.0 的 windows/amd64 归档无法打开 SQLite（`invalid uri authority: C:`）；
+  v1.2.1 已修复。Release workflow 现在以 `windows-latest` 的
+  `TestReleaseSmoke` 作为 `publish` 与 `docker` 的前置门禁。
 - v1.0.0 经维护者确认**不添加 LICENSE**，项目默认保留所有权利；发布归档也
   不包含 LICENSE。
 - M4-01 的 Linux/amd64 已本机构建、校验并完成最小对话；Linux/arm64、macOS、

@@ -6,8 +6,23 @@
 
 ## [Unreleased]
 
-v1.2 多入口与本地连续性（release candidate；本地门禁通过，tag 与发布动作
-待发布日执行）。
+## [1.2.1] - 2026-12-03
+
+Windows 启动修复：v1.2.0 的 windows/amd64 归档无法打开 SQLite 数据库
+（`file:C:/...` 被解析为 `C:` URI authority，报 `invalid uri authority: C:`）。
+
+### Fixed
+
+- SQLite DSN 统一经 `fileURI` 构造：Windows 盘符绝对路径前置 `/`，生成
+  `file:///C:/...`；读写打开与 `OpenReadOnly` 行为一致。新增 URI 形状与
+  DSN 前缀回归测试。
+- Release workflow 的 `publish` 与 `docker` 现在同时依赖 Linux `make check`
+  和 `windows-latest` 的 `TestReleaseSmoke`，无法启动的 Windows 构件不会再
+  被发布。
+
+## [1.2.0] - 2026-12-03
+
+v1.2 多入口与本地连续性。
 
 ### Added
 
@@ -60,8 +75,9 @@ v1.2 多入口与本地连续性（release candidate；本地门禁通过，tag 
   单 workspace；无多用户。
 - Web chat 仅纯文本、最多 100 条历史、单 session key；不写
   `gateway_inbox`/`gateway_outbox`；需要回环 TCP。
-- 发布日人工门禁未执行：v1.2 tag/GitHub Release、真实 Docker/macOS/Windows/
-  WSL、真实 Telegram/Webhook、72h soak 与离机加密备份。
+- 发布日人工门禁：tag/GitHub Release 已执行；真实 Docker/macOS/Windows/WSL、
+  真实 Telegram/Webhook、72h soak 与离机加密备份仍未执行。v1.2.0 的 Windows
+  冒烟在发布后失败（SQLite URI），由 [1.2.1] 修复。
 - `make m6-gate` 的 v1.1 互开检查依赖本地 `v1.1.0` tag；没有该 tag 时该项
   报告 skipped，不伪造通过。
 

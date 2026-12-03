@@ -19,9 +19,10 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.2.1.md](./release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复与发布门禁 |
 | [release-notes-v1.2.0.md](./release-notes-v1.2.0.md) | v1.2.0 ACP/Web/事件游标/LRU、升级/回滚与已知限制 |
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
-| [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2 release candidate 门禁与发布日步骤 |
+| [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 
 ## 2. 使用手册
 

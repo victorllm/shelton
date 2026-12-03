@@ -19,9 +19,10 @@ outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应�
 回滚到 v1.0 路径。v1.2 新增 session actor LRU/空闲回收、ACP v1 编辑器桥
 （`shelton acp`）、浏览器 Web chat（Dashboard 的 Chat 面板）、本地 gateway
 事件游标、Windows 配置 smoke 修复与 M6 集成门禁（零迁移，schema 仍 v5）。
-发布前仍需在真实 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak
-上完成人工门禁，见 [docs/limitations.md](./docs/limitations.md)、
-[docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) 与
+v1.2.1 修复 v1.2.0 Windows 归档的 SQLite URI 启动缺陷。发布前仍需在真实
+Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
+[docs/limitations.md](./docs/limitations.md)、
+[docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) 与
 [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md)。
 
 ## 能做什么
@@ -367,10 +368,11 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
 | [docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
-| [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2 release candidate 门禁与发布日步骤 |
+| [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |

@@ -1,8 +1,9 @@
 # Shelton v1.2.0 发布说明
 
-> 状态：release candidate（2026-12-03）。本地集成门禁已通过；tag、GitHub
-> Release、真实平台与长稳人工门禁待发布日执行。发布检查清单见
-> [v1.2-release-checklist.md](./v1.2-release-checklist.md)。
+> 状态：已于 2026-12-03 发布。发布后 CI 发现 windows/amd64 归档无法打开
+> SQLite 数据库（`invalid uri authority: C:`），已由
+> [v1.2.1](./release-notes-v1.2.1.md) 修复；Windows 用户请直接使用 v1.2.1。
+> 发布检查清单见 [v1.2-release-checklist.md](./v1.2-release-checklist.md)。
 
 v1.2 是“多入口与本地连续性”版本。它在**不引入第二个 runtime、不新增数据库
 迁移**的前提下，把常驻 `shelton serve` 暴露给编辑器（ACP v1）和浏览器（Web
