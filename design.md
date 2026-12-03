@@ -2097,7 +2097,9 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 
 > `shelton chat` 在终端里读取一个项目，调用 `terminal`/`read_file` 修复一个测试失败，把“项目使用 Go + 测试命令”写入记忆，并创建一个 `fix-go-test` 技能；重启后新会话能直接使用该记忆与技能。
 
-> Gateway-centric 改造的迁移顺序见 §26.11；它不改变 `PLAN.md` 当前任务的优先级，具体任务编号由 `PLAN.md` 维护。
+> Gateway-centric 改造的迁移顺序见 §26.11；v1.2 的变更见 §27；v1.3 的
+> 可靠运营变更见 §28。它们不改变 `PLAN.md` 当前任务的优先级，具体任务
+> 编号由 `PLAN.md` 维护。
 
 ---
 
@@ -3263,8 +3265,8 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   自动启动 `serve`。
 - Web 富 Markdown/附件/语音/多用户/RBAC/移动端/离线消息队列。
 - 本地消息级 delivery cursor/ack/replay；事件游标仅观测。
-- 新消息平台、远程 MCP、legacy 路径删除、预算硬停止、Prometheus
-  `/metrics`、可配置限流/队列阈值（后两项留 v1.3）。
+- 新消息平台、远程 MCP、legacy 路径删除。预算硬停止、Prometheus
+  `/metrics` 与可配置限流/队列阈值留 v1.3，见 §28。
 - SSH 后端的 ACP（Web 聊天可用，但工具仍在远端；ACP 在 v1.2 拒绝）。
 
 ### 27.11 决策记录
@@ -3286,6 +3288,375 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
    `${SHELTON_HOME}` 全部改为单引号，避免 Windows 路径反斜杠被双引号转义。
 9. **本地同步边界延续**：ACP/Web 不写 inbox/outbox，不承诺断线重放；外部
    渠道与 internal origin 的持久保证不变。
+
+---
+
+## 28. 架构变更提案：v1.3 可靠运营（M7）
+
+> 状态：2026-12-03 设计冻结，经用户确认。实现任务见 `PLAN.md` M7；本节
+> 不改变 v1.2 已发布行为，所有新行为在 M7 任务中落地。
+
+**版本定位**：v1.2 解决了“多入口与本地连续性”，但日常运营仍有三类缺口：
+`config.yaml` 中已有的预算上限只展示不执行；会话只能创建与检索，不能安全
+清理；运行状态只能通过 `/healthz` 和 Dashboard 轮询，缺少标准指标与可调
+阈值。v1.3 不增加新入口、新平台或新 Provider，也不新增数据库迁移，而是把
+已有能力变成可依赖的运营面：**预算可停止、会话可清理、状态可采集、阈值可
+配置**。
+
+### 28.1 目标、范围与约束
+
+**P0（v1.3 发布阻塞）**：
+
+1. 预算硬保护：执行 `agent.max_tokens_per_turn` 与
+   `agent.max_cost_per_session_usd`，覆盖 chat、serve、gateway、cron 与
+   subagent。
+2. 会话生命周期：`shelton session list/show/delete`；离线、可预演、可审计的
+   会话级删除。
+3. 指标与可配置限制：`GET /local/metrics` 的 Prometheus 文本暴露；gateway
+   限流、队列容量、健康阈值与保留期可配置，默认值不变。
+
+**P1（可在 v1.3 内完成；延期需用户明确同意）**：
+
+4. 保留期与磁盘治理：artifact TTL、审计日志保留、cron run 保留与 `doctor`
+   容量报告。
+5. 入口命令对齐：attach 增加 `/compact`、`/skills`、`/memory`。
+
+**仅评估、不在 v1.3 实现**：
+
+- 删除 v1.0 本地同步请求/响应路径（legacy path）。v1.3 继续保留，指标用于
+  评估真实使用；删除需要单独设计变更与回滚说明。
+- ACP `session/load`/历史重放。留 v1.4 评估，v1.3 的 ACP 行为不变。
+
+**约束**：
+
+- 零迁移：schema 保持 v5；v1.2 与 v1.3 二进制可互相打开数据库。
+- 不新增第三方依赖；Prometheus 文本格式手写，不引入
+  `prometheus/client_golang`。
+- 单运行时、单写者、会话串行不变量不变；指标采集不得创建会话、触发 turn
+  或写数据库。
+- 预算、删除与指标不得记录 prompt、消息正文、工具参数或密钥。
+- 新配置键只做加法。v1.2 使用严格 YAML 解码，回滚前必须移除 v1.3 专属键；
+  数据库无需降级。
+
+### 28.2 预算硬保护
+
+#### 28.2.1 语义与配置
+
+复用已有配置键，不新增预算字段：
+
+- `agent.max_tokens_per_turn`：默认 `120000`，必须 `> 0`。这是每个 turn
+  所有模型调用的 token 上限。
+- `agent.max_cost_per_session_usd`：默认 `5`，必须 `>= 0`；`0` 表示关闭
+  成本上限（只保留 token 上限）。
+
+冻结以下定义：
+
+- **turn**：一次 `Runner.RunTurn`，从用户消息开始，到最终 assistant 消息或
+  终止状态结束；包含所有工具迭代。
+- **token 消耗**：turn 内所有模型调用（含 preflight/mid-turn 压缩摘要）的
+  `Usage.Total()` 之和，即 `InputTokens + OutputTokens`。适配器已把缓存
+  读写归一到 `InputTokens`，把 reasoning 归一到 `OutputTokens`；不得再次
+  累加 `CacheReadTokens`/`CacheWriteTokens`/`ReasoningTokens`，避免重复
+  计数。
+- **成本消耗**：逻辑会话（conversation）内所有 turn、所有压缩段的
+  `Usage.CostUSD` 之和。键名保留 `max_cost_per_session_usd` 以保持兼容，
+  但语义按 conversation 执行：压缩创建的新 session 段仍属于同一
+  conversation，预算不因压缩重置；`/new`、cron run 与每个 subagent 任务
+  都是新 conversation，从零开始。
+- v1.3 不对父 conversation 汇总 subagent 子 conversation 的成本；每个子
+  conversation 各受一份预算约束。这是已知限制，树级预算留后续版本。
+- 预算检查发生在模型调用边界，不在流式输出中途；单次调用可以越过上限。
+  越过之后不得再发起新的模型调用或执行新的工具调用。
+
+#### 28.2.2 执行点与终止语义
+
+预算在 `agent.Runner` 内统一执行，因此所有入口自动覆盖：
+
+1. **turn 开始**：若成本上限 `> 0`，先读取该 conversation 的已累计用量
+   （`usage_events` 按 `sessions.conversation_id` 汇总，含压缩段）。读取
+   失败时 turn 以存储错误失败，不得按 0 继续。
+2. **每次模型调用前**：若 token 或成本已达到/超过上限，立即以
+   `budget_exceeded` 终止。此时历史尾部是用户消息或工具结果，追加一条
+   确定性的 assistant 预算摘要消息关闭本轮，保证消息序列合法。
+3. **每次模型响应后**：先记录 usage，再累加 turn 与 conversation 消耗。
+   - 响应无工具调用：这是最终答复，turn 完成（`completed`），同时发出
+     预算警告/审计；预算仍对后续 turn 生效。
+   - 响应有工具调用且已越界：不执行这些工具；按取消路径持久化 assistant
+     tool-call 消息与全部 `CANCELED` 工具结果，再追加预算摘要，turn 以
+     `budget_exceeded` 结束。
+4. **预算摘要**：确定性英文文本，只含上限类型、已用量与上限，不含任何
+   prompt/回复内容。复用已有的 `TurnStatusBudgetExceeded`（原先用于迭代
+   上限），不新增 schema 状态。
+
+`max_iterations` 的既有迭代预算保持独立；先触发者生效。
+
+#### 28.2.3 警告、未知定价与审计
+
+- 达到上限的 80%（token 按 turn，成本按 conversation）时发出一次
+  `budget.warning` 事件与审计行；每个 turn、每个维度最多一次。事件只含
+  dimension/used/limit/percent。
+- 越界终止写 `budget.exceeded` 审计行与进程内指标计数；不含正文。
+- 模型没有配置 pricing 时，`EstimateCost` 返回 0，成本上限不可信：
+  token 上限继续执行；发出 `budget.cost_unknown` 警告（每 turn 最多一次）。
+  `shelton doctor` 在成本上限 `> 0` 时检查默认、fallback 与 auxiliary
+  模型是否有 pricing，缺失则 warn，不阻断启动。
+- 预算状态不落新表；conversation 累计成本每次 turn 从 `usage_events`
+  读取，已有 usage 记录是唯一事实源。
+
+#### 28.2.4 验收
+
+- token 上限的精确边界（等于、超过 1 token）、多次模型调用累计、工具
+  调用越界后不执行工具且序列合法。
+- 成本上限跨 turn、跨压缩段累计；`/new`、cron 与 subagent 各自独立；
+  0 表示关闭成本上限。
+- 80% 警告每 turn 每维度一次；未知定价降级为 token 保护并有 doctor 警告。
+- chat、serve、Telegram/Webhook、cron、subagent 各入口的 app 级测试；
+  并发/取消通过 `-race`。
+- 审计与事件不含 prompt、回复或工具参数。
+
+### 28.3 会话生命周期
+
+#### 28.3.1 CLI
+
+沿用 `shelton session` 命令组：
+
+```bash
+shelton session list [--limit N] [--source S] [--json]
+shelton session show <session-id|session-key> [--json]
+shelton session delete (--session <session-id|session-key> | --conversation <id>) \
+  --yes [--dry-run] [--json]
+```
+
+- `list`：默认 20 条，上限 200；输出 session id、conversation id、source、
+  model、状态、消息数、tokens、成本、起止时间与绑定 key。不输出消息正文。
+- `show`：解析 session id 或绑定 key，输出同一组元数据加 usage 汇总、
+  binding 与压缩/子会话血缘；不打印 transcript。
+- `list`/`show` 使用只读连接（`OpenReadOnly`），可在 `serve` 运行时执行，
+  不取 profile 锁、不写数据库。
+- `delete` 必须独占 profile 锁，因此要求先停止 `serve`；锁冲突沿用既有
+  PID 提示。缺 `--yes` 时拒绝执行；`--dry-run` 只打印将删除的行数，退出 0
+  且不写数据库。
+- 退出码沿用 CLI 约定：成功 0，运行错误 1，参数错误 2。
+
+#### 28.3.2 删除级联
+
+删除以 **conversation** 为单位，而不是单个 session 段。解析目标：
+
+- `--session <id>`：由 `sessions.conversation_id` 得到 conversation。
+- `--session <key>`：由 `session_bindings` 得到 conversation。
+- `--conversation <id>`：直接使用。
+
+在单个写事务内按外键安全顺序执行：
+
+1. 计算受影响的 conversation 集合：目标 conversation，以及通过
+   `conversations.parent_conversation_id` 或
+   `subagent_jobs.child_conversation_id` 关联的子孙 conversation（当前
+   深度为 1）。
+2. 检查所有相关的 `subagent_jobs`：任一状态为 `queued` 或 `running` 时
+   拒绝删除（返回结构化冲突错误），不产生部分删除。
+3. 删除 `approvals`、`tool_audit` 中属于受影响 session 的行；这些是会话级
+   操作记录。
+4. 删除 `usage_events`、`session_bindings`（按 conversation）、
+   `gateway_bindings`（按受影响 session key）。
+5. `cron_runs.session_id` 置 `NULL`，保留 run 历史，避免悬空引用。
+6. 删除 gateway 队列：受影响 session key 的非终态
+   `gateway_inbox`/`gateway_outbox` 行存在时拒绝；终态行随删除一起清理，
+   避免 payload/envelope 中的正文残留。
+7. 删除 `subagent_jobs` 行（所有相关 job 必须已终态）。
+8. 先删除 `messages`（FTS 触发器同步清理
+   `messages_fts`/`messages_fts_trigram`），再按会话/压缩血缘从深到浅删除
+   `sessions`（满足 `parent_session_id` 自引用外键），最后删除
+   `conversations`。
+9. 校验受影响行已清零；提交后写 `session.deleted` 审计行（conversation/
+   session id、各表删除计数，不含正文）。
+
+保留项：`gateway_principals`、`gateway_events`（仅观测摘要与 session key，
+不含 payload/正文）、cron job 本身与 cron run 历史。删除不可恢复；CLI 在
+执行前提示可先 `shelton backup`。
+
+#### 28.3.3 安全、并发与零迁移
+
+- `serve` 运行时删除会被 profile 锁拒绝；不做在线删除，避免与 actor、
+  队列 worker 和审批竞争。
+- 所有选择与删除参数化；会话 key/id 严格校验；`--dry-run` 与删除使用同一
+  选择逻辑，防止预演与执行不一致。
+- 删除后同一 route 的下一条消息会因 binding 已删除而新建 conversation；
+  这是预期行为。
+- 全部使用既有表，无迁移；删除后的数据库仍可被 v1.2 打开。
+
+#### 28.3.4 验收
+
+- `list/show` 在 `serve` 运行时只读可用；`delete` 在 `serve` 运行时被拒绝。
+- `--dry-run` 不产生任何写入；缺 `--yes` 拒绝。
+- 级联正确：消息与 FTS 不再命中、usage 汇总归零、绑定删除、cron run
+  session_id 置空、子 Agent 终态可删、非终态拒绝。
+- 审计行不含正文；删除后数据库可被 v1.2 二进制打开；备份/恢复不受影响。
+- 事务失败无部分删除；并发测试通过 `-race`。
+
+### 28.4 Prometheus 指标
+
+#### 28.4.1 端点与格式
+
+- `GET /local/metrics` 挂在既有 Local API 上，认证与监听方式不变：配置
+  token 时要求 bearer（TCP 仅回环；Unix socket 本地部署可无 token，与现有
+  端点一致）。Dashboard 不能绕过该认证读取。
+- 返回 `text/plain; version=0.0.4; charset=utf-8`，标准 `# HELP`/`# TYPE`
+  与 `name{labels} value` 行；手写 exposition，不新增依赖。
+- 采集只读：Runtime 内存计数 + `Store` 聚合查询 + gateway 统计；不创建
+  session、不触发 turn、不写数据库。每次采集总超时 5 秒。
+- 单个数据源失败时跳过该组指标并递增
+  `shelton_metrics_collect_errors_total{source}`，仍返回 200；认证失败仍为
+  401。进程内计数器在重启后归零，文档明确。
+
+#### 28.4.2 指标集（冻结名称与标签）
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `shelton_build_info` | gauge | `version`,`commit` | 恒为 1 |
+| `shelton_uptime_seconds` | gauge | — | 进程运行时长 |
+| `shelton_sessions_active` | gauge | — | 常驻 actor 数 |
+| `shelton_sessions_over_cap` | gauge | — | 超过 LRU 软上限的 actor 数 |
+| `shelton_sessions_evictions_total` | counter | — | LRU 驱逐总数 |
+| `shelton_turns_total` | counter | `status` | turn 终态计数 |
+| `shelton_budget_warnings_total` | counter | — | 80% 警告次数 |
+| `shelton_budget_exceeded_total` | counter | — | 预算终止次数 |
+| `shelton_gateway_inbox_messages` | gauge | `status` | 持久 inbox 按状态计数 |
+| `shelton_gateway_outbox_messages` | gauge | `status` | 持久 outbox 按状态计数 |
+| `shelton_gateway_oldest_pending_seconds` | gauge | `queue` | 最老非终态等待时长 |
+| `shelton_gateway_channels` | gauge | `channel`,`healthy` | 已启用渠道健康 |
+| `shelton_gateway_rate_limited_total` | counter | — | 入站限流次数 |
+| `shelton_cron_jobs` | gauge | `state` | active/paused 任务数 |
+| `shelton_metrics_collect_errors_total` | counter | `source` | 采集失败次数 |
+
+- 标签值只能是固定枚举、配置枚举或构建信息；禁止 session key/id、
+  conversation id、principal id、chat id、消息内容或模型名。状态集合来自
+  既有状态机，新增状态时同步指标。
+- 控制面关闭时不输出 gateway 指标；其余指标仍可用。cron 关闭时省略
+  cron 指标。
+
+#### 28.4.3 验收
+
+- 认证、方法限制、Content-Type 与文本格式可被解析；标签不含用户标识。
+- 指标值与真实 store/runtime 状态一致（inbox/outbox 各状态、cron
+  暂停/启用、actor 数、turn 计数、预算计数）。
+- 控制面/cron 关闭时指标集正确降级；单个采集失败不导致整个 scrape 失败。
+- 采集不产生数据库写入或 turn；并发 scrape 通过 `-race`。
+
+### 28.5 可配置限流、容量与保留
+
+新增嵌套配置，默认值等于 v1.2 的硬编码常量：
+
+```yaml
+gateway:
+  control_plane:
+    enabled: true
+    limits:
+      principal_per_minute: 60
+      channel_per_minute: 120
+      limiter_max_keys: 10000
+      inbox_capacity: 10000
+      outbox_capacity: 10000
+      backlog_warn: 8000
+      oldest_pending_warn_seconds: 300
+      inbox_terminal_retention_days: 7
+      inbox_unknown_retention_days: 30
+      outbox_sent_retention_days: 7
+      outbox_terminal_retention_days: 30
+      event_retention_days: 7
+      event_max_rows: 100000
+```
+
+- `0` 表示使用默认值（与既有 config 约定一致）；负数、超出范围（例如
+  容量 1–200000、每分钟 1–10000、保留 1–3650 天、`event_max_rows`
+  1–1000000）在 `config validate` 拒绝。
+- 应用到 `InboundLimiter`、`CreateGatewayInbox/Outbox` 的 capacity、
+  `/healthz` 积压阈值与 `RecoveryCoordinator` 的 `RetentionPolicy`。
+- 控制面关闭时行为不变：不启用限流、不启动队列 worker、健康检查不新增
+  gateway 项。
+- v1.2 严格 YAML 会拒绝新键；回滚前移除 `gateway.control_plane.limits`。
+
+### 28.6 保留期与磁盘治理（P1）
+
+- **artifact**：`context.artifact_ttl_days`（默认 30，0 关闭）终于生效。
+  `serve` 与 standalone chat 启动后及每 6 小时清理 `<home>/artifacts` 下
+  mtime 超过 TTL 的普通文件；跳过符号链接与非普通文件；失败只 warn。
+- **审计日志**：新增 `logging.audit_retention_days`（默认 30，0 使用默认）；
+  只删除 `audit-YYYY-MM-DD.jsonl` 历史文件，不删除当天文件；启动与每日
+  执行。
+- **cron run**：新增 `cron.run_retention_days`（默认 90，0 使用默认）；只
+  删除已终态 run，保留 job 与最近一次结果；启动与每日执行。
+- **doctor**：`shelton doctor` 增加只读容量报告（DB+WAL、artifacts、审计
+  日志、checkpoints 的大小与最大目录），超过阈值 warn，不自动删除。
+- 所有 prune 使用有界批量（每批 1000 行）与短事务，失败 best-effort 并
+  审计；不自动删除 messages、usage_events、sessions 或 MEMORY/USER。
+
+### 28.7 入口命令对齐（P1）
+
+- attach 经既有 `POST /local/sessions/{key}/commands` 增加 `/compact`、
+  `/skills`、`/memory`：`/compact` 走 Runtime Actor 的 idle-only 压缩；
+  `/skills`/`/memory` 只读返回当前冻结快照摘要。
+- 不新增 Local API 端点或 SSE 事件；继续使用 `CommandResponse.text` 展示。
+- `/model` 与 `/resume` 涉及切换 session/重建 Runner，v1.3 继续只在
+  standalone chat 提供；在文档与 `/help` 中明确。
+- ACP 不转发斜杠命令，保持 v1.2 语义。
+
+### 28.8 仅评估项
+
+- **legacy 本地同步路径**：`gateway.control_plane.enabled=false` 的旧路径
+  在 v1.3 继续保留，避免一次发布同时改变数据路径与运营面。M7-03 的指标
+  与 M7-06 回归用于评估真实使用；删除需要单独设计变更、迁移与回滚说明。
+- **ACP `session/load`**：需要历史重放与 session 映射语义，且不影响可靠
+  运营目标；留 v1.4 评估。v1.3 ACP 仍为 `loadSession=false`。
+
+### 28.9 验收标准
+
+1. 预算：token/成本上限在所有入口强制执行；边界、累计、压缩段、子
+   Agent、未知定价、警告与审计符合 §28.2；越界后不再调用模型或工具。
+2. 会话：`list/show` 可在 serve 运行时只读使用；`delete` 离线、需
+   `--yes`、支持 `--dry-run`；级联、FTS、绑定、cron、子 Agent 与审计符合
+   §28.3；失败无部分删除。
+3. 指标：`/local/metrics` 认证、格式、标签基数与降级符合 §28.4；值与真实
+   状态一致；采集无写入。
+4. 配置：新限流/容量/保留键默认值与 v1.2 行为一致；非法值拒绝；控制面/
+   cron 关闭行为不变。
+5. P1：artifact/审计/cron run 保留与 doctor 容量报告可用且安全；attach
+   命令对齐；若延期，必须在发布说明与 `PLAN.md` 明确记录并经用户同意。
+6. 零迁移：schema 仍为 v5；v1.2 与 v1.3 数据库互开；备份/恢复通过。
+7. 回归与门禁：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat
+   不回归；`make check`、未缓存 `go test -race ./...`、`make m7-gate`、
+   15s soak、安全语料与 Markdown 检查通过；无已知 P0。
+8. 文档：预算语义、删除级联与不可恢复性、指标名称/标签、新配置键、
+   回滚前置条件与未实现项更新；不宣称未实现能力。
+
+### 28.10 非目标
+
+- 新消息平台/Provider、Web 搜索/抓取、多模态输入、远程 MCP、子 Agent
+  深度/树级预算、多租户/RBAC、Windows 命名管道。
+- 删除 legacy 本地同步路径、ACP `session/load`、ACP 命令转发。
+- serve 运行期间的在线会话删除、自动删除用户消息/usage/记忆。
+- Prometheus 服务端、pushgateway、OpenTelemetry 或新第三方依赖。
+- 新的数据库表、列、索引或迁移。
+
+### 28.11 决策记录
+
+1. **执行既有预算键，不新增预算配置**：`max_tokens_per_turn` 按 turn，
+   `max_cost_per_session_usd` 按 conversation（压缩不重置）；`0` 关闭成本
+   上限，token 上限不可关闭。
+2. **模型调用边界检查**：允许单次在途调用越过上限，但越界后不得再调用
+   模型或执行工具；最终答复可完成，工具越界以 `budget_exceeded` 终止。
+3. **复用 `budget_exceeded` 状态**：不新增 schema 状态；预算摘要是确定性
+   assistant 消息，保证序列合法。
+4. **会话删除以 conversation 为单位且仅离线**：避免与 actor/队列竞争；
+   预演与执行共享选择逻辑；删除不可恢复，审计不含正文。
+5. **指标手写、低基数、部分成功**：不引入 Prometheus 依赖；无用户标识
+   标签；单源失败只跳过该组并计数，不使整个 scrape 失败。
+6. **限制配置零值即默认**：保持现有硬编码默认值不变；非法/越界值拒绝
+   启动；回滚需移除新键。
+7. **P0 阻塞发布，P1 可经确认延期**：保证 v1.3 的核心承诺不被运营打磨
+   拖累。
+8. **零迁移**：所有新能力复用既有表；需要新表/列时停止并重新评审。
+9. **legacy 删除与 ACP `session/load` 延后**：v1.3 只评估，不在同一版本
+   同时改变入口与数据路径。
 
 ---
 
