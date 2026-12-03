@@ -440,6 +440,25 @@ func (m *Manager) finishBatchTask(batchID string) {
 	}
 }
 
+// HasUnfinishedForParent reports whether any queued, running or otherwise
+// unfinished batch is still attached to the parent conversation. The runtime
+// uses it to avoid evicting a session actor while its child agents can still
+// deliver a completion notice.
+func (m *Manager) HasUnfinishedForParent(parentConversationID string) bool {
+	parentConversationID = strings.TrimSpace(parentConversationID)
+	if m == nil || parentConversationID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, state := range m.batches {
+		if state.parentConversationID == parentConversationID && state.pending > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // CancelParent cancels every child task owned by a parent conversation. Queued
 // jobs are marked cancelled immediately; running jobs observe context
 // cancellation through their executor.

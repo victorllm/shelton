@@ -513,3 +513,31 @@ func TestBuildNoticePreservesOrderAndTruncates(t *testing.T) {
 		t.Errorf("notice length = %d runes, want bounded", len([]rune(out)))
 	}
 }
+
+func TestManagerHasUnfinishedForParent(t *testing.T) {
+	store := newFakeStore()
+	executor := newBlockingExecutor()
+	manager := testManager(t, store, executor, 1)
+
+	if manager.HasUnfinishedForParent("parent-conv") {
+		t.Fatal("HasUnfinishedForParent() = true before Delegate")
+	}
+	if _, err := manager.Delegate(context.Background(), Request{
+		ParentConversationID: "parent-conv",
+		ParentSessionID:      "sess-parent",
+		Tasks:                []Task{{Goal: "alpha"}, {Goal: "bravo"}},
+	}); err != nil {
+		t.Fatalf("Delegate() error = %v", err)
+	}
+	if !manager.HasUnfinishedForParent("parent-conv") {
+		t.Fatal("HasUnfinishedForParent() = false while a batch is active")
+	}
+	if manager.HasUnfinishedForParent("other-conv") {
+		t.Fatal("HasUnfinishedForParent(other) = true, want false")
+	}
+
+	manager.CancelParent("parent-conv")
+	waitFor(t, "batch finished", func() bool {
+		return !manager.HasUnfinishedForParent("parent-conv")
+	})
+}

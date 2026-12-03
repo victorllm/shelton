@@ -18,6 +18,13 @@ server:
   # mode (`--listen tcp://127.0.0.1:PORT`); the token file is 0600.
   # Reserved: serve is started manually in M2-01. Auto-start is not implemented.
   auto_start: false
+  # Resident session actors are kept in an LRU cache and reopened from SQLite
+  # on demand. 0 selects the default 128; explicit values are 1-10000.
+  session_cache_size: 128
+  # An idle actor with no queued message, event subscriber, pending approval or
+  # unfinished subagent batch is closed after this many seconds. 0 selects the
+  # default 2700 (45 minutes); explicit values are 60-86400.
+  session_idle_timeout_seconds: 2700
 
 model:
   default: openrouter/anthropic/claude-sonnet-4.6

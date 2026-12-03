@@ -74,6 +74,14 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Server.Socket) == "" {
 		add("server.socket must not be empty")
 	}
+	if c.Server.SessionCacheSize != 0 &&
+		(c.Server.SessionCacheSize < 1 || c.Server.SessionCacheSize > 10000) {
+		add("server.session_cache_size must be 0 (default) or between 1 and 10000")
+	}
+	if c.Server.SessionIdleTimeoutSeconds != 0 &&
+		(c.Server.SessionIdleTimeoutSeconds < 60 || c.Server.SessionIdleTimeoutSeconds > 86400) {
+		add("server.session_idle_timeout_seconds must be 0 (default) or between 60 and 86400")
+	}
 
 	if c.Model.MaxOutputTokens <= 0 {
 		add("model.max_output_tokens must be > 0")

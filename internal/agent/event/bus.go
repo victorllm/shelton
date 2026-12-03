@@ -88,6 +88,15 @@ func (b *Bus) Emit(_ context.Context, event model.Event) {
 	}
 }
 
+// SubscriberCount reports the number of live subscriptions. The runtime uses
+// it to keep a session actor resident while an attach/Web/SSE client is
+// connected.
+func (b *Bus) SubscriberCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.subs)
+}
+
 // Close closes all subscriptions and rejects future events. Buffered events
 // remain readable until subscribers drain their channels.
 func (b *Bus) Close() {

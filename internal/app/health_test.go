@@ -55,6 +55,11 @@ func TestHealthReporterReportsDatabaseAndDisabledSubsystems(t *testing.T) {
 	if check.Status != localapi.HealthOK || !strings.HasPrefix(check.Detail, "goroutines ") {
 		t.Errorf("runtime = %+v, want an ok goroutine gauge", check)
 	}
+	if !strings.Contains(check.Detail, "sessions 0/128") ||
+		!strings.Contains(check.Detail, "evictions 0") ||
+		!strings.Contains(check.Detail, "over_cap=false") {
+		t.Errorf("runtime detail = %q, want session cache counters", check.Detail)
+	}
 }
 
 func TestHealthReporterDatabaseFailureIsUnhealthy(t *testing.T) {

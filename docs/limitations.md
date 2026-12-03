@@ -22,11 +22,14 @@
 
 - 同一 session key 串行 turn；运行中普通消息默认取消当前 turn 或排队，取决于
   `agent.interrupt_behavior` 和 queue 模式。
-- 运行时对每个访问过的 session key 常驻 actor、事件总线与 watch goroutine，
-  **没有 LRU/空闲淘汰**（设计 §23 的 LRU 128/45 分钟未实现）。实测 100 个
-  空闲 key 约 +9 MiB RSS、每 key 约 3 个 goroutine；按此推算 1000 个常驻 key
-  会超过 80 MB 目标。长期高频创建新 key 的部署应定期重启，或等待 LRU 实现。
-  详见 [m4-perf-report.md](./m4-perf-report.md)。
+- 运行时对访问过的 session key 常驻 actor、事件总线与 watch goroutine，并用
+  LRU 软上限（`server.session_cache_size`，默认 128）与空闲超时
+  （`server.session_idle_timeout_seconds`，默认 45 分钟）回收。只有空闲、无
+  排队消息、无事件订阅者、无待审批且无未完成子 Agent 批次的会话会被淘汰；
+  这些条件同时成立时可能短暂超过软上限（`/healthz` 报 `over_cap=true`）。
+  淘汰后再次访问会从 SQLite 恢复同一 conversation/session 与历史。M4 实测的
+  每 key 约 3 个 goroutine、100 key 约 +9 MiB 仍可作为容量规划参考。详见
+  [m4-perf-report.md](./m4-perf-report.md)。
 - 排队消息只在进程内存中；退出/重启后不恢复。
 - 退出或 `/new` 不写 session 结束标记；只有压缩把旧段标记为 `ended`
   （`end_reason=compressed`）；异常退出时运行中的段标记 `interrupted`，下次访问

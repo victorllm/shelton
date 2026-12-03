@@ -183,3 +183,25 @@ func TestBusConcurrentSubscribers(t *testing.T) {
 	}
 	<-done
 }
+
+func TestBusSubscriberCount(t *testing.T) {
+	bus := event.NewBus(event.Options{Buffer: 1})
+	defer bus.Close()
+	if got := bus.SubscriberCount(); got != 0 {
+		t.Fatalf("SubscriberCount() = %d, want 0", got)
+	}
+	first := bus.Subscribe()
+	second := bus.Subscribe()
+	if got := bus.SubscriberCount(); got != 2 {
+		t.Fatalf("SubscriberCount() = %d, want 2", got)
+	}
+	first.Close()
+	if got := bus.SubscriberCount(); got != 1 {
+		t.Fatalf("SubscriberCount() after Close = %d, want 1", got)
+	}
+	second.Close()
+	second.Close()
+	if got := bus.SubscriberCount(); got != 0 {
+		t.Fatalf("SubscriberCount() after double Close = %d, want 0", got)
+	}
+}

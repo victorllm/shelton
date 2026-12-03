@@ -430,8 +430,9 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 - `agent.max_tokens_per_turn`/`max_cost_per_session_usd` 不硬停止。
 - Checkpoint 默认关闭，只覆盖前台文件/terminal 改动；依赖系统 `git`，SSH 后端
   不可用。
-- 运行时会话 actor 不淘汰（设计中的 LRU 128/45 分钟未实现）；内存随不同
-  session key 数量增长，长期高频创建新 key 需定期重启。
+- 运行时会话 actor 使用 LRU 软上限（默认 128 个 / 45 分钟空闲），只淘汰无
+  订阅、无排队、无待审批且无未完成子 Agent 的会话；全部受保护时会保留超额，
+  内存仍可能短时高于上限。
 - 发布/部署的 macOS、Windows、真实 Docker、干净 VM、72h soak 与真实 Telegram
   验收仍列为发布前门禁。
 

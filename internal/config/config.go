@@ -39,10 +39,19 @@ type Config struct {
 	Logging    LoggingConfig    `yaml:"logging"`
 }
 
-// ServerConfig controls the local runtime endpoint.
+// ServerConfig controls the local runtime endpoint and its in-memory session
+// actor cache. The cache is not a data-retention policy: evicted sessions are
+// reopened from SQLite on demand.
 type ServerConfig struct {
 	Socket    string `yaml:"socket"`
 	AutoStart bool   `yaml:"auto_start"`
+	// SessionCacheSize bounds resident session actors. Zero selects the
+	// default (128); valid explicit values are 1–10000.
+	SessionCacheSize int `yaml:"session_cache_size"`
+	// SessionIdleTimeoutSeconds evicts idle actors after this many seconds.
+	// Zero selects the default (2700, 45 minutes); valid explicit values are
+	// 60–86400.
+	SessionIdleTimeoutSeconds int `yaml:"session_idle_timeout_seconds"`
 }
 
 // ModelConfig selects the primary model and its sampling limits.
@@ -350,7 +359,9 @@ func Defaults(paths Paths) Config {
 	return Config{
 		ConfigVersion: ConfigVersion,
 		Server: ServerConfig{
-			Socket: filepath.Join(paths.HomeDir, "run", "shelton.sock"),
+			Socket:                    filepath.Join(paths.HomeDir, "run", "shelton.sock"),
+			SessionCacheSize:          128,
+			SessionIdleTimeoutSeconds: 2700,
 		},
 		Model: ModelConfig{
 			MaxOutputTokens: 8192,

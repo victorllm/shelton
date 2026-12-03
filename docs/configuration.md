@@ -74,12 +74,22 @@ logging:
 server:
   socket: "${SHELTON_HOME}/run/shelton.sock"
   auto_start: false
+  session_cache_size: 128
+  session_idle_timeout_seconds: 2700
 ```
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `socket` | `<home>/run/shelton.sock` | `serve` 的 Unix socket；目录 0700、socket 0600 |
 | `auto_start` | `false` | 预留；尚未实现自动启动 |
+| `session_cache_size` | `128` | 常驻 session actor 的 LRU 软上限；`0` 取默认，显式值 1–10000 |
+| `session_idle_timeout_seconds` | `2700` | 空闲 actor 关闭前的秒数；`0` 取默认（45 分钟），显式值 60–86400 |
+
+超过 `session_cache_size` 时只淘汰空闲、无排队消息、无事件订阅者、无待审批、
+且无未完成子 Agent 批次的会话；没有可淘汰对象时保留超额并在 `/healthz` 的
+`runtime` 检查中报告 `over_cap=true`，不会阻塞新会话。被淘汰的会话在下次访问时
+从 SQLite 恢复同一 conversation/session 与历史。`/healthz` 只暴露计数
+（`sessions N/L`、`evictions`、`over_cap`），不暴露 session key。
 
 `serve --listen tcp://127.0.0.1:PORT` 会覆盖监听方式；只接受回环地址，随机生成
 32 字节 bearer token，写入 `<profile>/run/api.token`（0600）。token 不打印。

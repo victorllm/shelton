@@ -33,6 +33,13 @@ func TestLoadMissingConfigUsesDefaults(t *testing.T) {
 	if res.Config.Server.Socket != filepath.Join(home, "run", "shelton.sock") {
 		t.Fatalf("Socket = %q", res.Config.Server.Socket)
 	}
+	if res.Config.Server.SessionCacheSize != 128 {
+		t.Fatalf("SessionCacheSize = %d, want 128", res.Config.Server.SessionCacheSize)
+	}
+	if res.Config.Server.SessionIdleTimeoutSeconds != 2700 {
+		t.Fatalf("SessionIdleTimeoutSeconds = %d, want 2700",
+			res.Config.Server.SessionIdleTimeoutSeconds)
+	}
 	if len(res.Warnings) == 0 || !strings.Contains(strings.Join(res.Warnings, "\n"), "not found") {
 		t.Fatalf("warnings = %#v, want missing-config warning", res.Warnings)
 	}
@@ -54,6 +61,41 @@ func TestLoadMissingConfigUsesDefaults(t *testing.T) {
 	}
 	if !res.Config.Gateway.ControlPlane.Enabled {
 		t.Error("Gateway.ControlPlane.Enabled = false, want true by default in v1.1")
+	}
+}
+
+func TestLoadSessionCacheConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		value       string
+		wantSize    int
+		wantTimeout int
+	}{
+		{name: "explicit values", value: "  session_cache_size: 7\n  session_idle_timeout_seconds: 90\n",
+			wantSize: 7, wantTimeout: 90},
+		{name: "zero uses defaults", value: "  session_cache_size: 0\n  session_idle_timeout_seconds: 0\n",
+			wantSize: 0, wantTimeout: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeTestFile(t, filepath.Join(home, "config.yaml"),
+				"config_version: 1\nmodel:\n  default: test/model\nserver:\n"+tc.value, 0o600)
+			res, err := Load(Options{Home: home, Environ: map[string]string{}})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if res.Config.Server.SessionCacheSize != tc.wantSize {
+				t.Errorf("SessionCacheSize = %d, want %d",
+					res.Config.Server.SessionCacheSize, tc.wantSize)
+			}
+			if res.Config.Server.SessionIdleTimeoutSeconds != tc.wantTimeout {
+				t.Errorf("SessionIdleTimeoutSeconds = %d, want %d",
+					res.Config.Server.SessionIdleTimeoutSeconds, tc.wantTimeout)
+			}
+			if err := res.Config.Validate(); err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
 	}
 }
 

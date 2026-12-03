@@ -139,8 +139,15 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 	}
 
 	// The goroutine count is a cheap leak signal for long-running deployments
-	// and is what the M2 soak samples; it carries no user data.
-	add("runtime", localapi.HealthOK, fmt.Sprintf("goroutines %d", runtime.NumGoroutine()))
+	// and is what the M2 soak samples; it carries no user data. Session cache
+	// counters are counts only and never include session keys.
+	detail := fmt.Sprintf("goroutines %d", runtime.NumGoroutine())
+	if h.runtime != nil {
+		stats := h.runtime.sessionStats()
+		detail += fmt.Sprintf("; sessions %d/%d; evictions %d; over_cap=%t",
+			stats.Active, stats.Limit, stats.Evictions, stats.OverCap)
+	}
+	add("runtime", localapi.HealthOK, detail)
 
 	report.Status = overallHealth(report.Checks)
 	return report

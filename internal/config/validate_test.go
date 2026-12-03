@@ -30,6 +30,10 @@ func TestValidateDefaults(t *testing.T) {
 	if cfg.Checkpoint.MaxCheckpoints != 200 {
 		t.Errorf("checkpoint.max_checkpoints default = %d", cfg.Checkpoint.MaxCheckpoints)
 	}
+	if cfg.Server.SessionCacheSize != 128 || cfg.Server.SessionIdleTimeoutSeconds != 2700 {
+		t.Errorf("session cache defaults = %d/%d, want 128/2700",
+			cfg.Server.SessionCacheSize, cfg.Server.SessionIdleTimeoutSeconds)
+	}
 }
 
 func TestValidateSSHBackend(t *testing.T) {
@@ -54,6 +58,18 @@ func TestValidationErrors(t *testing.T) {
 	}{
 		{"config version", "config_version", func(c *Config) { c.ConfigVersion = 2 }},
 		{"server socket", "server.socket", func(c *Config) { c.Server.Socket = "" }},
+		{"session cache negative", "server.session_cache_size", func(c *Config) {
+			c.Server.SessionCacheSize = -1
+		}},
+		{"session cache too large", "server.session_cache_size", func(c *Config) {
+			c.Server.SessionCacheSize = 10001
+		}},
+		{"session idle too short", "server.session_idle_timeout_seconds", func(c *Config) {
+			c.Server.SessionIdleTimeoutSeconds = 59
+		}},
+		{"session idle too long", "server.session_idle_timeout_seconds", func(c *Config) {
+			c.Server.SessionIdleTimeoutSeconds = 86401
+		}},
 		{"model output", "model.max_output_tokens", func(c *Config) { c.Model.MaxOutputTokens = 0 }},
 		{"model temperature", "model.temperature", func(c *Config) { c.Model.Temperature = 3 }},
 		{"agent iterations", "agent.max_iterations", func(c *Config) { c.Agent.MaxIterations = 0 }},
