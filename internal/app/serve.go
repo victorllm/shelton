@@ -210,11 +210,12 @@ func Serve(parent context.Context, options ServeOptions) error {
 	}
 
 	api, err := localapi.NewServer(localapi.Options{
-		Runtime:  runtime,
-		Commands: commands,
-		Token:    token,
-		Version:  options.Version,
-		Logger:   runtime.Logger(),
+		Runtime:   runtime,
+		Commands:  commands,
+		Token:     token,
+		Version:   options.Version,
+		Logger:    runtime.Logger(),
+		Workspace: localHealthWorkspace(runtime.cfg),
 		Health: healthReporter{
 			runtime:          runtime,
 			gateway:          messaging,
@@ -348,6 +349,25 @@ func resolveEndpoint(runtime *Runtime, socketOverride, listen string) (endpoint,
 		return endpoint{}, model.NewError(model.CodeInvalidInput, "app.serve.listen",
 			fmt.Sprintf("unsupported listen scheme %q; use unix:/path or tcp://127.0.0.1:port", parsed.Scheme))
 	}
+}
+
+// localHealthWorkspace reports the absolute workspace a local-editor client may
+// attach to. The ssh backend's workspace is remote, so it is deliberately not
+// advertised.
+func localHealthWorkspace(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	switch strings.TrimSpace(cfg.Terminal.Backend) {
+	case "", "local", "docker":
+	default:
+		return ""
+	}
+	workspace, err := filepath.Abs(strings.TrimSpace(cfg.Agent.Workspace))
+	if err != nil {
+		return ""
+	}
+	return workspace
 }
 
 // resolveSocketPath returns the Unix socket the runtime should use. It must

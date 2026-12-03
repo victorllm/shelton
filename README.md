@@ -10,12 +10,13 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M4 已完成，v1.0.0 已发布；M5 实现完成，v1.1.0 release
-candidate（本地同步边界已确认）**（2026-12-03）。M5 引入 Gateway 控制面：Telegram/Webhook 入站
-经持久 inbox、出站经持久 outbox，Local API/attach/chat 统一走 Command Service
-（同步请求/响应仍直接返回，不写异步 outbox），cron/subagent 使用 internal
-origin；`gateway.control_plane.enabled` 自 v1.1.0
-起默认 `true`，可设回 `false` 回滚到 v1.0 路径。发布前仍需在真实
+当前状态：**M0–M5 已完成，v1.1.0 已发布；v1.2 开发中**（2026-12-03）。
+M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
+outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
+返回，不写异步 outbox），cron/subagent 使用 internal origin；
+`gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`，可设回 `false`
+回滚到 v1.0 路径。v1.2 已完成 session actor LRU/空闲回收与 ACP v1 编辑器桥
+（`shelton acp`），其余多入口工作仍在进行。发布前仍需在真实
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
 [docs/limitations.md](./docs/limitations.md) 与
 [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md)。
@@ -29,6 +30,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | 记忆 | `MEMORY.md`/`USER.md`，按 rune 限额、`§` 条目、注入/凭据扫描、会话冻结 |
 | 技能 | `SKILL.md` 发现/索引/正文加载、Hub 导入、bundles、只读外部目录 |
 | 常驻 | `shelton serve` + `attach`，本地 HTTP API + SSE，单 profile 锁 |
+| 编辑器 | `shelton acp`：ACP v1 stdio 瘦客户端，复用运行中的 serve |
 | Dashboard | 只读会话/记忆/技能/cron/配置/日志/用量/健康；cron 操作需确认 |
 | Gateway | Telegram 长轮询、Webhook HMAC；配对、allowlist、默认拒绝；v1.1 持久 inbox/outbox 控制面 |
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
@@ -202,7 +204,22 @@ shelton attach --server http://127.0.0.1:7788
 TCP 只接受回环地址，随机 bearer token 写入 `0600` 的 `<profile>/run/api.token`，
 不打印。浏览器打开 `http://127.0.0.1:7788/dashboard/`，粘贴 token 文件内容。
 
-### 4. 第一个技能
+### 4. 编辑器（ACP，可选）
+
+支持 ACP v1 的编辑器可以把 external agent 命令设为：
+
+```bash
+shelton acp
+```
+
+桥进程通过 stdin/stdout 说 JSON-RPC，所有会话、工具、审批与持久化仍由已
+运行的 `shelton serve` 完成；它不打开 SQLite、不取 profile 锁。`cwd` 必须
+等于 profile 的 workspace，prompt 当前仅支持文本（≤64 KiB）。会话 key 形如
+`acp:local:<hex>`，离开编辑器后可用 `shelton attach --session <key>` 继续。
+TCP 运行时加 `--server http://127.0.0.1:7788 --token-file <profile>/run/api.token`。
+详见 [docs/acp.md](./docs/acp.md)。
+
+### 5. 第一个技能
 
 ```bash
 mkdir -p "$SHELTON_HOME/skills/review/check"
@@ -232,7 +249,7 @@ shelton skills install official/skill-authoring
 shelton skills list
 ```
 
-### 5. Telegram / Webhook（可选）
+### 6. Telegram / Webhook（可选）
 
 ```yaml
 gateway:
@@ -267,6 +284,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | `shelton chat` | standalone REPL；`-q` 单轮；`--resume <id>` |
 | `shelton serve` | 常驻运行时、local API、gateway、cron |
 | `shelton attach` | 附着到 serve；`--session <key>` |
+| `shelton acp` | ACP v1 编辑器桥（stdio，复用运行中的 serve） |
 | `shelton config check` | 校验配置/home/profile（不联网） |
 | `shelton doctor` | 检查权限、DB、迁移、锁、磁盘；`--connectivity` |
 | `shelton usage` | 用量与估算成本；`--today`/`--session`/`--model`/`--json` |
@@ -309,6 +327,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/skills.md](./docs/skills.md) | 技能格式、发现、调用、Hub、bundles |
 | [docs/automation.md](./docs/automation.md) | cron 与子 Agent |
 | [docs/gateways.md](./docs/gateways.md) | Telegram/Webhook 配置、授权、签名 |
+| [docs/acp.md](./docs/acp.md) | ACP v1 编辑器桥、workspace、审批与限制 |
 | [docs/security.md](./docs/security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
 | [docs/troubleshooting.md](./docs/troubleshooting.md) | 锁、DB、provider、gateway、权限、环境 |
 | [docs/faq.md](./docs/faq.md) | 常见问题与设计取舍 |

@@ -222,6 +222,28 @@ func TestHealthzIsUnauthenticatedAndReportsReadiness(t *testing.T) {
 	}
 }
 
+func TestHealthAdvertisesWorkspace(t *testing.T) {
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Version: "test", Workspace: "/tmp/workspace",
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	health, err := client.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health() error = %v", err)
+	}
+	if health.Workspace != "/tmp/workspace" {
+		t.Errorf("workspace = %q, want /tmp/workspace", health.Workspace)
+	}
+}
+
 func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
 	runtime := newFakeRuntime()
 	server, err := localapi.NewServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})

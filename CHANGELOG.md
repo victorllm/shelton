@@ -4,6 +4,35 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+v1.2 多入口与本地连续性（开发中）。
+
+### Added
+
+- Session actor LRU：`server.session_cache_size`（默认 128）与
+  `server.session_idle_timeout_seconds`（默认 45 分钟）；仅回收 idle、无排队、
+  无订阅、无待审批、无未完成子 Agent 批次的 actor；`/healthz` 输出
+  `sessions N/L; evictions; over_cap` 计数。
+- ACP v1 编辑器桥：`shelton acp` 通过 stdin/stdout 提供 JSON-RPC 2.0，
+  复用运行中的 `shelton serve`（不打开 SQLite、不取 profile 锁、不自动启动
+  第二个 runtime）。支持 `initialize`、`session/new`、`session/prompt`、
+  `session/cancel`、`session/request_permission`；文本 prompt ≤64 KiB；
+  workspace 必须等于 runtime workspace；会话 key 为 `acp:local:<hex>`。
+- `/local/health` 新增 `workspace` 加法字段（ssh 后端为空）。
+- `docs/acp.md` 与 README/文档索引。
+
+### Changed
+
+- Local API 命令面的 `message`/`skill` 结果已由命令端点提交；ACP 桥不再
+  重复调用 `/messages`，避免同一 turn 执行两次。
+
+### Limitations
+
+- ACP 仅文本；无 `loadSession`/历史重放、ACP MCP、client 文件系统/终端能力；
+  单 workspace；无多用户。
+- v1.2 其余任务（Web chat shell、本地 gateway 事件游标）尚未完成。
+
 ## [1.1.0] - 2026-12-03
 
 Gateway 控制面：所有外部入口与内部 origin 共用统一 Envelope、准入、命令和

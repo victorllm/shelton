@@ -156,11 +156,15 @@ type Messages struct {
 	Messages  []Message `json:"messages"`
 }
 
-// Health is the readiness response used by attach.
+// Health is the readiness response used by attach and other local clients.
 type Health struct {
 	Status   string   `json:"status"`
 	Version  string   `json:"version,omitempty"`
 	Features []string `json:"features,omitempty"`
+	// Workspace is the runtime's resolved absolute workspace for local and
+	// docker backends. It is empty for the ssh backend, whose workspace lives
+	// on the remote host and cannot be compared with a client cwd.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // HasFeature reports whether the runtime advertised the named feature.
@@ -223,6 +227,9 @@ type Options struct {
 	Token   string
 	Version string
 	Logger  *slog.Logger
+	// Workspace advertises the runtime's absolute workspace on /local/health.
+	// It is empty when the workspace is remote (ssh) or unknown.
+	Workspace string
 	// Health, when set, backs the unauthenticated /healthz endpoint. The
 	// endpoint stays outside bearer authentication so local supervisors and
 	// container probes can use it without reading the token file.
@@ -236,13 +243,14 @@ type Options struct {
 
 // Server serves the local runtime API. It is safe for concurrent use.
 type Server struct {
-	runtime  Runtime
-	commands CommandRuntime
-	token    string
-	version  string
-	logger   *slog.Logger
-	health   HealthReporter
-	handler  http.Handler
+	runtime   Runtime
+	commands  CommandRuntime
+	token     string
+	version   string
+	logger    *slog.Logger
+	health    HealthReporter
+	workspace string
+	handler   http.Handler
 }
 
 // NewServer validates options and builds the HTTP handler.
@@ -255,12 +263,13 @@ func NewServer(options Options) (*Server, error) {
 		logger = slog.Default()
 	}
 	server := &Server{
-		runtime:  options.Runtime,
-		commands: options.Commands,
-		token:    strings.TrimSpace(options.Token),
-		version:  options.Version,
-		logger:   logger,
-		health:   options.Health,
+		runtime:   options.Runtime,
+		commands:  options.Commands,
+		token:     strings.TrimSpace(options.Token),
+		version:   options.Version,
+		logger:    logger,
+		health:    options.Health,
+		workspace: strings.TrimSpace(options.Workspace),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", server.handleHealth)
@@ -315,7 +324,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	health := Health{Status: "ok", Version: s.version}
+	health := Health{Status: "ok", Version: s.version, Workspace: s.workspace}
 	if s.commands != nil {
 		health.Features = []string{FeatureControlPlane}
 	}

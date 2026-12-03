@@ -1,0 +1,572 @@
+package acp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+)
+
+// fakeAPI is a scripted Local API server. It records the order of calls so
+// tests can prove SSE subscription happens before a prompt is submitted.
+type fakeAPI struct {
+	server *httptest.Server
+
+	mu                 sync.Mutex
+	workspace          string
+	features           []string
+	state              string
+	queued             int
+	statuses           map[string]string
+	nextSession        int
+	order              []string
+	commandCalls       []fakeCommandCall
+	messageCalls       []fakeMessageCall
+	stopCalls          int
+	approvalDecisions  []string
+	approvalStatus     int
+	commandOutcome     string
+	commandText        string
+	runSessionID       string
+	events             map[string]chan model.Event
+	eventsClosed       map[string]bool
+	healthStatus       int
+	healthErrorMessage string
+}
+
+type fakeCommandCall struct {
+	Key   string
+	Text  string
+	Queue bool
+}
+
+type fakeMessageCall struct {
+	Key   string
+	Text  string
+	Queue bool
+}
+
+func newFakeAPI(t *testing.T) *fakeAPI {
+	t.Helper()
+	fake := &fakeAPI{
+		statuses:       make(map[string]string),
+		runSessionID:   "sess-run-1",
+		events:         make(map[string]chan model.Event),
+		eventsClosed:   make(map[string]bool),
+		commandOutcome: "",
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /local/health", fake.handleHealth)
+	mux.HandleFunc("GET /local/sessions/{key}", fake.handleStatus)
+	mux.HandleFunc("POST /local/sessions/{key}/commands", fake.handleCommand)
+	mux.HandleFunc("POST /local/sessions/{key}/messages", fake.handleSubmit)
+	mux.HandleFunc("POST /local/sessions/{key}/stop", fake.handleStop)
+	mux.HandleFunc("GET /local/events", fake.handleEvents)
+	mux.HandleFunc("POST /local/approvals/{id}", fake.handleApproval)
+	fake.server = httptest.NewServer(mux)
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func (f *fakeAPI) record(action string) {
+	f.mu.Lock()
+	f.order = append(f.order, action)
+	f.mu.Unlock()
+}
+
+func (f *fakeAPI) orderSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.order))
+	copy(out, f.order)
+	return out
+}
+
+func (f *fakeAPI) indexOf(prefix string) int {
+	for index, action := range f.orderSnapshot() {
+		if len(action) >= len(prefix) && action[:len(prefix)] == prefix {
+			return index
+		}
+	}
+	return -1
+}
+
+func (f *fakeAPI) waitForOrder(t *testing.T, prefix string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if f.indexOf(prefix) >= 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for call %q; order=%v", prefix, f.orderSnapshot())
+}
+
+func (f *fakeAPI) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	f.mu.Lock()
+	status := f.healthStatus
+	message := f.healthErrorMessage
+	health := localapi.Health{
+		Status:    "ok",
+		Version:   "fake",
+		Features:  append([]string(nil), f.features...),
+		Workspace: f.workspace,
+	}
+	f.mu.Unlock()
+	if status != 0 {
+		http.Error(w, message, status)
+		return
+	}
+	writeFakeJSON(w, http.StatusOK, health)
+}
+
+func (f *fakeAPI) sessionIDLocked(key string) string {
+	if id := f.statuses[key]; id != "" {
+		return id
+	}
+	f.nextSession++
+	id := fmt.Sprintf("sess-%d", f.nextSession)
+	f.statuses[key] = id
+	return id
+}
+
+func (f *fakeAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	f.mu.Lock()
+	id := f.sessionIDLocked(key)
+	state := f.state
+	if state == "" {
+		state = "idle"
+	}
+	status := localapi.SessionStatus{
+		Key:       key,
+		SessionID: id,
+		State:     state,
+		Queued:    f.queued,
+		Status:    "active",
+	}
+	f.order = append(f.order, "status:"+key)
+	f.mu.Unlock()
+	writeFakeJSON(w, http.StatusOK, status)
+}
+
+func (f *fakeAPI) handleCommand(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var request struct {
+		Text  string `json:"text"`
+		Queue bool   `json:"queue"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.commandCalls = append(f.commandCalls, fakeCommandCall{Key: key, Text: request.Text, Queue: request.Queue})
+	f.order = append(f.order, "command:"+key)
+	outcome := f.commandOutcome
+	if outcome == "" {
+		outcome = localapi.CommandOutcomeMessage
+	}
+	response := localapi.CommandResponse{
+		Key:     key,
+		Outcome: outcome,
+		Name:    "command",
+		Text:    f.commandText,
+	}
+	if outcome == localapi.CommandOutcomeMessage || outcome == localapi.CommandOutcomeSkill {
+		response.SessionID = f.runSessionID
+	}
+	f.mu.Unlock()
+	writeFakeJSON(w, http.StatusOK, response)
+}
+
+func (f *fakeAPI) handleSubmit(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var request struct {
+		Text  string `json:"text"`
+		Queue bool   `json:"queue"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.messageCalls = append(f.messageCalls, fakeMessageCall{Key: key, Text: request.Text, Queue: request.Queue})
+	f.order = append(f.order, "message:"+key)
+	sessionID := f.runSessionID
+	f.mu.Unlock()
+	writeFakeJSON(w, http.StatusAccepted, localapi.Submitted{
+		Key: key, SessionID: sessionID,
+	})
+}
+
+func (f *fakeAPI) handleStop(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	f.mu.Lock()
+	f.stopCalls++
+	f.order = append(f.order, "stop:"+key)
+	f.mu.Unlock()
+	writeFakeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
+}
+
+func (f *fakeAPI) approvalSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.approvalDecisions))
+	copy(out, f.approvalDecisions)
+	return out
+}
+
+func (f *fakeAPI) handleApproval(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.approvalDecisions = append(f.approvalDecisions, request.Decision)
+	status := f.approvalStatus
+	f.mu.Unlock()
+	if status != 0 {
+		w.WriteHeader(status)
+		writeFakeJSON(w, status, map[string]any{
+			"error": map[string]string{"code": "conflict", "message": "already resolved"},
+		})
+		return
+	}
+	writeFakeJSON(w, http.StatusOK, localapi.ApprovalResult{
+		ApprovalID: r.PathValue("id"),
+		Decision:   request.Decision,
+	})
+}
+
+func (f *fakeAPI) channel(key string) chan model.Event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	events := f.events[key]
+	if events == nil {
+		events = make(chan model.Event, 64)
+		f.events[key] = events
+	}
+	return events
+}
+
+func (f *fakeAPI) handleEvents(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("session")
+	events := f.channel(key)
+	f.record("subscribe:" + key)
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, ": connected\n\n")
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(event)
+			if err != nil {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, data); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (f *fakeAPI) sendEvent(t *testing.T, key string, event model.Event) {
+	t.Helper()
+	events := f.channel(key)
+	select {
+	case events <- event:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out sending event %s", event.Type)
+	}
+}
+
+func (f *fakeAPI) closeEvents(key string) {
+	f.mu.Lock()
+	if !f.eventsClosed[key] {
+		f.eventsClosed[key] = true
+		if events := f.events[key]; events != nil {
+			close(events)
+		}
+	}
+	f.mu.Unlock()
+}
+
+func (f *fakeAPI) commandSnapshot() []fakeCommandCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fakeCommandCall, len(f.commandCalls))
+	copy(out, f.commandCalls)
+	return out
+}
+
+func (f *fakeAPI) messageSnapshot() []fakeMessageCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fakeMessageCall, len(f.messageCalls))
+	copy(out, f.messageCalls)
+	return out
+}
+
+func (f *fakeAPI) stopSnapshot() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopCalls
+}
+
+func writeFakeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+}
+
+// wireFrame is the decoded protocol frame seen by the test client.
+type wireFrame struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+	Result  json.RawMessage `json:"result"`
+	Error   *wireError      `json:"error"`
+}
+
+type wireError struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data"`
+}
+
+type harness struct {
+	t      *testing.T
+	fake   *fakeAPI
+	in     *io.PipeWriter
+	out    *io.PipeReader
+	reader *bufio.Reader
+	outIn  *io.PipeWriter
+	errOut *bytes.Buffer
+	cancel context.CancelFunc
+	done   chan error
+	nextID int
+
+	exitOnce sync.Once
+	exitErr  error
+}
+
+func newHarness(t *testing.T, fake *fakeAPI) *harness {
+	t.Helper()
+	client, err := localapi.NewTCPClient(fake.server.URL, "")
+	if err != nil {
+		t.Fatalf("new local API client: %v", err)
+	}
+	return newHarnessWithClient(t, fake, client)
+}
+
+func newHarnessWithClient(t *testing.T, fake *fakeAPI, client *localapi.Client) *harness {
+	t.Helper()
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &harness{
+		t:      t,
+		fake:   fake,
+		in:     inWriter,
+		out:    outReader,
+		reader: bufio.NewReaderSize(outReader, 64*1024),
+		outIn:  outWriter,
+		errOut: &bytes.Buffer{},
+		cancel: cancel,
+		done:   make(chan error, 1),
+	}
+	go func() {
+		h.done <- Run(ctx, Options{
+			Client:  client,
+			Version: "1.2.3-test",
+			In:      inReader,
+			Out:     outWriter,
+			Err:     h.errOut,
+		})
+	}()
+	t.Cleanup(h.close)
+	return h
+}
+
+func (h *harness) close() {
+	h.cancel()
+	_ = h.in.Close()
+	_ = h.outIn.Close()
+	_ = h.out.Close()
+	_ = h.waitExit(5 * time.Second)
+}
+
+func (h *harness) waitExit(timeout time.Duration) error {
+	h.exitOnce.Do(func() {
+		select {
+		case h.exitErr = <-h.done:
+		case <-time.After(timeout):
+			h.t.Errorf("acp.Run did not stop")
+		}
+	})
+	return h.exitErr
+}
+
+func (h *harness) sendRequest(method string, params any) int {
+	h.nextID++
+	id := h.nextID
+	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		frame["params"] = params
+	}
+	h.writeJSON(frame)
+	return id
+}
+
+func (h *harness) sendNotification(method string, params any) {
+	frame := map[string]any{"jsonrpc": "2.0", "method": method}
+	if params != nil {
+		frame["params"] = params
+	}
+	h.writeJSON(frame)
+}
+
+func (h *harness) sendResponse(id any, result any) {
+	h.writeJSON(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+func (h *harness) sendErrorResponse(id any, code int, message string) {
+	h.writeJSON(map[string]any{"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": code, "message": message}})
+}
+
+func (h *harness) sendRaw(raw string) {
+	h.write([]byte(raw + "\n"))
+}
+
+func (h *harness) writeJSON(value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		h.t.Fatalf("marshal frame: %v", err)
+	}
+	h.write(append(data, '\n'))
+}
+
+func (h *harness) write(data []byte) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.in.Write(data)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			h.t.Fatalf("write request: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		h.t.Fatalf("timed out writing request")
+	}
+}
+
+func (h *harness) nextFrame(timeout time.Duration) wireFrame {
+	h.t.Helper()
+	type result struct {
+		frame wireFrame
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := h.reader.ReadBytes('\n')
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		var frame wireFrame
+		if err := json.Unmarshal(bytes.TrimSpace(line), &frame); err != nil {
+			ch <- result{err: fmt.Errorf("decode frame: %w (line %q)", err, line)}
+			return
+		}
+		ch <- result{frame: frame}
+	}()
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			h.t.Fatalf("read frame: %v", got.err)
+		}
+		return got.frame
+	case <-time.After(timeout):
+		h.t.Fatalf("timed out waiting for a frame")
+		return wireFrame{}
+	}
+}
+
+// readResponse collects notifications until the response with id arrives.
+func (h *harness) readResponse(id int, timeout time.Duration) (wireFrame, []wireFrame) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var notifications []wireFrame
+	for {
+		frame := h.nextFrame(time.Until(deadline))
+		if frame.Method != "" || len(frame.ID) == 0 || string(frame.ID) == "null" {
+			notifications = append(notifications, frame)
+			continue
+		}
+		var got int
+		if err := json.Unmarshal(frame.ID, &got); err == nil && got == id {
+			return frame, notifications
+		}
+		notifications = append(notifications, frame)
+	}
+}
+
+func decodeResult[T any](t *testing.T, frame wireFrame) T {
+	t.Helper()
+	if frame.Error != nil {
+		t.Fatalf("expected result, got error %d: %s", frame.Error.Code, frame.Error.Message)
+	}
+	var value T
+	if err := json.Unmarshal(frame.Result, &value); err != nil {
+		t.Fatalf("decode result: %v\nraw: %s", err, frame.Result)
+	}
+	return value
+}
+
+func requireError(t *testing.T, frame wireFrame, code int) {
+	t.Helper()
+	if frame.Error == nil {
+		t.Fatalf("expected JSON-RPC error %d, got result %s", code, frame.Result)
+	}
+	if frame.Error.Code != code {
+		t.Fatalf("error code = %d, want %d (message %q)", frame.Error.Code, code, frame.Error.Message)
+	}
+	if got, _ := frame.Error.Data["code"].(float64); int(got) != code {
+		t.Fatalf("error data code = %v, want %d", frame.Error.Data["code"], code)
+	}
+}

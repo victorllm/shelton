@@ -1,7 +1,7 @@
 # Shelton 文档
 
 > 适用版本：M0–M5，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
-> 已确认）。
+> 已确认）；v1.2 开发中（M6-01 session LRU、M6-02 ACP 编辑器桥已完成）。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -30,6 +30,7 @@
 | [automation.md](./automation.md) | cron 定时任务与子 Agent 委派 |
 | [gateways.md](./gateways.md) | Telegram、Webhook、配对、路由、投递；v1.1 持久 inbox/outbox 控制面 |
 | [m2-serve-attach.md](./m2-serve-attach.md) | 常驻运行时、本地 API、attach、崩溃恢复 |
+| [acp.md](./acp.md) | ACP v1 编辑器桥、workspace、审批、取消与限制 |
 | [m3-dashboard.md](./m3-dashboard.md) | 本地 Web Dashboard、认证与操作边界 |
 | [m2-session-search.md](./m2-session-search.md) | 跨会话检索、过滤、游标 |
 | [m3-checkpoint.md](./m3-checkpoint.md) | workspace 快照与回滚 |

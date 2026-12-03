@@ -82,6 +82,9 @@ go test ./cmd/shelton -run TestM3 -count=1 -v
 
 # M4 性能/故障演练（opt-in）与 benchmark
 SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
+
+# ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
+go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 go test ./internal/store/sqlite -run '^$' -bench '^BenchmarkM4' -benchmem
 go test ./internal/ctxmgr -run '^$' -bench '^BenchmarkM4' -benchmem
 ```
@@ -187,6 +190,23 @@ go test ./cmd/shelton -run 'Checkpoint|Skills' -count=1 -v
 
 覆盖写前快照、shell 改动发现、排除规则、配额剪枝、符号链接 containment、
 开放式记录、会话级回滚、Hub 导入扫描/lock/verify/审计、bundle 展开。
+
+### 3.8 ACP 编辑器桥
+
+```bash
+go test ./internal/acp/ -count=1 -v
+go test -race ./internal/acp/ -count=1
+go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
+```
+
+覆盖 initialize 契约、未知方法/批处理/超大帧/非法 ID、session/new 的
+workspace 绝对化与符号链接解析、mcpServers 拒绝、不可达 runtime、prompt
+文本校验与 64 KiB 边界、先订阅 SSE 再提交、`message`/`skill` 不重复调用
+`/messages`、事件到 `session/update` 的映射、`turn.finished` stopReason、
+busy/并发、审批选项映射与取消/错误/EOF 一律 deny、跨 session 事件过滤、
+压缩后的 child session、取消与事件流关闭。E2E 构建真实二进制，确认 ACP
+进程在 `serve` 持有 profile 锁时可运行、不写 SQLite、stderr 不含 prompt
+或密钥。
 
 ## 4. 真实依赖验收
 

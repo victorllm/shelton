@@ -39,6 +39,8 @@ func main() {
 		os.Exit(runServeCommand(os.Args[2:]))
 	case "attach":
 		os.Exit(runAttachCommand(os.Args[2:]))
+	case "acp":
+		os.Exit(runACPCommand(os.Args[2:]))
 	case "pairing":
 		os.Exit(runPairingCommand(os.Args[2:]))
 	case "cron":
@@ -81,6 +83,7 @@ func printUsage() {
   shelton version             Print version
   shelton serve               Start the resident runtime and local API
   shelton attach              Attach to a running resident runtime
+  shelton acp                 Run the ACP v1 editor bridge over stdio
   shelton chat                Start a standalone conversation session
   shelton pairing             Manage gateway DM pairing grants
   shelton cron                Manage scheduled jobs
@@ -105,6 +108,15 @@ Serve flags:
 
 Attach flags:
   --session KEY               Session key or local user (default: cli:local:default)
+  --socket PATH               Unix socket path override
+  --server URL                TCP local API base URL (loopback only)
+  --token TOKEN               TCP bearer token
+  --token-file PATH           TCP bearer token file
+  --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
+  --profile NAME              Named profile (default: default)
+  --config FILE               Explicit config.yaml path
+
+ACP flags:
   --socket PATH               Unix socket path override
   --server URL                TCP local API base URL (loopback only)
   --token TOKEN               TCP bearer token

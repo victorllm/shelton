@@ -57,6 +57,7 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 |---|---|---|---|
 | 常驻运行时 | `shelton serve` | Runtime、local API、gateway、cron | 持有至退出 |
 | 瘦客户端 | `shelton attach` | 无 DB、无模型调用 | 不持有 |
+| 编辑器桥 | `shelton acp` | 无 DB；JSON-RPC 2.0 stdio ↔ 运行中的 serve | 不持有 |
 | 独立会话 | `shelton chat` | 独立最小 Runtime、一个 CLI 会话 | 持有至退出 |
 | 离线管理 | `cron`/`session search`/`backup`/`restore` | 直接打开 profile | 持有 |
 | 只读聚合 | `usage`/`doctor` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
@@ -119,6 +120,7 @@ user message
 |---|---|---|
 | CLI REPL | `cmd/shelton/chat.go`、`internal/tui` | 流式、斜杠命令、审批 |
 | attach | `cmd/shelton/attach.go` | 无 DB 瘦客户端，SSE、重连 |
+| ACP | `internal/acp`、`cmd/shelton/acp.go` | stdio JSON-RPC ↔ Local API；无 DB，事件映射与审批桥 |
 | local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer |
 | Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token |
 | Telegram | `internal/gateway/platform/telegram` | 长轮询、媒体、配对、命令 |

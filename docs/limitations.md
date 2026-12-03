@@ -54,6 +54,21 @@
   **不会硬停止**。
 - `agent.interrupt_behavior` 只影响默认提交行为；`/queue <msg>` 始终显式排队。
 
+### 2.1 ACP 编辑器桥
+
+- 仅 ACP v1 与文本 prompt（每轮 ≤64 KiB）；无图片/音频/嵌入上下文。
+- 无 `session/load`/历史重放；ACP 进程重启后需新建 session，历史可用
+  `shelton attach --session acp:local:<id>` 继续。
+- 不接管 ACP 的 `mcpServers`、client `fs/*` 或 `terminal/*`；MCP 仍由
+  `config.yaml` 配置并由 Shelton 执行。
+- `cwd` 必须等于 runtime workspace；`terminal.backend=ssh` 时 health 不暴露
+  workspace，ACP 返回 `-32001`。
+- 单个 ACP session 同时只允许一个 prompt；多个 session 可并行，但共享同一
+  runtime 的模型/工具资源。
+- 审批安全网等待 5 分 30 秒；正常情况下 Broker 的 `approval.resolved` 更早
+  释放。ACP 只暴露 once/session/deny，不暴露两步 `always`/`confirm`。
+- 只能连接本机 Unix socket 或回环 TCP，不支持远端 Local API。
+
 ## 3. Provider
 
 - 已实现 `openai_chat`、`openai_responses`、`anthropic_messages`，均支持 SSE 与

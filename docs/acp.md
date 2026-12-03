@@ -1,0 +1,205 @@
+# ACP v1 编辑器桥
+
+`shelton acp` 通过 stdin/stdout 提供 Agent Client Protocol（ACP）v1 桥，让
+支持 ACP 的编辑器把 Shelton 当作本地 coding agent。它是**瘦客户端**：
+所有会话、模型调用、工具执行、审批与持久化都在已经运行的 `shelton serve`
+中完成。ACP 进程不打开 SQLite、不获取 profile 锁、也不会自动启动第二个
+runtime。
+
+> 适用版本：v1.2（M6-02）。协议版本 1（稳定）；ACP v2 preview 不支持。
+
+## 1. 快速开始
+
+1. 在 profile 中配置 provider 与 workspace，启动常驻运行时：
+
+   ```bash
+   shelton serve
+   ```
+
+2. 在编辑器的 ACP/external agent 配置中把命令设为：
+
+   ```bash
+   shelton acp
+   ```
+
+   编辑器通过 stdin/stdout 说 JSON-RPC；诊断只写 stderr。
+
+3. 打开与 `agent.workspace` 相同的目录，创建会话并发送 prompt。会话以
+   `acp_<32 位十六进制>` 命名，对应的 Shelton session key 为
+   `acp:local:<32 位十六进制>`。
+
+`initialize` 只读取进程内版本信息，可离线完成；`session/new` 与
+`session/prompt` 需要可达的 `serve`，否则返回 `-32002`。
+
+## 2. 连接参数
+
+```text
+shelton acp [flags]
+
+--home DIR                  Shelton home（默认 $SHELTON_HOME 或 ~/.shelton）
+--profile NAME             命名 profile（默认 default）
+--config FILE              显式 config.yaml
+--socket PATH              Unix socket 路径覆盖
+--server URL               回环 TCP Local API，例如 http://127.0.0.1:7788
+--token TOKEN              TCP bearer token
+--token-file PATH          TCP bearer token 文件（默认 <profile>/run/api.token）
+```
+
+`--socket` 与 `--server` 互斥。默认值来自 profile 配置，与 `attach` 一致。
+Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
+`--token`）。ACP 只连接本机 Local API，不提供远端模式。
+
+## 3. 协议能力
+
+`initialize` 返回：
+
+```json
+{
+  "protocolVersion": 1,
+  "agentInfo": {"name": "Shelton", "version": "<build>"},
+  "agentCapabilities": {
+    "loadSession": false,
+    "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+    "mcpCapabilities": {"http": false, "sse": false}
+  },
+  "authMethods": []
+}
+```
+
+- 只接受 `protocolVersion: 1`；其他版本返回 `-32602`。
+- 不支持 `session/load`、`session/resume`、`session/set_mode`、
+  `session/set_model` 等可选方法，返回 `-32601`。
+- 不使用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
+  `terminal/*`；文件与终端工具仍由 Shelton 自己的工具层执行。
+- 不发送 JSON-RPC batch；单帧上限 1 MiB。
+
+## 4. `session/new`
+
+参数：
+
+```json
+{"cwd": "/absolute/workspace", "mcpServers": []}
+```
+
+- `cwd` 必须是非空绝对路径；与 `/local/health.workspace` 分别做绝对化和
+  符号链接解析后必须相等。仅位于 workspace 子目录也会被拒绝（`-32602`）。
+- `mcpServers` 必须为空或省略；非空返回 `-32602`。Shelton 的 MCP 配置仍在
+  `config.yaml` 中管理。
+- `terminal.backend=ssh` 或旧服务不暴露 workspace 时返回 `-32001`。
+  `local` 与 `docker` 后端可用；Docker 后端的 workspace 是宿主路径。
+- 成功返回：
+
+  ```json
+  {
+    "sessionId": "acp_0123456789abcdef0123456789abcdef",
+    "_meta": {
+      "shelton.sessionKey": "acp:local:0123456789abcdef0123456789abcdef",
+      "shelton.workspace": "/absolute/workspace"
+    }
+  }
+  ```
+
+ACP 进程重启后旧 `sessionId` 不能通过 `session/load` 恢复；可用
+`shelton attach --session acp:local:<id>` 继续同一会话的历史。历史写入现有
+`conversations`/`sessions`/`messages`/`session_bindings`，没有新表。
+
+## 5. `session/prompt`
+
+- `prompt` 必须是非空 content block 数组，且每块 `type` 为 `text`。块间用
+  `\n` 拼接；image/audio/resource link/embedded resource 一律 `-32602`。
+  总文本不超过 64 KiB。
+- 发送前检查 runtime session：只有 `idle` 且无排队输入才接受；
+  `running`/`compressing`/`queued>0` 返回 `-32000`，先 `session/cancel` 或等待。
+- 每个 ACP session 同时只允许一个 in-flight prompt；并发请求返回 `-32000`。
+  多个 ACP session 可以并行。
+- 控制面开启时（v1.1+ 默认），输入先走统一命令面：
+  - `handled`/`rejected`：服务端文本作为一条 `agent_message_chunk` 发出，
+    `stopReason=end_turn`。拒绝是正常回复，不是 JSON-RPC error。
+  - `message`/`skill`：命令端点已经把输入提交给 runtime，ACP 不再调用
+    `/messages`，直接转发该 turn 的流式事件。
+  - 控制面关闭的旧 runtime：仅接受普通文本；斜杠输入返回 `-32001`。
+- 提交前先订阅 `GET /local/events?session=<key>`，因此 `turn.started` 不会
+  丢失。只转发当前 turn 与当前 ACP session 已知 runtime session id 的事件
+  （上下文压缩会切换到新的 child session id）。
+
+### 5.1 流式映射
+
+| runtime 事件 | ACP `session/update` |
+|---|---|
+| `model.delta` | `agent_message_chunk` |
+| `model.reasoning` | `agent_thought_chunk`（无 reasoning 不发） |
+| `tool.started` | `tool_call`（`toolCallId`、`title=<tool>`、`status=in_progress`；不发 rawInput） |
+| `tool.progress` | `tool_call_update`（`in_progress`，脱敏截断文本 ≤8 KiB） |
+| `tool.finished` | `tool_call_update`（`completed`/`failed`，同上） |
+| `approval.requested` | `session/request_permission` |
+| `context.compressed` | 固定文案的 `agent_thought_chunk`，不带摘要正文 |
+| `turn.finished` | 结束 prompt（见下表） |
+| `session.error` | prompt 以 `-32603` 结束，已发送的 update 不撤回 |
+
+`turn.finished` 状态：
+
+| status | 结果 |
+|---|---|
+| `completed` | `stopReason: "end_turn"` |
+| `canceled` | `stopReason: "cancelled"` |
+| `budget_exceeded` | `stopReason: "max_turn_requests"` |
+| `failed` | JSON-RPC `-32603`，错误摘要脱敏 |
+| 其他 | `-32603`，不伪造成功 |
+
+## 6. 审批
+
+收到属于本会话的 `approval.requested` 时，Shelton 发出
+`session/request_permission`，提供三个选项：
+
+| ACP option | Local API decision |
+|---|---|
+| `allow_once` | `once` |
+| `allow_always` | `session`（仅本会话，不是跨会话 `always`） |
+| `reject_once` | `deny` |
+
+- 不暴露两步 `always`/`confirm`。
+- 客户端取消、返回错误、关闭连接或等待超时：一律 `deny`。
+- 若 Broker 已先行超时或由其他前端解决（`approval.resolved`、Local API
+  404/409），ACP 只清除本地等待，不重复决定。
+- 服务端仍按 `(sessionKey, principalID, approvalID)` 校验；ACP 不能批准其他
+  session 的审批。硬黑名单与 `approvals.mode` 语义不变。
+
+## 7. 取消
+
+`session/cancel`（notification）对活跃 prompt 调用 `POST .../stop`，prompt
+响应 `stopReason="cancelled"`；无活跃 prompt 时是 no-op。stdin EOF 或
+SIGINT/SIGTERM 会取消本进程的活跃 prompt、deny 未决审批并关闭 Local API
+客户端。已持久化的 user/tool 消息不会删除，与 CLI `/stop` 一致。
+
+## 8. 错误码
+
+| code | 含义 |
+|---|---|
+| `-32600` | 非法 JSON-RPC 请求/批处理 |
+| `-32601` | 方法不支持 |
+| `-32602` | 参数非法（workspace、mcpServers、content、超限、未知 session） |
+| `-32603` | runtime/turn 内部错误 |
+| `-32000` | busy（运行中、排队、已有 prompt） |
+| `-32001` | unsupported（控制面关闭、ssh 后端、非文本） |
+| `-32002` | server unavailable（serve 未启动/不可达/鉴权失败） |
+
+错误 `data` 只含稳定 `code` 与 session key；错误消息是脱敏截断摘要，不含
+token、prompt 正文或工具参数。
+
+## 9. 安全与隐私
+
+- stdout 只写协议帧；日志/诊断写 stderr，不含 prompt 正文或工具参数。
+- ACP 进程不读取数据库、不获取 profile 锁、不创建第二个 runtime。
+- 工具参数不会作为 `tool_call` 的 rawInput 转发；工具进度文本经脱敏并截断。
+- prompt 正文不写日志或审计；既有审计仍只记录脱敏摘要。
+- 审批决定仍由运行中的 Broker 校验 session/principal 边界。
+
+## 10. 已知限制
+
+- ACP v1 文本-only；无图片/音频/嵌入上下文。
+- 无 `loadSession`/历史重放；重启编辑器后需新建 ACP session（历史仍可由
+  attach 继续）。
+- 不接管 ACP 的 MCP server 配置、client 文件系统或终端能力。
+- 单个 workspace；`cwd` 必须等于 runtime workspace。
+- 无多用户/RBAC；ACP 使用本机 Local API 的本地 owner 身份。
+- 审批安全网超时为 5 分 30 秒（Broker 通常更早超时）。

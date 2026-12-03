@@ -2975,8 +2975,11 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 
 - 目标协议版本 1（稳定）；ACP v2 preview 不支持。JSON-RPC 2.0、UTF-8、
   按行分隔，不发送 JSON-RPC batch；stdout 只写协议帧，日志/诊断写 stderr。
-- CLI：`shelton acp [--home ...] [--profile ...]`；不新增监听参数。连接信息
-  来自 profile 配置（Unix socket 或回环 TCP bearer token 文件）。
+- CLI：`shelton acp [--home ...] [--profile ...] [--config ...]`，并接受与
+  `attach` 相同的连接覆盖 `--socket`、`--server`、`--token`、`--token-file`
+  （`--socket` 与 `--server` 互斥）。默认连接信息来自 profile 配置（Unix
+  socket 或回环 TCP bearer token 文件）；不新增监听参数，不自动启动
+  `serve`。
 - `initialize` 可离线完成（只读配置/版本）；`session/new`、`session/prompt`
   需要可达的 `serve`，不可达返回 `-32002`（server unavailable），不自动启动
   `serve`。
@@ -3033,7 +3036,9 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 - 控制面 feature 开启时，所有输入先走 `POST .../commands`：
   - `handled`/`rejected`：把服务端文本作为 `agent_message_chunk` 发出，
     `stopReason=end_turn`；拒绝是正常回复，不是 JSON-RPC error。
-  - `message`/`skill`：把结果文本用 `POST .../messages` 提交，进入流式 turn。
+  - `message`/`skill`：命令端点自身已经把输入交给 runtime 形成 turn；
+    ACP 不再调用 `POST .../messages`（否则同一 turn 会提交两次），直接进入
+    流式订阅。`CommandResponse.Text` 不重复发送给编辑器。
   - 控制面关闭（无 feature）：仅允许普通文本，直接 `POST .../messages`；
     斜杠输入返回 `-32001`，提示启用控制面。
 - 提交前先 `GET /local/events?session=<key>` 建立 SSE；从 `turn.started`
