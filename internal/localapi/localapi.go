@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"shelton/internal/model"
 	"shelton/internal/session"
@@ -24,6 +25,11 @@ const (
 	defaultMessageLimit = 20
 	// maxMessageLimit caps one history page.
 	maxMessageLimit = 200
+	// maxMessageTextBytes caps the optional per-message display truncation on
+	// GET /local/sessions/{key}/messages. Clients that only need a bounded
+	// preview (ACP history replay) can keep the response well under the JSON
+	// response limit without changing the stored messages.
+	maxMessageTextBytes = 64 << 10
 	// heartbeatInterval keeps idle SSE streams and intermediaries alive.
 	heartbeatInterval = 15 * time.Second
 	// defaultGatewayEventLimit is the default page size for the gateway event
@@ -53,6 +59,9 @@ type Runtime interface {
 	ResolveApproval(ctx context.Context, id, decision string) (ApprovalResult, error)
 	// SessionStatus reports the current session segment and actor state.
 	SessionStatus(ctx context.Context, key string) (SessionStatus, error)
+	// SessionExists reports whether the key has a persisted binding. Unlike
+	// SessionStatus it is strictly read-only and never creates a session.
+	SessionExists(ctx context.Context, key string) (bool, error)
 	// Interrupt cancels the running turn, if any.
 	Interrupt(ctx context.Context, key string) (bool, error)
 	// NewSession starts a fresh conversation for the key and returns its
@@ -319,6 +328,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("GET /local/events", server.handleEvents)
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
+	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
 	mux.HandleFunc("GET /local/sessions/{key}", server.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
@@ -492,12 +502,57 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
+	maxTextBytes := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("max_text_bytes")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > maxMessageTextBytes {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.messages",
+				fmt.Sprintf("max_text_bytes must be between 1 and %d", maxMessageTextBytes)))
+			return
+		}
+		maxTextBytes = value
+	}
 	messages, err := s.runtime.Messages(r.Context(), key, limit)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	if maxTextBytes > 0 {
+		// Copy before truncating: the runtime may return a slice that aliases
+		// its stored messages, and display truncation must not mutate them.
+		truncated := make([]Message, len(messages.Messages))
+		copy(truncated, messages.Messages)
+		for i := range truncated {
+			truncated[i].Text = truncateMessageText(truncated[i].Text, maxTextBytes)
+		}
+		messages.Messages = truncated
+	}
 	writeJSON(w, http.StatusOK, messages)
+}
+
+// handleSessionExists answers whether a key already has a persisted binding.
+// It is a read-only probe: the session is never created as a side effect, so
+// ACP session/load can distinguish an unknown id from a restorable session.
+func (s *Server) handleSessionExists(w http.ResponseWriter, r *http.Request) {
+	exists, err := s.runtime.SessionExists(r.Context(), r.PathValue("key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists})
+}
+
+// truncateMessageText cuts value to at most limit bytes without splitting a
+// rune and marks the truncation. Stored messages are unchanged.
+func truncateMessageText(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

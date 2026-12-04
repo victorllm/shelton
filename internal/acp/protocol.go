@@ -55,6 +55,15 @@ type newSessionParams struct {
 	MCPServers []json.RawMessage `json:"mcpServers"`
 }
 
+// loadSessionParams mirrors ACP v1 LoadSessionRequest. cwd and mcpServers are
+// validated exactly like session/new: full workspace equality and no ACP MCP
+// servers.
+type loadSessionParams struct {
+	SessionID  string            `json:"sessionId"`
+	Cwd        string            `json:"cwd"`
+	MCPServers []json.RawMessage `json:"mcpServers"`
+}
+
 type newSessionResult struct {
 	SessionID string `json:"sessionId"`
 	// The wire shape uses dotted keys inside _meta. A dedicated struct keeps
@@ -151,6 +160,7 @@ type permissionOutcome struct {
 
 // sessionUpdateNames are the ACP v1 update discriminators used by the bridge.
 const (
+	updateUserMessageChunk  = "user_message_chunk"
 	updateAgentMessageChunk = "agent_message_chunk"
 	updateAgentThoughtChunk = "agent_thought_chunk"
 	updateToolCall          = "tool_call"

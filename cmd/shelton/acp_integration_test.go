@@ -239,8 +239,8 @@ logging:
 	if initialized.ProtocolVersion != 1 || initialized.AgentInfo.Name != "Shelton" {
 		t.Fatalf("initialize result = %+v", initialized)
 	}
-	if initialized.AgentCapabilities.LoadSession {
-		t.Fatalf("loadSession advertised but not implemented")
+	if !initialized.AgentCapabilities.LoadSession {
+		t.Fatalf("loadSession must be advertised")
 	}
 
 	// session/new
@@ -365,6 +365,63 @@ logging:
 
 	if err := acp.shutdown(); err != nil {
 		t.Fatalf("acp exited with %v; stderr: %s", err, acp.stderr.String())
+	}
+
+	// A fresh ACP process restores the same editor session from the persisted
+	// runtime history, which is what an editor does after it restarts.
+	restored := startACPProcess(t, binary, home, socket)
+	restored.request(t, 1, "initialize", map[string]any{"protocolVersion": 1})
+	if frame, _ := restored.response(t, 1, 20*time.Second); frame.Error != nil {
+		t.Fatalf("restored initialize error: %+v (stderr %s)", frame.Error, restored.stderr.String())
+	}
+	restored.request(t, 2, "session/load", map[string]any{
+		"sessionId":  created.SessionID,
+		"cwd":        workspace,
+		"mcpServers": []any{},
+	})
+	frame, notifications = restored.response(t, 2, 20*time.Second)
+	if frame.Error != nil {
+		t.Fatalf("session/load error: %+v (stderr %s)", frame.Error, restored.stderr.String())
+	}
+	var replayedUser, replayedAssistant string
+	for _, notification := range notifications {
+		if notification.Method != "session/update" {
+			continue
+		}
+		var params struct {
+			SessionID string `json:"sessionId"`
+			Update    struct {
+				SessionUpdate string `json:"sessionUpdate"`
+				Content       struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"update"`
+		}
+		if err := json.Unmarshal(notification.Params, &params); err != nil {
+			t.Fatalf("decode replayed update: %v", err)
+		}
+		if params.SessionID != created.SessionID {
+			t.Fatalf("replayed sessionId = %q, want %q", params.SessionID, created.SessionID)
+		}
+		switch params.Update.SessionUpdate {
+		case "user_message_chunk":
+			replayedUser += params.Update.Content.Text
+		case "agent_message_chunk":
+			replayedAssistant += params.Update.Content.Text
+		}
+	}
+	if !strings.Contains(replayedUser, promptText) {
+		t.Fatalf("replayed user text = %q, want the prompt", replayedUser)
+	}
+	if !strings.Contains(replayedAssistant, "reply-") {
+		t.Fatalf("replayed assistant text = %q", replayedAssistant)
+	}
+	if strings.Contains(restored.stderr.String(), promptText) {
+		t.Fatalf("prompt text leaked to restored stderr: %s", restored.stderr.String())
+	}
+	if err := restored.shutdown(); err != nil {
+		t.Fatalf("restored acp exited with %v; stderr: %s", err, restored.stderr.String())
 	}
 
 	if err := serve.cmd.Process.Signal(syscall.SIGTERM); err != nil {

@@ -63,8 +63,9 @@
 ### 2.1 ACP 编辑器桥
 
 - 仅 ACP v1 与文本 prompt（每轮 ≤64 KiB）；无图片/音频/嵌入上下文。
-- 无 `session/load`/历史重放；ACP 进程重启后需新建 session，历史可用
-  `shelton attach --session acp:local:<id>` 继续。
+- `session/load` 只重放最近 100 条展示消息（每条 ≤4 KiB），不含工具调用/
+  审批；更早或已压缩历史需用 `shelton attach --session acp:local:<id>` 或
+  `session_search` 查看。
 - 不接管 ACP 的 `mcpServers`、client `fs/*` 或 `terminal/*`；MCP 仍由
   `config.yaml` 配置并由 Shelton 执行。
 - `cwd` 必须等于 runtime workspace；`terminal.backend=ssh` 时 health 不暴露

@@ -2958,12 +2958,14 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 - 复用端点：
   - `GET /local/health`（feature/版本；v1.2 增加 `workspace` 绝对路径）
   - `POST /local/sessions/{key}/commands`（控制面开启时）
-  - `POST/GET /local/sessions/{key}/messages`
+  - `POST/GET /local/sessions/{key}/messages`（v1.3 GET 支持加法参数
+    `max_text_bytes`，仅截断响应展示文本）
   - `GET /local/sessions/{key}`、`POST .../stop`、`POST .../new`
   - `GET /local/events`（SSE）
   - `POST /local/approvals/{id}`
-- 新增端点仅一个：`GET /local/gateway/events`（§27.5）。`/local/health` 的
-  `workspace` 为加法字段，旧客户端忽略。
+- 新增端点：`GET /local/gateway/events`（§27.5）与
+  `GET /local/sessions/{key}/exists`（§27.3.7，只读存在性探测）。
+  `/local/health` 的 `workspace` 为加法字段，旧客户端忽略。
 - `workspace` 是 `serve` 解析后的本地绝对 workspace；`terminal.backend=ssh`
   时不提供（ACP 拒绝），`local`/`docker` 提供。`docker` 的 workspace 是
   宿主路径，可与 ACP `cwd` 直接比较。
@@ -2998,15 +3000,14 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 - 只接受 `protocolVersion=1`；返回：
   - `protocolVersion: 1`
   - `agentInfo: {name: "Shelton", version: <build version>}`
-  - `agentCapabilities: {loadSession: false, promptCapabilities: {image:
+  - `agentCapabilities: {loadSession: true, promptCapabilities: {image:
     false, audio: false, embeddedContext: false}, mcpCapabilities: {http:
     false, sse: false}}`
   - `authMethods: []`
 - 不调用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
   `terminal/*`；`clientCapabilities` 仅解析不信任。
-- 不支持 `session/load`、`session/resume`、`session/set_mode`、
-  `session/set_model` 等可选方法；返回 `-32601`。ACP 进程重启后需新建
-  session；持久化历史仍可用 CLI/attach 访问（见 §27.3.3）。
+- `session/load` 按 §27.3.7 实现；不支持 `session/resume`、`session/set_mode`、
+  `session/set_model` 等其他可选方法，返回 `-32601`。
 
 #### 27.3.3 session/new 与 key 映射
 
@@ -3022,9 +3023,9 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   - `_meta: {"shelton.sessionKey": "<key>", "shelton.workspace": "<abs>"}`
 - sessionId 与 key 一一对应且进程内不再复用；不写入新表。ACP session 的
   历史写入现有 `conversations/sessions/messages/session_bindings`。
-- ACP 进程重启后旧 sessionId 不能通过 `session/load` 恢复；用户可用
-  `shelton attach --session acp:local:<id>` 继续同一会话（文档说明）。
-  `loadSession` 与历史重放留待 v1.3 评估。
+- ACP 进程重启后，客户端可用同一 `sessionId` 调用 `session/load` 恢复
+  （§27.3.7）；也可用 `shelton attach --session acp:local:<id>` 继续同一
+  会话（文档说明）。
 
 #### 27.3.4 prompt、update 与 stopReason
 
@@ -3097,8 +3098,37 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   - `-32002` server unavailable（serve 不可达/鉴权失败）
 - 错误 data 仅含稳定 code、session key 与脱敏摘要；不含 token、敏感绝对
   路径、prompt/tool 参数。
-- 限制：单 workspace、仅文本、无 ACP MCP/客户端文件/终端能力、无
-  loadSession、无多用户。
+- 限制：单 workspace、仅文本、无 ACP MCP/客户端文件/终端能力、无多用户；
+  `session/load` 的历史重放有界（最近 100 条、每条 ≤4 KiB）。
+
+#### 27.3.7 session/load 与历史重放
+
+- 参数：`sessionId`、`cwd`、`mcpServers`。`sessionId` 必填且必须匹配
+  `acp_<32 位小写十六进制>`；据此唯一映射到 `acp:local:<hex>`，不接受
+  其他 key 或大小写变体（`-32602`）。`cwd`/`mcpServers` 与 `session/new`
+  同样校验：绝对路径、符号链接解析后等于 `/local/health.workspace`、
+  `mcpServers` 为空。
+- 存在性只用 `GET /local/sessions/{key}/exists` 探测；该端点严格只读，
+  不创建 conversation/session/binding。未知 id 返回 `-32602`，不得调用
+  会创建会话的 `GET /local/sessions/{key}`。连接的 `serve` 过旧（404）时
+  返回 `-32001`，提示升级 `serve`。
+- 恢复成功后，用 `GET /local/sessions/{key}` 取得当前 active 段的 runtime
+  session id，并把它加入本 ACP session 的已知 id，使后续 prompt 的事件
+  过滤正常。历史必须在该响应之前通过 `session/update` 重放：
+  - `GET /local/sessions/{key}/messages?limit=100&max_text_bytes=4096`；
+    `max_text_bytes` 只截断响应展示文本，不修改存储消息；ACP 侧对忽略该
+    参数的旧 runtime 再做一次 ≤4 KiB 的 rune 安全截断。
+  - `user` → `user_message_chunk`，`assistant` → `agent_message_chunk`；
+    `tool` 等非展示角色与空白文本跳过。每帧使用请求的 `sessionId`。
+  - 只重放**最近**至多 100 条展示消息；更早/已压缩历史继续由 CLI 与
+    `session_search` 提供。工具调用、审批与 usage 不重放。
+- 响应为 `{}`。同一 ACP 进程内对同一 id 重复 `session/load`（含
+  `session/new` 已注册的 session）直接返回 `{}`，不再次重放。重放写入
+  失败返回 `-32002`，且不注册该 session。
+- 重放是编辑器界面的有界展示恢复，不是消息级 delivery/ack，也不保证
+  断线期间的事件不丢；实时输出仍以 `/local/events` SSE 为准。
+- 不新增表、不写入连接/历史状态；`session/load` 不创建空会话，不读取
+  其他命名空间的 key。
 
 ### 27.4 Web chat shell
 
@@ -3260,7 +3290,7 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 
 ### 27.10 非目标
 
-- ACP v2 preview、`session/load`/resume、ACP 客户端文件/终端能力、
+- ACP v2 preview、`session/resume`、ACP 客户端文件/终端能力、
   image/audio/embedded resource、ACP MCP servers、单进程多 workspace、
   自动启动 `serve`。
 - Web 富 Markdown/附件/语音/多用户/RBAC/移动端/离线消息队列。
@@ -3276,7 +3306,8 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 2. **ACP v1 只支持文本**：拒绝 mcpServers 与 client fs/terminal；避免绕过
    Shelton 的工具审批与路径策略。
 3. **ACP session 用确定性 key**：`acp_<hex>` ↔ `acp:local:<hex>`；不新增
-   映射表；`loadSession=false`，重启后新建，历史可用 CLI 继续。
+   映射表；`loadSession=true` 经只读存在性探测与有界历史重放恢复（§27.3.7），
+   未知 id 不创建会话。
 4. **Web chat 走 Local API**：默认 `web:local:default`；不直接读 SQLite；
    写范围仅消息/命令/停止/新会话/审批。
 5. **事件游标是观测面**：复用 `gateway_events` 与 `EventCursor`；不把游标
@@ -3325,7 +3356,11 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 
 - 删除 v1.0 本地同步请求/响应路径（legacy path）。v1.3 继续保留，指标用于
   评估真实使用；删除需要单独设计变更与回滚说明。
-- ACP `session/load`/历史重放。留 v1.4 评估，v1.3 的 ACP 行为不变。
+
+**补充交付（2026-12-04 用户确认）**：
+
+- ACP `session/load`/历史重放从评估项提前实现，修复编辑器在 ACP 进程重启
+  后无法恢复会话的问题；契约见 §27.3.7，零迁移，不改变 Local API 的写路径。
 
 **约束**：
 
@@ -3605,8 +3640,8 @@ gateway:
 - **legacy 本地同步路径**：`gateway.control_plane.enabled=false` 的旧路径
   在 v1.3 继续保留，避免一次发布同时改变数据路径与运营面。M7-03 的指标
   与 M7-06 回归用于评估真实使用；删除需要单独设计变更、迁移与回滚说明。
-- **ACP `session/load`**：需要历史重放与 session 映射语义，且不影响可靠
-  运营目标；留 v1.4 评估。v1.3 ACP 仍为 `loadSession=false`。
+- （已移除）ACP `session/load` 于 2026-12-04 经用户确认提前实现，见
+  §27.3.7 与 §28.1 补充交付；不再作为 v1.4 评估项。
 
 ### 28.9 验收标准
 
@@ -3627,12 +3662,15 @@ gateway:
    15s soak、安全语料与 Markdown 检查通过；无已知 P0。
 8. 文档：预算语义、删除级联与不可恢复性、指标名称/标签、新配置键、
    回滚前置条件与未实现项更新；不宣称未实现能力。
+9. ACP `session/load`：能力广告、只读存在性探测、workspace/mcpServers
+   校验、有界重放、未知 id 不创建会话与旧 `serve` 的 `-32001` 符合
+   §27.3.7；`make m6-gate` 与 ACP/attach 回归通过。
 
 ### 28.10 非目标
 
 - 新消息平台/Provider、Web 搜索/抓取、多模态输入、远程 MCP、子 Agent
   深度/树级预算、多租户/RBAC、Windows 命名管道。
-- 删除 legacy 本地同步路径、ACP `session/load`、ACP 命令转发。
+- 删除 legacy 本地同步路径、ACP 命令转发、`session/resume`。
 - serve 运行期间的在线会话删除、自动删除用户消息/usage/记忆。
 - Prometheus 服务端、pushgateway、OpenTelemetry 或新第三方依赖。
 - 新的数据库表、列、索引或迁移。
@@ -3655,8 +3693,9 @@ gateway:
 7. **P0 阻塞发布，P1 可经确认延期**：保证 v1.3 的核心承诺不被运营打磨
    拖累。
 8. **零迁移**：所有新能力复用既有表；需要新表/列时停止并重新评审。
-9. **legacy 删除与 ACP `session/load` 延后**：v1.3 只评估，不在同一版本
-   同时改变入口与数据路径。
+9. **legacy 删除延后，ACP `session/load` 提前**：legacy 路径 v1.3 只评估；
+   ACP `session/load` 因编辑器重启不可恢复的缺陷于 2026-12-04 经用户确认
+   提前实现（§27.3.7），仅复用只读 Local API，不改变写路径。
 
 ---
 

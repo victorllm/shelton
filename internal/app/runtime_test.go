@@ -475,3 +475,39 @@ func TestWriteTokenFileIsPrivate(t *testing.T) {
 		t.Error("readTokenFile() accepted an empty token file")
 	}
 }
+
+// TestRuntimeSessionExistsIsReadOnly covers the ACP session/load probe: an
+// unknown key must report false without creating a conversation or binding,
+// while a key that already exists reports true.
+func TestRuntimeSessionExistsIsReadOnly(t *testing.T) {
+	home := t.TempDir()
+	writeChatConfig(t, home, newFakeChatServer(t).URL)
+	runtime := openTestRuntime(t, home)
+	ctx := context.Background()
+	key := "cli:local:probe"
+
+	exists, err := runtime.SessionExists(ctx, key)
+	if err != nil {
+		t.Fatalf("SessionExists(unknown) error = %v", err)
+	}
+	if exists {
+		t.Fatalf("SessionExists(unknown) = true")
+	}
+	if _, err := runtime.store.Binding(ctx, key); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("Binding(unknown) error = %v, want not_found", err)
+	}
+	if _, err := runtime.SessionExists(ctx, "not a valid key"); err == nil {
+		t.Fatalf("SessionExists(invalid key) succeeded")
+	}
+
+	if _, err := runtime.SessionStatus(ctx, key); err != nil {
+		t.Fatalf("SessionStatus() error = %v", err)
+	}
+	exists, err = runtime.SessionExists(ctx, key)
+	if err != nil {
+		t.Fatalf("SessionExists(created) error = %v", err)
+	}
+	if !exists {
+		t.Fatalf("SessionExists(created) = false")
+	}
+}

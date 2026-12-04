@@ -458,8 +458,9 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 ## 已知限制
 
 - 单用户/单 profile；同一 profile 同时只能有一个运行时。
-- ACP 仅支持文本 prompt 与单一 workspace，无 `loadSession`/历史重放、ACP
-  MCP 与 client 文件/终端能力；Web chat 仅纯文本、单 session key。
+- ACP 仅支持文本 prompt 与单一 workspace；`session/load` 历史重放有界
+  （最近 100 条、每条 ≤4 KiB），无 ACP MCP 与 client 文件/终端能力；
+  Web chat 仅纯文本、单 session key。
 - 没有 Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`。
 - Telegram/Webhook 之外的平台、语音发送、消息编辑、轮次间后台压缩未实现。
 - `agent.max_tokens_per_turn`/`max_cost_per_session_usd` 不硬停止。

@@ -37,6 +37,17 @@ const (
 	shutdownGrace = 5 * time.Second
 	// maxErrorSummaryBytes caps sanitized error text sent to the editor.
 	maxErrorSummaryBytes = 300
+
+	// acpSessionIDPrefix and acpSessionKeyPrefix define the deterministic
+	// session/load identity mapping: acp_<32 hex> <-> acp:local:<32 hex>.
+	acpSessionIDPrefix  = "acp_"
+	acpSessionKeyPrefix = "acp:local:"
+
+	// loadHistoryLimit and loadHistoryTextBytes bound session/load replay.
+	// 100 messages x 4 KiB keeps the Local API JSON response and the replay
+	// frame stream well within their limits even for long coding sessions.
+	loadHistoryLimit     = 100
+	loadHistoryTextBytes = 4 << 10
 )
 
 // Options configures one ACP stdio bridge.
@@ -279,6 +290,8 @@ func (s *server) execute(ctx context.Context, method string, params json.RawMess
 		return s.initialize(params)
 	case "session/new":
 		return s.newSession(ctx, params)
+	case "session/load":
+		return s.loadSession(ctx, params)
 	case "session/prompt":
 		return s.prompt(ctx, params)
 	case "session/cancel":
@@ -495,7 +508,7 @@ func (s *server) initialize(params json.RawMessage) (any, *rpcError) {
 		ProtocolVersion: protocolVersion,
 		AgentInfo:       agentInfo{Name: "Shelton", Version: s.version},
 		AgentCapabilities: agentCapabilities{
-			LoadSession: false,
+			LoadSession: true,
 			PromptCapabilities: promptCapabilities{
 				Image: false, Audio: false, EmbeddedContext: false,
 			},
@@ -513,40 +526,9 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 	if err := json.Unmarshal(params, &request); err != nil {
 		return nil, newRPCError(codeInvalidParams, "invalid session/new params", "")
 	}
-	if strings.TrimSpace(request.Cwd) == "" {
-		return nil, newRPCError(codeInvalidParams, "cwd is required", "")
-	}
-	if !filepath.IsAbs(request.Cwd) {
-		return nil, newRPCError(codeInvalidParams, "cwd must be an absolute path", "")
-	}
-	if len(request.MCPServers) > 0 {
-		return nil, newRPCError(codeInvalidParams,
-			"mcpServers are not supported; Shelton uses its own MCP configuration", "")
-	}
-
-	healthCtx, cancelHealth := context.WithTimeout(ctx, healthTimeout)
-	health, err := s.client.Health(healthCtx)
-	cancelHealth()
-	if err != nil {
-		return nil, mapLocalError(err, "")
-	}
-	if strings.TrimSpace(health.Workspace) == "" {
-		return nil, newRPCError(codeUnsupported,
-			"the runtime does not expose a local workspace for editor sessions", "")
-	}
-
-	resolvedCwd, err := resolveExistingPath(request.Cwd)
-	if err != nil {
-		return nil, newRPCError(codeInvalidParams, "cwd cannot be resolved", "")
-	}
-	resolvedWorkspace, err := resolveExistingPath(health.Workspace)
-	if err != nil {
-		return nil, newRPCError(codeUnsupported,
-			"the runtime workspace cannot be resolved", "")
-	}
-	if !samePath(resolvedCwd, resolvedWorkspace) {
-		return nil, newRPCError(codeInvalidParams,
-			"cwd must equal the runtime workspace root", "")
+	resolvedWorkspace, health, rpcErr := s.validateEditorWorkspace(ctx, "", request.Cwd, request.MCPServers)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	sessionID, sessionKey, err := newSessionIdentity()
@@ -580,6 +562,53 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 	}, nil
 }
 
+// validateEditorWorkspace applies the workspace and MCP preconditions shared
+// by session/new and session/load. It returns the resolved workspace and the
+// runtime health snapshot (which carries the control-plane feature flag).
+func (s *server) validateEditorWorkspace(
+	ctx context.Context,
+	sessionKey, cwd string,
+	mcpServers []json.RawMessage,
+) (string, localapi.Health, *rpcError) {
+	if strings.TrimSpace(cwd) == "" {
+		return "", localapi.Health{}, newRPCError(codeInvalidParams, "cwd is required", sessionKey)
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", localapi.Health{}, newRPCError(codeInvalidParams,
+			"cwd must be an absolute path", sessionKey)
+	}
+	if len(mcpServers) > 0 {
+		return "", localapi.Health{}, newRPCError(codeInvalidParams,
+			"mcpServers are not supported; Shelton uses its own MCP configuration", sessionKey)
+	}
+
+	healthCtx, cancelHealth := context.WithTimeout(ctx, healthTimeout)
+	health, err := s.client.Health(healthCtx)
+	cancelHealth()
+	if err != nil {
+		return "", localapi.Health{}, mapLocalError(err, sessionKey)
+	}
+	if strings.TrimSpace(health.Workspace) == "" {
+		return "", localapi.Health{}, newRPCError(codeUnsupported,
+			"the runtime does not expose a local workspace for editor sessions", sessionKey)
+	}
+
+	resolvedCwd, err := resolveExistingPath(cwd)
+	if err != nil {
+		return "", localapi.Health{}, newRPCError(codeInvalidParams, "cwd cannot be resolved", sessionKey)
+	}
+	resolvedWorkspace, err := resolveExistingPath(health.Workspace)
+	if err != nil {
+		return "", localapi.Health{}, newRPCError(codeUnsupported,
+			"the runtime workspace cannot be resolved", sessionKey)
+	}
+	if !samePath(resolvedCwd, resolvedWorkspace) {
+		return "", localapi.Health{}, newRPCError(codeInvalidParams,
+			"cwd must equal the runtime workspace root", sessionKey)
+	}
+	return resolvedWorkspace, health, nil
+}
+
 func resolveExistingPath(value string) (string, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(value))
 	if !filepath.IsAbs(cleaned) {
@@ -609,5 +638,5 @@ func newSessionIdentity() (sessionID, sessionKey string, err error) {
 		return "", "", err
 	}
 	hexID := hex.EncodeToString(raw[:])
-	return "acp_" + hexID, "acp:local:" + hexID, nil
+	return acpSessionIDPrefix + hexID, acpSessionKeyPrefix + hexID, nil
 }

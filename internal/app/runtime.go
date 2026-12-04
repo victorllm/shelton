@@ -866,6 +866,22 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 	return status, nil
 }
 
+// SessionExists implements localapi.Runtime. It only reads the persisted
+// binding: an unknown key returns false and no conversation is created.
+func (r *Runtime) SessionExists(ctx context.Context, key string) (bool, error) {
+	key = strings.TrimSpace(key)
+	if err := session.ValidateKey(key); err != nil {
+		return false, err
+	}
+	if _, err := r.store.Binding(ctx, key); err != nil {
+		if model.IsCode(err, model.CodeNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // Interrupt implements localapi.Runtime.
 func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	managed, err := r.session(ctx, key)

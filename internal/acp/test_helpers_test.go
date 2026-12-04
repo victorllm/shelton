@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"shelton/internal/localapi"
 	"shelton/internal/model"
@@ -43,6 +46,19 @@ type fakeAPI struct {
 	eventsClosed       map[string]bool
 	healthStatus       int
 	healthErrorMessage string
+
+	// session/load fixtures.
+	existsDisabled bool
+	history        map[string][]localapi.Message
+	historyCalls   []fakeHistoryCall
+	historyStatus  int
+	ignoreTextCap  bool
+}
+
+type fakeHistoryCall struct {
+	Key          string
+	Limit        int
+	MaxTextBytes int
 }
 
 type fakeCommandCall struct {
@@ -65,9 +81,12 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		eventSubs:      make(map[string]map[uint64]chan model.Event),
 		eventsClosed:   make(map[string]bool),
 		commandOutcome: "",
+		history:        make(map[string][]localapi.Message),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", fake.handleHealth)
+	mux.HandleFunc("GET /local/sessions/{key}/exists", fake.handleExists)
+	mux.HandleFunc("GET /local/sessions/{key}/messages", fake.handleHistory)
 	mux.HandleFunc("GET /local/sessions/{key}", fake.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", fake.handleCommand)
 	mux.HandleFunc("POST /local/sessions/{key}/messages", fake.handleSubmit)
@@ -160,6 +179,97 @@ func (f *fakeAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
 	f.order = append(f.order, "status:"+key)
 	f.mu.Unlock()
 	writeFakeJSON(w, http.StatusOK, status)
+}
+
+// handleExists mirrors GET /local/sessions/{key}/exists: it never allocates a
+// session. existsDisabled simulates a serve binary from before session/load.
+func (f *fakeAPI) handleExists(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	f.mu.Lock()
+	disabled := f.existsDisabled
+	exists := f.statuses[key] != ""
+	f.order = append(f.order, "exists:"+key)
+	f.mu.Unlock()
+	if disabled {
+		writeFakeJSON(w, http.StatusNotFound, map[string]any{
+			"error": map[string]string{"code": "not_found", "message": "not found"},
+		})
+		return
+	}
+	writeFakeJSON(w, http.StatusOK, map[string]bool{"exists": exists})
+}
+
+// handleHistory mirrors GET /local/sessions/{key}/messages. It does not
+// create a session and applies the same display cap as the real server.
+func (f *fakeAPI) handleHistory(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	limit := 20
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 200 {
+			writeFakeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": map[string]string{"code": "invalid_input", "message": "bad limit"},
+			})
+			return
+		}
+		limit = value
+	}
+	maxTextBytes := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("max_text_bytes")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 64<<10 {
+			writeFakeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": map[string]string{"code": "invalid_input", "message": "bad max_text_bytes"},
+			})
+			return
+		}
+		maxTextBytes = value
+	}
+	f.mu.Lock()
+	f.historyCalls = append(f.historyCalls, fakeHistoryCall{
+		Key: key, Limit: limit, MaxTextBytes: maxTextBytes,
+	})
+	messages := append([]localapi.Message(nil), f.history[key]...)
+	sessionID := f.statuses[key]
+	status := f.historyStatus
+	ignoreCap := f.ignoreTextCap
+	f.mu.Unlock()
+	if status != 0 {
+		writeFakeJSON(w, status, map[string]any{
+			"error": map[string]string{"code": "internal", "message": "history failed"},
+		})
+		return
+	}
+	if len(messages) > limit {
+		messages = messages[len(messages)-limit:]
+	}
+	if maxTextBytes > 0 && !ignoreCap {
+		for i := range messages {
+			messages[i].Text = fakeTruncateText(messages[i].Text, maxTextBytes)
+		}
+	}
+	writeFakeJSON(w, http.StatusOK, localapi.Messages{
+		Key: key, SessionID: sessionID, Messages: messages,
+	})
+}
+
+func fakeTruncateText(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
+}
+
+func (f *fakeAPI) historySnapshot() []fakeHistoryCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fakeHistoryCall, len(f.historyCalls))
+	copy(out, f.historyCalls)
+	return out
 }
 
 func (f *fakeAPI) handleCommand(w http.ResponseWriter, r *http.Request) {

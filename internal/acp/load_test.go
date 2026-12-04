@@ -1,0 +1,370 @@
+package acp
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"shelton/internal/localapi"
+	"shelton/internal/model"
+)
+
+// seedLoadable registers a deterministic acp_<hex> identity and marks its
+// derived acp:local:<hex> key as already persisted on the fake runtime.
+func seedLoadable(t *testing.T, fake *fakeAPI) (sessionID, sessionKey string) {
+	t.Helper()
+	sessionID, sessionKey, err := newSessionIdentity()
+	if err != nil {
+		t.Fatalf("new session identity: %v", err)
+	}
+	fake.mu.Lock()
+	fake.statuses[sessionKey] = "sess-restored"
+	fake.mu.Unlock()
+	return sessionID, sessionKey
+}
+
+func sendLoad(h *harness, sessionID, cwd string) int {
+	return h.sendRequest("session/load", map[string]any{
+		"sessionId":  sessionID,
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	})
+}
+
+func TestSessionLoadReplaysHistoryAndContinues(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.features = []string{localapi.FeatureControlPlane}
+	h := newHarness(t, fake)
+	sessionID, key := seedLoadable(t, fake)
+	fake.mu.Lock()
+	fake.history[key] = []localapi.Message{
+		{ID: "m1", Role: "user", Text: "hello"},
+		{ID: "m2", Role: "tool", Text: "tool output is not replayed"},
+		{ID: "m3", Role: "assistant", Text: "first answer"},
+		{ID: "m4", Role: "assistant", Text: "   "},
+		{ID: "m5", Role: "assistant", Text: "second answer"},
+	}
+	fake.mu.Unlock()
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	frame, notifications := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("session/load failed: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	if got := strings.TrimSpace(string(frame.Result)); got != "{}" {
+		t.Fatalf("load result = %s, want {}", got)
+	}
+	updates := decodeUpdates(t, notifications)
+	wantKinds := []string{updateUserMessageChunk, updateAgentMessageChunk, updateAgentMessageChunk}
+	if len(updates) != len(wantKinds) {
+		t.Fatalf("updates = %+v, want %d replayed messages", updates, len(wantKinds))
+	}
+	for i, update := range updates {
+		if update.Kind != wantKinds[i] {
+			t.Fatalf("update %d kind = %q, want %q", i, update.Kind, wantKinds[i])
+		}
+		if update.SessionID != sessionID {
+			t.Fatalf("update %d sessionId = %q, want %q", i, update.SessionID, sessionID)
+		}
+	}
+	if updates[0].Text != "hello" || updates[1].Text != "first answer" || updates[2].Text != "second answer" {
+		t.Fatalf("replayed texts = %q, %q, %q",
+			updates[0].Text, updates[1].Text, updates[2].Text)
+	}
+
+	existsAt := fake.indexOf("exists:" + key)
+	statusAt := fake.indexOf("status:" + key)
+	if existsAt < 0 || statusAt < 0 || existsAt > statusAt {
+		t.Fatalf("existence probe must precede status: %v", fake.orderSnapshot())
+	}
+	history := fake.historySnapshot()
+	if len(history) != 1 || history[0].Key != key ||
+		history[0].Limit != loadHistoryLimit ||
+		history[0].MaxTextBytes != loadHistoryTextBytes {
+		t.Fatalf("history calls = %+v", history)
+	}
+
+	// The restored session is live: a prompt goes through the normal command
+	// plane and streams updates.
+	promptID := h.sendRequest("session/prompt", map[string]any{
+		"sessionId": sessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": "continue"}},
+	})
+	fake.waitForOrder(t, "subscribe:"+key, testTimeout)
+	fake.waitForOrder(t, "command:"+key, testTimeout)
+	fake.sendEvent(t, key, turnEvent(model.EventTurnStarted, "sess-restored", "turn-load"))
+	fake.sendEvent(t, key, model.Event{
+		Type: model.EventModelDelta, SessionID: "sess-restored", TurnID: "turn-load", Text: "more",
+	})
+	fake.sendEvent(t, key, model.Event{
+		Type: model.EventTurnFinished, SessionID: "sess-restored", TurnID: "turn-load", Status: "completed",
+	})
+	pframe, pnotifications := h.readResponse(promptID, testTimeout)
+	if got := decodeResult[promptResult](t, pframe).StopReason; got != stopReasonEndTurn {
+		t.Fatalf("stopReason = %q", got)
+	}
+	live := decodeUpdates(t, pnotifications)
+	if len(live) != 1 || live[0].Kind != updateAgentMessageChunk || live[0].Text != "more" {
+		t.Fatalf("live updates = %+v", live)
+	}
+}
+
+func TestSessionLoadNeverCreatesUnknownSessions(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	h := newHarness(t, fake)
+	sessionID, _, err := newSessionIdentity()
+	if err != nil {
+		t.Fatalf("new session identity: %v", err)
+	}
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	requireError(t, mustResponse(t, h, id), codeInvalidParams)
+
+	if fake.indexOf("status:") >= 0 {
+		t.Fatalf("unknown session/load must not call the creating status endpoint: %v",
+			fake.orderSnapshot())
+	}
+	if len(fake.historySnapshot()) != 0 {
+		t.Fatalf("unknown session/load read history: %+v", fake.historySnapshot())
+	}
+}
+
+func TestSessionLoadRejectsMalformedIDs(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	h := newHarness(t, fake)
+	valid, _, err := newSessionIdentity()
+	if err != nil {
+		t.Fatalf("new session identity: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		params any
+	}{
+		{name: "missing params", params: nil},
+		{name: "empty params", params: map[string]any{}},
+		{name: "uppercase hex", params: map[string]any{
+			"sessionId": "acp_" + strings.Repeat("A", 32), "cwd": fake.workspace,
+		}},
+		{name: "session key form", params: map[string]any{
+			"sessionId": "acp:local:" + strings.Repeat("a", 32), "cwd": fake.workspace,
+		}},
+		{name: "wrong prefix", params: map[string]any{
+			"sessionId": "acb_" + strings.Repeat("a", 32), "cwd": fake.workspace,
+		}},
+		{name: "short id", params: map[string]any{
+			"sessionId": "acp_" + strings.Repeat("a", 31), "cwd": fake.workspace,
+		}},
+		{name: "non-hex suffix", params: map[string]any{
+			"sessionId": "acp_" + strings.Repeat("g", 32), "cwd": fake.workspace,
+		}},
+		{name: "raw string params", params: "not-an-object"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			id := h.sendRequest("session/load", testCase.params)
+			requireError(t, mustResponse(t, h, id), codeInvalidParams)
+		})
+	}
+
+	// The valid shape still reaches the runtime; it is simply unknown.
+	id := sendLoad(h, valid, fake.workspace)
+	requireError(t, mustResponse(t, h, id), codeInvalidParams)
+}
+
+func TestSessionLoadValidatesWorkspace(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	h := newHarness(t, fake)
+	sessionID, _ := seedLoadable(t, fake)
+
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{name: "other workspace", params: map[string]any{
+			"sessionId": sessionID, "cwd": t.TempDir(),
+		}},
+		{name: "relative cwd", params: map[string]any{
+			"sessionId": sessionID, "cwd": "relative",
+		}},
+		{name: "missing cwd", params: map[string]any{"sessionId": sessionID}},
+		{name: "mcp servers", params: map[string]any{
+			"sessionId": sessionID, "cwd": fake.workspace,
+			"mcpServers": []map[string]any{{"name": "server"}},
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			id := h.sendRequest("session/load", testCase.params)
+			requireError(t, mustResponse(t, h, id), codeInvalidParams)
+		})
+	}
+	if len(fake.historySnapshot()) != 0 {
+		t.Fatalf("rejected load replayed history: %+v", fake.historySnapshot())
+	}
+
+	remote := newFakeAPI(t)
+	remote.workspace = ""
+	remoteHarness := newHarness(t, remote)
+	remoteID, _ := seedLoadable(t, remote)
+	id := sendLoad(remoteHarness, remoteID, t.TempDir())
+	requireError(t, mustResponse(t, remoteHarness, id), codeUnsupported)
+}
+
+func TestSessionLoadOldRuntimeIsUnsupported(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.existsDisabled = true
+	h := newHarness(t, fake)
+	sessionID, key := seedLoadable(t, fake)
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	frame := mustResponse(t, h, id)
+	requireError(t, frame, codeUnsupported)
+	if !strings.Contains(frame.Error.Message, "session/load") {
+		t.Fatalf("error message = %q", frame.Error.Message)
+	}
+	if fake.indexOf("status:"+key) >= 0 {
+		t.Fatalf("unsupported runtime was asked for status: %v", fake.orderSnapshot())
+	}
+}
+
+func TestSessionLoadRuntimeUnreachable(t *testing.T) {
+	client, err := localapi.NewUnixClient(filepath.Join(t.TempDir(), "absent.sock"))
+	if err != nil {
+		t.Fatalf("new unix client: %v", err)
+	}
+	h := newHarnessWithClient(t, nil, client)
+
+	id := h.sendRequest("initialize", map[string]any{"protocolVersion": 1})
+	mustResponse(t, h, id)
+
+	sessionID, _, err := newSessionIdentity()
+	if err != nil {
+		t.Fatalf("new session identity: %v", err)
+	}
+	id = sendLoad(h, sessionID, t.TempDir())
+	requireError(t, mustResponse(t, h, id), codeServerUnavailable)
+}
+
+func TestSessionLoadTwiceReplaysOnce(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	h := newHarness(t, fake)
+	sessionID, key := seedLoadable(t, fake)
+	fake.mu.Lock()
+	fake.history[key] = []localapi.Message{{ID: "m1", Role: "user", Text: "hello"}}
+	fake.mu.Unlock()
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	_, notifications := h.readResponse(id, testTimeout)
+	if updates := decodeUpdates(t, notifications); len(updates) != 1 {
+		t.Fatalf("first load updates = %+v", updates)
+	}
+
+	id = sendLoad(h, sessionID, fake.workspace)
+	frame, notifications := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("second load failed: %+v", frame.Error)
+	}
+	if len(notifications) != 0 {
+		t.Fatalf("second load replayed history: %+v", notifications)
+	}
+	if history := fake.historySnapshot(); len(history) != 1 {
+		t.Fatalf("history calls = %+v, want 1", history)
+	}
+}
+
+func TestSessionLoadOnLiveSessionSkipsReplay(t *testing.T) {
+	fake, h, session := setupPromptSession(t, true)
+
+	id := sendLoad(h, session.SessionID, fake.workspace)
+	frame := mustResponse(t, h, id)
+	if frame.Error != nil {
+		t.Fatalf("load of a live session failed: %+v", frame.Error)
+	}
+	if history := fake.historySnapshot(); len(history) != 0 {
+		t.Fatalf("live session was replayed: %+v", history)
+	}
+}
+
+func TestSessionLoadHistoryFailureLeavesSessionUnregistered(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.historyStatus = 500
+	h := newHarness(t, fake)
+	sessionID, _ := seedLoadable(t, fake)
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	requireError(t, mustResponse(t, h, id), codeInternal)
+
+	id = h.sendRequest("session/prompt", map[string]any{
+		"sessionId": sessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": "hello"}},
+	})
+	requireError(t, mustResponse(t, h, id), codeInvalidParams)
+}
+
+func TestSessionLoadBoundsReplayedText(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.ignoreTextCap = true
+	h := newHarness(t, fake)
+	sessionID, key := seedLoadable(t, fake)
+	fake.mu.Lock()
+	fake.history[key] = []localapi.Message{
+		{ID: "m1", Role: "user", Text: strings.Repeat("x", loadHistoryTextBytes*2)},
+		{ID: "m2", Role: "assistant", Text: "short"},
+	}
+	fake.mu.Unlock()
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	_, notifications := h.readResponse(id, testTimeout)
+	updates := decodeUpdates(t, notifications)
+	if len(updates) != 2 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	want := strings.Repeat("x", loadHistoryTextBytes) + "..."
+	if updates[0].Text != want {
+		t.Fatalf("oversized text length = %d, want %d", len(updates[0].Text), len(want))
+	}
+	if updates[1].Text != "short" {
+		t.Fatalf("short text = %q", updates[1].Text)
+	}
+}
+
+func TestSessionLoadWithoutHistory(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	h := newHarness(t, fake)
+	sessionID, _ := seedLoadable(t, fake)
+
+	id := sendLoad(h, sessionID, fake.workspace)
+	frame, notifications := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("load failed: %+v", frame.Error)
+	}
+	if len(notifications) != 0 {
+		t.Fatalf("empty history produced updates: %+v", notifications)
+	}
+}
+
+func TestSessionKeyFromACPID(t *testing.T) {
+	hexID := strings.Repeat("0a", 16)
+	key, ok := sessionKeyFromACPID("acp_" + hexID)
+	if !ok || key != "acp:local:"+hexID {
+		t.Fatalf("mapping = %q, %v", key, ok)
+	}
+	for _, invalid := range []string{
+		"", "acp_", "acp_short", "acp_" + strings.Repeat("A", 32),
+		"acp:local:" + hexID, "acp_" + hexID + "0", "acp_" + strings.Repeat("z", 32),
+	} {
+		if key, ok := sessionKeyFromACPID(invalid); ok {
+			t.Fatalf("%q mapped to %q", invalid, key)
+		}
+	}
+}

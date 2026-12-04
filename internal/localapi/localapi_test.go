@@ -33,13 +33,17 @@ type approvalCall struct {
 type fakeRuntime struct {
 	mu sync.Mutex
 
-	submissions []submitCall
-	approvals   []approvalCall
-	newKeys     []string
-	status      localapi.SessionStatus
-	messages    localapi.Messages
-	submitErr   error
-	streams     []*fakeStream
+	submissions  []submitCall
+	approvals    []approvalCall
+	newKeys      []string
+	status       localapi.SessionStatus
+	messages     localapi.Messages
+	submitErr    error
+	streams      []*fakeStream
+	exists       bool
+	existsErr    error
+	statusCalls  int
+	messageCalls int
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -55,6 +59,7 @@ func newFakeRuntime() *fakeRuntime {
 				{ID: "m2", Role: "assistant", Text: "reply"},
 			},
 		},
+		exists: true,
 	}
 }
 
@@ -90,9 +95,19 @@ func (f *fakeRuntime) ResolveApproval(_ context.Context, id, decision string) (l
 func (f *fakeRuntime) SessionStatus(_ context.Context, key string) (localapi.SessionStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.statusCalls++
 	status := f.status
 	status.Key = key
 	return status, nil
+}
+
+func (f *fakeRuntime) SessionExists(_ context.Context, key string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	return f.exists && key == "cli:local:test", nil
 }
 
 func (f *fakeRuntime) Interrupt(_ context.Context, key string) (bool, error) {
@@ -109,6 +124,7 @@ func (f *fakeRuntime) NewSession(_ context.Context, key string) (string, error) 
 func (f *fakeRuntime) Messages(_ context.Context, key string, limit int) (localapi.Messages, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.messageCalls++
 	page := f.messages
 	page.Key = key
 	if limit > 0 && len(page.Messages) > limit {
@@ -364,6 +380,107 @@ func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
 	}
 	if apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != string(model.CodeInvalidInput) {
 		t.Errorf("APIError = %+v", apiErr)
+	}
+}
+
+func TestSessionExistsProbeDoesNotCreate(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+
+	exists, err := client.SessionExists(context.Background(), "cli:local:test")
+	if err != nil || !exists {
+		t.Fatalf("SessionExists() = %v, %v; want true, nil", exists, err)
+	}
+	exists, err = client.SessionExists(context.Background(), "cli:local:missing")
+	if err != nil || exists {
+		t.Fatalf("SessionExists(missing) = %v, %v; want false, nil", exists, err)
+	}
+
+	runtime.mu.Lock()
+	statusCalls, messageCalls := runtime.statusCalls, runtime.messageCalls
+	runtime.mu.Unlock()
+	if statusCalls != 0 || messageCalls != 0 {
+		t.Fatalf("existence probe created or read a session: status=%d messages=%d",
+			statusCalls, messageCalls)
+	}
+
+	runtime.mu.Lock()
+	runtime.existsErr = model.NewError(model.CodeInvalidInput, "test", "invalid session key")
+	runtime.mu.Unlock()
+	_, err = client.SessionExists(context.Background(), "cli:local:test")
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("SessionExists() error = %T %v, want 400", err, err)
+	}
+}
+
+func TestMessagesBoundedTruncatesOnlyTheResponse(t *testing.T) {
+	runtime := newFakeRuntime()
+	long := strings.Repeat("a", 40) + "é" + strings.Repeat("b", 40)
+	runtime.messages.Messages = []localapi.Message{
+		{ID: "m1", Role: "user", Text: "short"},
+		{ID: "m2", Role: "assistant", Text: long},
+	}
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+
+	page, err := client.MessagesBounded(context.Background(), "cli:local:test", 2, 41)
+	if err != nil {
+		t.Fatalf("MessagesBounded() error = %v", err)
+	}
+	if len(page.Messages) != 2 {
+		t.Fatalf("messages = %+v", page.Messages)
+	}
+	if page.Messages[0].Text != "short" {
+		t.Errorf("short text = %q, want unchanged", page.Messages[0].Text)
+	}
+	if page.Messages[1].Text != strings.Repeat("a", 40)+"..." {
+		t.Errorf("long text = %q, want rune-safe truncation", page.Messages[1].Text)
+	}
+	runtime.mu.Lock()
+	stored := runtime.messages.Messages[1].Text
+	runtime.mu.Unlock()
+	if stored != long {
+		t.Error("bounded response modified the stored message")
+	}
+
+	full, err := client.Messages(context.Background(), "cli:local:test", 2)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if full.Messages[1].Text != long {
+		t.Error("unbounded Messages() was truncated")
+	}
+
+	bad, err := http.NewRequest(http.MethodGet,
+		httpServer.URL+"/local/sessions/cli:local:test/messages?max_text_bytes=0", nil)
+	if err != nil {
+		t.Fatalf("build bounded request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(bad)
+	if err != nil {
+		t.Fatalf("bounded request: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Errorf("max_text_bytes=0 status = %d, want 400", response.StatusCode)
 	}
 }
 

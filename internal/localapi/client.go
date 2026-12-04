@@ -155,12 +155,35 @@ func (c *Client) SessionStatus(ctx context.Context, key string) (SessionStatus, 
 	return status, err
 }
 
+// SessionExists reports whether the key already has a persisted binding.
+// Unlike SessionStatus it is a read-only probe: an unknown key is not created.
+func (c *Client) SessionExists(ctx context.Context, key string) (bool, error) {
+	var response struct {
+		Exists bool `json:"exists"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, sessionPath(key, "/exists"), nil, &response)
+	return response.Exists, err
+}
+
 // Messages returns a bounded page of displayable history.
 func (c *Client) Messages(ctx context.Context, key string, limit int) (Messages, error) {
+	return c.MessagesBounded(ctx, key, limit, 0)
+}
+
+// MessagesBounded is Messages with an optional per-message display cap.
+// maxTextBytes truncates each message text server-side before serialization so
+// a large history stays within the response limit; stored messages are not
+// modified. Zero keeps the full text.
+func (c *Client) MessagesBounded(ctx context.Context, key string, limit, maxTextBytes int) (Messages, error) {
 	if limit <= 0 {
 		limit = defaultMessageLimit
 	}
-	path := sessionPath(key, "/messages") + "?limit=" + url.QueryEscape(fmt.Sprintf("%d", limit))
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	if maxTextBytes > 0 {
+		query.Set("max_text_bytes", strconv.Itoa(maxTextBytes))
+	}
+	path := sessionPath(key, "/messages") + "?" + query.Encode()
 	var messages Messages
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &messages)
 	return messages, err
