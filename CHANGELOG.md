@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- ACP `session/load` 与有界历史重放：`initialize` 广告 `loadSession: true`；
+  编辑器重启后用同一 `acp_<hex>` sessionId 恢复，Shelton 只读校验持久绑定
+  后按时间顺序重放最近 100 条 user/assistant 展示消息（每条 ≤4 KiB），
+  再返回 `{}` 并继续接受 prompt。未知 id 不会创建空会话。
+- Local API 新增只读 `GET /local/sessions/{key}/exists`；`GET .../messages`
+  新增可选 `max_text_bytes` 展示截断参数（不修改存储消息）。
+
+### Fixed
+
+- 编辑器（如 Paseo）在 ACP 进程重启后报 “does not support ACP session
+  resume”：Shelton 现在提供 `session/load`，不再要求客户端新建会话。
+
 ## [1.2.1] - 2026-12-03
 
 Windows 启动修复：v1.2.0 的 windows/amd64 归档无法打开 SQLite 数据库

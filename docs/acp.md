@@ -6,7 +6,8 @@
 中完成。ACP 进程不打开 SQLite、不获取 profile 锁、也不会自动启动第二个
 runtime。
 
-> 适用版本：v1.2（M6-02）。协议版本 1（稳定）；ACP v2 preview 不支持。
+> 适用版本：v1.2+（M6-02；`session/load` 自 v1.3/M7-07）。协议版本 1
+> （稳定）；ACP v2 preview 不支持。
 
 ## 1. 快速开始
 
@@ -28,8 +29,8 @@ runtime。
    `acp_<32 位十六进制>` 命名，对应的 Shelton session key 为
    `acp:local:<32 位十六进制>`。
 
-`initialize` 只读取进程内版本信息，可离线完成；`session/new` 与
-`session/prompt` 需要可达的 `serve`，否则返回 `-32002`。
+`initialize` 只读取进程内版本信息，可离线完成；`session/new`、
+`session/load` 与 `session/prompt` 需要可达的 `serve`，否则返回 `-32002`。
 
 ## 2. 连接参数
 
@@ -58,7 +59,7 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
   "protocolVersion": 1,
   "agentInfo": {"name": "Shelton", "version": "<build>"},
   "agentCapabilities": {
-    "loadSession": false,
+    "loadSession": true,
     "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
     "mcpCapabilities": {"http": false, "sse": false}
   },
@@ -67,8 +68,8 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
 ```
 
 - 只接受 `protocolVersion: 1`；其他版本返回 `-32602`。
-- 不支持 `session/load`、`session/resume`、`session/set_mode`、
-  `session/set_model` 等可选方法，返回 `-32601`。
+- 支持 `session/load`（见 §4.1）；不支持 `session/resume`、
+  `session/set_mode`、`session/set_model` 等其他可选方法，返回 `-32601`。
 - 不使用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
   `terminal/*`；文件与终端工具仍由 Shelton 自己的工具层执行。
 - 不发送 JSON-RPC batch；单帧上限 1 MiB。
@@ -99,9 +100,32 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
   }
   ```
 
-ACP 进程重启后旧 `sessionId` 不能通过 `session/load` 恢复；可用
-`shelton attach --session acp:local:<id>` 继续同一会话的历史。历史写入现有
-`conversations`/`sessions`/`messages`/`session_bindings`，没有新表。
+历史写入现有 `conversations`/`sessions`/`messages`/`session_bindings`，没有
+新表。
+
+### 4.1 `session/load` 与历史重放
+
+ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即可恢复：
+
+```json
+{"sessionId": "acp_0123...", "cwd": "/absolute/workspace", "mcpServers": []}
+```
+
+- `sessionId` 必须匹配 `acp_<32 位小写十六进制>`；据此映射到
+  `acp:local:<hex>`，其他 key 或大小写变体返回 `-32602`。
+- `cwd`/`mcpServers` 的校验与 `session/new` 完全相同。
+- 未知 `sessionId` 返回 `-32602`，且**不会**创建空会话；连接的 `serve`
+  不支持只读存在性探测（旧版本返回 404）时返回 `-32001`，需先升级并重启
+  `serve`。
+- 成功时，Shelton 在响应前按时间顺序发送至多最近 100 条展示消息：
+  `user` → `user_message_chunk`，`assistant` → `agent_message_chunk`；
+  每条文本最多 4 KiB（仅展示截断，不改存储）。工具调用、审批与更早/已压缩
+  历史不重放。响应为 `{}`。
+- 同一 ACP 进程内重复 `session/load` 同一 id（包括刚由 `session/new`
+  创建的 session）不会二次重放。
+- 恢复后可直接 `session/prompt` 继续同一会话；实时输出仍来自 SSE，历史
+  重放不是断线消息补偿。
+- 也可用 `shelton attach --session acp:local:<id>` 继续同一会话。
 
 ## 5. `session/prompt`
 
@@ -180,10 +204,10 @@ SIGINT/SIGTERM 会取消本进程的活跃 prompt、deny 未决审批并关闭 L
 |---|---|
 | `-32600` | 非法 JSON-RPC 请求/批处理 |
 | `-32601` | 方法不支持 |
-| `-32602` | 参数非法（workspace、mcpServers、content、超限、未知 session） |
+| `-32602` | 参数非法（workspace、mcpServers、content、sessionId、超限、未知 session） |
 | `-32603` | runtime/turn 内部错误 |
 | `-32000` | busy（运行中、排队、已有 prompt） |
-| `-32001` | unsupported（控制面关闭、ssh 后端、非文本） |
+| `-32001` | unsupported（控制面关闭、ssh 后端、非文本、旧 serve 不支持 `session/load`） |
 | `-32002` | server unavailable（serve 未启动/不可达/鉴权失败） |
 
 错误 `data` 只含稳定 `code` 与 session key；错误消息是脱敏截断摘要，不含
@@ -200,8 +224,8 @@ token、prompt 正文或工具参数。
 ## 10. 已知限制
 
 - ACP v1 文本-only；无图片/音频/嵌入上下文。
-- 无 `loadSession`/历史重放；重启编辑器后需新建 ACP session（历史仍可由
-  attach 继续）。
+- `session/load` 重放有界：最近 100 条展示消息、每条 ≤4 KiB；工具调用与
+  审批不重放，更早历史用 `shelton attach` 或 `session_search` 查看。
 - 不接管 ACP 的 MCP server 配置、client 文件系统或终端能力。
 - 单个 workspace；`cwd` 必须等于 runtime workspace。
 - 无多用户/RBAC；ACP 使用本机 Local API 的本地 owner 身份。

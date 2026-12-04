@@ -255,6 +255,23 @@ func TestParseResponseDoesNotEchoToolArguments(t *testing.T) {
 	}
 }
 
+func TestParseResponseReportsTruncatedToolArguments(t *testing.T) {
+	client := newParseClient(t)
+	payload := `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"terminal","arguments":"{\"command\":\"cat > x"}}]},"finish_reason":"length"}]}`
+	_, err := client.parseResponse([]byte(payload))
+	if err == nil {
+		t.Fatal("parseResponse() = nil, want error")
+	}
+	for _, want := range []string{"finish_reason=length", "truncated"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want substring %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "cat > x") {
+		t.Errorf("error echoes tool arguments: %v", err)
+	}
+}
+
 func TestParseResponseUsageTokenCount(t *testing.T) {
 	client := newParseClient(t)
 	response, err := client.parseResponse([]byte(

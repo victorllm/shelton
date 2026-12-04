@@ -33,8 +33,8 @@ func TestInitializeContract(t *testing.T) {
 	if result.AgentInfo.Name != "Shelton" || result.AgentInfo.Version != "1.2.3-test" {
 		t.Fatalf("agentInfo = %+v", result.AgentInfo)
 	}
-	if result.AgentCapabilities.LoadSession {
-		t.Fatalf("loadSession must be false")
+	if !result.AgentCapabilities.LoadSession {
+		t.Fatalf("loadSession must be true")
 	}
 	promptCaps := result.AgentCapabilities.PromptCapabilities
 	if promptCaps.Image || promptCaps.Audio || promptCaps.EmbeddedContext {

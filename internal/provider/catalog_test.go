@@ -122,3 +122,20 @@ func TestBuiltinModelsAreValidAndCopied(t *testing.T) {
 		t.Error("BuiltinModels returned the shared map")
 	}
 }
+
+func TestCatalogIncludesCurrentDeepSeekModels(t *testing.T) {
+	models := BuiltinModels()
+	for _, id := range []string{"deepseek-flash", "deepseek-v4-pro"} {
+		info, ok := models[id]
+		if !ok {
+			t.Fatalf("catalog is missing %q", id)
+		}
+		if !info.Known || !info.SupportsTools || !info.SupportsReasoning || !info.SupportsStreaming {
+			t.Errorf("%q capabilities = %#v", id, info)
+		}
+		if info.MaxOutputTokens <= DefaultMaxOutputTokens {
+			t.Errorf("%q max output = %d, want more than the conservative default %d",
+				id, info.MaxOutputTokens, DefaultMaxOutputTokens)
+		}
+	}
+}

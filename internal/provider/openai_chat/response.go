@@ -103,7 +103,7 @@ func (c *Client) parseResponse(data []byte) (provider.Response, error) {
 	}
 	toolCalls, err := decodeToolCalls(choice.Message.ToolCalls)
 	if err != nil {
-		return provider.Response{}, c.contractErrorf("%v", err)
+		return provider.Response{}, c.contractErrorf("%v%s", err, finishReasonDetail(choice.FinishReason))
 	}
 	usage, err := convertUsage(decoded.Usage)
 	if err != nil {
@@ -169,6 +169,20 @@ func decodeResponseContent(raw json.RawMessage) ([]model.ContentPart, error) {
 	default:
 		return nil, fmt.Errorf("content is neither a string nor an array")
 	}
+}
+
+// finishReasonDetail adds non-sensitive completion context to contract errors.
+// A length finish means the provider hit the output limit, which commonly
+// truncates a large tool call mid-JSON. Raw arguments are never included.
+func finishReasonDetail(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ""
+	}
+	if reason == "length" || reason == "max_tokens" {
+		return fmt.Sprintf(" (finish_reason=%s: output was truncated before it was complete; raise model.max_output_tokens or split the task)", reason)
+	}
+	return fmt.Sprintf(" (finish_reason=%s)", reason)
 }
 
 func decodeToolCalls(calls []chatResponseToolCall) ([]model.ToolCall, error) {

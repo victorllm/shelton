@@ -130,4 +130,25 @@ var builtinModels = map[string]ModelInfo{
 		SupportsStreaming: true,
 		Known:             true,
 	},
+	// DeepSeek V4 models: 1M context and up to 384K output. Thinking-mode
+	// reasoning is billed against the output budget, so a small
+	// model.max_output_tokens truncates large tool calls.
+	"deepseek-flash": {
+		ID:                "deepseek-flash",
+		ContextWindow:     1000000,
+		MaxOutputTokens:   393216,
+		SupportsTools:     true,
+		SupportsReasoning: true,
+		SupportsStreaming: true,
+		Known:             true,
+	},
+	"deepseek-v4-pro": {
+		ID:                "deepseek-v4-pro",
+		ContextWindow:     1000000,
+		MaxOutputTokens:   393216,
+		SupportsTools:     true,
+		SupportsReasoning: true,
+		SupportsStreaming: true,
+		Known:             true,
+	},
 }
