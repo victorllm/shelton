@@ -237,7 +237,10 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if queued.Outcome != localapi.CommandOutcomeHandled || !queued.Queued {
 		t.Fatalf("/queue message response = %#v", queued)
 	}
-	if !strings.Contains(queued.Text, "queued (1 pending)") {
+	// An idle actor may dequeue and start the turn before Pending() is read,
+	// so the count is a timing-dependent snapshot: accept any non-negative
+	// value, but require the stable response shape.
+	if !strings.HasPrefix(queued.Text, "queued (") || !strings.HasSuffix(queued.Text, " pending)") {
 		t.Errorf("/queue message text = %q", queued.Text)
 	}
 	waitProviderRequestsAndIdle(t, runtime, key, fake, 2, 15*time.Second)
