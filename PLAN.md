@@ -1756,7 +1756,9 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 #### M7-09 v1.2.2 补丁发布
 
-- [x] 状态：done（2026-12-05；本机门禁全部通过，tag/Release 见检查清单）
+- [x] 状态：done（2026-12-05；本机门禁全部通过；tag `v1.2.2` → `3253031`，
+  Release run `47495303815` 的 verify/verify-windows/publish/docker 全部通过，
+  GitHub Release 与 GHCR 镜像已发布）
 - 依赖：M7-07、M7-08；不依赖 M7-01..M7-06
 - 内容：把 v1.2.1 之后的 ACP `session/load`、per-session workspace 与
   provider 工具调用参数修复作为 v1.2.2 发布；更新 CHANGELOG、发布说明、
@@ -1771,8 +1773,10 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
   范围，零迁移、schema 仍 v5。本机 `make check`、未缓存全量 `-race`、
   `make m6-gate`（demo 1.68s、v1.1 互开 1.46s）、15s soak（60 turns/0
   失败/WAL 0）、Gateway 安全语料、ACP/Local API、五平台归档与校验和、
-  `release-smoke`、`deploy-smoke`、`upgrade-smoke` 全部通过。发布材料与
-  发布日结果见
+  `release-smoke`、`deploy-smoke`、`upgrade-smoke` 全部通过。发布日首次 run
+  `47494671707` 因 `/queue` 断言调度竞争在 verify 失败；修复提交 `3253031`
+  后 tag 重指并重跑，run `47495303815` 的 verify/verify-windows/publish/
+  docker 全部通过。发布材料与发布日结果见
   [v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md)。
 
 **M7 内部里程碑**：
@@ -1785,7 +1789,7 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 | M7-D 发布 | M7-06 | v1.3 集成、回归与发布材料 |
 | M7-E ACP 恢复补丁 | M7-07 | `session/load` 与有界历史重放 |
 | M7-F per-session workspace | M7-08 | 单进程多 ACP 项目目录，cwd 持久化/恢复 |
-| M7-G v1.2.2 补丁发布 | M7-09 | 发布 M7-07/M7-08 与 provider 工具调用修复 |
+| M7-G v1.2.2 补丁发布 | M7-09 | 已发布（run `47495303815`；GitHub Release 7 资产与 GHCR 镜像） |
 
 **M7 依赖与并行**：
 
@@ -2071,6 +2075,7 @@ make check
 | 2026-12-04 | M7 | M7-07 ACP `session/load` 与有界历史重放 | done | 修复编辑器（Paseo）重启后 “does not support ACP session resume”：根因是 ACP session 只在进程内且未广告 `loadSession`。新增 `internal/acp/load.go`：`initialize` 广告 `loadSession: true`；`session/load` 要求 `sessionId` 匹配 `acp_<32 小写 hex>` 并映射 `acp:local:<hex>`，`cwd`/`mcpServers` 与 `session/new` 同校验，经只读 `GET /local/sessions/{key}/exists` 探测持久绑定（未知 id `-32602` 且不创建会话，旧 serve 404→`-32001`），用 `GET .../messages?limit=100&max_text_bytes=4096` 按序重放最近 100 条 user/assistant 展示消息（`user_message_chunk`/`agent_message_chunk`，每条 ≤4 KiB，工具/审批不重放）后返回 `{}`，注册 active runtime session 以继续 prompt，同进程重复 load 不二次重放，历史失败不注册。Local API 新增只读 exists 端点、`MessagesBounded` 与 `max_text_bytes`（先复制切片再截断，修复响应别名修改存储消息）；`Runtime.SessionExists` 只读 `Binding`。测试覆盖 initialize 能力、重放/续聊、未知不创建、非法 id、workspace/mcpServers/ssh、旧 runtime、不可达、重复 load、历史失败、截断、live session 与 app 只读探测；真实 `serve`+`acp` E2E 增加重启后 `session/load` 重放断言。`make check`（fmt/vet/test/全量 `-race`/build）、`make m6-gate` 与 Markdown 链接/围栏检查通过。`design.md` §27.3.1/§27.3.2/§27.3.3/§27.3.6/§27.3.7/§27.10/§27.11 与 §28.1/§28.8/§28.9/§28.10/§28.11 同步；docs/acp、limitations、README、CHANGELOG、CLAUDE 更新。零迁移；下一步 M7-01。 |
 | 2026-12-05 | M7 | M7-08 per-session workspace | done | 借鉴 Hermes per-session cwd：新增 `agent.workspace_roots` 白名单（默认仅 `agent.workspace`，绝对路径校验；解析符号链接、要求已存在目录、允许根与子目录，Windows 大小写不敏感），`internal/app/workspace.go` 提供 policy/resolve/containment；`conversations.metadata["workspace"]` 零迁移保存 canonical 路径，`Runtime.OpenSession(key, workspace)` 创建/重开并在已绑定不同 workspace 时返回 conflict、保存值失效时 fail closed，`/new` 沿用 key 当前 workspace；Local API 新增 `POST /local/sessions/{key}/open` 与 `SessionStatus.workspace` 加法字段；`internal/app/workspace_stack.go` 按 canonical workspace 引用计数缓存独立执行环境/checkpoint/进程管理器/冻结工具集，默认栈共享、LRU 驱逐释放、并发构建去重，MCP 保持进程级共享；ACP `session/new` 经 open 端点绑定 editor cwd（旧 serve 404 且 cwd 等于 health workspace 才降级，否则 `-32001`），`session/load` 要求 cwd 等于保存 workspace（否则 `-32602`）；测试覆盖白名单/符号链接逃逸、双 session 不同目录执行 `pwd`、持久化与重启恢复、`/new` 保持目录、冲突/越界、栈共享与驱逐重建、ACP new/load 旧 runtime、Local API 路由与配置校验；`make check`（fmt/vet/test/全量 `-race`/build）通过；`design.md` 新增 §29 并同步 §27.2/§27.3.3/§27.3.6/§27.3.7/§27.8/§27.10/§27.11；零迁移，schema 仍 v5；限制：subagent/cron/standalone chat 仍用默认 workspace，不支持 session 内切换、每 session MCP 或 SSH workspace；下一步 M7-01。 |
 | 2026-12-05 | M7 | M7-09 v1.2.2 补丁发布 | done | 发布范围 v1.2.1..v1.2.2：ACP per-session workspace（M7-08）、ACP `session/load` 与有界重放（M7-07）、provider 截断/累计工具调用参数修复（`3e9e046`）；更新 CHANGELOG、`docs/release-notes-v1.2.2.md`、`docs/v1.2.2-release-checklist.md`、README/ARCH/docs/acp/limitations/SECURITY/文档索引/PLAN/CLAUDE；零迁移，schema 仍 v5。本机门禁：`make check`（fmt/vet/test/全量 `-race`/build）、未缓存 `go test -race -count=1 ./...`、`make m6-gate`（demo 1.68s/v1.1 互开 1.46s）、15s soak（60 turns/0 失败/WAL 0）、Gateway 安全语料、ACP/localapi、Markdown 62 文件 0 错误、`make release VERSION=v1.2.2`（五平台归档 + `SHA256SUMS`，host smoke v1.2.2）与 `sha256sum -c` 5/5、`release-smoke`、`DEPLOY_SMOKE_VERSION=v1.2.2 make deploy-smoke`（systemd SIGKILL 重启与备份/恢复 PASS）、`UPGRADE_SMOKE_NEW_VERSION=v1.2.2 make upgrade-smoke`（v0.9.0-upgrade-smoke → v1.2.2 PASS）。发布日 tag/CI/Release/GHCR 结果见检查清单。 |
+| 2026-12-05 | M7 | M7-09 v1.2.2 发布日 | done | 首次 tag `v1.2.2` → `3165b0f`，Release run `47494671707` 的 verify 在 `TestLocalCommandPlaneUsesSharedCommandService` 因 `/queue` 计数断言调度竞争失败（`queued (0 pending)`），verify-windows 通过、publish/docker 跳过。修复提交 `3253031` 将断言改为稳定响应形状（`go test -race -count=30` 与 `make check` 通过），远程 main 与 tag 移动到该提交（远程 tagged commit `3253031`；远程 tag object `6321f4f`，本地 `fa59f1e`，tagger 规范化差异）。Release run `47495303815` 的 verify、verify-windows、publish、docker 全部通过；GitHub Release 7 个资产（五平台归档、`SHA256SUMS`、`install.sh`），`SHA256SUMS` 自身 SHA256 与 API digest 一致、五个归档 digest 逐项匹配；GHCR `ghcr.io/victorllm/shelton:v1.2.2` OCI index 含 linux/amd64 与 attestation；Release 页面正文替换为中文发布说明。因 `github.com:443` 不可达，main/tag 经 GitHub Git Data API 更新；`objects.githubusercontent.com` 限速导致未完整下载归档复算。未执行：GHCR `docker run`/`chat -q`（本机无 Docker）、macOS/Windows 手工/WSL、真实 Docker/SSH、Telegram/Webhook、systemd reboot、72h soak 与离机加密备份。 |
 
 ---
 
