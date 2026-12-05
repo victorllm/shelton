@@ -526,7 +526,7 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 	if err := json.Unmarshal(params, &request); err != nil {
 		return nil, newRPCError(codeInvalidParams, "invalid session/new params", "")
 	}
-	resolvedWorkspace, health, rpcErr := s.validateEditorWorkspace(ctx, "", request.Cwd, request.MCPServers)
+	resolvedCwd, health, rpcErr := s.validateEditorRequest(ctx, "", request.Cwd, request.MCPServers)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -536,17 +536,37 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 		return nil, newRPCError(codeInternal, "could not allocate a session id", "")
 	}
 
+	// Ask the runtime to bind the key to this editor's cwd. Runtimes with the
+	// per-session workspace endpoint answer with the canonical directory. An
+	// older serve (404) can only run in its single configured workspace, so the
+	// request is accepted there only when cwd already equals it.
 	statusCtx, cancelStatus := context.WithTimeout(ctx, apiCallTimeout)
-	status, err := s.client.SessionStatus(statusCtx, sessionKey)
+	status, err := s.client.OpenSession(statusCtx, sessionKey, resolvedCwd)
 	cancelStatus()
+	workspace := strings.TrimSpace(status.Workspace)
 	if err != nil {
-		return nil, mapLocalError(err, sessionKey)
+		if !isStatus(err, 404) {
+			return nil, mapLocalError(err, sessionKey)
+		}
+		workspace, rpcErr = s.legacyWorkspace(ctx, sessionKey, resolvedCwd, health)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		statusCtx, cancelStatus = context.WithTimeout(ctx, apiCallTimeout)
+		status, err = s.client.SessionStatus(statusCtx, sessionKey)
+		cancelStatus()
+		if err != nil {
+			return nil, mapLocalError(err, sessionKey)
+		}
 	}
 	if strings.TrimSpace(status.SessionID) == "" {
 		return nil, newRPCError(codeInternal, "the runtime returned no session id", sessionKey)
 	}
+	if workspace == "" {
+		workspace = resolvedCwd
+	}
 
-	session := newACPSession(sessionID, sessionKey, resolvedWorkspace,
+	session := newACPSession(sessionID, sessionKey, workspace,
 		health.HasFeature(localapi.FeatureControlPlane))
 	session.addKnown(status.SessionID)
 	s.mu.Lock()
@@ -557,15 +577,33 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 		SessionID: sessionID,
 		Metadata: sessionMetadata{
 			SessionKey: sessionKey,
-			Workspace:  resolvedWorkspace,
+			Workspace:  workspace,
 		},
 	}, nil
 }
 
-// validateEditorWorkspace applies the workspace and MCP preconditions shared
-// by session/new and session/load. It returns the resolved workspace and the
-// runtime health snapshot (which carries the control-plane feature flag).
-func (s *server) validateEditorWorkspace(
+// legacyWorkspace resolves the workspace for a serve that predates the
+// per-session workspace endpoint. Such a runtime has exactly one workspace, so
+// the editor's cwd must equal it.
+func (s *server) legacyWorkspace(ctx context.Context, sessionKey, resolvedCwd string, health localapi.Health) (string, *rpcError) {
+	resolvedWorkspace, err := resolveExistingPath(health.Workspace)
+	if err != nil {
+		return "", newRPCError(codeUnsupported,
+			"the runtime workspace cannot be resolved", sessionKey)
+	}
+	if !samePath(resolvedCwd, resolvedWorkspace) {
+		return "", newRPCError(codeUnsupported,
+			"the local runtime does not support per-session working directories", sessionKey)
+	}
+	return resolvedWorkspace, nil
+}
+
+// validateEditorRequest applies the workspace and MCP preconditions shared by
+// session/new and session/load. It returns the resolved absolute cwd and the
+// runtime health snapshot (which carries the workspace fallback and the
+// control-plane feature flag). Workspace containment is enforced by the
+// runtime: the bridge only checks that the editor supplied a usable path.
+func (s *server) validateEditorRequest(
 	ctx context.Context,
 	sessionKey, cwd string,
 	mcpServers []json.RawMessage,
@@ -597,16 +635,7 @@ func (s *server) validateEditorWorkspace(
 	if err != nil {
 		return "", localapi.Health{}, newRPCError(codeInvalidParams, "cwd cannot be resolved", sessionKey)
 	}
-	resolvedWorkspace, err := resolveExistingPath(health.Workspace)
-	if err != nil {
-		return "", localapi.Health{}, newRPCError(codeUnsupported,
-			"the runtime workspace cannot be resolved", sessionKey)
-	}
-	if !samePath(resolvedCwd, resolvedWorkspace) {
-		return "", localapi.Health{}, newRPCError(codeInvalidParams,
-			"cwd must equal the runtime workspace root", sessionKey)
-	}
-	return resolvedWorkspace, health, nil
+	return resolvedCwd, health, nil
 }
 
 func resolveExistingPath(value string) (string, error) {

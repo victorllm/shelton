@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -212,6 +213,16 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Agent.Workspace) == "" {
 		add("agent.workspace must not be empty")
+	}
+	for index, raw := range c.Agent.WorkspaceRoots {
+		root := strings.TrimSpace(raw)
+		if root == "" {
+			add("agent.workspace_roots[%d] must not be empty", index)
+			continue
+		}
+		if !filepath.IsAbs(root) {
+			add("agent.workspace_roots[%d] must be an absolute path", index)
+		}
 	}
 
 	if c.Context.PreflightThreshold <= 0 || c.Context.PreflightThreshold >= 1 {

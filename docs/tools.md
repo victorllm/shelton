@@ -230,7 +230,8 @@ MCP server 是任意可执行程序，环境隔离不是沙箱。详见 [m2-mcp.
 
 | 配置 | 影响 |
 |---|---|
-| `agent.workspace` | 文件工具根目录、项目上下文发现 |
+| `agent.workspace` | 默认文件工具根目录、项目上下文发现；ACP 未指定时的 workspace |
+| `agent.workspace_roots` | ACP session 额外可绑定的绝对目录白名单（默认仅 `agent.workspace`） |
 | `terminal.timeout_seconds` | 默认命令超时 |
 | `terminal.max_output_chars` | 输出上限 |
 | `terminal.backend` | local/docker/ssh |

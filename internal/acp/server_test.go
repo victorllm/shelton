@@ -144,17 +144,55 @@ func TestSessionNewContract(t *testing.T) {
 		t.Fatalf("symlinked workspace = %q, want %q", symlinked.Metadata.Workspace, resolvedWorkspace)
 	}
 
-	// Rejections never allocate a session.
+	// Each allowed directory gets its own workspace: another root and a
+	// subdirectory both open sessions in place instead of being rejected.
 	other := t.TempDir()
-	id := h.sendRequest("session/new", map[string]any{"cwd": other})
-	requireError(t, mustResponse(t, h, id), codeInvalidParams)
+	resolvedOther, err := resolveExistingPath(other)
+	if err != nil {
+		t.Fatalf("resolve other workspace: %v", err)
+	}
+	openedOther := newSession(t, h, other)
+	if openedOther.Metadata.Workspace != resolvedOther {
+		t.Fatalf("other workspace = %q, want %q", openedOther.Metadata.Workspace, resolvedOther)
+	}
+	if openedOther.Metadata.SessionKey == first.Metadata.SessionKey {
+		t.Fatalf("different workspaces reused a session key")
+	}
 
 	subdir := filepath.Join(workspace, "sub")
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	id = h.sendRequest("session/new", map[string]any{"cwd": subdir})
-	requireError(t, mustResponse(t, h, id), codeInvalidParams)
+	resolvedSubdir, err := resolveExistingPath(subdir)
+	if err != nil {
+		t.Fatalf("resolve subdir: %v", err)
+	}
+	openedSubdir := newSession(t, h, subdir)
+	if openedSubdir.Metadata.Workspace != resolvedSubdir {
+		t.Fatalf("subdir workspace = %q, want %q", openedSubdir.Metadata.Workspace, resolvedSubdir)
+	}
+
+	// The bridge forwards the cwd; the runtime owns the allowlist and rejects
+	// directories outside it.
+	opensBefore := len(fake.openSnapshot())
+	fake.mu.Lock()
+	fake.openStatus = 400
+	fake.openMessage = "workspace is outside agent.workspace and agent.workspace_roots"
+	fake.mu.Unlock()
+	id := h.sendRequest("session/new", map[string]any{"cwd": other})
+	frame := mustResponse(t, h, id)
+	requireError(t, frame, codeInvalidParams)
+	if !strings.Contains(frame.Error.Message, "outside") {
+		t.Fatalf("rejection message = %q", frame.Error.Message)
+	}
+	opens := fake.openSnapshot()
+	if len(opens) != opensBefore+1 || opens[len(opens)-1].Workspace != other {
+		t.Fatalf("open calls = %+v", opens)
+	}
+	fake.mu.Lock()
+	fake.openStatus = 0
+	fake.openMessage = ""
+	fake.mu.Unlock()
 
 	id = h.sendRequest("session/new", map[string]any{"cwd": "relative"})
 	requireError(t, mustResponse(t, h, id), codeInvalidParams)
@@ -187,6 +225,37 @@ func TestSessionNewRejectsRemoteWorkspace(t *testing.T) {
 
 	id := h.sendRequest("session/new", map[string]any{"cwd": t.TempDir()})
 	requireError(t, mustResponse(t, h, id), codeUnsupported)
+}
+
+// TestSessionNewLegacyRuntimeSingleWorkspace keeps the bridge usable with a
+// serve binary from before per-session workspaces: its one workspace is
+// accepted, any other cwd is reported as unsupported rather than silently
+// ignored.
+func TestSessionNewLegacyRuntimeSingleWorkspace(t *testing.T) {
+	fake := newFakeAPI(t)
+	workspace := t.TempDir()
+	resolvedWorkspace, err := resolveExistingPath(workspace)
+	if err != nil {
+		t.Fatalf("resolve workspace: %v", err)
+	}
+	fake.workspace = workspace
+	fake.openDisabled = true
+	h := newHarness(t, fake)
+
+	opened := newSession(t, h, workspace)
+	if opened.Metadata.Workspace != resolvedWorkspace {
+		t.Fatalf("workspace = %q, want %q", opened.Metadata.Workspace, resolvedWorkspace)
+	}
+
+	id := h.sendRequest("session/new", map[string]any{"cwd": t.TempDir()})
+	frame := mustResponse(t, h, id)
+	requireError(t, frame, codeUnsupported)
+	if !strings.Contains(frame.Error.Message, "per-session") {
+		t.Fatalf("error message = %q", frame.Error.Message)
+	}
+	if calls := fake.openSnapshot(); len(calls) != 2 {
+		t.Fatalf("open calls = %+v", calls)
+	}
 }
 
 func TestSessionNewRuntimeUnreachable(t *testing.T) {

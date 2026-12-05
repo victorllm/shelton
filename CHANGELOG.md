@@ -8,6 +8,15 @@
 
 ### Added
 
+- ACP per-session workspace：一个 `serve` 可同时服务多个 ACP session，每个
+  session 在 `session/new` 时绑定编辑器的 `cwd`，workspace 随 conversation
+  持久化并在 `session/load` 与运行时重启后恢复；`/new` 沿用同一 key 的
+  workspace，已绑定不同 workspace 的 key 返回冲突。新增
+  `agent.workspace_roots` 绝对路径白名单（默认仅 `agent.workspace`，允许子
+  目录，解析符号链接并拒绝越界/缺失目录）；Local API 新增
+  `POST /local/sessions/{key}/open` 与 `SessionStatus.workspace`。每个
+  workspace 拥有独立的执行环境、checkpoint、进程管理器与工具栈（默认栈
+  共享，非默认栈按引用计数释放）；MCP 仍为进程级共享。
 - ACP `session/load` 与有界历史重放：`initialize` 广告 `loadSession: true`；
   编辑器重启后用同一 `acp_<hex>` sessionId 恢复，Shelton 只读校验持久绑定
   后按时间顺序重放最近 100 条 user/assistant 展示消息（每条 ≤4 KiB），

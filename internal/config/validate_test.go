@@ -36,6 +36,14 @@ func TestValidateDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateWorkspaceRoots(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Agent.WorkspaceRoots = []string{t.TempDir()}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestValidateSSHBackend(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Terminal.Backend = "ssh"
@@ -76,6 +84,12 @@ func TestValidationErrors(t *testing.T) {
 		{"agent tokens", "agent.max_tokens_per_turn", func(c *Config) { c.Agent.MaxTokensPerTurn = 0 }},
 		{"agent interrupt", "agent.interrupt_behavior", func(c *Config) { c.Agent.InterruptBehavior = "steer" }},
 		{"agent workspace", "agent.workspace", func(c *Config) { c.Agent.Workspace = "" }},
+		{"agent workspace root empty", "agent.workspace_roots[0] must not be empty", func(c *Config) {
+			c.Agent.WorkspaceRoots = []string{" "}
+		}},
+		{"agent workspace root relative", "agent.workspace_roots[0] must be an absolute path", func(c *Config) {
+			c.Agent.WorkspaceRoots = []string{"relative/dir"}
+		}},
 		{"preflight", "context.preflight_threshold", func(c *Config) { c.Context.PreflightThreshold = 1 }},
 		{"gateway threshold", "context.gateway_threshold", func(c *Config) { c.Context.GatewayThreshold = 0 }},
 		{"protect last n", "context.protect_last_n", func(c *Config) { c.Context.ProtectLastN = 0 }},

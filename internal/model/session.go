@@ -41,6 +41,11 @@ const (
 	SessionMetadataCompressedFrom         = "compressed_from"
 	SessionMetadataCacheInvalidatedAt     = "cache_invalidated_at"
 	SessionMetadataCacheInvalidationCause = "cache_invalidation_reason"
+
+	// ConversationMetadataWorkspace persists the resolved working directory an
+	// editor session was opened with. Conversations without it (legacy rows)
+	// use agent.workspace. The value is a canonical absolute path.
+	ConversationMetadataWorkspace = "workspace"
 )
 
 // Session is one active/compressed segment inside a conversation.

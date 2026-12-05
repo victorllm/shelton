@@ -222,7 +222,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	}
 
 	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, opts.Version, logger)
+		res.Env, opts.Version, logger, chatToolsConfig{workspace: cfg.Agent.Workspace})
 	if err != nil {
 		return result, err
 	}

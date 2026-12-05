@@ -215,6 +215,45 @@ func TestSessionLoadValidatesWorkspace(t *testing.T) {
 	requireError(t, mustResponse(t, remoteHarness, id), codeUnsupported)
 }
 
+// TestSessionLoadRestoresPersistedWorkspace proves that a session reopens in
+// the directory it was saved with, independent of the runtime default, and
+// that an editor presenting a different cwd is rejected instead of silently
+// switching projects.
+func TestSessionLoadRestoresPersistedWorkspace(t *testing.T) {
+	fake := newFakeAPI(t)
+	defaultWorkspace := t.TempDir()
+	project := t.TempDir()
+	resolvedProject, err := resolveExistingPath(project)
+	if err != nil {
+		t.Fatalf("resolve project: %v", err)
+	}
+	fake.workspace = defaultWorkspace
+	h := newHarness(t, fake)
+	sessionID, key := seedLoadable(t, fake)
+	fake.mu.Lock()
+	fake.workspaces[key] = resolvedProject
+	fake.mu.Unlock()
+
+	id := sendLoad(h, sessionID, project)
+	frame, notifications := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("load with the saved workspace failed: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	if len(notifications) != 0 {
+		t.Fatalf("empty history produced updates: %+v", notifications)
+	}
+
+	// A fresh bridge with the same persisted session must reject the default
+	// cwd: the session belongs to the project directory.
+	otherBridge := newHarness(t, fake)
+	id = sendLoad(otherBridge, sessionID, defaultWorkspace)
+	frame = mustResponse(t, otherBridge, id)
+	requireError(t, frame, codeInvalidParams)
+	if !strings.Contains(frame.Error.Message, "saved with") {
+		t.Fatalf("mismatch message = %q", frame.Error.Message)
+	}
+}
+
 func TestSessionLoadOldRuntimeIsUnsupported(t *testing.T) {
 	fake := newFakeAPI(t)
 	fake.workspace = t.TempDir()

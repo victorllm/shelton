@@ -31,7 +31,7 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 			"sessionId must match acp_<32 lowercase hex>", "")
 	}
 
-	workspace, health, rpcErr := s.validateEditorWorkspace(ctx, sessionKey,
+	resolvedCwd, health, rpcErr := s.validateEditorRequest(ctx, sessionKey,
 		request.Cwd, request.MCPServers)
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -70,11 +70,31 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 		return nil, newRPCError(codeInternal, "the runtime returned no session id", sessionKey)
 	}
 
+	// The session reopens in the workspace it was saved with. The editor must
+	// present that same cwd; silently running an existing conversation in a
+	// different directory would mix file history across projects. A runtime
+	// that predates workspace persistence reports no workspace, and its only
+	// workspace is the health one.
+	sessionWorkspace := strings.TrimSpace(status.Workspace)
+	if sessionWorkspace == "" {
+		sessionWorkspace = strings.TrimSpace(health.Workspace)
+	}
+	resolvedSessionWorkspace, err := resolveExistingPath(sessionWorkspace)
+	if err != nil {
+		return nil, newRPCError(codeUnsupported,
+			"the session workspace cannot be resolved", sessionKey)
+	}
+	if !samePath(resolvedCwd, resolvedSessionWorkspace) {
+		return nil, newRPCError(codeInvalidParams,
+			"cwd does not match the workspace this session was saved with", sessionKey)
+	}
+	sessionWorkspace = resolvedSessionWorkspace
+
 	if rpcErr := s.replayHistory(ctx, sessionID, sessionKey); rpcErr != nil {
 		return nil, rpcErr
 	}
 
-	session := newACPSession(sessionID, sessionKey, workspace,
+	session := newACPSession(sessionID, sessionKey, sessionWorkspace,
 		health.HasFeature(localapi.FeatureControlPlane))
 	session.addKnown(status.SessionID)
 	s.mu.Lock()

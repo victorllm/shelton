@@ -144,7 +144,9 @@ Markdown 链接/围栏检查通过；零迁移，schema 保持 v5。
 ### 排查要点
 
 - 先确认连接的 `serve` 已是含 M7-07 的版本并重启；旧运行时返回 `-32001`。
-- `sessionId` 必须是 `acp_<32 小写 hex>`；`cwd` 必须等于 runtime workspace。
+- `sessionId` 必须是 `acp_<32 小写 hex>`；`cwd` 必须等于该 session 保存的
+  workspace（M7-08 起一个 runtime 可服务多个项目目录，旧版本则等于 runtime
+  workspace）。
 - 恢复只重建最近展示历史，不是断线事件补偿；工具调用与审批不会重放。
 - 更早历史或完整会话仍可用 `shelton attach --session acp:local:<hex>` 或
   `session_search` 查看。

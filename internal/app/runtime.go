@@ -76,12 +76,21 @@ type Runtime struct {
 	logger *slog.Logger
 	store  *sqlite.Store
 	router *provider.Router
-	// toolSet is the frozen tool snapshot shared by every session runner.
+	// toolSet is the frozen tool snapshot shared by every session runner that
+	// uses the default workspace.
 	toolSet  *tool.Set
 	memories *memorystore.Manager
 	skills   *skillstore.Manager
 	tools    *chatTools
 	mcp      *mcpclient.Manager
+	// workspaces enforces the per-session workspace allowlist. Sessions bound
+	// to a non-default workspace get their own tool stack (environment,
+	// checkpoints, process manager and registry) while sharing the
+	// process-wide MCP manager.
+	workspaces       *workspacePolicy
+	defaultWorkspace string
+	workspaceMu      sync.Mutex
+	workspaceStacks  map[string]*workspaceStack
 	// audit persists tool/approval audit rows and the daily JSONL log.
 	audit *auditSink
 	// cronService backs the cronjob tool; cronApprovals is the headless broker
@@ -292,8 +301,12 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 
+	workspaces, err := newWorkspacePolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
 	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, options.Version, logger)
+		res.Env, options.Version, logger, chatToolsConfig{workspace: workspaces.Default()})
 	if err != nil {
 		return nil, err
 	}
@@ -353,6 +366,9 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		cronService:        cronService,
 		cronApprovals:      cronApprovals,
 		subagents:          subagents,
+		workspaces:         workspaces,
+		defaultWorkspace:   workspaces.Default(),
+		workspaceStacks:    make(map[string]*workspaceStack),
 		lock:               lock,
 		logClose:           logClose,
 		version:            options.Version,
@@ -410,6 +426,7 @@ func (r *Runtime) Close() error {
 				closeErr = err
 			}
 		}
+		r.closeWorkspaceStacks()
 		if r.curatorCancel != nil {
 			r.curatorCancel()
 		}
@@ -855,6 +872,7 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 		QueueMode:      managed.actor.QueueMode(),
 		Queued:         managed.actor.Pending(),
 		Model:          managed.modelSpec,
+		Workspace:      managed.workspace,
 	}
 	stored, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -864,6 +882,68 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 	status.Messages = stored.MessageCount
 	status.PendingApprovals = managed.pendingApprovals(r.approvals.Pending())
 	return status, nil
+}
+
+// OpenSession implements localapi.Runtime. It creates or reopens key with the
+// requested workspace and returns the resulting status. A session's workspace
+// is fixed once its conversation exists; reopening with a different workspace
+// returns a conflict instead of silently moving the session.
+func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (localapi.SessionStatus, error) {
+	key = strings.TrimSpace(key)
+	if err := session.ValidateKey(key); err != nil {
+		return localapi.SessionStatus{}, err
+	}
+	// An empty request means "use the workspace saved with the session". Only
+	// an explicit request is resolved and compared; resolving empty to the
+	// default here would conflict with persisted non-default workspaces.
+	requested := strings.TrimSpace(workspace)
+	resolved := ""
+	if requested != "" {
+		var err error
+		resolved, err = r.workspaces.Resolve(requested)
+		if err != nil {
+			return localapi.SessionStatus{}, err
+		}
+	}
+
+	r.createMu.Lock()
+	if managed := r.lookupSession(key); managed != nil {
+		if resolved != "" && !sameWorkspace(managed.workspace, resolved) {
+			r.createMu.Unlock()
+			return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
+				"app.runtime.workspace", "the session is already bound to a different workspace")
+		}
+		r.createMu.Unlock()
+		return r.SessionStatus(ctx, key)
+	}
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		r.createMu.Unlock()
+		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
+			"app.runtime.open_session", "runtime is shutting down")
+	}
+
+	managed, err := r.openManagedSessionFor(ctx, key, resolved)
+	if err != nil {
+		r.createMu.Unlock()
+		return localapi.SessionStatus{}, err
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		r.createMu.Unlock()
+		_ = managed.close(context.Background())
+		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
+			"app.runtime.open_session", "runtime is shutting down")
+	}
+	managed.lastUsed = time.Now()
+	r.sessions[key] = managed
+	r.mu.Unlock()
+	r.createMu.Unlock()
+	r.enforceSessionCapExcept(key)
+	return r.SessionStatus(ctx, key)
 }
 
 // SessionExists implements localapi.Runtime. It only reads the persisted
@@ -921,8 +1001,24 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 		}
 	}
 
+	// A new conversation stays in the workspace the key was already using.
+	// Without this, `/new` (and ACP session/new on an existing key) would
+	// silently move the session back to the default directory.
+	workspace := r.defaultWorkspace
+	if old != nil {
+		workspace = old.workspace
+	} else if binding, bindingErr := r.store.Binding(ctx, key); bindingErr == nil {
+		resolved, resolveErr := r.workspaceForConversation(ctx, binding.ConversationID)
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		workspace = resolved
+	} else if !model.IsCode(bindingErr, model.CodeNotFound) {
+		return "", bindingErr
+	}
+
 	now := time.Now().UTC()
-	conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "")
+	conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "", workspace)
 	if err != nil {
 		return "", err
 	}
@@ -934,7 +1030,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default)
+	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default, workspace)
 	if err != nil {
 		return "", err
 	}
@@ -1067,15 +1163,28 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 }
 
 // openManagedSession resolves the key's persisted binding or creates a new
-// conversation. Caller must hold createMu.
+// conversation in the default workspace. Caller must hold createMu.
 func (r *Runtime) openManagedSession(ctx context.Context, key string) (*runtimeSession, error) {
+	return r.openManagedSessionFor(ctx, key, "")
+}
+
+// openManagedSessionFor resolves the key's persisted binding or creates a new
+// conversation. requestedWorkspace only applies when a new conversation is
+// created; an existing conversation always reopens in its persisted workspace,
+// and an explicit request for a different one is a conflict. Caller must hold
+// createMu.
+func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorkspace string) (*runtimeSession, error) {
 	binding, err := r.store.Binding(ctx, key)
 	if err != nil {
 		if !model.IsCode(err, model.CodeNotFound) {
 			return nil, err
 		}
+		workspace := strings.TrimSpace(requestedWorkspace)
+		if workspace == "" {
+			workspace = r.defaultWorkspace
+		}
 		now := time.Now().UTC()
-		conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "")
+		conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "", workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -1087,18 +1196,47 @@ func (r *Runtime) openManagedSession(ctx context.Context, key string) (*runtimeS
 		}); err != nil {
 			return nil, err
 		}
-		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default)
+		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default, workspace)
 	}
 
 	active, err := r.resolveActiveSegment(ctx, binding)
 	if err != nil {
 		return nil, err
 	}
+	workspace, err := r.workspaceForConversation(ctx, binding.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if requested := strings.TrimSpace(requestedWorkspace); requested != "" && !sameWorkspace(requested, workspace) {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace",
+			"the session is already bound to a different workspace")
+	}
 	modelSpec := strings.TrimSpace(active.Model)
 	if modelSpec == "" {
 		modelSpec = r.cfg.Model.Default
 	}
-	return r.newRuntimeSession(ctx, key, binding.ConversationID, active.ID, modelSpec)
+	return r.newRuntimeSession(ctx, key, binding.ConversationID, active.ID, modelSpec, workspace)
+}
+
+// workspaceForConversation returns the canonical workspace persisted with a
+// conversation. Legacy conversations without metadata use the default
+// workspace. A persisted workspace that no longer resolves (removed directory
+// or no longer allowed) fails closed instead of silently falling back.
+func (r *Runtime) workspaceForConversation(ctx context.Context, conversationID string) (string, error) {
+	conversation, err := r.store.GetConversation(ctx, conversationID)
+	if err != nil {
+		return "", err
+	}
+	raw := strings.TrimSpace(conversation.Metadata[model.ConversationMetadataWorkspace])
+	if raw == "" {
+		return r.defaultWorkspace, nil
+	}
+	resolved, err := r.workspaces.Resolve(raw)
+	if err != nil {
+		return "", model.WrapErrorf(model.CodeInvalidInput, "app.runtime.workspace", err,
+			"persisted workspace %q", raw)
+	}
+	return resolved, nil
 }
 
 // resolveActiveSegment follows a binding whose segment was ended by
@@ -1180,7 +1318,9 @@ func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Bindi
 }
 
 // createConversation creates a CLI conversation and its first active session.
-func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now time.Time, parentSessionID string) (string, string, error) {
+// The resolved workspace is persisted in conversation metadata so a later
+// process can reopen the session in the same directory without a migration.
+func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now time.Time, parentSessionID, workspace string) (string, string, error) {
 	conversationID, err := newID("conv")
 	if err != nil {
 		return "", "", err
@@ -1190,6 +1330,9 @@ func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now 
 		Kind:      model.ConversationCLI,
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+	if workspace = strings.TrimSpace(workspace); workspace != "" {
+		conversation.Metadata = map[string]string{model.ConversationMetadataWorkspace: workspace}
 	}
 	if err := r.store.CreateConversation(ctx, conversation); err != nil {
 		return "", "", err
@@ -1214,14 +1357,22 @@ func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now 
 	return conversationID, sessionID, nil
 }
 
-// newRuntimeSession builds the per-session runner, event bus and actor.
-func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, sessionID, modelSpec string) (*runtimeSession, error) {
+// newRuntimeSession builds the per-session runner, event bus and actor. The
+// session's tools are rooted at workspace; the workspace stack is acquired for
+// the lifetime of the session and released by close.
+func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, sessionID, modelSpec, workspace string) (*runtimeSession, error) {
+	stack, err := r.acquireWorkspaceStack(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: runtimeSessionBuffer})
 	managed := &runtimeSession{
 		runtime:        r,
 		key:            key,
 		conversationID: conversationID,
 		modelSpec:      modelSpec,
+		workspace:      stack.workspace,
+		stack:          stack,
 		sessionIDs:     map[string]struct{}{sessionID: {}},
 		current:        sessionID,
 		events:         events,
@@ -1229,9 +1380,11 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		lastUsed:       time.Now(),
 	}
 	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession}
-	runner, err := r.buildRunner(modelSpec, &turnStateSink{next: sink, store: r.store, logger: r.logger})
+	runner, err := r.buildRunner(modelSpec, &turnStateSink{next: sink, store: r.store, logger: r.logger},
+		stack.workspace, stack.set)
 	if err != nil {
 		events.Close()
+		r.releaseWorkspaceStack(stack)
 		return nil, err
 	}
 	managed.runner = runner
@@ -1244,6 +1397,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	})
 	if err != nil {
 		events.Close()
+		r.releaseWorkspaceStack(stack)
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.actor", err)
 	}
 	managed.actor = actor
@@ -1252,7 +1406,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	return managed, nil
 }
 
-func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Runner, error) {
+func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace string, tools *tool.Set) (*agent.Runner, error) {
 	target, err := r.router.Resolve(modelSpec)
 	if err != nil {
 		return nil, err
@@ -1268,7 +1422,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		Temperature:   &temperature,
 		Logger:        r.logger,
 		EventSink:     &auditEventSink{next: sink, audit: r.audit},
-		Workspace:     r.cfg.Agent.Workspace,
+		Workspace:     workspace,
 		Home:          r.paths.Home(),
 		Memory:        r.memories,
 		Skills:        r.skills,
@@ -1278,7 +1432,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink) (*agent.Ru
 		PreflightThreshold: r.cfg.Context.PreflightThreshold,
 		MicroCompactChars:  r.cfg.Context.MicroCompactChars,
 		ArtifactsDir:       r.paths.ArtifactsDir(),
-		Tools:              r.toolSet,
+		Tools:              tools,
 		ToolAudit:          r.audit,
 		SummaryTarget:      summaryTarget,
 	})
@@ -1390,6 +1544,10 @@ type runtimeSession struct {
 	actor          *session.Actor
 	events         *agentevent.Bus
 	watchDone      chan struct{}
+	// workspace is the canonical directory this session's tools run in.
+	// stack is the matching tool stack and is released on close.
+	workspace string
+	stack     *workspaceStack
 
 	mu         sync.Mutex
 	sessionIDs map[string]struct{}
@@ -1542,7 +1700,8 @@ func (s *runtimeSession) beginClose() {
 	s.mu.Unlock()
 }
 
-// close stops the actor, then tears down the event bus and approval routes.
+// close stops the actor, then tears down the event bus and approval routes and
+// releases the session's workspace stack.
 func (s *runtimeSession) close(ctx context.Context) error {
 	s.beginClose()
 	var closeErr error
@@ -1559,6 +1718,8 @@ func (s *runtimeSession) close(ctx context.Context) error {
 	case <-s.watchDone:
 	case <-ctx.Done():
 	}
+	s.runtime.releaseWorkspaceStack(s.stack)
+	s.stack = nil
 	return closeErr
 }
 
