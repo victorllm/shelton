@@ -1,9 +1,10 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-03，M0–M6 已完成，v1.1.0 与 v1.2.0/v1.2.1 已发布；v1.2.1
-> 修复 v1.2.0 Windows SQLite URI 启动缺陷。本文是**当前实现的速览**，不是
-> 路线图；架构意图与取舍以 [design.md](./design.md) 为唯一事实来源，任务状态
-> 以 [PLAN.md](./PLAN.md) 为准。
+> 基线：2026-12-05，M0–M6 已完成，v1.1.0 与 v1.2.0–v1.2.2 已发布；v1.2.1
+> 修复 v1.2.0 Windows SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session
+> workspace 与 `session/load`。本文是**当前实现的速览**，不是路线图；架构
+> 意图与取舍以 [design.md](./design.md) 为唯一事实来源，任务状态以
+> [PLAN.md](./PLAN.md) 为准。
 
 ## 1. 一句话架构
 

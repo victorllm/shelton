@@ -10,8 +10,9 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M6 已完成，v1.1.0、v1.2.0 与 v1.2.1 已发布**
-（2026-12-03；v1.2.1 修复 v1.2.0 Windows SQLite URI 启动缺陷）。
+当前状态：**M0–M6 已完成；v1.1.0、v1.2.0–v1.2.2 已发布**
+（2026-12-05；v1.2.1 修复 v1.2.0 Windows SQLite URI 启动缺陷，v1.2.2 加入
+ACP per-session workspace 与 `session/load`）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -19,11 +20,14 @@ outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应�
 回滚到 v1.0 路径。v1.2 新增 session actor LRU/空闲回收、ACP v1 编辑器桥
 （`shelton acp`）、浏览器 Web chat（Dashboard 的 Chat 面板）、本地 gateway
 事件游标、Windows 配置 smoke 修复与 M6 集成门禁（零迁移，schema 仍 v5）。
-v1.2.1 修复 v1.2.0 Windows 归档的 SQLite URI 启动缺陷。发布前仍需在真实
-Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，见
-[docs/limitations.md](./docs/limitations.md)、
-[docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) 与
-[docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md)。
+v1.2.1 修复 v1.2.0 Windows 归档的 SQLite URI 启动缺陷。v1.2.2 让一个
+`serve` 可同时服务多个 ACP 项目：每个 session 绑定编辑器的 `cwd` 并随会话
+持久化，编辑器重启后经 `session/load` 恢复；同时修复 DeepSeek 思考模式下
+大工具调用被截断或累计参数解析失败的问题（零迁移，schema 仍 v5）。发布前
+仍需在真实 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成
+人工门禁，见 [docs/limitations.md](./docs/limitations.md)、
+[docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) 与
+[docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md)。
 
 ## 能做什么
 
@@ -370,11 +374,13 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
 | [docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
 | [docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
+| [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |

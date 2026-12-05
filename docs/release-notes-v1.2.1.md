@@ -1,7 +1,8 @@
 # Shelton v1.2.1 发布说明
 
 > 状态：2026-12-03。v1.2.0 的补丁版本，修复 Windows 启动失败。功能、配置、
-> 数据库 schema 与 v1.2.0 完全一致；发布检查清单见
+> 数据库 schema 与 v1.2.0 完全一致；后续 [v1.2.2](./release-notes-v1.2.2.md)
+> 加入 ACP per-session workspace 与 `session/load`。发布检查清单见
 > [v1.2-release-checklist.md](./v1.2-release-checklist.md)。
 
 ## 修复

@@ -1,8 +1,9 @@
 # Shelton 文档
 
 > 适用版本：M0–M6，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
-> 已确认）；v1.2.0 与 v1.2.1 已发布（2026-12-03；v1.2.1 修复 v1.2.0 Windows
-> SQLite URI 启动缺陷）。
+> 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
+> SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
+> `session/load`）。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -19,10 +20,12 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.2.2.md](./release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
 | [release-notes-v1.2.1.md](./release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复与发布门禁 |
 | [release-notes-v1.2.0.md](./release-notes-v1.2.0.md) | v1.2.0 ACP/Web/事件游标/LRU、升级/回滚与已知限制 |
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
+| [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 
 ## 2. 使用手册
 

@@ -6,8 +6,8 @@
 中完成。ACP 进程不打开 SQLite、不获取 profile 锁、也不会自动启动第二个
 runtime。
 
-> 适用版本：v1.2+（M6-02；`session/load` 自 v1.3/M7-07；per-session
-> workspace 自 v1.3/M7-08）。协议版本 1（稳定）；ACP v2 preview 不支持。
+> 适用版本：v1.2.2+（M6-02；`session/load` 自 v1.2.2/M7-07；per-session
+> workspace 自 v1.2.2/M7-08）。协议版本 1（稳定）；ACP v2 preview 不支持。
 
 ## 1. 快速开始
 

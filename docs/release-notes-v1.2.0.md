@@ -3,7 +3,8 @@
 > 状态：已于 2026-12-03 发布。发布后 CI 发现 windows/amd64 归档无法打开
 > SQLite 数据库（`invalid uri authority: C:`），已由
 > [v1.2.1](./release-notes-v1.2.1.md) 修复并发布；Windows 用户请直接使用
-> v1.2.1。
+> v1.2.1。v1.2.2 进一步加入 ACP per-session workspace 与 `session/load`；
+> 请优先使用 [v1.2.2](./release-notes-v1.2.2.md)。
 > 发布检查清单见 [v1.2-release-checklist.md](./v1.2-release-checklist.md)。
 
 v1.2 是“多入口与本地连续性”版本。它在**不引入第二个 runtime、不新增数据库

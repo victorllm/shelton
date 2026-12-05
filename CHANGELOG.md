@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-05
+
+ACP 多项目工作区与编辑器重启恢复；修复 DeepSeek 思考模式下大工具调用被截断
+或累计参数解析失败的问题。零迁移，schema 仍为 v5。
+
 ### Added
 
 - ACP per-session workspace：一个 `serve` 可同时服务多个 ACP session，每个
@@ -23,11 +28,19 @@
   再返回 `{}` 并继续接受 prompt。未知 id 不会创建空会话。
 - Local API 新增只读 `GET /local/sessions/{key}/exists`；`GET .../messages`
   新增可选 `max_text_bytes` 展示截断参数（不修改存储消息）。
+- Provider 模型目录新增 `deepseek-flash` 与 `deepseek-v4-pro`（1M 上下文、
+  384K 输出），避免 `model.max_output_tokens` 被保守的 32K 元数据压低，并让
+  preflight 压缩使用正确的窗口。
 
 ### Fixed
 
 - 编辑器（如 Paseo）在 ACP 进程重启后报 “does not support ACP session
   resume”：Shelton 现在提供 `session/load`，不再要求客户端新建会话。
+- DeepSeek 思考模式把 reasoning 计入输出预算，较大的工具调用可能在
+  `finish_reason=length` 处截断并产生未闭合 JSON。错误现在包含 finish
+  reason 与截断提示且不回显参数；流式拼接结果不是合法 JSON 时，若最后一段
+  本身是完整对象且此前每一段都是它的前缀，则采用最后一段（兼容“每次重发
+  完整参数”的端点），不影响正常的增量流。
 
 ## [1.2.1] - 2026-12-03
 

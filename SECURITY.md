@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.0.x | ✅ |
-| < 1.0 | ❌ |
+| 1.2.x | ✅ |
+| < 1.2 | ❌ |
 
 安全修复只进入当前受支持的主版本；升级前请先按
 [docs/deploy.md](./docs/deploy.md) 备份 profile。
