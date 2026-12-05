@@ -165,6 +165,15 @@ func (c *Client) SessionExists(ctx context.Context, key string) (bool, error) {
 	return response.Exists, err
 }
 
+// OpenSession creates or reopens a session in workspace and returns its
+// canonical status. Servers without the endpoint answer 404.
+func (c *Client) OpenSession(ctx context.Context, key, workspace string) (SessionStatus, error) {
+	var status SessionStatus
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/open"),
+		openSessionRequest{Workspace: workspace}, &status)
+	return status, err
+}
+
 // Messages returns a bounded page of displayable history.
 func (c *Client) Messages(ctx context.Context, key string, limit int) (Messages, error) {
 	return c.MessagesBounded(ctx, key, limit, 0)

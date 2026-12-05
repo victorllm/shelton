@@ -6,12 +6,13 @@
 中完成。ACP 进程不打开 SQLite、不获取 profile 锁、也不会自动启动第二个
 runtime。
 
-> 适用版本：v1.2+（M6-02；`session/load` 自 v1.3/M7-07）。协议版本 1
-> （稳定）；ACP v2 preview 不支持。
+> 适用版本：v1.2+（M6-02；`session/load` 自 v1.3/M7-07；per-session
+> workspace 自 v1.3/M7-08）。协议版本 1（稳定）；ACP v2 preview 不支持。
 
 ## 1. 快速开始
 
-1. 在 profile 中配置 provider 与 workspace，启动常驻运行时：
+1. 在 profile 中配置 provider、默认 `agent.workspace`，以及需要开放给编辑器
+   的额外目录 `agent.workspace_roots`，启动常驻运行时：
 
    ```bash
    shelton serve
@@ -25,8 +26,10 @@ runtime。
 
    编辑器通过 stdin/stdout 说 JSON-RPC；诊断只写 stderr。
 
-3. 打开与 `agent.workspace` 相同的目录，创建会话并发送 prompt。会话以
-   `acp_<32 位十六进制>` 命名，对应的 Shelton session key 为
+3. 在编辑器中打开项目目录，创建会话并发送 prompt。一个 `serve` 可以同时
+   服务多个 ACP session，每个 session 绑定自己的 `cwd`；该目录必须等于
+   `agent.workspace` 或位于 `agent.workspace_roots` 白名单内（见
+   §4）。会话以 `acp_<32 位十六进制>` 命名，对应的 Shelton session key 为
    `acp:local:<32 位十六进制>`。
 
 `initialize` 只读取进程内版本信息，可离线完成；`session/new`、
@@ -82,12 +85,18 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
 {"cwd": "/absolute/workspace", "mcpServers": []}
 ```
 
-- `cwd` 必须是非空绝对路径；与 `/local/health.workspace` 分别做绝对化和
-  符号链接解析后必须相等。仅位于 workspace 子目录也会被拒绝（`-32602`）。
+- `cwd` 必须是非空绝对路径，做绝对化与符号链接解析后必须是已存在目录。
+  runtime 再校验它等于或位于 `agent.workspace`/`agent.workspace_roots` 的
+  允许根内（子目录允许）；越界或不可解析返回 `-32602`。
+- 每个 ACP session 的 workspace 在创建时固定，随后写入 conversation 并在
+  `session/load` 与 `serve` 重启后恢复；同一 session 不支持中途改 `cwd`。
+  多个 ACP session 可以指向不同项目目录。
 - `mcpServers` 必须为空或省略；非空返回 `-32602`。Shelton 的 MCP 配置仍在
-  `config.yaml` 中管理。
+  `config.yaml` 中管理，且是进程级共享，不随 session workspace 变化。
 - `terminal.backend=ssh` 或旧服务不暴露 workspace 时返回 `-32001`。
   `local` 与 `docker` 后端可用；Docker 后端的 workspace 是宿主路径。
+- 连接的是不支持 per-session workspace 的旧 `serve` 时，只有 `cwd` 等于
+  `/local/health.workspace` 才会降级成功；其他目录返回 `-32001`。
 - 成功返回：
 
   ```json
@@ -113,7 +122,10 @@ ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即�
 
 - `sessionId` 必须匹配 `acp_<32 位小写十六进制>`；据此映射到
   `acp:local:<hex>`，其他 key 或大小写变体返回 `-32602`。
-- `cwd`/`mcpServers` 的校验与 `session/new` 完全相同。
+- `cwd` 必须是绝对、可解析的目录，`mcpServers` 必须为空；并且 `cwd` 必须
+  等于该 session 保存的 workspace（符号链接解析后比较）。用默认目录或其他
+  项目目录加载一个属于某项目的 session 返回 `-32602`，不会把历史静默运行
+  在别处。
 - 未知 `sessionId` 返回 `-32602`，且**不会**创建空会话；连接的 `serve`
   不支持只读存在性探测（旧版本返回 404）时返回 `-32001`，需先升级并重启
   `serve`。
@@ -207,7 +219,7 @@ SIGINT/SIGTERM 会取消本进程的活跃 prompt、deny 未决审批并关闭 L
 | `-32602` | 参数非法（workspace、mcpServers、content、sessionId、超限、未知 session） |
 | `-32603` | runtime/turn 内部错误 |
 | `-32000` | busy（运行中、排队、已有 prompt） |
-| `-32001` | unsupported（控制面关闭、ssh 后端、非文本、旧 serve 不支持 `session/load`） |
+| `-32001` | unsupported（控制面关闭、ssh 后端、非文本、旧 serve 不支持 `session/load` 或 per-session workspace） |
 | `-32002` | server unavailable（serve 未启动/不可达/鉴权失败） |
 
 错误 `data` 只含稳定 `code` 与 session key；错误消息是脱敏截断摘要，不含
@@ -217,6 +229,8 @@ token、prompt 正文或工具参数。
 
 - stdout 只写协议帧；日志/诊断写 stderr，不含 prompt 正文或工具参数。
 - ACP 进程不读取数据库、不获取 profile 锁、不创建第二个 runtime。
+- `cwd` 的 workspace 白名单由 `serve` 侧强制执行；ACP 只做绝对路径/存在性
+  预检，不能指定白名单外的目录。
 - 工具参数不会作为 `tool_call` 的 rawInput 转发；工具进度文本经脱敏并截断。
 - prompt 正文不写日志或审计；既有审计仍只记录脱敏摘要。
 - 审批决定仍由运行中的 Broker 校验 session/principal 边界。
@@ -226,7 +240,13 @@ token、prompt 正文或工具参数。
 - ACP v1 文本-only；无图片/音频/嵌入上下文。
 - `session/load` 重放有界：最近 100 条展示消息、每条 ≤4 KiB；工具调用与
   审批不重放，更早历史用 `shelton attach` 或 `session_search` 查看。
-- 不接管 ACP 的 MCP server 配置、client 文件系统或终端能力。
-- 单个 workspace；`cwd` 必须等于 runtime workspace。
+- 不接管 ACP 的 MCP server 配置、client 文件系统或终端能力；MCP server 是
+  `serve` 进程级共享，不随 session workspace 变化。
+- 每个 session 固定一个 workspace；不支持 session 内 `cd`。切换项目需新建或
+  加载不同 ACP session，且目录必须在 `agent.workspace`/`workspace_roots`
+  白名单内。
+- cron、subagent 与 standalone chat 仍使用默认 `agent.workspace`，不继承
+  ACP session 的目录。
 - 无多用户/RBAC；ACP 使用本机 Local API 的本地 owner 身份。
+- `terminal.backend=ssh` 时 ACP 不可用（health 不暴露本地 workspace）。
 - 审批安全网超时为 5 分 30 秒（Broker 通常更早超时）。

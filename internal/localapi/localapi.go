@@ -62,6 +62,10 @@ type Runtime interface {
 	// SessionExists reports whether the key has a persisted binding. Unlike
 	// SessionStatus it is strictly read-only and never creates a session.
 	SessionExists(ctx context.Context, key string) (bool, error)
+	// OpenSession creates or reopens a session bound to workspace. The
+	// workspace is fixed once the conversation exists; requesting a different
+	// one for an existing session returns a conflict.
+	OpenSession(ctx context.Context, key, workspace string) (SessionStatus, error)
 	// Interrupt cancels the running turn, if any.
 	Interrupt(ctx context.Context, key string) (bool, error)
 	// NewSession starts a fresh conversation for the key and returns its
@@ -171,13 +175,16 @@ type PendingApproval struct {
 
 // SessionStatus is the local API's status snapshot for one session key.
 type SessionStatus struct {
-	Key              string            `json:"key"`
-	SessionID        string            `json:"session_id"`
-	ConversationID   string            `json:"conversation_id"`
-	State            string            `json:"state"`
-	QueueMode        bool              `json:"queue_mode"`
-	Queued           int               `json:"queued"`
-	Model            string            `json:"model"`
+	Key            string `json:"key"`
+	SessionID      string `json:"session_id"`
+	ConversationID string `json:"conversation_id"`
+	State          string `json:"state"`
+	QueueMode      bool   `json:"queue_mode"`
+	Queued         int    `json:"queued"`
+	Model          string `json:"model"`
+	// Workspace is the canonical working directory this session's tools run
+	// in. ACP uses it to verify the editor's cwd and to restore it on load.
+	Workspace        string            `json:"workspace,omitempty"`
 	Status           string            `json:"status"`
 	Messages         int               `json:"messages"`
 	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
@@ -329,6 +336,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
+	mux.HandleFunc("POST /local/sessions/{key}/open", server.handleOpenSession)
 	mux.HandleFunc("GET /local/sessions/{key}", server.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
@@ -540,6 +548,27 @@ func (s *Server) handleSessionExists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists})
+}
+
+type openSessionRequest struct {
+	Workspace string `json:"workspace"`
+}
+
+// handleOpenSession binds a key to a workspace (or reopens it in its persisted
+// workspace) and returns the canonical status. ACP session/new uses this to
+// run one editor session per working directory in a shared runtime.
+func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
+	var request openSessionRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	status, err := s.runtime.OpenSession(r.Context(), r.PathValue("key"), request.Workspace)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 // truncateMessageText cuts value to at most limit bytes without splitting a

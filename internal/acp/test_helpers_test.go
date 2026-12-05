@@ -27,12 +27,14 @@ type fakeAPI struct {
 
 	mu                 sync.Mutex
 	workspace          string
+	workspaces         map[string]string
 	features           []string
 	state              string
 	queued             int
 	statuses           map[string]string
 	nextSession        int
 	order              []string
+	openCalls          []fakeOpenCall
 	commandCalls       []fakeCommandCall
 	messageCalls       []fakeMessageCall
 	stopCalls          int
@@ -53,6 +55,18 @@ type fakeAPI struct {
 	historyCalls   []fakeHistoryCall
 	historyStatus  int
 	ignoreTextCap  bool
+
+	// session/new workspace fixtures. openDisabled simulates a serve binary
+	// from before the per-session workspace endpoint; openStatus simulates a
+	// runtime rejection such as a workspace outside the allowlist.
+	openDisabled bool
+	openStatus   int
+	openMessage  string
+}
+
+type fakeOpenCall struct {
+	Key       string
+	Workspace string
 }
 
 type fakeHistoryCall struct {
@@ -77,6 +91,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	t.Helper()
 	fake := &fakeAPI{
 		statuses:       make(map[string]string),
+		workspaces:     make(map[string]string),
 		runSessionID:   "sess-run-1",
 		eventSubs:      make(map[string]map[uint64]chan model.Event),
 		eventsClosed:   make(map[string]bool),
@@ -86,6 +101,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", fake.handleHealth)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", fake.handleExists)
+	mux.HandleFunc("POST /local/sessions/{key}/open", fake.handleOpen)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", fake.handleHistory)
 	mux.HandleFunc("GET /local/sessions/{key}", fake.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", fake.handleCommand)
@@ -169,16 +185,93 @@ func (f *fakeAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if state == "" {
 		state = "idle"
 	}
+	workspace := f.workspaces[key]
+	if workspace == "" {
+		workspace = f.workspace
+	}
 	status := localapi.SessionStatus{
 		Key:       key,
 		SessionID: id,
 		State:     state,
 		Queued:    f.queued,
+		Workspace: workspace,
 		Status:    "active",
 	}
 	f.order = append(f.order, "status:"+key)
 	f.mu.Unlock()
 	writeFakeJSON(w, http.StatusOK, status)
+}
+
+// handleOpen mirrors POST /local/sessions/{key}/open: it binds the key to the
+// requested cwd and remembers the resolved workspace for later status calls.
+func (f *fakeAPI) handleOpen(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var request struct {
+		Workspace string `json:"workspace"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeFakeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"code": "invalid_input", "message": "bad workspace"},
+		})
+		return
+	}
+	f.mu.Lock()
+	f.openCalls = append(f.openCalls, fakeOpenCall{Key: key, Workspace: request.Workspace})
+	f.order = append(f.order, "open:"+key)
+	disabled := f.openDisabled
+	status := f.openStatus
+	message := f.openMessage
+	f.mu.Unlock()
+	if disabled {
+		writeFakeJSON(w, http.StatusNotFound, map[string]any{
+			"error": map[string]string{"code": "not_found", "message": "not supported"},
+		})
+		return
+	}
+	if status != 0 {
+		if message == "" {
+			message = "workspace rejected"
+		}
+		writeFakeJSON(w, status, map[string]any{
+			"error": map[string]string{"code": "invalid_input", "message": message},
+		})
+		return
+	}
+	workspace := request.Workspace
+	if resolved, err := resolveExistingPath(workspace); err == nil {
+		workspace = resolved
+	}
+	f.mu.Lock()
+	if existing := f.workspaces[key]; existing != "" && !samePath(existing, workspace) {
+		f.mu.Unlock()
+		writeFakeJSON(w, http.StatusConflict, map[string]any{
+			"error": map[string]string{"code": "conflict", "message": "different workspace"},
+		})
+		return
+	}
+	f.workspaces[key] = workspace
+	id := f.sessionIDLocked(key)
+	state := f.state
+	if state == "" {
+		state = "idle"
+	}
+	statusBody := localapi.SessionStatus{
+		Key:       key,
+		SessionID: id,
+		State:     state,
+		Workspace: workspace,
+		Status:    "active",
+	}
+	f.mu.Unlock()
+	writeFakeJSON(w, http.StatusOK, statusBody)
+}
+
+func (f *fakeAPI) openSnapshot() []fakeOpenCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fakeOpenCall, len(f.openCalls))
+	copy(out, f.openCalls)
+	return out
 }
 
 // handleExists mirrors GET /local/sessions/{key}/exists: it never allocates a

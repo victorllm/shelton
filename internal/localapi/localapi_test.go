@@ -36,14 +36,21 @@ type fakeRuntime struct {
 	submissions  []submitCall
 	approvals    []approvalCall
 	newKeys      []string
+	openCalls    []openCall
 	status       localapi.SessionStatus
 	messages     localapi.Messages
 	submitErr    error
+	openErr      error
 	streams      []*fakeStream
 	exists       bool
 	existsErr    error
 	statusCalls  int
 	messageCalls int
+}
+
+type openCall struct {
+	key       string
+	workspace string
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -108,6 +115,21 @@ func (f *fakeRuntime) SessionExists(_ context.Context, key string) (bool, error)
 		return false, f.existsErr
 	}
 	return f.exists && key == "cli:local:test", nil
+}
+
+func (f *fakeRuntime) OpenSession(_ context.Context, key, workspace string) (localapi.SessionStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openCalls = append(f.openCalls, openCall{key: key, workspace: workspace})
+	if f.openErr != nil {
+		return localapi.SessionStatus{}, f.openErr
+	}
+	status := f.status
+	status.Key = key
+	if workspace != "" {
+		status.Workspace = workspace
+	}
+	return status, nil
 }
 
 func (f *fakeRuntime) Interrupt(_ context.Context, key string) (bool, error) {
@@ -420,6 +442,59 @@ func TestSessionExistsProbeDoesNotCreate(t *testing.T) {
 	apiErr, ok := err.(*localapi.APIError)
 	if !ok || apiErr.StatusCode != http.StatusBadRequest {
 		t.Fatalf("SessionExists() error = %T %v, want 400", err, err)
+	}
+}
+
+func TestOpenSessionRoute(t *testing.T) {
+	runtime := newFakeRuntime()
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+
+	status, err := client.OpenSession(context.Background(), "cli:local:test", "/tmp/project")
+	if err != nil {
+		t.Fatalf("OpenSession() error = %v", err)
+	}
+	if status.Key != "cli:local:test" || status.Workspace != "/tmp/project" {
+		t.Fatalf("OpenSession() status = %+v", status)
+	}
+	runtime.mu.Lock()
+	calls := append([]openCall(nil), runtime.openCalls...)
+	runtime.mu.Unlock()
+	if len(calls) != 1 || calls[0].workspace != "/tmp/project" {
+		t.Fatalf("open calls = %+v", calls)
+	}
+
+	// Unknown JSON fields and a traversal error are rejected structurally.
+	request, err := http.NewRequest(http.MethodPost,
+		httpServer.URL+"/local/sessions/cli:local:test/open",
+		strings.NewReader(`{"workspace":"/tmp/project","extra":true}`))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /open: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown field status = %d, want 400", response.StatusCode)
+	}
+
+	runtime.mu.Lock()
+	runtime.openErr = model.NewError(model.CodeConflict, "test", "different workspace")
+	runtime.mu.Unlock()
+	_, err = client.OpenSession(context.Background(), "cli:local:test", "/tmp/other")
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("OpenSession(conflict) error = %T %v, want 409", err, err)
 	}
 }
 

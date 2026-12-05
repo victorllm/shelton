@@ -192,6 +192,7 @@ agent:
   max_cost_per_session_usd: 5
   interrupt_behavior: interrupt
   workspace: "."
+  workspace_roots: []
 ```
 
 | 字段 | 默认 | 说明 |
@@ -200,10 +201,18 @@ agent:
 | `max_tokens_per_turn` | 120000 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
 | `max_cost_per_session_usd` | 5 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
 | `interrupt_behavior` | `interrupt` | 运行中收到新消息：`interrupt` 取消当前 turn，`queue` 排队 |
-| `workspace` | `.` | 文件工具与项目上下文发现的根；相对路径按进程 cwd 解析 |
+| `workspace` | `.` | 默认 workspace；文件工具与项目上下文发现的根；相对路径按进程 cwd 解析 |
+| `workspace_roots` | 空 | ACP 编辑器 session 额外可绑定的绝对目录列表；空表示仅 `workspace` |
 
 `workspace` 是文件工具的允许根目录。`PathGuard` 仍会解析符号链接并拒绝受保护
 路径。不同后端（local/docker/ssh）的 workspace 语义见 [tools.md](./tools.md)。
+
+`workspace_roots` 是 ACP per-session workspace 的白名单：每个 ACP session 在
+`session/new` 时把编辑器的 `cwd` 绑定为工作目录，该目录解析符号链接后必须
+等于或位于 `workspace`/`workspace_roots` 的某个根内，且必须是已存在目录；
+子目录允许。创建后 workspace 随 conversation 保存，`session/load` 与重启后
+恢复；同一 session 不能中途切换。cron、subagent 与 standalone chat 始终使用
+`workspace`。详见 [acp.md](./acp.md)。
 
 ## 7. `context`
 

@@ -1,8 +1,8 @@
 # 已知限制
 
-> 本页对应当前代码（v1.2.1 已发布；M6-01..M6-06 已完成）。v1.2.0 的
-> Windows 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；真实平台与长稳
-> 人工门禁仍未执行。
+> 本页对应当前代码（v1.2.1 已发布；M6-01..M6-06、M7-07 与 M7-08 已完成）。
+> v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；真实
+> 平台与长稳人工门禁仍未执行。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -67,9 +67,18 @@
   审批；更早或已压缩历史需用 `shelton attach --session acp:local:<id>` 或
   `session_search` 查看。
 - 不接管 ACP 的 `mcpServers`、client `fs/*` 或 `terminal/*`；MCP 仍由
-  `config.yaml` 配置并由 Shelton 执行。
-- `cwd` 必须等于 runtime workspace；`terminal.backend=ssh` 时 health 不暴露
-  workspace，ACP 返回 `-32001`。
+  `config.yaml` 配置并由 Shelton 执行。MCP server 是进程级共享，不随 ACP
+  session 的 workspace 变化。
+- 每个 ACP session 绑定一个固定 workspace；`cwd` 必须解析为已存在目录，且
+  等于或位于 `agent.workspace`/`agent.workspace_roots` 允许根内（子目录
+  允许）。创建后不支持 session 内切换；`session/load` 要求 `cwd` 等于保存
+  的 workspace。`terminal.backend=ssh` 时 health 不暴露 workspace，ACP 返回
+  `-32001`。
+- 不同 workspace 的 session 各自拥有执行环境、checkpoint、进程管理器与工具
+  栈；默认 workspace 的栈共享，非默认栈在最后一个使用它的 session 关闭或
+  被 LRU 驱逐时释放。Docker 后端因此可能同时存在多个容器。
+- cron、subagent 与 standalone chat 仍固定在默认 `agent.workspace`，不会
+  继承 ACP session 的目录。
 - 单个 ACP session 同时只允许一个 prompt；多个 session 可并行，但共享同一
   runtime 的模型/工具资源。`turn.finished` 可能先于 actor 回到 idle 到达，
   紧随 end_turn 的下一条 prompt 可能收到 `-32000`；客户端应轮询 session 状态

@@ -221,9 +221,11 @@ shelton acp
 ```
 
 桥进程通过 stdin/stdout 说 JSON-RPC，所有会话、工具、审批与持久化仍由已
-运行的 `shelton serve` 完成；它不打开 SQLite、不取 profile 锁。`cwd` 必须
-等于 profile 的 workspace，prompt 当前仅支持文本（≤64 KiB）。会话 key 形如
-`acp:local:<hex>`，离开编辑器后可用 `shelton attach --session <key>` 继续。
+运行的 `shelton serve` 完成；它不打开 SQLite、不取 profile 锁。一个 `serve`
+可同时服务多个 ACP session，每个 session 绑定编辑器的 `cwd` 并随会话保存、
+恢复；目录必须等于 `agent.workspace` 或位于 `agent.workspace_roots` 白名单
+内。prompt 当前仅支持文本（≤64 KiB）。会话 key 形如 `acp:local:<hex>`，
+离开编辑器后可用 `shelton attach --session <key>` 继续。
 TCP 运行时加 `--server http://127.0.0.1:7788 --token-file <profile>/run/api.token`。
 详见 [docs/acp.md](./docs/acp.md)。
 
@@ -458,9 +460,10 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
 ## 已知限制
 
 - 单用户/单 profile；同一 profile 同时只能有一个运行时。
-- ACP 仅支持文本 prompt 与单一 workspace；`session/load` 历史重放有界
-  （最近 100 条、每条 ≤4 KiB），无 ACP MCP 与 client 文件/终端能力；
-  Web chat 仅纯文本、单 session key。
+- ACP 仅支持文本 prompt；每个 session 固定一个 workspace（创建后不能切换，
+  目录须在白名单内），cron/subagent/standalone chat 仍用默认 workspace；
+  `session/load` 历史重放有界（最近 100 条、每条 ≤4 KiB），无 ACP MCP 与
+  client 文件/终端能力；Web chat 仅纯文本、单 session key。
 - 没有 Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`。
 - Telegram/Webhook 之外的平台、语音发送、消息编辑、轮次间后台压缩未实现。
 - `agent.max_tokens_per_turn`/`max_cost_per_session_usd` 不硬停止。

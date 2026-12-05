@@ -101,6 +101,14 @@ agent:
   # (.shelton.md, AGENTS.md, CLAUDE.md, ...). Relative paths resolve against
   # the process working directory.
   workspace: "."
+  # Additional absolute roots that ACP editor sessions may bind as their
+  # working directory. The agent workspace above is always allowed and
+  # subdirectories of an allowed root are allowed. Empty means only the agent
+  # workspace can be used. Example:
+  # workspace_roots:
+  #   - '/home/me/projects'
+  #   - '/srv/work'
+  workspace_roots: []
 
 context:
   preflight_threshold: 0.50

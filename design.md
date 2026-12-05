@@ -2963,12 +2963,16 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   - `GET /local/sessions/{key}`、`POST .../stop`、`POST .../new`
   - `GET /local/events`（SSE）
   - `POST /local/approvals/{id}`
-- 新增端点：`GET /local/gateway/events`（§27.5）与
-  `GET /local/sessions/{key}/exists`（§27.3.7，只读存在性探测）。
+- 新增端点：`GET /local/gateway/events`（§27.5）、
+  `GET /local/sessions/{key}/exists`（§27.3.7，只读存在性探测）与
+  `POST /local/sessions/{key}/open`（§29，按 session 绑定 workspace）。
   `/local/health` 的 `workspace` 为加法字段，旧客户端忽略。
-- `workspace` 是 `serve` 解析后的本地绝对 workspace；`terminal.backend=ssh`
-  时不提供（ACP 拒绝），`local`/`docker` 提供。`docker` 的 workspace 是
-  宿主路径，可与 ACP `cwd` 直接比较。
+- `workspace` 是 `serve` 解析后的默认本地绝对 workspace（v1.3/M7-08 起是
+  `agent.workspace`）；`terminal.backend=ssh` 时不提供（ACP 拒绝），
+  `local`/`docker` 提供。`docker` 的 workspace 是宿主路径，可与 ACP `cwd`
+  直接比较。每个 session 的实际 workspace 以
+  `POST /local/sessions/{key}/open` 与 `GET /local/sessions/{key}` 的
+  `workspace` 字段为准（§29）。
 - ACP 协议桥实现放在新包 `internal/acp`，只依赖 `config`、`localapi` 客户端
   约定、`model` 与 `observability`；不依赖 `agent`/`store`/`gateway` 具体
   实现，避免形成第二条执行路径。
@@ -3011,14 +3015,20 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 
 #### 27.3.3 session/new 与 key 映射
 
+> **v1.3/M7-08 起**：一个 `serve` 可服务多个 workspace 的 ACP session，
+> `cwd` 不再要求等于 `agent.workspace`。本节原“单 workspace 相等”条款由
+> §29 取代；`session/new` 把 `cwd` 交给
+> `POST /local/sessions/{key}/open`，由 runtime 按白名单解析并持久化。
+
 - 参数：`cwd` 必须为非空绝对路径；`mcpServers` 必须为空数组或省略。非空
-  `mcpServers` 返回 `-32602`（v1.2 不把 ACP MCP 配置注入 Shelton）。
-- `cwd` 与 `/local/health.workspace` 分别做绝对化与符号链接解析后必须相等；
-  不接受仅位于 workspace 子目录。`workspace` 为空（ssh 后端或旧服务）返回
+  `mcpServers` 返回 `-32602`（不把 ACP MCP 配置注入 Shelton）。
+- `cwd` 做绝对化与符号链接解析后必须是已存在目录；runtime 再校验它等于或
+  位于 `agent.workspace`/`agent.workspace_roots` 允许的根内（§29.3）。越界
+  返回 `-32602`。`/local/health.workspace` 为空（ssh 后端或旧服务）返回
   `-32001`（unsupported）。错误消息只含规范化路径，不回显文件内容。
 - 生成 `sessionId = "acp_" + 32 位小写十六进制`（crypto/rand），对应 Shelton
   key `acp:local:<32 位十六进制>`；该 key 满足 `session.ValidateKey`。调用
-  `GET /local/sessions/{key}` 创建/确认 runtime session，然后返回：
+  `POST /local/sessions/{key}/open` 创建/确认 runtime session，然后返回：
   - `sessionId`
   - `_meta: {"shelton.sessionKey": "<key>", "shelton.workspace": "<abs>"}`
 - sessionId 与 key 一一对应且进程内不再复用；不写入新表。ACP session 的
@@ -3098,16 +3108,21 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
   - `-32002` server unavailable（serve 不可达/鉴权失败）
 - 错误 data 仅含稳定 code、session key 与脱敏摘要；不含 token、敏感绝对
   路径、prompt/tool 参数。
-- 限制：单 workspace、仅文本、无 ACP MCP/客户端文件/终端能力、无多用户；
-  `session/load` 的历史重放有界（最近 100 条、每条 ≤4 KiB）。
+- 限制：仅文本、无 ACP MCP/客户端文件/终端能力、无多用户；
+  `session/load` 的历史重放有界（最近 100 条、每条 ≤4 KiB）。每个 ACP
+  session 固定一个 workspace（创建时选定，`session/load` 恢复），同一 key
+  不支持中途切换（§29）。
 
 #### 27.3.7 session/load 与历史重放
 
 - 参数：`sessionId`、`cwd`、`mcpServers`。`sessionId` 必填且必须匹配
   `acp_<32 位小写十六进制>`；据此唯一映射到 `acp:local:<hex>`，不接受
   其他 key 或大小写变体（`-32602`）。`cwd`/`mcpServers` 与 `session/new`
-  同样校验：绝对路径、符号链接解析后等于 `/local/health.workspace`、
-  `mcpServers` 为空。
+  同样校验：绝对路径、符号链接解析后为已存在目录、`mcpServers` 为空。
+- workspace 以会话保存值为准（§29）：`GET /local/sessions/{key}` 返回
+  `workspace` 时，`cwd` 必须与它相同（符号链接解析后比较），否则
+  `-32602`；旧 runtime 不返回 `workspace` 时回退为
+  `/local/health.workspace` 比较。恢复后的 session 只在保存的目录中运行。
 - 存在性只用 `GET /local/sessions/{key}/exists` 探测；该端点严格只读，
   不创建 conversation/session/binding。未知 id 返回 `-32602`，不得调用
   会创建会话的 `GET /local/sessions/{key}`。连接的 `serve` 过旧（404）时
@@ -3240,7 +3255,10 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 - ACP：
   - 本地 stdio 继承启动者权限；`shelton acp` 不打开 DB/profile 锁，不新增
     网络监听。
-  - `cwd` 必须等于 runtime workspace 根；符号链接解析后比较；ssh 后端拒绝。
+  - `cwd` 符号链接解析后必须是已存在目录，并由 runtime 校验位于
+    `agent.workspace` 或 `agent.workspace_roots` 白名单内（§29）；白名单
+    校验在 `serve` 侧执行，ACP 桥不能绕过。ssh 后端拒绝（health 不暴露
+    workspace）。
   - 拒绝 `mcpServers`，不调用客户端 `fs/*`/`terminal/*`；工具一律在 Shelton
     runtime 执行并受既有审批/硬黑名单/PathGuard 约束。
   - 审批只针对本 session；服务端 `(sessionKey, principalID, approvalID)`
@@ -3291,8 +3309,8 @@ shelton serve（唯一 runtime：actor/tools/approvals/SQLite）
 ### 27.10 非目标
 
 - ACP v2 preview、`session/resume`、ACP 客户端文件/终端能力、
-  image/audio/embedded resource、ACP MCP servers、单进程多 workspace、
-  自动启动 `serve`。
+  image/audio/embedded resource、ACP MCP servers、自动启动 `serve`。
+  （“单进程多 workspace”在 v1.3/M7-08 经用户确认实现，见 §29。）
 - Web 富 Markdown/附件/语音/多用户/RBAC/移动端/离线消息队列。
 - 本地消息级 delivery cursor/ack/replay；事件游标仅观测。
 - 新消息平台、远程 MCP、legacy 路径删除。预算硬停止、Prometheus
@@ -3696,6 +3714,182 @@ gateway:
 9. **legacy 删除延后，ACP `session/load` 提前**：legacy 路径 v1.3 只评估；
    ACP `session/load` 因编辑器重启不可恢复的缺陷于 2026-12-04 经用户确认
    提前实现（§27.3.7），仅复用只读 Local API，不改变写路径。
+10. **per-session workspace 为后续补充**：单进程多 workspace 与
+    `session/load` 按保存目录恢复在 v1.3 经用户确认实现（§29），不改变
+    ACP 瘦客户端、Local API 写路径与零迁移约束。
+
+---
+
+## 29. 架构变更提案：per-session workspace（M7-08）
+
+> 状态：2026-12-05 经用户确认设计并实现。用户选择：workspace 边界采用
+> **配置白名单**（`agent.workspace_roots`，默认仅 `agent.workspace`）；
+> 切换语义采用 **按 session 固定 + `session/load` 恢复**（session 内不支持
+> 中途改 cwd）。零迁移，schema 保持 v5。
+
+### 29.1 目标与边界
+
+**目标**（借鉴 Hermes 的 per-session cwd）：一个 `shelton serve` 进程同时
+服务多个 ACP session，每个 session 以自己的工作目录运行文件/终端工具；
+cwd 随 session 持久化、在 `session/load` 与运行时重启后恢复，并在同一
+session 的后续 prompt 中保持不变。
+
+**边界**：
+
+- workspace 只影响文件工具、终端/进程工具、项目上下文发现与 checkpoint
+  根；不改变模型、记忆、技能、MCP 配置或 gateway 身份。
+- workspace 必须在 `serve` 启动时配置的白名单内；ACP 编辑器不能指定任意
+  目录，也不能把 `serve` 变成可读写整台机器的代理。
+- 一个 session（conversation）的 workspace 创建后固定；`/new` 为同一 key
+  创建新 conversation 时沿用该 key 当前 workspace。跨 session 的切换由
+  编辑器新建/加载不同 ACP session 完成。
+- 不实现 `terminal` 工具的 `cd` 持久化、每 session MCP、每 session 记忆/
+  技能或远程（SSH）workspace。
+
+### 29.2 配置与解析
+
+```yaml
+agent:
+  workspace: "/srv/shelton/workspace"   # 默认 workspace，始终允许
+  workspace_roots:                      # 额外的允许根（绝对路径）
+    - "/home/me/projects"
+    - "/srv/work"
+```
+
+- `agent.workspace_roots` 为新增可选列表，默认空；每项必须是绝对路径
+  （`config validate` 拒绝相对路径/空项）。`agent.workspace` 始终隐含在
+  白名单中。
+- 解析规则：请求值必须非空绝对路径；`filepath.Clean` → `EvalSymlinks` →
+  `Stat` 必须为目录 → `Abs/Clean`。解析后的路径必须等于某个允许根或位于
+  其子目录（路径组件边界比较，非字符串前缀）。
+- 空请求选择默认 workspace。相对路径、不存在路径、普通文件、符号链接
+  逃逸到白名单外一律拒绝（`INVALID_INPUT`）。
+- 启动时对白名单做宽松规范化（可解析则折叠符号链接）；目录缺失不阻止
+  启动，但使用时会 fail closed。
+- Windows 下路径比较按大小写不敏感处理（与文件系统语义一致）。
+
+### 29.3 持久化与生命周期
+
+- 复用 `conversations.metadata`（既有 JSON/键值列）保存
+  `"workspace": "<canonical absolute path>"`；零迁移。无该键的旧
+  conversation 视为默认 workspace，保持向后兼容。
+- `Runtime.OpenSession(ctx, key, workspace)` 是唯一按 workspace 创建会话的
+  入口：
+  - key 未绑定：在请求 workspace（空则默认）创建 conversation/session，
+    写入 metadata，并返回 `SessionStatus.Workspace`。
+  - key 已绑定且请求为空或与保存值相同：按保存 workspace 重开。
+  - key 已绑定且请求不同：返回 `CONFLICT`（HTTP 409），不移动会话。
+- 重开时重新校验保存值：若目录已删除或不再位于白名单，返回
+  `INVALID_INPUT` 并 fail closed，不静默退回默认目录。
+- `NewSession`（`/new`、ACP 对已有 key 的 `session/new`）沿用该 key 当前的
+  workspace（驻留 actor 或持久 binding 的 conversation metadata），避免
+  `/new` 静默切回默认目录。
+- LRU 驱逐后重开、`serve` 重启后恢复均走同一 metadata；历史消息不因
+  workspace 变化迁移或复制。
+
+### 29.4 每 workspace 工具栈
+
+- 每个规范化 workspace 拥有独立工具栈：执行环境（local/docker）、
+  checkpoint manager、process manager、工具 registry 与冻结 `tool.Set`。
+  Docker 后端因此为每个 workspace 维护自己的容器。
+- 默认 workspace 复用 `serve` 启动时构建的工具栈（共享、不参与引用计数，
+  `Runtime.Close` 最后统一关闭）。
+- 非默认栈按 canonical path 缓存并引用计数：第一个 session 创建，后续
+  session 共享；最后一个 session 关闭/被 LRU 驱逐时立即关闭进程管理器与
+  执行环境（容器）。并发构建同一 workspace 时只有一个栈胜出，另一个被
+  关闭回收。
+- MCP server 是进程级资源：非默认栈注册共享的 MCP manager，不重复启动
+  server；`Runtime.Close` 只关闭一次。
+- 运行时重启后栈按需重建；checkpoint 目录按 workspace key 隔离，回滚只
+  影响该目录。
+- 已知限制：subagent、cron 与 standalone chat 仍运行在默认 workspace；
+  ACP session 的 `cwd` 不改变它们。每 session MCP 与远程 workspace 不在
+  本变更内。
+
+### 29.5 Local API 与 ACP 契约
+
+- 新增 `POST /local/sessions/{key}/open`，body `{"workspace": "<abs>"}`：
+  - 成功 200 返回与 `GET /local/sessions/{key}` 相同的 `SessionStatus`
+    （新增加法字段 `workspace`）。
+  - 越界/非法路径 `400`；已绑定不同 workspace `409`；未知 JSON 字段
+    `400`；认证与既有 Local API 相同。
+- `GET /local/sessions/{key}` 的 `SessionStatus` 增加 `workspace`（加法
+  字段，旧客户端忽略）；`/local/health.workspace` 仍表示默认 workspace。
+- ACP `session/new`：
+  - 校验 `cwd` 为绝对、可解析、`mcpServers` 为空后，调用
+    `POST /local/sessions/{key}/open`。
+  - 成功时返回的 `_meta["shelton.workspace"]` 使用 runtime 解析后的规范
+    路径。
+  - 连接的旧 `serve` 无该端点（404）时，只有当 `cwd` 等于
+    `/local/health.workspace` 才降级接受；否则返回 `-32001`（不支持
+    per-session workspace），不静默忽略 `cwd`。
+- ACP `session/load`：
+  - `cwd` 仍须为绝对、可解析、`mcpServers` 为空；存在性探测后读取
+    `SessionStatus.Workspace`（旧 runtime 无该字段时回退 health workspace）。
+  - `cwd` 与保存 workspace 不一致返回 `-32602`（不得把一个项目的历史
+    静默运行在另一个目录）。
+  - 恢复后的 session 使用保存的 workspace，而不是编辑器当前目录。
+- 其他入口：CLI/chat/attach/gateway 继续使用默认 workspace；本地同步边界
+  （§26.18.9）不变。
+
+### 29.6 安全模型
+
+- 白名单由 operator 在 `config.yaml` 配置，`serve` 侧强制执行；ACP 桥只做
+  路径可用性预检，不能放宽边界。
+- 符号链接先解析再比较；白名单内的符号链接别名指向白名单外时拒绝。
+- 只接受已存在的目录；不接受相对路径（避免依赖 `serve` 进程 cwd）。
+- 持久化 workspace 在每次重开时重新校验；目录被移出白名单或删除时
+  fail closed，不自动回退。
+- `terminal.backend=ssh` 不暴露本地 workspace，ACP 继续返回 `-32001`。
+- workspace 只在进程内与 conversation metadata 中出现；不写日志正文、
+  不含密钥；工具参数与文件内容仍按既有审批/硬黑名单/PathGuard 处理。
+- 每 workspace 的 checkpoint/审计仍使用既有脱敏与配额规则。
+
+### 29.7 验收标准
+
+1. 白名单：默认根、允许根、子目录、符号链接别名可用；白名单外、相对
+   路径、缺失目录、普通文件、符号链接逃逸均结构化拒绝。
+2. 单进程多 session：同一 `serve` 的两个 session 在各自目录执行
+   `terminal`（如 `pwd`），得到不同结果且共享同一 runtime。
+3. 持久化与恢复：workspace 写入 conversation metadata；`serve` 重启后
+   `SessionStatus.Workspace` 与工具执行目录不变；旧 conversation 回退默认。
+4. 固定语义：`/new` 沿用 workspace；对已绑定 key 请求不同 workspace 返回
+   conflict；持久保存值失效时 fail closed。
+5. 资源：默认栈共享；非默认栈按 workspace 复用、最后一个 session 释放时
+   关闭；LRU 驱逐后栈被清理并可重建；并发构建无泄漏；`-race` 通过。
+6. ACP：`session/new` 使用 editor `cwd`，`session/load` 要求 cwd 与保存
+   workspace 一致，旧 `serve` 的降级路径明确报错；无 ACP 侧白名单绕过。
+7. 零迁移：schema 仍 v5；v1.2/v1.1 数据库直接可用；备份/恢复与 `doctor`
+   通过。
+8. 回归与门禁：CLI/attach/gateway/cron/subagent/Web chat 行为不回归；
+   `make check`（含全量 `-race`）、`make m6-gate`、安全语料与 Markdown
+   检查通过；文档不宣称每 session MCP/subagent/cron workspace。
+
+### 29.8 非目标
+
+- session 内 `cd`/切换 workspace、跨 key 共享可写状态或自动迁移历史。
+- 每个 workspace 独立的模型、记忆、技能、MCP server 或 gateway 身份。
+- cron/subagent/standalone chat 的 workspace 选择；SSH 后端的 ACP。
+- 新表/列/索引/迁移；Windows 命名管道或远程 ACP。
+- 把 workspace 当作授权边界以外的安全沙箱：同一 OS 用户仍可访问其有权限
+  的路径，白名单只是 Agent 的工具根约束。
+
+### 29.9 决策记录
+
+1. **白名单而非任意 cwd**：编辑器可指定目录，但必须在 operator 配置的
+   根内；默认只有 `agent.workspace`，保持既有安全默认值不变。
+2. **按 session 固定、`load` 恢复**：避免会话中途换目录导致文件历史与
+   checkpoint 混淆；编辑器通过新建/加载不同 session 切换项目。
+3. **metadata 持久化而非新表**：`conversations.metadata` 已存在且随
+   conversation 级联；零迁移、旧数据库直接兼容。
+4. **每 workspace 工具栈、进程级 MCP**：执行环境/checkpoint/进程管理器
+   必须随目录隔离，否则容器与后台进程会串项目；MCP server 启动昂贵且
+   与目录无关，保持进程级共享。
+5. **默认 workspace 栈共享**：保持 CLI/gateway 等既有入口零行为变化，
+   避免为默认目录重复建环境。
+6. **冲突而非自动迁移**：已绑定 key 请求不同 workspace 返回 409；
+   持久值失效 fail closed，绝不静默把历史搬到别处。
+7. **零迁移**：需要新表/列时停止并重新评审。
 
 ---
 

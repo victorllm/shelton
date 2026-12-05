@@ -34,22 +34,40 @@ type chatTools struct {
 	processes    *processtools.Manager
 	environment  env.Environment
 	mcp          *mcpclient.Manager
+	ownsMCP      bool
 	logger       *slog.Logger
 	availability skillstore.Availability
 }
 
-// newChatTools builds the configured execution environment and registers every
-// built-in tool except the skills tools. Dangerous terminal commands use the
-// optional interactive approval broker; without one they fail closed. A
-// container backend skips host-only approval prompts but still enforces the
-// hard blacklist. A nil cronManager omits the cronjob tool.
+// chatToolsConfig selects the workspace and MCP ownership for one tool stack.
+// Every workspace gets its own execution environment, checkpoint manager,
+// process manager and registry. MCP servers are process-wide: secondary
+// stacks reuse the manager the composition root started instead of launching
+// a second set of servers.
+type chatToolsConfig struct {
+	workspace string
+	// sharedMCP marks mcp as the process-wide manager. A nil manager with
+	// sharedMCP true means the runtime has no MCP servers configured.
+	sharedMCP bool
+	mcp       *mcpclient.Manager
+}
+
+// newChatTools builds the configured execution environment for one workspace
+// and registers every built-in tool except the skills tools. Dangerous
+// terminal commands use the optional interactive approval broker; without one
+// they fail closed. A container backend skips host-only approval prompts but
+// still enforces the hard blacklist. A nil cronManager omits the cronjob tool.
 func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
 	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
-	profileEnv map[string]string, version string, logger *slog.Logger) (*chatTools, error) {
-	workspace, err := filepath.Abs(strings.TrimSpace(cfg.Agent.Workspace))
+	profileEnv map[string]string, version string, logger *slog.Logger,
+	toolsConfig chatToolsConfig) (*chatTools, error) {
+	if strings.TrimSpace(toolsConfig.workspace) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "app.tools", "workspace is empty")
+	}
+	workspace, err := filepath.Abs(strings.TrimSpace(toolsConfig.workspace))
 	if err != nil {
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.tools", err,
-			"agent.workspace %q", cfg.Agent.Workspace)
+			"workspace %q", toolsConfig.workspace)
 	}
 	environment, containerBackend, err := newExecutionEnvironment(ctx, cfg, workspace)
 	if err != nil {
@@ -62,12 +80,13 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var mcpManager *mcpclient.Manager
+	ownsMCP := !toolsConfig.sharedMCP
 	ok := false
 	defer func() {
 		if ok {
 			return
 		}
-		if mcpManager != nil {
+		if mcpManager != nil && ownsMCP {
 			mcpManager.Close()
 		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -114,9 +133,13 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 		}
 	}
-	mcpManager, err = setupMCP(ctx, cfg, profileEnv, version, logger)
-	if err != nil {
-		return nil, err
+	if toolsConfig.sharedMCP {
+		mcpManager = toolsConfig.mcp
+	} else {
+		mcpManager, err = setupMCP(ctx, cfg, profileEnv, version, logger)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if mcpManager != nil {
 		if _, err := mcpManager.RegisterTools(registry, approvals); err != nil {
@@ -151,6 +174,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		processes:    processes,
 		environment:  environment,
 		mcp:          mcpManager,
+		ownsMCP:      ownsMCP,
 		logger:       logger,
 		availability: availability,
 	}, nil
@@ -197,7 +221,7 @@ func (c *chatTools) Close() {
 	if c == nil {
 		return
 	}
-	if c.mcp != nil {
+	if c.mcp != nil && c.ownsMCP {
 		c.mcp.Close()
 	}
 	if c.processes != nil {

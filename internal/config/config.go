@@ -135,6 +135,11 @@ type AgentConfig struct {
 	MaxCostPerSessionUSD float64 `yaml:"max_cost_per_session_usd"`
 	InterruptBehavior    string  `yaml:"interrupt_behavior"`
 	Workspace            string  `yaml:"workspace"`
+	// WorkspaceRoots lists additional absolute directories that editor (ACP)
+	// sessions may bind as their working directory. The agent workspace is
+	// always allowed; subdirectories of an allowed root are allowed. Empty
+	// means only agent.workspace is allowed.
+	WorkspaceRoots []string `yaml:"workspace_roots,omitempty"`
 }
 
 // ContextConfig controls context compression and artifact retention.
