@@ -1,7 +1,10 @@
 # Shelton v1.3.0 发布说明
 
-> 状态：发布材料已准备（2026-12-06）；tag、GitHub Release 与 GHCR 镜像按
-> [v1.3-release-checklist.md](./v1.3-release-checklist.md) 在发布日执行。
+> 状态：已发布（2026-12-06；tag `v1.3.0` → `da46091`，Release run
+> `47622668098` 的 verify/verify-windows/publish/docker 全部通过；GitHub
+> Release 7 个资产与 GHCR `ghcr.io/victorllm/shelton:v1.3.0` 已发布）。
+> 本机发布日门禁与结果见
+> [v1.3-release-checklist.md](./v1.3-release-checklist.md)。
 > v1.3 是“可靠运营”版本，加入预算硬保护、会话生命周期 CLI、Prometheus
 > 指标、可配置 gateway 限制、保留期与磁盘治理，并把 attach 命令补齐。
 > 零迁移，schema 仍为 v5。
@@ -151,5 +154,7 @@ shelton doctor
 
 本地结果见 [v1.3-release-checklist.md](./v1.3-release-checklist.md)。
 `make check`、未缓存 `go test -race ./...`、`make m7-gate`、15 秒 soak、
-安全语料与 Markdown 检查在准备工作区通过；发布 workflow 会在发布日重新
-运行 `make check` 与 `windows-latest` 冒烟后才发布归档与镜像。
+安全语料与 Markdown 检查通过；`make release VERSION=v1.3.0`、
+`sha256sum -c`、`release-smoke`、`deploy-smoke` 与 `upgrade-smoke` 通过。
+发布 workflow（run `47622668098`）重新运行 `make check` 与
+`windows-latest` 冒烟后发布归档与镜像，四个 job 全部 success。

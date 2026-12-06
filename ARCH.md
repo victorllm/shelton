@@ -216,8 +216,9 @@ Windows 配置 smoke、预算硬保护（M7-01）、会话 `list/show/delete` �
 （M7-03）、artifact/审计/cron run 保留期清理与 `doctor` 只读容量报告（M7-04）、
 attach `/compact` 与只读 `/skills`/`/memory` 对齐（M7-05）、`make m7-gate`
 集成门禁与 v1.2.2 互开（M7-06），以及 `security.protected_paths` 传入
-local/docker 执行环境的安全前置补丁（M7-10）。v1.3.0 发布材料已就绪，
-tag/发布待发布日执行；零迁移，schema 仍为 v5。
+local/docker 执行环境的安全前置补丁（M7-10）。v1.3.0 已发布（tag
+`v1.3.0` → `da46091`；Release run `47622668098`）；零迁移，schema 仍为
+v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
