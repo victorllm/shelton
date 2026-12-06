@@ -10,8 +10,9 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M8 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 已发布，v1.4.0
-待发布**（2026-12-06；v1.3.0 tag `da46091`，Release run `47622668098`）。
+当前状态：**M0–M8 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
+（2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
+`da46091`，Release run `47622668098`）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；

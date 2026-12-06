@@ -1,7 +1,8 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-06，M0–M8 已完成，v1.1.0、v1.2.0–v1.2.2 与 v1.3.0 已发布，
-> v1.4.0 开发完成、待发布。v1.2.2 加入 ACP per-session workspace 与
+> 基线：2026-12-06，M0–M8 已完成，v1.1.0、v1.2.0–v1.2.2、v1.3.0 与
+> v1.4.0 已发布（tag `v1.4.0` → `81da482`，Release run `47654673255`）。
+> v1.2.2 加入 ACP per-session workspace 与
 > `session/load`；v1.3 加入预算硬保护、会话生命周期、指标与保留治理；
 > v1.4 对齐只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与
 > 自动会话标题。本文是**当前实现的速览**，不是路线图；架构意图与取舍以
@@ -223,8 +224,9 @@ attach `/compact` 与只读 `/skills`/`/memory` 对齐（M7-05）、`make m7-gat
 local/docker 执行环境的安全前置补丁（M7-10）、在线只读检索与统一命令面
 （M8-01/M8-02）、在线安全删除（M8-03）、gateway 事件 SSE 跟随（M8-04）、
 自动会话标题（M8-05）与 `make m8-gate` 集成门禁（M8-06）。v1.3.0 已发布
-（tag `v1.3.0` → `da46091`；Release run `47622668098`）；v1.4.0 开发
-完成、待发布；零迁移，schema 仍为 v5。
+（tag `v1.3.0` → `da46091`；Release run `47622668098`）；v1.4.0 已发布
+（tag `v1.4.0` → `81da482`；Release run `47654673255`）；零迁移，schema
+仍为 v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 

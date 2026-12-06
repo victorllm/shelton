@@ -4,8 +4,8 @@
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
-> Release run `47622668098`）；v1.4.0（M8）开发完成、待发布（零迁移，
-> schema 仍 v5）。
+> Release run `47622668098`）；v1.4.0（M8）已发布（tag `v1.4.0` → `81da482`，
+> Release run `47654673255`；零迁移，schema 仍 v5）。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 

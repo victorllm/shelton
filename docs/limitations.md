@@ -1,7 +1,8 @@
 # 已知限制
 
-> 本页对应当前代码（M8-00..M8-06 已完成，v1.4.0 待发布；v1.3.0 已发布，
-> tag `v1.3.0` → `da46091`，Release run `47622668098`）。v1.2.0 的 Windows
+> 本页对应当前代码（M8-00..M8-06 已完成，v1.4.0 已发布，tag `v1.4.0` →
+> `81da482`，Release run `47654673255`；v1.3.0 已发布，tag `v1.3.0` →
+> `da46091`，Release run `47622668098`）。v1.2.0 的 Windows
 > 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；v1.2.2 加入 ACP
 > per-session workspace 与 `session/load`。v1.3 加入预算硬保护、会话
 > 生命周期 CLI、指标、保留治理与 attach 命令对齐；v1.4 加入只读在线检索、

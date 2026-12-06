@@ -1,8 +1,11 @@
 # Shelton v1.4.0 发布说明
 
-> 状态：开发完成，待发布（2026-12-06；M8-00..M8-06 已完成，本机门禁见
-> [v1.4-release-checklist.md](./v1.4-release-checklist.md)；tag、GitHub
-> Release、GHCR 镜像与真实平台/72h soak 留发布日）。
+> 状态：已发布（2026-12-06；tag `v1.4.0` → `81da482`，Release run
+> `47654673255` 的 verify/verify-windows/publish/docker 全部通过；GitHub
+> Release 7 个资产与 GHCR `ghcr.io/victorllm/shelton:v1.4.0` 已发布）。
+> 本机发布日门禁与结果见
+> [v1.4-release-checklist.md](./v1.4-release-checklist.md)；真实平台/72h
+> soak 留发布后人工验收。
 > v1.4 是“会话连续性与统一入口”版本，把只读检索、命令面、在线删除、
 > gateway 事件跟随和会话标题在所有入口上对齐。零迁移，schema 仍为 v5；
 > 零新增配置键。
