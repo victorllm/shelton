@@ -146,10 +146,10 @@ mcp:
 |---|---|---|
 | `claude` 交互 | `shelton chat` | 终端 REPL |
 | `claude -p` | `shelton chat -q` | stdin 单轮 |
-| `--resume` | `shelton chat --resume <id>` | session id |
+| `--resume` | `shelton chat --resume <id>` / `shelton attach --resume <id>` | session id |
 | `/clear` | `/new` | 新会话 |
 | `/compact` | `/compact` | 手动压缩 |
-| `/model` | `/model [name]` | 仅 standalone chat |
+| `/model` | `/model [name]` | chat/attach/ACP/Web/外部私聊；切换仅 idle |
 | 后台常驻 | `shelton serve` + `attach` | 单 profile 单运行时 |
 | `.claude/commands/*.md` | 技能 | 斜杠命令文件不直接支持；改写为 `SKILL.md` |
 | `.claude/agents/*.md` | `delegate_task` | 不支持子 Agent 定义文件；用 goal/context 描述 |

@@ -1,10 +1,12 @@
 # 已知限制
 
-> 本页对应当前代码（v1.3.0 已发布；M7-10 与 M7-01..M7-06 已完成，tag
-> `v1.3.0` → `da46091`，Release run `47622668098`）。v1.2.0 的 Windows 归档存在 SQLite
-> URI 启动缺陷，已由 v1.2.1 修复；v1.2.2 加入 ACP per-session workspace 与
-> `session/load`。v1.3 加入预算硬保护、会话生命周期 CLI、指标、保留治理与
-> attach 命令对齐；真实平台与长稳人工门禁仍未执行。
+> 本页对应当前代码（M8-00..M8-06 已完成，v1.4.0 待发布；v1.3.0 已发布，
+> tag `v1.3.0` → `da46091`，Release run `47622668098`）。v1.2.0 的 Windows
+> 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；v1.2.2 加入 ACP
+> per-session workspace 与 `session/load`。v1.3 加入预算硬保护、会话
+> 生命周期 CLI、指标、保留治理与 attach 命令对齐；v1.4 加入只读在线检索、
+> 统一命令面、在线安全删除、gateway 事件 SSE 与自动会话标题；真实平台与
+> 长稳人工门禁仍未执行。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -45,11 +47,13 @@
 - 崩溃恢复只恢复已落盘历史，不重放崩溃前未完成的模型/工具调用；半完成序列由
   `model.Repair` 修复，可能丢失未落盘的 assistant 文本或工具结果。
 - `--resume` 只接受 session id（可用 `shelton session list/show` 查找）；
-  `attach` 没有按 session id 的 `/resume`，只依赖固定 `--session` key 与 binding。
-- `attach` 在控制面开启（默认）时支持 `/compact`（仅 idle）、只读 `/skills` 与
-  `/memory`；`/model`、`/resume`、`/skills reload` 仍需 standalone `shelton chat`。
-  控制面关闭时 attach 只支持 v1.0 命令子集。Telegram/webhook gateway 也不提供
-  `/compact`、`/model`、`/resume`、`/skills`、`/memory`。
+  `attach --resume <session-id>` 在连上 serve 后经只读 resolve 端点解析 key，
+  并跟随压缩后的 active 子段；attach 自身仍不打开 SQLite。
+- `attach` 在控制面开启（默认）时支持 `/compact`（仅 idle）、`/skills`、
+  `/skills reload`（仅 idle）、`/memory` 与 `/model [name]`（切换仅 idle）；
+  `/resume` 仅作为启动参数，不在 attach 命令面。控制面关闭时 attach 只支持
+  v1.0 命令子集。外部渠道私聊同样提供上述内容型命令，群聊则拒绝
+  `/skills`、`/skills reload`、`/memory` 与 `/model`（private-only）。
 - 系统 prompt 在会话内冻结；修改 `SOUL.md`/项目上下文需 `/new`。`/skills reload`
   只刷新技能索引；独立的 `/reload` 未实现。
 - 项目上下文只加载最近的 `.git` 根（或 workspace）下的**一个**根级文件；子目录
@@ -118,8 +122,12 @@
 - fallback 链本身不做指数退避重试；429 后立即尝试下一个目标。
 - 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时未实现。
 - 多 key pool 只在 401/403/429 轮换；5xx/超时不换 key。
-- 辅助路由目前只有压缩真正接入；`auxiliary.title` 未接入 Runner，`curator`
+- 辅助路由已接入压缩与 v1.4 自动会话标题（`auxiliary.title`）；`curator`
   用于显式审查。
+- 自动会话标题是 best-effort：首次成功 turn 后异步执行一次，模型失败时回退
+  到首条用户消息的确定性标题，已有标题永不覆盖；若持久化失败或首条消息为空，
+  后续 turn 可能重试。cron 与 subagent 会话不生成，`budget_exceeded` 的 turn
+  跳过；标题最多 40 rune。
 - 成本依赖 `model.pricing`；未配置价格的模型记 0 成本；修改价格只影响后续调用。
 - 真实 provider 的缓存命中率、限流行为和模型质量不在自动化测试范围内。
 
@@ -199,8 +207,11 @@
   `gateway.control_plane.limits.inbox_capacity`/`outbox_capacity` 调整（上限
   200,000）。
 - `gateway_events` 只是有界观测投影（默认保留 7 天、最多 100,000 行），事件
-  游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；它不能替代会话
-  消息历史，且尚未通过 Local API/SSE 暴露。outbox 事件按设计命名为
+  游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；REST
+  `GET /local/gateway/events` 与 SSE
+  `GET /local/gateway/events/stream` 都只输出该投影，不能替代会话消息历史。
+  SSE 是轮询实现（每 500ms 一页、每页最多 100 条），实时延迟上限约 500ms；
+  单进程并发连接上限 16，超出返回 429，不跨进程共享。outbox 事件按设计命名为
   `gateway.delivery.*`；外部渠道的控制面审批投影为
   `gateway.approval.requested`/`gateway.approval.resolved`（只含 id/工具名/
   决定），Runtime 事件总线与审计 JSONL 仍是主要审批事实。
@@ -334,11 +345,14 @@
 - `shelton session list/show` 只输出元数据与血缘，不打印 transcript；检索结果
   没有高亮/正则/布尔查询。
 - `shelton session delete` 一次只删除一个 conversation，没有批量/按时间清理；
-  删除不可恢复，执行前需自行 `shelton backup`。
+  删除不可恢复，执行前需自行 `shelton backup`。在线模式（`--online`，v1.4）
+  要求会话完全 idle 且没有在线订阅者/排队消息/pending 审批/未完成子 Agent；
+  它不等价于强制删除，长期运行 turn 需要先 `/stop`。
 - FTS `content` 是消息 JSON；按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不
   匹配；短 CJK 词走 LIKE 扫描。
-- 会话检索每页最多 50 条，`session search`/`session delete` 持有 profile 锁；
-  `list`/`show` 使用只读连接，可在 serve 运行时执行。
+- 会话检索每页最多 50 条；`search`/`list`/`show` 使用只读连接，可在 serve
+  运行时执行；离线 `session delete` 持有 profile 锁，`--online` 则需要 serve
+  可达且会话 idle。
 - `server.auto_start` 未实现。
 
 ## 11. 备份、发布与部署

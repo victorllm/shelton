@@ -57,6 +57,7 @@ shelton attach [flags]
 | `--profile NAME` | 命名 profile |
 | `--config PATH` | 覆盖 `config.yaml` |
 | `--session KEY` | session key 或本地用户名；默认 `cli:local:default` |
+| `--resume ID` | 按 session id 恢复；经 serve 的只读 resolve 端点解析 key，与 `--session` 互斥 |
 | `--socket PATH` | Unix socket 路径覆盖 |
 | `--server URL` | TCP 本地 API 基址；与 `--socket` 互斥 |
 | `--token STRING` | TCP bearer token（不推荐，会进入 shell 历史） |
@@ -69,8 +70,8 @@ shelton attach [flags]
 - 输入普通文本即提交；`/new` 通过 API 新建会话并重新订阅。
 - 断线后按 200ms → 5s 指数退避重连；会话由服务端 binding 保持，attach 本身不保存历史。
 - 支持命令：`/help`、`/new`、`/stop`、`/status`、`/queue [msg]`、`/approve [id] [once|session|always|confirm]`、`/deny [id]`、`/exit`，以及 `/<skill> [args]`。
-- 控制面开启（`gateway.control_plane.enabled=true`，v1.1 起默认）时，attach 还支持：`/compact`（仅 idle，经 Runtime Actor 压缩并跟随新 session 段）、`/skills`（只读技能索引）、`/memory`（只读 MEMORY/USER 用量与条目）。三者与 standalone chat 输出一致，复用 `POST /local/sessions/{key}/commands` 与 `CommandResponse.text`，不新增端点或事件。
-- `/model`、`/resume` 与 `/skills reload` 仍只在 standalone chat 提供；`/help` 会显示这条差异。控制面关闭时 attach 退回 v1.0 客户端命令路径，`/compact`、`/skills`、`/memory` 会被客户端拒绝并提示需要控制面；未知非技能斜杠会转交运行时展开技能。
+- 控制面开启（`gateway.control_plane.enabled=true`，v1.1 起默认）时，attach 还支持：`/compact`（仅 idle，经 Runtime Actor 压缩并跟随新 session 段）、`/skills`（只读技能索引）、`/skills reload`（仅 idle，重建 prompt 快照）、`/memory`（只读 MEMORY/USER 用量与条目）与 `/model [name]`（无参数显示当前模型；切换仅 idle，下一轮生效）。这些命令与 standalone chat 输出一致，复用 `POST /local/sessions/{key}/commands` 与 `CommandResponse.text`，不新增端点或事件。
+- `/resume` 只作为 `attach --resume <session-id>` 启动参数；`--session` 与 `--resume` 互斥。resolve 端点只读，serve 不可达或返回 404/409 时 attach 退出 1，不创建新会话，attach 自身仍不打开 SQLite。控制面关闭时 attach 退回 v1.0 客户端命令路径，`/compact`、`/skills`、`/skills reload`、`/memory`、`/model` 会被客户端拒绝并提示需要控制面；未知非技能斜杠会转交运行时展开技能。
 
 ### 2.3 Session key
 
@@ -91,8 +92,10 @@ Base URL：Unix socket 下为 `http://unix`；TCP 下为 `http://127.0.0.1:PORT`
 | `POST` | `/local/sessions/<key>/messages` | `{"text":"...","queue":false}`；返回 `key`、`session_id`、`queued` |
 | `GET` | `/local/sessions/<key>/messages?limit=N` | 最近 N 条消息（默认 20，上限 200），含 `has_tool_calls` |
 | `GET` | `/local/sessions/<key>` | 状态：`state`、`queue_mode`、`queued`、`model`、`status`、`messages`、`pending_approvals` |
+| `GET` | `/local/sessions/resolve?session_id=<id>` | 只读解析 session id → `{session_id, session_key, source, status, active}`；跟随压缩后的 active 段；400/404/409 |
 | `POST` | `/local/sessions/<key>/stop` | 取消当前 turn；返回是否确有运行中 turn |
 | `POST` | `/local/sessions/<key>/new` | 关闭并重建 Actor；返回新 `session_id` |
+| `POST` | `/local/sessions/<key>/delete` | `{"confirm":true,"dry_run":false}`；在线级联删除，dry-run 免 confirm；有在途工作时 409，删除期间同 key 请求返回 `session_deleting` |
 | `POST` | `/local/approvals/<id>` | `{"decision":"once|session|always|deny"}`；`always` 需第二次 `confirm` |
 
 共同约定：
@@ -210,5 +213,8 @@ M2-01/M2-02 验收对照：
 - Windows 未实现命名管道；Unix socket 构建返回明确错误，请使用 `--listen tcp://127.0.0.1:PORT`。TCP 实现跨平台可用。
 - `server.auto_start` 尚未实现，`serve` 需手动启动。
 - attach 是纯文本 REPL，不是 Bubble Tea TUI；命令仅覆盖上表子集。
-- 本地 API 未提供 session 列表/检索、cron 或 gateway 端点；这些随后续任务增加。
+- 本地 API 已提供 session 状态/消息/新建/停止/删除、只读 resolve、命令面、
+  gateway 事件游标与 SSE 跟随；cron 没有本地 API 端点（使用 `shelton cron`）。
+- 在线删除要求会话 idle 且无在线订阅者；`shelton session delete --online`
+  的完整拒绝矩阵见 [session-lifecycle.md](./session-lifecycle.md)。
 - 审批 `always` 仍只保留在进程内，`approvals` 表/JSONL 审计属于 M2-09。

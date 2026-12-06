@@ -2098,8 +2098,8 @@ GOOS=linux/darwin/windows CGO_ENABLED=0 go build
 > `shelton chat` 在终端里读取一个项目，调用 `terminal`/`read_file` 修复一个测试失败，把“项目使用 Go + 测试命令”写入记忆，并创建一个 `fix-go-test` 技能；重启后新会话能直接使用该记忆与技能。
 
 > Gateway-centric 改造的迁移顺序见 §26.11；v1.2 的变更见 §27；v1.3 的
-> 可靠运营变更见 §28。它们不改变 `PLAN.md` 当前任务的优先级，具体任务
-> 编号由 `PLAN.md` 维护。
+> 可靠运营变更见 §28；v1.4 的会话连续性与统一入口变更见 §30。它们不改变
+> `PLAN.md` 当前任务的优先级，具体任务编号由 `PLAN.md` 维护。
 
 ---
 
@@ -3890,6 +3890,315 @@ agent:
 6. **冲突而非自动迁移**：已绑定 key 请求不同 workspace 返回 409；
    持久值失效 fail closed，绝不静默把历史搬到别处。
 7. **零迁移**：需要新表/列时停止并重新评审。
+
+---
+
+## 30. 架构变更提案：v1.4 会话连续性与统一入口（M8）
+
+> 状态：2026-12-06 经用户确认设计。范围选择 P0+P1 全做；外部渠道内容型
+> 命令仅限私聊；在线删除使用显式 `--online`；会话标题默认确定性回退，
+> 配置 `auxiliary.title` 时再用辅助模型优化。零迁移，schema 保持 v5；
+> 零新增配置键。
+
+### 30.1 目标与边界
+
+**目标**：不改变 Agent 内核与安全默认值，把已有会话能力在所有入口上
+对齐。
+
+- 只读操作不阻塞运行中的 `serve`。
+- attach、ACP、Web chat 与外部 gateway 共享同一命令语义。
+- 补齐会话恢复、模型切换、技能重载与在线删除。
+- 外部渠道按聊天类型收敛内容暴露。
+- 提供 gateway 事件的只读 SSE 流。
+- 为交互会话生成稳定标题，改善会话列表可读性。
+
+**边界**：
+
+- 不增加渠道、Provider、工具或 MCP 能力。
+- 不新增表、列、索引或迁移，不新增配置键。
+- 不改变审批、硬黑名单、gateway 默认拒绝、路径约束与密钥处理。
+- 不实现运行中删除、带订阅者删除、排队消息持久化或轮次间后台压缩。
+
+### 30.2 版本约束与兼容
+
+- schema 保持 v5；v1.2/v1.3/v1.4 数据库直接互开。
+- 唯一激活的既有配置项是 `auxiliary.title`；其余功能不需要新配置。
+- Local API 只做加法；`session list/show` 增加可选 `title` 字段。
+- CLI 只做加法：`attach --resume`、`session delete --online`。
+- 行为变化仅三处，必须写入 CHANGELOG 与 limitations：
+  1. `session search` 在 serve 运行时只读可用；
+  2. 外部群聊拒绝 `/memory`、`/skills`、`/skills reload`、`/model`；
+  3. 在线删除仅在显式 `--online` 时使用。
+- v1.3 二进制可打开 v1.4 profile：忽略标题元数据；回滚无需删除配置键。
+
+### 30.3 只读会话检索
+
+`SessionSearchCLI` 改为只读路径，与 `session list/show` 一致：
+
+- `config.Load`（不做完整校验，provider 密钥临时缺失不影响检索）；
+- `sqlite.OpenReadOnly`（`mode=ro` + `query_only`）；
+- 不取 profile 锁、不调用 `EnsureDirs`、不写数据库。
+
+查询语义、FTS/trigram/LIKE 路由、过滤、游标、排序、`--json` 与退出码
+不变。serve 持锁期间可直接搜索；数据库损坏仍 fail-closed。
+
+### 30.4 统一命令面与 attach 恢复
+
+#### 30.4.1 会话解析端点
+
+```http
+GET /local/sessions/resolve?session_id=<session-id>
+Authorization: Bearer <token>
+```
+
+- 200：`{session_id, session_key, source, status, active}`；`session_id`
+  为跟随压缩后的 active 段 ID。
+- 404：会话不存在。
+- 409：会话存在但没有可附着的 active binding（已结束或不可恢复）。
+- 400：缺少或非法 `session_id`。
+- 只读：不创建 actor、不创建会话、不写 binding、不产生 turn。
+- 复用 `Store.ShowSession` 的 id/key 解析与 Runtime 的 active 段跟随；
+  session key 必须以渠道前缀开头，因此字面量路径 `resolve` 不会与合法
+  key 冲突。
+
+#### 30.4.2 `attach --resume`
+
+- 新增 `shelton attach --resume <session-id>`，与 `--session` 互斥。
+- 启动时经 resolve 端点解析当前 key，之后沿用既有 SSE、审批、重连与
+  session key 保持逻辑。
+- serve 不可达：提示先启动 `shelton serve`，退出 1。
+- 404/409：退出 1，不创建新会话。
+- attach 仍不打开 SQLite、不取 profile 锁。
+
+#### 30.4.3 `/model`
+
+本地命令面新增 `/model [name]`，attach、ACP、Web chat 与外部私聊继承：
+
+- 无参数：显示当前 session model。
+- 有参数：仅 idle 且无排队；目标必须能通过 `router.Resolve`；重建该
+  session 的 Runner 并重启空闲 Actor，把目标写入当前 active 段的
+  `sessions.model`；下一轮生效。
+- 不重建系统 prompt 快照，不改变历史、fallback 链或工具集。
+- 失败（未知模型、非 idle、重建失败）返回稳定拒绝文本，状态不变。
+- 审计 `session.model.changed`，只含 from/to 模型名与 session id。
+- 实现通过 Runtime per-session 生命周期锁串行化；切换期间新的 Submit
+  返回 conflict，不排队到旧 Actor。
+
+#### 30.4.4 `/skills reload`
+
+- 仅 idle 且无排队；经 `Runner.ReloadPrompt` 重建并持久化 prompt 快照；
+  下一轮生效。
+- 不改变历史、工具集或审批状态；非 idle 返回既有 idle-only 拒绝。
+- 与 turn 通过 per-session 生命周期锁串行化。
+- attach、ACP、Web chat 与外部私聊继承；standalone chat 行为不变。
+
+#### 30.4.5 渠道命令策略
+
+外部渠道按 `content.metadata.chat_type` 收敛；本地、ACP 与 Web chat 不受
+限制：
+
+| 命令 | 本地/ACP/Web | 外部私聊 | 外部群聊 |
+|---|---|---|---|
+| `/new` `/stop` `/status` `/queue` `/approve` `/deny` `/help` | 允许 | 允许 | 允许（现状） |
+| `/compact` | 允许（idle） | 允许（idle） | 允许（idle） |
+| `/skills` | 允许 | 允许 | 拒绝 private-only |
+| `/memory` | 允许 | 允许 | 拒绝 private-only |
+| `/skills reload` | 允许（idle） | 允许（idle） | 拒绝 private-only |
+| `/model` | 允许（切换需 idle） | 允许（切换需 idle） | 拒绝 private-only |
+| `/resume` | 仅 standalone chat | — | — |
+
+判定在共享 `localCommandPlane` handler 内执行，不信任渠道自报身份。
+`/resume` 不进入 attach 命令面；attach 用启动参数 `--resume` 恢复。
+
+#### 30.4.6 继承关系
+
+- ACP 与 Web chat 在控制面开启时已把所有斜杠命令转发到
+  `POST /local/sessions/{key}/commands`，新增 handler 自动继承。
+- 外部 gateway 控制面开启时共享同一 `localCommandPlane`，策略统一生效；
+  控制面关闭时的 legacy Router 行为不变（仍不提供这些命令）。
+- standalone chat 继续使用自己的命令实现，语义保持一致。
+
+### 30.5 在线安全删除
+
+#### 30.5.1 端点
+
+```http
+POST /local/sessions/{key}/delete
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"confirm": true, "dry_run": false}
+```
+
+- serve 运行期间始终可用，不依赖 gateway 控制面开关。
+- `dry_run=true`：调用既有 `PreviewSessionDelete`，零写入，返回同一
+  结构；不需要 `confirm`。
+- 真实删除要求 `confirm=true`；`--yes` 由 CLI 负责。
+- 200：`{deleted, dry_run, counts, session_ids}`；计数与离线删除一致。
+
+#### 30.5.2 前置条件与生命周期
+
+全部满足才执行：
+
+- actor 不存在或 idle；
+- 无排队消息；
+- 无 SSE 订阅者（attach/ACP/Web 连接期间拒绝）；
+- 无 pending approval；
+- 无未完成子 Agent 批次；
+- 无非终态 gateway inbox/outbox 行（沿用 store 级联规则）；
+- 该 key 没有正在进行的删除。
+
+执行顺序：
+
+1. Runtime 在 key 状态上标记 `deleting` 并从 session cache 移除 actor；
+2. 新的 Submit/Subscribe/Command 对该 key 返回 `SESSION_DELETING`
+   （HTTP 409 / 结构化错误）；
+3. 调用既有单事务级联删除；
+4. 逐表验证零残留；
+5. 提交后写 `session.deleted` 审计（仅 ID 与计数，无正文）；
+6. 清除标记。
+
+失败时事务回滚、清除标记、惰性重建 actor，返回结构化错误，不留半删
+状态。删除完成后，同一 key 的下一条消息创建全新会话。
+
+#### 30.5.3 CLI
+
+- `shelton session delete <session-id|key> --online [--dry-run] [--json]`：
+  - 经配置的本地 API 地址（Unix socket 或回环 TCP + token 文件）调用
+    端点；id → key 使用只读 `session show` 解析；
+  - `--dry-run` 不需要 `--yes`；真实删除仍要求 `--yes`；
+  - serve 未运行时提示改用离线模式。
+- 不带 `--online` 保持离线行为：取独占 profile 锁，serve 运行中失败并
+  提示停止 serve 或使用 `--online`。
+- 不自动路由，避免误删运行中的会话。
+
+### 30.6 Gateway 事件 SSE（P1）
+
+```http
+GET /local/gateway/events/stream?session=<key>&cursor=evt_<seq>
+Authorization: Bearer <token>
+Accept: text/event-stream
+```
+
+- 仅控制面开启时注册；关闭时 404。
+- 先经既有 `EventCursor` 回放游标之后的事件，再增量跟随；内部每
+  500ms–1s 轮询一页（最多 100 条）。
+- 投影与 REST 完全一致：`seq/event_id/type/channel/session_key/summary/
+  created_at`；不含 principal、inbox/outbox id、payload、附件或正文。
+- `id: <seq>`、`event: gateway.event`，data 为 JSON；每 15 秒发送
+  `: heartbeat` 注释。
+- 游标被裁剪或超前时发送 `event: reset`，data 含 `oldest_seq/latest_seq`。
+- 支持 `Last-Event-ID`，query `cursor` 优先。
+- 只读、零写入；并发连接上限 16，超过返回 429；请求取消或 serve 关闭
+  时连接结束。
+
+### 30.7 自动会话标题（P1）
+
+**生成**
+
+- 触发：交互会话第一次成功产生最终 assistant 文本后；仅 `SourceCLI`
+  （覆盖 CLI/ACP/Web/gateway 附着会话），排除 cron/subagent。
+- 已存在非空 `conversations.metadata["title"]` 时绝不覆盖。
+- `auxiliary.title` 已配置：取首条 user 与首条 assistant 文本（各截断
+  2 KiB，复用既有清洗），调用辅助模型，要求单行 ≤40 rune；15 秒超时、
+  不重试。
+- 未配置或调用失败：确定性回退——首条 user 消息第一行，去控制字符，
+  截断 40 rune；为空则跳过。
+- 模型输出清洗：去换行/控制字符/引号，上限 60 rune；非法输出回退。
+- 异步、每 conversation 单飞、best-effort；失败只记日志，不影响 turn。
+- turn 以 `budget_exceeded` 结束时跳过，避免预算越界后继续调用。
+- 若发生模型调用，usage 记入该会话（辅助 provider/model 定价），成本
+  可见并计入后续 conversation 预算；未定价模型沿用 `budget.cost_unknown`
+  语义。
+
+**存储与展示**
+
+- 写入 `conversations.metadata["title"]`，零迁移。
+- `session list` 增加 title（文本列与 `--json` 字段）；`session show`
+  增加 `title` 行/字段；Dashboard sessions 表增加标题列。
+- v1.3 二进制忽略该元数据，不影响互开。
+
+### 30.8 数据、配置与 API 汇总
+
+| 项目 | v1.4 变化 |
+|---|---|
+| schema | 保持 v5 |
+| 表/列/索引 | 无新增 |
+| 持久化扩展 | `conversations.metadata["title"]` |
+| 配置 | 无新增键；激活既有 `auxiliary.title` |
+| Local API | `GET /local/sessions/resolve`、`POST /local/sessions/{key}/delete`、`GET /local/gateway/events/stream`；两个新命令 |
+| CLI | `attach --resume`、`session delete --online`；`session list/show` 增加 title |
+
+### 30.9 安全模型
+
+- 新端点全部继承 Local API Bearer 认证，只监听既有 Unix socket 或回环
+  TCP；不扩大网络暴露面。
+- 在线删除是破坏性操作：端点要求 `confirm=true`，CLI 要求 `--yes`；
+  有活跃 turn、订阅者、审批或非终态队列时整体拒绝；提交后写无正文审计。
+- 外部渠道内容型命令仅私聊可用；群聊拒绝不泄漏记忆、技能或模型配置。
+- SSE 只输出固定观测投影，不含正文、principal 或队列 payload。
+- 标题生成与压缩摘要同属辅助模型信任边界：对话内容会发送到配置的
+  `auxiliary.title` Provider；未配置时不产生模型调用。
+- 所有命令输出继续按既有 64 KiB 清洗/截断规则投递。
+
+### 30.10 验收标准
+
+1. serve 持锁时 `session search` 返回结果，且不产生数据库写入。
+2. `attach --resume` 能解析压缩后的 active 子段并继续对话；未知 id 不
+   创建会话；serve 不可达时明确报错。
+3. `/model`：运行中拒绝；空闲切换后下一次 provider 请求使用新模型；
+   serve 重启后仍生效；未知模型拒绝；切换失败不改变原状态。
+4. `/skills reload`：空闲重建快照并在下一轮 prompt 生效；运行中拒绝。
+5. 外部群聊 `/memory`、`/skills`、`/skills reload`、`/model` 被拒绝；
+   外部私聊、本地、ACP 与 Web chat 允许。
+6. 在线删除：dry-run 零写入；真实删除后 transcript/FTS/绑定/usage 等
+   按 §28.3.2 级联清零，审计只含计数；运行中/有订阅/非终态队列时 409
+   且无副作用；删除后新消息创建新会话。
+7. Gateway SSE：实时事件可达、游标回放、裁剪 reset、未认证 401、控制面
+   关闭 404、serve 关闭时连接结束；投影无正文。
+8. 标题：首次成功 turn 生成一次；第二次 turn 不重复；未配置
+   `auxiliary.title` 时确定性回退；预算越界跳过；标题出现在
+   `session list/show` 与 Dashboard。
+9. 零迁移：schema 仍 v5；无新表/列；`doctor` 无 error；v1.3 二进制对
+   v1.4 profile 的 `doctor`/`session search`/`backup` 通过，v1.4 `restore`
+   后数据仍可检索。
+10. 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不回归；
+    `make check`、未缓存全量 `-race`、`make m8-gate`、15s soak、安全语料
+    与 Markdown 检查通过；无已知 P0。
+
+### 30.11 非目标
+
+- 新渠道、Provider、工具（含 web search/fetch）、多模态。
+- HTTP/SSE MCP、MCP resources/prompts、MCP 热刷新。
+- 子 Agent 深度 >1、层级编排。
+- PTY/终端会话持久化、session 内 `cd`。
+- legacy gateway 路径删除。
+- 排队消息持久化（需要新表，违反零迁移）。
+- 在线会话内消息编辑、运行中删除、带活跃订阅者的删除。
+- 轮次间后台压缩：`context.gateway_threshold` 默认 0.85，而 preflight
+  0.50 已在模型调用前压缩，0.85 实际不可达；要启用必须先定义新语义，
+  留 v1.5 评估。
+- `server.auto_start`、daemon 管理、Windows 命名管道、Prometheus
+  server/OTel、多租户/RBAC。
+- 任何新配置键、新表或新迁移。
+
+### 30.12 决策记录
+
+1. **只读优先**：检索与列表不取 profile 锁、不写库，serve 常驻期间也能
+   使用；破坏性操作仍走显式路径。
+2. **统一命令面而非复制实现**：attach/ACP/Web/gateway 共享
+   `localCommandPlane`，避免入口语义漂移。
+3. **模型切换写回 active 段**：只有 `sessions.model` 持久化后，serve 重启
+   与压缩段跟随才能保持一致；不新增表。
+4. **在线删除显式 `--online`**：不为“方便”自动切换删除路径；误删不可
+   恢复，保持操作者显式意图。
+5. **群聊私聊分级**：内容型命令只对私聊开放，复用已有 `chat_type`
+   元数据，不引入新授权模型。
+6. **标题零配置可用**：确定性回退保证未配置辅助模型时也有标题；辅助
+   模型只是优化，且每会话最多一次调用。
+7. **零迁移、零新配置键**：需要新表/列或新键时停止并重新评审。
+8. **不启用 gateway_threshold 后台压缩**：现有 preflight 阈值已覆盖压缩
+   时机，激活一个不可达阈值只会制造误导；留待重新定义语义。
 
 ---
 

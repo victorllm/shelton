@@ -323,30 +323,46 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 	result.SessionID = sessionID
-	if !resumed {
-		if session, sessionErr := store.GetSession(ctx, sessionID); sessionErr == nil {
+	conversationID := ""
+	if session, sessionErr := store.GetSession(ctx, sessionID); sessionErr == nil {
+		conversationID = session.ConversationID
+		if !resumed {
 			audit.SessionStarted(session)
 		}
 	}
+	titleTarget, err := factory.AuxiliaryTarget(router, cfg.Auxiliary["title"])
+	if err != nil {
+		return result, model.WrapError(model.CodeInvalidInput, "app.chat.auxiliary", err)
+	}
+	titles := newTitleGenerator(titleGeneratorOptions{
+		Store:      store,
+		Target:     titleTarget,
+		Logger:     logger,
+		Budgets:    budgetCounters,
+		CostCapUSD: cfg.Agent.MaxCostPerSessionUSD,
+	})
+	defer titles.Close()
 	runtime := &chatRuntime{
-		runner:    runner,
-		store:     store,
-		events:    events,
-		audit:     audit,
-		skills:    skills,
-		memories:  memories,
-		subagents: subagents,
-		broker:    approvals,
-		commands:  command.Default(),
-		newRunner: buildRunner,
-		logger:    logger,
-		sessionID: sessionID,
-		modelSpec: cfg.Model.Default,
-		in:        in,
-		out:       out,
-		errOut:    errOut,
-		forceTTY:  opts.forceTTY,
-		queueMode: cfg.Agent.InterruptBehavior == "queue",
+		runner:         runner,
+		store:          store,
+		events:         events,
+		audit:          audit,
+		skills:         skills,
+		memories:       memories,
+		subagents:      subagents,
+		broker:         approvals,
+		commands:       command.Default(),
+		newRunner:      buildRunner,
+		logger:         logger,
+		sessionID:      sessionID,
+		conversationID: conversationID,
+		titles:         titles,
+		modelSpec:      cfg.Model.Default,
+		in:             in,
+		out:            out,
+		errOut:         errOut,
+		forceTTY:       opts.forceTTY,
+		queueMode:      cfg.Agent.InterruptBehavior == "queue",
 	}
 	if cfg.Gateway.ControlPlane.Enabled {
 		plane, err := newChatCommandPlane(runtime, cfg.Gateway.ControlPlane.Limits)
@@ -377,12 +393,16 @@ type chatRuntime struct {
 	newRunner func(modelSpec string) (*agent.Runner, error)
 	logger    *slog.Logger
 	sessionID string
-	modelSpec string
-	in        io.Reader
-	out       io.Writer
-	errOut    io.Writer
-	forceTTY  bool
-	queueMode bool
+	// conversationID and titles drive automatic session titles for the
+	// standalone chat session.
+	conversationID string
+	titles         *titleGenerator
+	modelSpec      string
+	in             io.Reader
+	out            io.Writer
+	errOut         io.Writer
+	forceTTY       bool
+	queueMode      bool
 	// controlPlane, when set, routes slash commands through the embedded
 	// gateway command service instead of the legacy client-side switch.
 	controlPlane *chatCommandPlane

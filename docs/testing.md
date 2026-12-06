@@ -89,6 +89,9 @@ make m6-gate
 # M7/v1.3 集成门禁：预算/指标/会话删除/零迁移 + v1.2.2 互开
 make m7-gate
 
+# M8/v1.4 集成门禁：在线检索/命令面/在线删除/SSE/标题 + v1.3 互开
+make m8-gate
+
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 
@@ -242,7 +245,7 @@ OpenAI-compatible provider 与 headless Chrome（DevTools pipe），默认 skip�
 
 ```bash
 go test ./internal/gateway -run 'TestEventCursor' -count=1 -v
-go test ./internal/localapi -run 'TestGatewayEvents' -count=1 -v
+go test ./internal/localapi -run 'TestGatewayEvent' -count=1 -v
 go test ./internal/app -run 'TestLocalGatewayEvents' -count=1 -v
 ```
 
@@ -250,6 +253,12 @@ go test ./internal/app -run 'TestLocalGatewayEvents' -count=1 -v
 开始、裁剪/超前 cursor/空投影的 `Reset`、非法 cursor→400、limit/会话校验、
 bearer 认证、控制面关闭时 404，以及真实 store 上的投影脱敏（响应不含
 principal/inbox/outbox/payload 与具体敏感 id）。
+
+SSE 跟随（`/local/gateway/events/stream`）单独覆盖：首帧回放与 `reset` 帧、
+`id`/`event`/`data` 帧格式、`Last-Event-ID` 归一化与 query `cursor` 优先、
+500ms 跟随新事件、`has_more` 积压续读、并发 16 连接上限→429、请求上下文取消
+时处理函数返回、控制面关闭 404、真实 store 上回放/跟随/裁剪 reset 与投影
+脱敏。
 
 ### 3.11 M6 集成门禁与零迁移
 
@@ -293,6 +302,51 @@ go test ./cmd/shelton -run '^TestM7GateDemo$' -count=1 -v -timeout 20m
 `session search` 与 `backup`，当前二进制再 `restore` 并复核消息可见；无 tag
 时明确 SKIPPED。详见 [v1.3-release-checklist.md](./v1.3-release-checklist.md)。
 
+### 3.13 自动会话标题与零迁移
+
+```bash
+go test ./internal/app -run 'TestTitle|TestChatWritesAutomaticTitle|TestRuntimeWritesAutomaticTitle' -count=1 -v
+go test ./internal/store/sqlite -run 'TestSetConversationTitle|TestConversationOpeningTexts|TestTitleMetadata' -count=1 -v
+```
+
+覆盖每个 conversation 首次成功 turn 后只写一次标题（第二次 schedule 不覆盖）、
+`auxiliary.title` 模型输出清洗/usage/定价、模型失败与空输出回退确定性标题、
+已有标题零调用、cron/subagent 跳过、并发单飞与 Close 后 schedule no-op、
+未定价且启用成本上限时的 `budget.cost_unknown` 事件、standalone chat 与真实
+Runtime 端到端、`budget_exceeded` 跳过，以及 `ConversationOpeningTexts` 跨
+压缩段取首条 user/assistant 文本；store 测试同时验证 metadata 标题不改变
+schema（仍 v5），旧 `conversations.title` 列不被覆盖，且
+`ListSessions`/`ListSessionSummaries`/`ShowSession` 优先返回 metadata 标题。
+
+### 3.14 M8 集成门禁与零迁移
+
+```bash
+make m8-gate
+# 只跑 demo：
+go test ./cmd/shelton -run '^TestM8GateDemo$' -count=1 -v -timeout 20m
+```
+
+`TestM8GateDemo` 用真实二进制启动回环 TCP `serve`（bearer token 写在
+`<home>/run/api.token`，控制面开启）与 Webhook gateway，由脚本化 provider
+和签名回调驱动：`serve` 持锁时 `session search`/`session list` 可用；
+`attach --resume` 按 session id 恢复并经共享命令面执行 `/status`、
+`/model`（显示/切换/下一轮 provider 实际收到新模型）、`/skills reload` 与
+只读 `/memory`；重启 `serve` 后 `/model` 切换仍持久化。群聊路由对
+`/memory`、`/skills`、`/skills reload`、`/model` 返回私聊限制提示，私聊
+路由正常执行。在线删除先 `dry_run`（搜索仍有命中），在存在 SSE 订阅者时
+返回 409，关闭订阅后真实级联删除，搜索归零，新消息创建新 session id。
+Gateway 事件 SSE 验证匿名 401、回放、REST 游标续接、实时跟随与超前游标
+`reset`，投影不含正文。自动标题在首次 turn 后出现在 `session list`、
+`session show` 与 Dashboard `conversation_title`，第二轮不覆盖。最后校验
+审计含 `session.model.changed`/`session.deleted` 且不含 prompt 正文，
+`doctor` 报告 schema 仍为 5。
+
+`scripts/m8-gate.sh` 在有 `v1.3.0` tag 时构建该版本二进制并运行
+`TestM8VersionInterop`：v1.3 对 v1.4 profile 执行 `doctor`（schema 5）、
+`session search`、`session list` 与 `backup`，当前二进制再 `restore` 并
+复核消息可见；无 tag 时明确 SKIPPED。详见
+[v1.4-release-checklist.md](./v1.4-release-checklist.md)。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
@@ -306,6 +360,7 @@ go test ./cmd/shelton -run '^TestM7GateDemo$' -count=1 -v -timeout 20m
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
 | M6/v1.2 集成门禁 | `make m6-gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
 | M7/v1.3 集成门禁 | `make m7-gate`；v1.2.2 互开子项需要本地 `v1.2.2` tag，否则 SKIPPED |
+| M8/v1.4 集成门禁 | `make m8-gate`；v1.3 互开子项需要本地 `v1.3.0` tag，否则 SKIPPED |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |

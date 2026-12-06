@@ -176,9 +176,18 @@ auxiliary:
 保留的辅助任务名：`compression`、`title`、`curator`。未知任务名会导致配置错误。
 
 - `compression`：上下文压缩摘要（已接入 Runner）；
-- `title`：预留给会话标题；
+- `title`：自动会话标题（v1.4）；未配置时用首条用户消息的确定性标题；
 - `curator`：Curator 的可选模型审查（`shelton curator review --session` 和
   serve 的空闲审查）。
+
+自动会话标题在每个 conversation 首次成功交互 turn 后异步生成一次（15 秒
+超时、不重试，按 conversation 单飞），失败只记日志并回退到确定性标题；
+`budget_exceeded` 的 turn 不生成。标题写回
+`conversations.metadata["title"]`，已有标题永不覆盖，cron/subagent 会话不生成。
+模型输出经清洗后限制为单行 40 rune，调用产生的 usage 记入同一会话并按实际
+服务的辅助模型计费；未定价且启用了成本上限时记录 `budget.cost_unknown`。
+`shelton session list/show` 与 Dashboard 优先展示该标题，旧
+`conversations.title` 列作为回退。零迁移。
 
 每个辅助任务可设置 `provider`/`model`/`fallbacks`，也支持 `base_url` 与
 `api_key_env` 覆盖单个任务。辅助路由只影响该任务，不改变主会话模型。

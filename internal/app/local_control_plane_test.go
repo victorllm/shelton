@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"shelton/internal/approval"
+	"shelton/internal/command"
 	"shelton/internal/gateway"
 	"shelton/internal/localapi"
 	"shelton/internal/session"
@@ -174,7 +175,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 		"Shelton commands:",
 		"/approve",
 		"/queue",
-		"/model, /resume and /skills reload are only available in standalone chat.",
+		"/resume is only available in standalone chat.",
 	} {
 		if !strings.Contains(help.Text, want) {
 			t.Errorf("/help text = %q, want substring %q", help.Text, want)
@@ -212,13 +213,13 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 		t.Errorf("unknown command text = %q", unknown.Text)
 	}
 
-	unsupported, err := plane.Command(ctx, key, "/model", false)
+	model, err := plane.Command(ctx, key, "/model", false)
 	if err != nil {
 		t.Fatalf("Command(/model) error = %v", err)
 	}
-	if unsupported.Outcome != localapi.CommandOutcomeRejected ||
-		unsupported.Rejection != "unsupported" {
-		t.Fatalf("/model response = %#v", unsupported)
+	if model.Outcome != localapi.CommandOutcomeHandled || model.Name != "model" ||
+		!strings.HasPrefix(model.Text, "model: ") {
+		t.Fatalf("/model response = %#v", model)
 	}
 
 	noApproval, err := plane.Command(ctx, key, "/approve", false)
@@ -579,10 +580,10 @@ func TestChatControlPlaneSequentialCommands(t *testing.T) {
 	}
 }
 
-// TestLocalCommandPlaneReadOnlyAndCompactCommands covers the M7-05 handlers at
-// the plane level: /skills and /memory render the same summaries as standalone
-// chat, /skills reload stays standalone-only, and /compact creates a child
-// segment and reports the new session id.
+// TestLocalCommandPlaneReadOnlyAndCompactCommands covers the control-plane
+// handlers at the plane level: /skills and /memory render the same summaries as
+// standalone chat, /skills reload rebuilds the frozen snapshot, and /compact
+// creates a child segment and reports the new session id.
 func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	home := t.TempDir()
 	fake := newFakeChatServer(t)
@@ -618,7 +619,8 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 		t.Fatalf("Command(/skills reload) error = %v", err)
 	}
 	if reload.Outcome != localapi.CommandOutcomeHandled ||
-		!strings.Contains(reload.Text, "only available in standalone chat") {
+		!strings.Contains(reload.Text, "skills reloaded") ||
+		!strings.Contains(reload.Text, "attach-helper") {
 		t.Fatalf("/skills reload response = %#v", reload)
 	}
 	if len(fake.captured()) != 0 {
@@ -690,6 +692,201 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	}
 	if got := len(fake.captured()); got != 3 {
 		t.Errorf("provider requests = %d, want 2 turns + 1 summary", got)
+	}
+}
+
+// TestLocalCommandPlaneModelSwitch verifies /model display, a persisted
+// switch on the active segment, rejection of an invalid target without state
+// change, and that the next turn actually uses the new model.
+func TestLocalCommandPlaneModelSwitch(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeControlPlaneCommandConfig(t, home, fake.URL)
+
+	runtime := openTestRuntime(t, home)
+	plane, err := newLocalCommandPlane(runtime)
+	if err != nil {
+		t.Fatalf("newLocalCommandPlane() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := runtimeTestKey
+
+	show, err := plane.Command(ctx, key, "/model", false)
+	if err != nil {
+		t.Fatalf("Command(/model) error = %v", err)
+	}
+	if show.Outcome != localapi.CommandOutcomeHandled || show.Text != "model: local/test-model" {
+		t.Fatalf("/model response = %#v", show)
+	}
+
+	switched, err := plane.Command(ctx, key, "/model local/other-model", false)
+	if err != nil {
+		t.Fatalf("Command(/model switch) error = %v", err)
+	}
+	if switched.Outcome != localapi.CommandOutcomeHandled ||
+		switched.Text != "model: local/other-model" {
+		t.Fatalf("/model switch response = %#v", switched)
+	}
+	managed := runtime.lookupSession(key)
+	if managed == nil {
+		t.Fatal("runtime has no managed session")
+	}
+	if got := managed.currentModel(); got != "local/other-model" {
+		t.Errorf("runtime model = %q, want local/other-model", got)
+	}
+	stored, err := runtime.store.GetSession(ctx, managed.actor.SessionID())
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if stored.Model != "local/other-model" {
+		t.Errorf("persisted model = %q, want local/other-model", stored.Model)
+	}
+
+	invalid, err := plane.Command(ctx, key, "/model local/", false)
+	if err != nil {
+		t.Fatalf("Command(invalid /model) error = %v", err)
+	}
+	if invalid.Outcome != localapi.CommandOutcomeHandled ||
+		!strings.Contains(invalid.Text, "cannot switch model") {
+		t.Fatalf("invalid /model response = %#v", invalid)
+	}
+	if got := managed.currentModel(); got != "local/other-model" {
+		t.Errorf("model after rejection = %q, want local/other-model", got)
+	}
+	stored, err = runtime.store.GetSession(ctx, managed.actor.SessionID())
+	if err != nil {
+		t.Fatalf("GetSession() after rejection error = %v", err)
+	}
+	if stored.Model != "local/other-model" {
+		t.Errorf("persisted model after rejection = %q", stored.Model)
+	}
+
+	if _, err := plane.Command(ctx, key, "hello after switch", false); err != nil {
+		t.Fatalf("Command(message) error = %v", err)
+	}
+	waitProviderRequestsAndIdle(t, runtime, key, fake, 1, 15*time.Second)
+	models := fake.capturedModels()
+	if len(models) != 1 || models[0] != "other-model" {
+		t.Errorf("provider models = %v, want [other-model]", models)
+	}
+}
+
+// TestModelSwitchPersistsAcrossRuntimeRestart switches the model on the active
+// segment, restarts the runtime, and verifies both the display and the next
+// provider request use the persisted choice.
+func TestModelSwitchPersistsAcrossRuntimeRestart(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeControlPlaneCommandConfig(t, home, fake.URL)
+	key := runtimeTestKey
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	first, err := OpenRuntime(ctx, RuntimeOptions{Home: home, Version: "test"})
+	if err != nil {
+		t.Fatalf("OpenRuntime(first) error = %v", err)
+	}
+	firstPlane, err := newLocalCommandPlane(first)
+	if err != nil {
+		_ = first.Close()
+		t.Fatalf("newLocalCommandPlane(first) error = %v", err)
+	}
+	switched, err := firstPlane.Command(ctx, key, "/model local/other-model", false)
+	if err != nil {
+		_ = first.Close()
+		t.Fatalf("Command(/model switch) error = %v", err)
+	}
+	if switched.Outcome != localapi.CommandOutcomeHandled ||
+		switched.Text != "model: local/other-model" {
+		_ = first.Close()
+		t.Fatalf("/model switch response = %#v", switched)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("first runtime Close() error = %v", err)
+	}
+
+	second, err := OpenRuntime(ctx, RuntimeOptions{Home: home, Version: "test"})
+	if err != nil {
+		t.Fatalf("OpenRuntime(second) error = %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	secondPlane, err := newLocalCommandPlane(second)
+	if err != nil {
+		t.Fatalf("newLocalCommandPlane(second) error = %v", err)
+	}
+	show, err := secondPlane.Command(ctx, key, "/model", false)
+	if err != nil {
+		t.Fatalf("Command(/model after restart) error = %v", err)
+	}
+	if show.Outcome != localapi.CommandOutcomeHandled ||
+		show.Text != "model: local/other-model" {
+		t.Fatalf("/model after restart = %#v", show)
+	}
+
+	if _, err := secondPlane.Command(ctx, key, "hello after restart", false); err != nil {
+		t.Fatalf("Command(message after restart) error = %v", err)
+	}
+	waitProviderRequestsAndIdle(t, second, key, fake, 1, 15*time.Second)
+	models := fake.capturedModels()
+	if len(models) != 1 || models[0] != "other-model" {
+		t.Errorf("provider models after restart = %v, want [other-model]", models)
+	}
+}
+
+// TestPrivateOnlyCommandPolicy checks the channel gate used by /model,
+// /skills, /skills reload and /memory: local/ACP/Web events pass, external
+// private chats pass, and every other external shape fails closed.
+func TestPrivateOnlyCommandPolicy(t *testing.T) {
+	tests := []struct {
+		name     string
+		kind     gateway.ChannelKind
+		metadata string
+		want     bool
+	}{
+		{name: "local", kind: gateway.ChannelLocal, want: true},
+		{name: "external private", kind: gateway.ChannelExternal,
+			metadata: `{"chat_type":"private"}`, want: true},
+		{name: "external group", kind: gateway.ChannelExternal,
+			metadata: `{"chat_type":"group"}`, want: false},
+		{name: "external channel", kind: gateway.ChannelExternal,
+			metadata: `{"chat_type":"channel"}`, want: false},
+		{name: "external missing metadata", kind: gateway.ChannelExternal, want: false},
+		{name: "external malformed metadata", kind: gateway.ChannelExternal,
+			metadata: `{"chat_type":`, want: false},
+		{name: "internal", kind: gateway.ChannelInternal, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := gateway.CommandRequest{Envelope: gateway.Envelope{
+				Origin:  gateway.Origin{ChannelKind: test.kind},
+				Content: gateway.Content{Metadata: json.RawMessage(test.metadata)},
+			}}
+			if got := privateOnlyAllowed(request); got != test.want {
+				t.Errorf("privateOnlyAllowed() = %v, want %v", got, test.want)
+			}
+		})
+	}
+
+	// Each content-bearing handler must refuse a group request before it
+	// touches runtime state; a nil plane therefore must not panic.
+	group := gateway.CommandRequest{Envelope: gateway.Envelope{
+		Origin:  gateway.Origin{ChannelKind: gateway.ChannelExternal},
+		Content: gateway.Content{Metadata: json.RawMessage(`{"chat_type":"group"}`)},
+	}}
+	handlers := map[string]func(context.Context, gateway.CommandRequest, command.Invocation) (string, error){
+		"skills": (&localCommandPlane{}).handleSkills,
+		"memory": (&localCommandPlane{}).handleMemory,
+		"model":  (&localCommandPlane{}).handleModel,
+	}
+	for name, handler := range handlers {
+		text, err := handler(context.Background(), group, command.Invocation{Args: []string{"reload"}})
+		if err != nil {
+			t.Errorf("%s handler error = %v", name, err)
+		}
+		if !strings.Contains(text, "only available in private chats") {
+			t.Errorf("%s group text = %q", name, text)
+		}
 	}
 }
 
@@ -846,6 +1043,19 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 	}
 	waitForOutput(t, &out, "alpha attach memory", 10*time.Second)
 
+	if _, err := io.WriteString(writer, "/skills reload\n"); err != nil {
+		t.Fatalf("write /skills reload: %v", err)
+	}
+	waitForOutput(t, &out, "skills reloaded", 10*time.Second)
+	if _, err := io.WriteString(writer, "/model\n"); err != nil {
+		t.Fatalf("write /model: %v", err)
+	}
+	waitForOutput(t, &out, "model: local/test-model", 10*time.Second)
+	if _, err := io.WriteString(writer, "/model local/other-model\n"); err != nil {
+		t.Fatalf("write /model switch: %v", err)
+	}
+	waitForOutput(t, &out, "model: local/other-model", 10*time.Second)
+
 	// Hold the third turn open so the shared idle check sees a running actor.
 	fake.hold()
 	if _, err := io.WriteString(writer, "blocked turn\n"); err != nil {
@@ -856,6 +1066,15 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 		t.Fatalf("write busy /compact: %v", err)
 	}
 	waitForOutput(t, &errOut, "The session is busy. Send /stop before /compact.",
+		10*time.Second)
+	if _, err := io.WriteString(writer, "/skills reload\n"); err != nil {
+		t.Fatalf("write busy /skills reload: %v", err)
+	}
+	waitForOutput(t, &out, "cannot reload skills:", 10*time.Second)
+	if _, err := io.WriteString(writer, "/model local/other-model\n"); err != nil {
+		t.Fatalf("write busy /model: %v", err)
+	}
+	waitForOutput(t, &errOut, "The session is busy. Send /stop before /model.",
 		10*time.Second)
 	fake.release()
 	waitForOutput(t, &out, "reply-3", 15*time.Second)

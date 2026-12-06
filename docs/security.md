@@ -150,6 +150,15 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
 - 设计上只监听回环地址，公网必须经反向代理 TLS；
 - 密钥至少 16 字节，泄露后立即轮换。
 
+### 6.4 命令隐私边界
+
+- 外部 Telegram/Webhook 会话中，`/memory`、`/skills`、`/skills reload` 与
+  `/model` 只在私聊可用；群聊、频道、缺失或损坏的 chat metadata 一律
+  fail-closed 拒绝，并返回稳定提示。
+- 判定只依据 gateway 规范化后的 `ChannelKind` 与 `chat_type`，不信任消息
+  内容自报的类型；本地、ACP、Web chat 与外部私聊允许这些命令。
+- legacy Router 路径不受 v1.4 策略影响；控制面关闭时回到旧行为。
+
 ## 7. 本地 API
 
 - Unix socket：目录 0700、socket 0600；
@@ -162,7 +171,14 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
   枚举/渠道名/build 信息，不含 session key、principal、chat id 或正文；
 - `POST /local/sessions/{key}/commands` 与其余 `/local/*` 同样要求 bearer，
   并经已验证的 local principal 与 command service；它不绕过审批或 hard
-  blacklist。
+  blacklist；
+- `GET /local/gateway/events/stream` 继承同一 bearer 认证，只回放既有
+  `gateway_events` 观测投影，不含 principal、队列 id 或 payload；并发上限 16，
+  超出返回 429，不扩大网络暴露面。
+- `POST /local/sessions/{key}/delete` 同样要求 bearer；`dry_run` 零写入，
+  真实删除要求请求体 `confirm`，并在同一事务前检查 idle、无订阅者、无排队、
+  无 pending 审批与无未完成子 Agent；删除期间同 key 请求返回 409
+  `SESSION_DELETING`，不提供强制删除或绕过检查的入口。
 
 ## 8. 执行环境
 
@@ -206,7 +222,13 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
   删除，`retention.prune`/`budget.*`/`session.deleted` 审计只含计数或元数据；
 - `shelton session delete` 在单个事务内级联删除消息/FTS、usage、审批与工具
   审计、绑定、gateway 终态队列与子 Agent 记录；删除不可恢复，审计行不含
-  正文或 prompt，`cron_runs.session_id` 置 NULL 保留运行历史；
+  正文或 prompt，`cron_runs.session_id` 置 NULL 保留运行历史；离线模式要求
+  独占 profile 锁，`--online` 只经本地 API（Unix socket 或 Bearer TCP）执行
+  同一事务，并要求会话 idle、无在线订阅者与在途子 Agent/gateway 工作；
+- 自动会话标题只写本地 `conversations.metadata`，不进入记忆或系统 prompt；
+  配置 `auxiliary.title` 时首条 user/assistant 各最多 2 KiB 会发送给该辅助
+  provider，输出经注入/凭据扫描并截断为单行 ≤40 rune，默认不发起额外网络
+  请求；
 - 不要向消息中写入密钥；数据库不是加密存储。需要保留历史时，删除前先运行
   `shelton backup`。
 

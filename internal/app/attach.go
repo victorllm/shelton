@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -40,6 +41,10 @@ type AttachOptions struct {
 	Version    string
 	// SessionKey defaults to cli:local:default.
 	SessionKey string
+	// ResumeSessionID resolves a persisted session id to its active segment's
+	// key before attaching. It is mutually exclusive with SessionKey and never
+	// creates a session.
+	ResumeSessionID string
 	// Socket overrides the Unix socket path.
 	Socket string
 	// ServerURL selects a TCP endpoint instead of the Unix socket.
@@ -84,20 +89,21 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 		errOut = os.Stderr
 	}
 
-	key := strings.TrimSpace(options.SessionKey)
-	if !strings.Contains(key, ":") {
-		// A bare value is a local user name; the full key keeps the shape
-		// required by design.md §13.2.
+	requestedKey := strings.TrimSpace(options.SessionKey)
+	resumeID := strings.TrimSpace(options.ResumeSessionID)
+	if requestedKey != "" && resumeID != "" {
+		return result, model.NewError(model.CodeInvalidInput, "app.attach",
+			"--session and --resume are mutually exclusive")
+	}
+	key := ""
+	if resumeID == "" {
 		var err error
-		key, err = session.LocalCLIKey(key)
+		key, err = normalizeAttachKey(requestedKey)
 		if err != nil {
 			return result, err
 		}
+		result.SessionKey = key
 	}
-	if err := session.ValidateKey(key); err != nil {
-		return result, err
-	}
-	result.SessionKey = key
 
 	res, err := config.LoadAndValidate(config.Options{
 		Home:       options.Home,
@@ -120,6 +126,21 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 	if healthErr != nil {
 		return result, model.WrapErrorf(model.CodeUnavailable, "app.attach", healthErr,
 			"no running Shelton runtime at %s; start `shelton serve` first", endpoint)
+	}
+
+	if resumeID != "" {
+		resolveCtx, cancelResolve := context.WithTimeout(ctx, attachRequestTimeout)
+		resolved, resolveErr := client.ResolveSession(resolveCtx, resumeID)
+		cancelResolve()
+		if resolveErr != nil {
+			return result, resumeAttachError(resumeID, resolveErr)
+		}
+		key = strings.TrimSpace(resolved.SessionKey)
+		if err := session.ValidateKey(key); err != nil {
+			return result, model.WrapErrorf(model.CodeConflict, "app.attach", err,
+				"session %q resolved to an unusable binding", resumeID)
+		}
+		result.SessionKey = key
 	}
 
 	stream, err := client.Subscribe(ctx, key)
@@ -160,6 +181,43 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 	result, runErr := runtime.run(ctx)
 	runtime.closeStream()
 	return result, runErr
+}
+
+// normalizeAttachKey applies the CLI default and validates the key shape.
+func normalizeAttachKey(requested string) (string, error) {
+	key := strings.TrimSpace(requested)
+	if !strings.Contains(key, ":") {
+		// A bare value is a local user name; the full key keeps the shape
+		// required by design.md §13.2.
+		normalized, err := session.LocalCLIKey(key)
+		if err != nil {
+			return "", err
+		}
+		key = normalized
+	}
+	if err := session.ValidateKey(key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// resumeAttachError turns a resolve failure into guidance the CLI can print.
+// A missing session and a non-attachable session are terminal: retrying the
+// same identifier will not help.
+func resumeAttachError(identifier string, err error) error {
+	var apiErr *localapi.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusNotFound:
+			return model.WrapErrorf(model.CodeNotFound, "app.attach", err,
+				"no persisted session matches %q; run `shelton session list` to find one", identifier)
+		case http.StatusConflict:
+			return model.WrapErrorf(model.CodeConflict, "app.attach", err,
+				"session %q cannot be attached", identifier)
+		}
+	}
+	return model.WrapErrorf(model.CodeUnavailable, "app.attach", err,
+		"resolve session %q", identifier)
 }
 
 func attachClient(options AttachOptions, res *config.Result) (*localapi.Client, string, error) {
@@ -737,10 +795,14 @@ func writeAttachHelp(w io.Writer) {
   /approve <id> [session|always|confirm]
                             Approve a pending command
   /deny <id>                Deny a pending command
+  /model [name]             Show or switch the session model (idle)
+  /skills [reload]          List skills or rebuild the prompt snapshot (idle)
+  /memory                   Show memory usage
+  /compact                  Compact the conversation (idle)
   /<skill> [args]           Invoke a skill
   /exit                     Disconnect
 
-/compact, /skills and /memory require the gateway control plane.
-/model and /resume are only available in standalone chat.
+/model, /skills, /memory and /compact require the gateway control plane.
+/resume is available as the `+"`attach --resume <id>`"+` launch flag.
 `)
 }

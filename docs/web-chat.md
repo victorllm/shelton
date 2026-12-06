@@ -76,6 +76,11 @@ POST /local/sessions/{key}/commands
 运行中再次发送普通消息时，客户端要求勾选 “Queue while a turn is running”
 或先 Stop；斜杠命令仍可直接发送（审批/状态/停止类命令旁路运行守卫）。
 
+控制面共享命令面还提供 `/skills`、`/memory`（只读）、`/skills reload` 与
+`/model [name]`（仅 idle，下一轮生效）；ACP 与 Web chat 自动继承，无需前端
+额外实现。`/resume` 不进入命令面，继续使用 `chat --resume` 或
+`attach --resume`。
+
 ### 4.2 控制面关闭（降级路径）
 
 `GET /local/health` 不再广告 `control_plane`，面板显示 `legacy` badge：

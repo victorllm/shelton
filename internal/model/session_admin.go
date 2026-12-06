@@ -12,6 +12,7 @@ type SessionSummary struct {
 	ID               string           `json:"id"`
 	ConversationID   string           `json:"conversation_id"`
 	ConversationKind ConversationKind `json:"conversation_kind"`
+	Title            string           `json:"title,omitempty"`
 	ParentSessionID  string           `json:"parent_session_id,omitempty"`
 	Source           Source           `json:"source"`
 	Model            string           `json:"model,omitempty"`
@@ -47,6 +48,21 @@ func (q SessionListQuery) Validate() error {
 // SessionListResult is the newest-first offline session listing.
 type SessionListResult struct {
 	Sessions []SessionSummary `json:"sessions"`
+}
+
+// SessionResolveResult maps a session id or key to the conversation's current
+// active segment and the still-valid binding key. It is read-only and used by
+// `attach --resume`; a session that cannot be attached is reported as an error
+// instead of a zero value.
+type SessionResolveResult struct {
+	SessionID  string        `json:"session_id"`
+	SessionKey string        `json:"session_key"`
+	Source     Source        `json:"source"`
+	Status     SessionStatus `json:"status"`
+	// Active reports whether the resolved segment is still active. An
+	// interrupted segment is attachable (the runtime reactivates it) but is
+	// not active before the attachment.
+	Active bool `json:"active"`
 }
 
 // SessionConversationInfo is the conversation record shown by `session show`.

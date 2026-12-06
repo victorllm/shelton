@@ -165,6 +165,16 @@ func (c *Client) SessionExists(ctx context.Context, key string) (bool, error) {
 	return response.Exists, err
 }
 
+// ResolveSession maps a session id or key to the conversation's active segment
+// and the key an attach client should use. It is read-only.
+func (c *Client) ResolveSession(ctx context.Context, identifier string) (SessionResolve, error) {
+	query := url.Values{}
+	query.Set("session_id", identifier)
+	var resolved SessionResolve
+	err := c.doJSON(ctx, http.MethodGet, "/local/sessions/resolve?"+query.Encode(), nil, &resolved)
+	return resolved, err
+}
+
 // OpenSession creates or reopens a session in workspace and returns its
 // canonical status. Servers without the endpoint answer 404.
 func (c *Client) OpenSession(ctx context.Context, key, workspace string) (SessionStatus, error) {
@@ -214,6 +224,15 @@ func (c *Client) NewSession(ctx context.Context, key string) (string, error) {
 	}
 	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/new"), struct{}{}, &response)
 	return response.SessionID, err
+}
+
+// DeleteSession previews or deletes the conversation bound to key. DryRun
+// never writes; a real delete requires Confirm. The runtime refuses while the
+// session is running, subscribed, awaiting approval or has unfinished work.
+func (c *Client) DeleteSession(ctx context.Context, key string, request SessionDeleteRequest) (SessionDeleteResult, error) {
+	var result SessionDeleteResult
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/delete"), request, &result)
+	return result, err
 }
 
 // ResolveApproval resolves a pending approval. Decision is one of "once",

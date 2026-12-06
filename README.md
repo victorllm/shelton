@@ -10,8 +10,8 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M7 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 已发布**
-（2026-12-06；v1.3.0 tag `da46091`，Release run `47622668098`）。
+当前状态：**M0–M8 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 已发布，v1.4.0
+待发布**（2026-12-06；v1.3.0 tag `da46091`，Release run `47622668098`）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -23,22 +23,32 @@ v1.2.2 让一个 `serve` 可同时服务多个 ACP 项目：每个 session 绑�
 `cwd` 并随会话持久化，编辑器重启后经 `session/load` 恢复；同时修复
 DeepSeek 思考模式下大工具调用被截断或累计参数解析失败的问题。
 v1.3 是“可靠运营”版本：预算按 turn token / conversation 成本硬停止；
-`shelton session list/show/delete` 提供只读查询与 conversation 级联删除；
+`shelton session list/show/delete` 提供只读查询与 conversation 级联删除
+（v1.4 起删除可加 `--online` 在 serve 运行时安全执行）；
 Bearer 认证的 `GET /local/metrics` 导出低基数 Prometheus 文本；
 `gateway.control_plane.limits` 可配置限流/容量/保留期；artifacts、审计与
 终态 cron run 按窗口清理，`doctor` 增加只读容量报告；attach 增加
 `/compact`、只读 `/skills`/`/memory`；并修复 `security.protected_paths`
-未传入执行环境的问题（零迁移，schema 仍 v5）。发布前仍需在真实
+未传入执行环境的问题（零迁移，schema 仍 v5）。
+v1.4 是“会话连续性与统一入口”版本：`session search` 可在 serve 运行时
+只读执行；`attach --resume` 按 session id 恢复，共享命令面新增 `/model`
+与 `/skills reload`；外部群聊/频道拒绝 `/memory`、`/skills`、
+`/skills reload`、`/model`（私聊与本地/ACP/Web 允许）；`session delete
+--online` 在 serve 运行时做前置条件检查后安全级联删除；Bearer 认证的
+gateway 事件 SSE 支持回放、跟随与 reset；CLI 会话首次成功 turn 后自动
+生成一次标题（默认确定性回退，配置 `auxiliary.title` 时用辅助模型）。
+零迁移、零新增配置键，schema 仍 v5。发布前仍需在真实
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，
 见 [docs/limitations.md](./docs/limitations.md)、
-[docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md) 与
-[docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md)。
+[docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) 与
+[docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md)
+（历史版本见 [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md)）。
 
 ## 能做什么
 
 | 能力 | 说明 |
 |---|---|
-| 对话 | `shelton chat` 流式输出、SQLite 持久化、`--resume`、上下文压缩 |
+| 对话 | `shelton chat` 流式输出、SQLite 持久化、`--resume`、上下文压缩、v1.4 自动会话标题 |
 | 工具 | `terminal`、`process`、文件读写/补丁/搜索、`memory`、技能、`session_search`、`cronjob`、`delegate_task` |
 | 记忆 | `MEMORY.md`/`USER.md`，按 rune 限额、`§` 条目、注入/凭据扫描、会话冻结 |
 | 技能 | `SKILL.md` 发现/索引/正文加载、Hub 导入、bundles、只读外部目录 |
@@ -49,7 +59,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
 | MCP | stdio server tools，`mcp__<server>__<tool>`，env 白名单与审批 |
 | 执行环境 | local / Docker（只读根、cap-drop、无网络）/ SSH（严格 host key） |
-| 观测 | usage/成本、每日 JSONL 审计、`/healthz`、Prometheus `/local/metrics`、`doctor`（含容量报告）、gateway 事件游标、soak |
+| 观测 | usage/成本、每日 JSONL 审计、`/healthz`、Prometheus `/local/metrics`、`doctor`（含容量报告）、gateway 事件游标与 SSE 跟随、soak |
 | 数据保护 | artifact/审计/cron run 保留期清理、Checkpoint/rollback、`backup`/`restore`、发布归档 + SHA256 |
 
 ## 要求
@@ -302,14 +312,14 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 |---|---|
 | `shelton chat` | standalone REPL；`-q` 单轮；`--resume <id>` |
 | `shelton serve` | 常驻运行时、local API、gateway、cron |
-| `shelton attach` | 附着到 serve；`--session <key>` |
+| `shelton attach` | 附着到 serve；`--session <key>` 或 `--resume <session-id>` |
 | `shelton acp` | ACP v1 编辑器桥（stdio，复用运行中的 serve） |
 | `shelton config check` | 校验配置/home/profile（不联网） |
 | `shelton doctor` | 检查权限、DB、迁移、锁、磁盘；`--connectivity` |
 | `shelton usage` | 用量与估算成本；`--today`/`--session`/`--model`/`--json` |
-| `shelton session search` | 跨会话检索；需停止 serve |
+| `shelton session search` | 跨会话检索；只读，可在 serve 运行时执行 |
 | `shelton session list\|show` | 只读会话元数据/血缘；可在 serve 运行时执行 |
-| `shelton session delete` | 按 conversation 级联删除；需停止 serve、`--yes`、支持 `--dry-run` |
+| `shelton session delete` | 按 conversation 级联删除；离线需停止 serve，`--online` 走运行中的 serve；`--yes`、`--dry-run` |
 | `shelton pairing list\|approve\|revoke` | 管理 DM 配对 |
 | `shelton cron list\|show\|add\|pause\|resume\|run\|runs\|delete` | 管理 cron；需停止 serve |
 | `shelton skills list\|install\|lock\|verify` | 技能与 Hub |
@@ -321,8 +331,11 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 交互命令：`/help`、`/new`（`/reset`）、`/stop`、`/status`、`/model [name]`、
 `/queue [msg]`、`/approve`、`/deny`、`/skills [reload]`、`/memory`、`/compact`、
 `/resume <id>`、`/exit`、`/<skill> [args]`。`attach` 控制面开启（默认）时另支持
-`/compact`（仅 idle）、只读 `/skills` 与 `/memory`；`/model`、`/resume` 与
-`/skills reload` 仅 standalone chat。Telegram/webhook gateway 只支持子集。
+`/compact`、`/skills`、`/skills reload`、`/memory` 与 `/model [name]`
+（`/compact`、`/skills reload` 与 `/model` 切换仅 idle；`/resume` 以
+`attach --resume <session-id>` 启动参数提供）。
+Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`、`/skills reload`、
+`/memory` 与 `/model`；其余命令见 [docs/gateways.md](./docs/gateways.md)。
 
 ## 配置要点
 
@@ -383,6 +396,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
 | [docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
@@ -391,6 +405,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
@@ -464,6 +479,7 @@ make m3-gate      # M3 集成门禁
 make m4-gate      # M4 性能与故障演练（约 90 秒）
 make m6-gate      # M6/v1.2 集成门禁（ACP/Web/游标/LRU/零迁移 + v1.1 互开）
 make m7-gate      # M7/v1.3 集成门禁（预算/指标/会话删除 + v1.2.2 互开）
+make m8-gate      # M8/v1.4 集成门禁（在线检索/命令面/在线删除/SSE/标题 + v1.3 互开）
 make release      # 五平台归档 + SHA256SUMS
 make release-smoke
 make deploy-smoke # 干净安装、systemd 重启、备份/恢复

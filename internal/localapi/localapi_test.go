@@ -37,15 +37,25 @@ type fakeRuntime struct {
 	approvals    []approvalCall
 	newKeys      []string
 	openCalls    []openCall
+	deleteCalls  []deleteCall
 	status       localapi.SessionStatus
 	messages     localapi.Messages
+	resolve      localapi.SessionResolve
 	submitErr    error
 	openErr      error
+	resolveErr   error
+	deleteErr    error
+	deleteResult localapi.SessionDeleteResult
 	streams      []*fakeStream
 	exists       bool
 	existsErr    error
 	statusCalls  int
 	messageCalls int
+}
+
+type deleteCall struct {
+	key     string
+	request localapi.SessionDeleteRequest
 }
 
 type openCall struct {
@@ -132,6 +142,15 @@ func (f *fakeRuntime) OpenSession(_ context.Context, key, workspace string) (loc
 	return status, nil
 }
 
+func (f *fakeRuntime) ResolveSession(_ context.Context, identifier string) (localapi.SessionResolve, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resolveErr != nil {
+		return localapi.SessionResolve{}, f.resolveErr
+	}
+	return f.resolve, nil
+}
+
 func (f *fakeRuntime) Interrupt(_ context.Context, key string) (bool, error) {
 	return key == "cli:local:test", nil
 }
@@ -141,6 +160,26 @@ func (f *fakeRuntime) NewSession(_ context.Context, key string) (string, error) 
 	defer f.mu.Unlock()
 	f.newKeys = append(f.newKeys, key)
 	return "sess-2", nil
+}
+
+func (f *fakeRuntime) DeleteSession(_ context.Context, key string,
+	request localapi.SessionDeleteRequest,
+) (localapi.SessionDeleteResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls = append(f.deleteCalls, deleteCall{key: key, request: request})
+	if f.deleteErr != nil {
+		return localapi.SessionDeleteResult{}, f.deleteErr
+	}
+	result := f.deleteResult
+	result.DryRun = request.DryRun
+	if request.DryRun {
+		result.Deleted = false
+	}
+	if result.TargetConversationID == "" {
+		result.TargetConversationID = "conv-1"
+	}
+	return result, nil
 }
 
 func (f *fakeRuntime) Messages(_ context.Context, key string, limit int) (localapi.Messages, error) {
@@ -495,6 +534,139 @@ func TestOpenSessionRoute(t *testing.T) {
 	apiErr, ok := err.(*localapi.APIError)
 	if !ok || apiErr.StatusCode != http.StatusConflict {
 		t.Fatalf("OpenSession(conflict) error = %T %v, want 409", err, err)
+	}
+}
+
+func TestDeleteSessionRouteRequiresConfirmAndMapsConflicts(t *testing.T) {
+	runtime := newFakeRuntime()
+	runtime.deleteResult = localapi.SessionDeleteResult{
+		Deleted: true,
+		SessionDeletePlan: model.SessionDeletePlan{
+			TargetConversationID: "conv-1",
+			Counts: model.SessionDeleteCounts{
+				Conversations: 1, Sessions: 1, Messages: 2,
+			},
+		},
+	}
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+	ctx := context.Background()
+	key := "cli:local:test"
+
+	preview, err := client.DeleteSession(ctx, key, localapi.SessionDeleteRequest{DryRun: true})
+	if err != nil {
+		t.Fatalf("DeleteSession(dry_run) error = %v", err)
+	}
+	if !preview.DryRun || preview.Deleted {
+		t.Fatalf("preview = %+v, want dry_run only", preview)
+	}
+	runtime.mu.Lock()
+	calls := append([]deleteCall(nil), runtime.deleteCalls...)
+	runtime.mu.Unlock()
+	if len(calls) != 1 || calls[0].key != key || !calls[0].request.DryRun || calls[0].request.Confirm {
+		t.Fatalf("delete calls = %+v", calls)
+	}
+
+	// A real delete without confirm is rejected before the runtime is called.
+	_, err = client.DeleteSession(ctx, key, localapi.SessionDeleteRequest{})
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusBadRequest ||
+		apiErr.Code != string(model.CodeInvalidInput) {
+		t.Fatalf("DeleteSession(no confirm) error = %T %v, want 400 invalid_input", err, err)
+	}
+	runtime.mu.Lock()
+	callCount := len(runtime.deleteCalls)
+	runtime.mu.Unlock()
+	if callCount != 1 {
+		t.Fatalf("unconfirmed delete reached the runtime (%d calls)", callCount)
+	}
+
+	deleted, err := client.DeleteSession(ctx, key, localapi.SessionDeleteRequest{Confirm: true})
+	if err != nil {
+		t.Fatalf("DeleteSession(confirm) error = %v", err)
+	}
+	if !deleted.Deleted || deleted.TargetConversationID != "conv-1" ||
+		deleted.Counts.Messages != 2 {
+		t.Fatalf("deleted = %+v", deleted)
+	}
+
+	runtime.mu.Lock()
+	runtime.deleteErr = model.NewError(model.CodeSessionDeleting, "test", "delete in flight")
+	runtime.mu.Unlock()
+	_, err = client.DeleteSession(ctx, key, localapi.SessionDeleteRequest{Confirm: true})
+	apiErr, ok = err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusConflict ||
+		apiErr.Code != string(model.CodeSessionDeleting) {
+		t.Fatalf("DeleteSession(conflict) error = %T %v, want 409 session_deleting", err, err)
+	}
+
+	// Unknown JSON fields are rejected rather than silently ignored.
+	request, err := http.NewRequest(http.MethodPost,
+		httpServer.URL+"/local/sessions/cli:local:test/delete",
+		strings.NewReader(`{"confirm":true,"extra":true}`))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /delete: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown field status = %d, want 400", response.StatusCode)
+	}
+}
+
+func TestResolveSessionRoute(t *testing.T) {
+	runtime := newFakeRuntime()
+	runtime.resolve = localapi.SessionResolve{
+		SessionID:  "sess-2",
+		SessionKey: "cli:local:resume",
+		Source:     "cli",
+		Status:     "interrupted",
+		Active:     false,
+	}
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "")
+	if err != nil {
+		t.Fatalf("NewTCPClient() error = %v", err)
+	}
+
+	resolved, err := client.ResolveSession(context.Background(), "sess-2")
+	if err != nil {
+		t.Fatalf("ResolveSession() error = %v", err)
+	}
+	if resolved.SessionID != "sess-2" || resolved.SessionKey != "cli:local:resume" ||
+		resolved.Status != "interrupted" || resolved.Active {
+		t.Fatalf("ResolveSession() = %+v", resolved)
+	}
+
+	_, err = client.ResolveSession(context.Background(), "")
+	apiErr, ok := err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ResolveSession(empty) error = %T %v, want 400", err, err)
+	}
+
+	runtime.mu.Lock()
+	runtime.resolveErr = model.NewError(model.CodeConflict, "test", "not attachable")
+	runtime.mu.Unlock()
+	_, err = client.ResolveSession(context.Background(), "sess-ended")
+	apiErr, ok = err.(*localapi.APIError)
+	if !ok || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("ResolveSession(conflict) error = %T %v, want 409", err, err)
 	}
 }
 
@@ -1172,5 +1344,459 @@ func TestGatewayEventsCursorEndpoint(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("disabled status = %d, want 404", response.StatusCode)
+	}
+}
+
+// scriptedGatewayEventReader returns a fixed first page and then follow pages
+// in order, recording every call so tests can assert cursor precedence. Once
+// the script is exhausted it returns an empty page that keeps the last cursor.
+type scriptedGatewayEventReader struct {
+	mu      sync.Mutex
+	initial localapi.GatewayEventPage
+	follow  []localapi.GatewayEventPage
+	err     error
+	calls   []gatewayEventCall
+}
+
+func (f *scriptedGatewayEventReader) Read(_ context.Context, cursor, sessionKey string, limit int) (localapi.GatewayEventPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, gatewayEventCall{cursor: cursor, sessionKey: sessionKey, limit: limit})
+	index := len(f.calls) - 1
+	if f.err != nil {
+		return localapi.GatewayEventPage{}, f.err
+	}
+	if index == 0 {
+		return f.initial, nil
+	}
+	if index-1 < len(f.follow) {
+		return f.follow[index-1], nil
+	}
+	cursorValue := f.initial.Cursor
+	for _, page := range f.follow {
+		if page.Cursor != "" {
+			cursorValue = page.Cursor
+		}
+	}
+	return localapi.GatewayEventPage{Cursor: cursorValue}, nil
+}
+
+func (f *scriptedGatewayEventReader) callSnapshot() []gatewayEventCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]gatewayEventCall(nil), f.calls...)
+}
+
+func waitForGatewayEventCalls(t *testing.T, reader *scriptedGatewayEventReader, want int) []gatewayEventCall {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls := reader.callSnapshot(); len(calls) >= want {
+			return calls
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("reader calls = %d, want at least %d", len(reader.callSnapshot()), want)
+	return nil
+}
+
+type gatewaySSEFrame struct {
+	id    string
+	event string
+	data  string
+}
+
+// readGatewaySSEFrame reads one SSE frame, skipping comment/ping lines.
+func readGatewaySSEFrame(t *testing.T, reader *bufio.Reader) gatewaySSEFrame {
+	t.Helper()
+	frame := gatewaySSEFrame{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE frame: %v (frame=%+v)", err, frame)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if frame.id != "" || frame.event != "" || frame.data != "" {
+				return frame
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			frame.id = strings.TrimPrefix(line, "id: ")
+		case strings.HasPrefix(line, "event: "):
+			frame.event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			frame.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+}
+
+// openGatewayEventStream opens an authenticated stream and registers cleanup
+// that cancels the request context and closes the body. The 10s safety timer
+// stops a blocked read from hanging the whole test binary.
+func openGatewayEventStream(t *testing.T, baseURL, query string, headers http.Header) *http.Response {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		baseURL+"/local/gateway/events/stream?"+query, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("build stream request: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer secret-token")
+	for name, values := range headers {
+		request.Header[name] = values
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		cancel()
+		t.Fatalf("open stream: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		cancel()
+		t.Fatalf("stream status = %d body=%s", response.StatusCode, body)
+	}
+	timer := time.AfterFunc(10*time.Second, cancel)
+	t.Cleanup(func() {
+		timer.Stop()
+		cancel()
+		response.Body.Close()
+	})
+	return response
+}
+
+func TestGatewayEventStreamReplayFrames(t *testing.T) {
+	createdAt := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{
+		Events: []localapi.GatewayEvent{{
+			Seq: 4, EventID: "gwe_0123456789abcdef0123456789abcdef",
+			Type: "gateway.inbound", Channel: "telegram",
+			SessionKey: "gw:telegram:private:1", Summary: "inbound message",
+			CreatedAt: createdAt,
+		}},
+		Cursor: "evt_4", Reset: true, OldestSeq: 2, LatestSeq: 4,
+	}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	response := openGatewayEventStream(t, httpServer.URL,
+		"session=gw:telegram:private:1&cursor=evt_1", nil)
+	if contentType := response.Header.Get("Content-Type"); contentType != "text/event-stream" {
+		t.Fatalf("content type = %q, want text/event-stream", contentType)
+	}
+	if cacheControl := response.Header.Get("Cache-Control"); cacheControl != "no-cache" {
+		t.Fatalf("cache control = %q, want no-cache", cacheControl)
+	}
+	stream := bufio.NewReader(response.Body)
+
+	reset := readGatewaySSEFrame(t, stream)
+	if reset.event != "reset" {
+		t.Fatalf("first frame = %+v, want reset", reset)
+	}
+	var bounds struct {
+		OldestSeq int64 `json:"oldest_seq"`
+		LatestSeq int64 `json:"latest_seq"`
+	}
+	if err := json.Unmarshal([]byte(reset.data), &bounds); err != nil {
+		t.Fatalf("decode reset: %v (%s)", err, reset.data)
+	}
+	if bounds.OldestSeq != 2 || bounds.LatestSeq != 4 {
+		t.Fatalf("reset bounds = %+v", bounds)
+	}
+
+	event := readGatewaySSEFrame(t, stream)
+	if event.event != "gateway.event" || event.id != "4" {
+		t.Fatalf("event frame = %+v", event)
+	}
+	for _, forbidden := range []string{
+		"principal_id", "inbox_id", "outbox_id", "payload", "envelope", "prn_", "gwi_", "gwo_",
+	} {
+		if strings.Contains(event.data, forbidden) {
+			t.Fatalf("stream leaks %q: %s", forbidden, event.data)
+		}
+	}
+	var projected localapi.GatewayEvent
+	if err := json.Unmarshal([]byte(event.data), &projected); err != nil {
+		t.Fatalf("decode event: %v (%s)", err, event.data)
+	}
+	if projected.Seq != 4 || projected.EventID != "gwe_0123456789abcdef0123456789abcdef" ||
+		projected.Type != "gateway.inbound" || projected.Channel != "telegram" ||
+		projected.SessionKey != "gw:telegram:private:1" ||
+		projected.Summary != "inbound message" || !projected.CreatedAt.Equal(createdAt) {
+		t.Fatalf("projected event = %+v", projected)
+	}
+	if call := waitForGatewayEventCalls(t, reader, 1)[0]; call.cursor != "evt_1" ||
+		call.sessionKey != "gw:telegram:private:1" || call.limit != 100 {
+		t.Fatalf("first read call = %+v", call)
+	}
+}
+
+func TestGatewayEventStreamFollowsNewEvents(t *testing.T) {
+	reader := &scriptedGatewayEventReader{
+		initial: localapi.GatewayEventPage{Cursor: "evt_0", OldestSeq: 1, LatestSeq: 1},
+		follow: []localapi.GatewayEventPage{{
+			Events: []localapi.GatewayEvent{{
+				Seq: 2, EventID: "gwe_ffffffffffffffffffffffffffffffff",
+				Type: "gateway.delivery.sent", Channel: "telegram",
+				SessionKey: "gw:telegram:private:1", Summary: "delivered",
+				CreatedAt: time.Date(2026, 12, 6, 9, 1, 0, 0, time.UTC),
+			}},
+			Cursor: "evt_2", OldestSeq: 1, LatestSeq: 2,
+		}},
+	}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	response := openGatewayEventStream(t, httpServer.URL, "session=gw:telegram:private:1", nil)
+	stream := bufio.NewReader(response.Body)
+	event := readGatewaySSEFrame(t, stream)
+	if event.event != "gateway.event" || event.id != "2" ||
+		!strings.Contains(event.data, `"summary":"delivered"`) {
+		t.Fatalf("follow frame = %+v", event)
+	}
+	calls := waitForGatewayEventCalls(t, reader, 2)
+	if calls[0].cursor != "" {
+		t.Fatalf("fresh cursor = %q, want empty", calls[0].cursor)
+	}
+	if calls[1].cursor != "evt_0" {
+		t.Fatalf("follow cursor = %q, want evt_0", calls[1].cursor)
+	}
+}
+
+func TestGatewayEventStreamCursorPrecedenceAndAuth(t *testing.T) {
+	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_9"}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	// Last-Event-ID carries the bare sequence we emit as the SSE id.
+	first := openGatewayEventStream(t, httpServer.URL,
+		"session=gw:telegram:private:1", http.Header{"Last-Event-Id": []string{"42"}})
+	_ = first
+	waitForGatewayEventCalls(t, reader, 1)
+	if calls := reader.callSnapshot(); calls[0].cursor != "evt_42" {
+		t.Fatalf("Last-Event-ID cursor = %q, want evt_42", calls[0].cursor)
+	}
+
+	// The query cursor wins over the header.
+	second := openGatewayEventStream(t, httpServer.URL,
+		"session=gw:telegram:private:1&cursor=evt_7", http.Header{"Last-Event-Id": []string{"42"}})
+	_ = second
+	calls := waitForGatewayEventCalls(t, reader, 2)
+	if calls[1].cursor != "evt_7" {
+		t.Fatalf("query cursor = %q, want evt_7", calls[1].cursor)
+	}
+
+	// Authentication and validation failures stay ordinary JSON responses.
+	do := func(path string, auth bool) (int, string) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodGet, httpServer.URL+path, nil)
+		if auth {
+			request.Header.Set("Authorization", "Bearer secret-token")
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return response.StatusCode, string(body)
+	}
+	if status, _ := do("/local/gateway/events/stream?session=gw:telegram:private:1", false); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d, want 401", status)
+	}
+	for name, path := range map[string]string{
+		"missing session": "/local/gateway/events/stream",
+		"invalid session": "/local/gateway/events/stream?session=bad",
+	} {
+		if status, body := do(path, true); status != http.StatusBadRequest {
+			t.Fatalf("%s status = %d body=%s, want 400", name, status, body)
+		}
+	}
+
+	// An invalid cursor is rejected before any SSE header is written.
+	reader.mu.Lock()
+	reader.err = model.NewError(model.CodeInvalidInput, "fake.cursor", "bad cursor")
+	reader.mu.Unlock()
+	if status, body := do("/local/gateway/events/stream?session=gw:telegram:private:1&cursor=broken", true); status != http.StatusBadRequest {
+		t.Fatalf("invalid cursor status = %d body=%s, want 400", status, body)
+	}
+
+	// Without a reader (control plane disabled) the endpoint answers 404.
+	disabled, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token",
+	})
+	if err != nil {
+		t.Fatalf("disabled NewServer() error = %v", err)
+	}
+	disabledServer := httptest.NewServer(disabled.Handler())
+	t.Cleanup(disabledServer.Close)
+	request, _ := http.NewRequest(http.MethodGet,
+		disabledServer.URL+"/local/gateway/events/stream?session=gw:telegram:private:1", nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("disabled stream: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("disabled stream status = %d, want 404", response.StatusCode)
+	}
+}
+
+func TestGatewayEventStreamConnectionCap(t *testing.T) {
+	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_0"}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	const streams = 16
+	responses := make([]*http.Response, 0, streams)
+	cancels := make([]context.CancelFunc, 0, streams)
+	defer func() {
+		for _, cancel := range cancels {
+			cancel()
+		}
+		for _, response := range responses {
+			response.Body.Close()
+		}
+	}()
+	for index := 0; index < streams; index++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			httpServer.URL+"/local/gateway/events/stream?session=gw:telegram:private:1", nil)
+		if err != nil {
+			t.Fatalf("build stream %d: %v", index, err)
+		}
+		request.Header.Set("Authorization", "Bearer secret-token")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("open stream %d: %v", index, err)
+		}
+		if response.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			t.Fatalf("stream %d status = %d body=%s", index, response.StatusCode, body)
+		}
+		// The slot is acquired before the first read; waiting for the
+		// connected comment proves this connection is holding one.
+		readerForStream := bufio.NewReader(response.Body)
+		line, err := readerForStream.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, ": connected") {
+			t.Fatalf("stream %d first line = %q err=%v", index, line, err)
+		}
+		responses = append(responses, response)
+		cancels = append(cancels, cancel)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet,
+		httpServer.URL+"/local/gateway/events/stream?session=gw:telegram:private:1", nil)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	over, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("over-cap stream: %v", err)
+	}
+	defer over.Body.Close()
+	if over.StatusCode != http.StatusTooManyRequests {
+		body, _ := io.ReadAll(over.Body)
+		t.Fatalf("over-cap status = %d body=%s, want 429", over.StatusCode, body)
+	}
+}
+
+func TestGatewayEventStreamStopsOnContextCancel(t *testing.T) {
+	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_0"}}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodGet,
+		"/local/gateway/events/stream?session=gw:telegram:private:1", nil).WithContext(ctx)
+	request.Header.Set("Authorization", "Bearer secret-token")
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		server.Handler().ServeHTTP(recorder, request)
+		close(done)
+	}()
+	waitForGatewayEventCalls(t, reader, 1)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream handler did not return after context cancellation")
+	}
+	if !strings.Contains(recorder.Body.String(), ": connected") {
+		t.Fatalf("stream body = %q", recorder.Body.String())
+	}
+}
+
+func TestGatewayEventStreamDrainsBacklogWithoutPollDelay(t *testing.T) {
+	reader := &scriptedGatewayEventReader{
+		initial: localapi.GatewayEventPage{
+			Events: []localapi.GatewayEvent{{
+				Seq: 1, EventID: "gwe_11111111111111111111111111111111",
+				Type: "gateway.inbound", Channel: "telegram",
+				SessionKey: "gw:telegram:private:1", Summary: "first",
+				CreatedAt: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC),
+			}},
+			Cursor: "evt_1", HasMore: true, OldestSeq: 1, LatestSeq: 2,
+		},
+		follow: []localapi.GatewayEventPage{{
+			Events: []localapi.GatewayEvent{{
+				Seq: 2, EventID: "gwe_22222222222222222222222222222222",
+				Type: "gateway.delivery.sent", Channel: "telegram",
+				SessionKey: "gw:telegram:private:1", Summary: "second",
+				CreatedAt: time.Date(2026, 12, 6, 9, 1, 0, 0, time.UTC),
+			}},
+			Cursor: "evt_2", OldestSeq: 1, LatestSeq: 2,
+		}},
+	}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	response := openGatewayEventStream(t, httpServer.URL, "session=gw:telegram:private:1", nil)
+	stream := bufio.NewReader(response.Body)
+	first := readGatewaySSEFrame(t, stream)
+	second := readGatewaySSEFrame(t, stream)
+	if first.id != "1" || second.id != "2" {
+		t.Fatalf("frames = %+v / %+v", first, second)
+	}
+	if calls := waitForGatewayEventCalls(t, reader, 2); calls[1].cursor != "evt_1" {
+		t.Fatalf("drain cursor = %q, want evt_1", calls[1].cursor)
 	}
 }

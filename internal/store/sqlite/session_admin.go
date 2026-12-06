@@ -55,7 +55,7 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+sessionAdminColumns+`, c.kind, c.title
+		SELECT `+sessionAdminColumns+`, c.kind, c.title, c.metadata
 		FROM sessions s
 		JOIN conversations c ON c.id = s.conversation_id`+where+`
 		ORDER BY s.started_at DESC, s.id DESC
@@ -70,14 +70,20 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 	seen := make(map[string]bool, limit)
 	for rows.Next() {
 		var (
-			kind  string
-			title sql.NullString
+			kind     string
+			title    sql.NullString
+			metadata sql.NullString
 		)
-		session, err := scanSessionWith(rows, &kind, &title)
+		session, err := scanSessionWith(rows, &kind, &title, &metadata)
 		if err != nil {
 			return model.SessionListResult{}, classifyError("store.list_session_summaries", err)
 		}
-		result.Sessions = append(result.Sessions, sessionSummary(session, model.ConversationKind(kind)))
+		decoded, err := unmarshalStringMap(metadata)
+		if err != nil {
+			return model.SessionListResult{}, err
+		}
+		result.Sessions = append(result.Sessions, sessionSummary(
+			session, model.ConversationKind(kind), conversationDisplayTitle(title.String, decoded)))
 		if !seen[session.ConversationID] {
 			seen[session.ConversationID] = true
 			conversationIDs = append(conversationIDs, session.ConversationID)
@@ -130,7 +136,6 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 		return model.SessionDetail{}, classifyError("store.show_session", err)
 	}
 	conversation.Kind = model.ConversationKind(kind)
-	conversation.Title = title.String
 	conversation.ParentConversationID = parentConv.String
 	conversation.CreatedAt = timeFromUnix(createdAt)
 	conversation.UpdatedAt = timeFromUnix(updatedAt)
@@ -138,6 +143,7 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 	if err != nil {
 		return model.SessionDetail{}, err
 	}
+	conversation.Title = conversationDisplayTitle(title.String, metadataMap)
 	conversation.Workspace = metadataMap[model.ConversationMetadataWorkspace]
 
 	segments, err := s.conversationSegments(ctx, conversationID, conversation.Kind)
@@ -180,6 +186,116 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 		Usage:        usage,
 		SubagentJobs: jobs,
 	}, nil
+}
+
+// ResolveActiveSession maps a session id or binding key to the conversation's
+// current active segment. It is strictly read-only: a key whose binding was
+// left on a compressed segment follows the active child, while a conversation
+// without an active segment is a conflict rather than a new session. An
+// interrupted segment stays attachable because the runtime reactivates it.
+func (s *Store) ResolveActiveSession(ctx context.Context, identifier string) (model.SessionResolveResult, error) {
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return model.SessionResolveResult{}, model.NewError(model.CodeInvalidInput,
+			"store.resolve_session", "session id or key is empty")
+	}
+	conversationID, boundSessionID, boundKey, err := resolveSessionTarget(ctx, s.db, identifier)
+	if err != nil {
+		return model.SessionResolveResult{}, err
+	}
+	if active, activeErr := s.ActiveSession(ctx, conversationID); activeErr == nil {
+		key, keyErr := activeBindingKey(ctx, s.db, conversationID, active.ID, boundKey)
+		if keyErr != nil {
+			return model.SessionResolveResult{}, keyErr
+		}
+		if key == "" {
+			return model.SessionResolveResult{}, model.NewError(model.CodeConflict,
+				"store.resolve_session",
+				"session has no binding that can attach to its active segment")
+		}
+		return model.SessionResolveResult{
+			SessionID:  active.ID,
+			SessionKey: key,
+			Source:     active.Source,
+			Status:     active.Status,
+			Active:     true,
+		}, nil
+	} else if !model.IsCode(activeErr, model.CodeNotFound) {
+		return model.SessionResolveResult{}, activeErr
+	}
+
+	if boundSessionID == "" {
+		return model.SessionResolveResult{}, model.NewError(model.CodeConflict,
+			"store.resolve_session", "session has no attachable active segment")
+	}
+	candidate, err := s.GetSession(ctx, boundSessionID)
+	if err != nil {
+		return model.SessionResolveResult{}, err
+	}
+	if candidate.Status != model.SessionInterrupted {
+		return model.SessionResolveResult{}, model.NewError(model.CodeConflict,
+			"store.resolve_session",
+			"session is ended and cannot be attached")
+	}
+	key, err := activeBindingKey(ctx, s.db, conversationID, candidate.ID, boundKey)
+	if err != nil {
+		return model.SessionResolveResult{}, err
+	}
+	if key == "" {
+		return model.SessionResolveResult{}, model.NewError(model.CodeConflict,
+			"store.resolve_session", "session has no binding that can attach")
+	}
+	return model.SessionResolveResult{
+		SessionID:  candidate.ID,
+		SessionKey: key,
+		Source:     candidate.Source,
+		Status:     candidate.Status,
+		Active:     false,
+	}, nil
+}
+
+// activeBindingKey picks the requested key when it already belongs to the
+// target segment, then any binding on the active segment, then any binding of
+// the conversation. Empty means the conversation is unbound.
+func activeBindingKey(ctx context.Context, q sessionQueryer, conversationID, sessionID,
+	requestedKey string,
+) (string, error) {
+	if requestedKey != "" {
+		var active string
+		err := q.QueryRowContext(ctx,
+			`SELECT active_session_id FROM session_bindings WHERE session_key = ?`,
+			requestedKey).Scan(&active)
+		if err == nil && active == sessionID {
+			return requestedKey, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", classifyError("store.resolve_session", err)
+		}
+	}
+	var key string
+	err := q.QueryRowContext(ctx, `
+		SELECT session_key FROM session_bindings
+		WHERE conversation_id = ? AND active_session_id = ?
+		ORDER BY updated_at DESC, session_key ASC LIMIT 1`,
+		conversationID, sessionID).Scan(&key)
+	if err == nil {
+		return key, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", classifyError("store.resolve_session", err)
+	}
+	err = q.QueryRowContext(ctx, `
+		SELECT session_key FROM session_bindings
+		WHERE conversation_id = ?
+		ORDER BY updated_at DESC, session_key ASC LIMIT 1`,
+		conversationID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", classifyError("store.resolve_session", err)
+	}
+	return key, nil
 }
 
 // sessionDeletionSelection carries user-visible counts plus the internal row
@@ -454,32 +570,42 @@ func resolveDeleteTarget(ctx context.Context, q sessionQueryer, target model.Ses
 // binding key and, when known, the concrete session id. A session id wins over
 // a binding key with the same text.
 func resolveSessionIdentifier(ctx context.Context, q sessionQueryer, identifier string) (conversationID, sessionID string, err error) {
+	conversationID, sessionID, _, err = resolveSessionTarget(ctx, q, identifier)
+	return conversationID, sessionID, err
+}
+
+// resolveSessionTarget resolves an identifier and also reports the key when
+// the identifier itself was a binding key. Exactly one of sessionID (input was
+// a session id) or sessionKey (input was a key) is non-empty.
+func resolveSessionTarget(ctx context.Context, q sessionQueryer,
+	identifier string,
+) (conversationID, sessionID, sessionKey string, err error) {
 	err = q.QueryRowContext(ctx,
 		`SELECT conversation_id FROM sessions WHERE id = ?`, identifier).Scan(&conversationID)
 	if err == nil {
-		return conversationID, identifier, nil
+		return conversationID, identifier, "", nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", classifyError("store.resolve_session", err)
+		return "", "", "", classifyError("store.resolve_session", err)
 	}
 	err = q.QueryRowContext(ctx,
 		`SELECT conversation_id, active_session_id FROM session_bindings WHERE session_key = ?`,
 		identifier).Scan(&conversationID, &sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", notFound("store.resolve_session", "session or key", identifier)
+		return "", "", "", notFound("store.resolve_session", "session or key", identifier)
 	}
 	if err != nil {
-		return "", "", classifyError("store.resolve_session", err)
+		return "", "", "", classifyError("store.resolve_session", err)
 	}
 	var exists string
 	err = q.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id = ?`, conversationID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", notFound("store.resolve_session", "conversation", conversationID)
+		return "", "", "", notFound("store.resolve_session", "conversation", conversationID)
 	}
 	if err != nil {
-		return "", "", classifyError("store.resolve_session", err)
+		return "", "", "", classifyError("store.resolve_session", err)
 	}
-	return conversationID, sessionID, nil
+	return conversationID, sessionID, identifier, nil
 }
 
 func affectedConversations(ctx context.Context, q sessionQueryer, targetConversationID string) ([]string, error) {
@@ -811,7 +937,7 @@ func (s *Store) conversationSegments(ctx context.Context, conversationID string,
 		if err != nil {
 			return nil, classifyError("store.conversation_segments", err)
 		}
-		segments = append(segments, sessionSummary(session, kind))
+		segments = append(segments, sessionSummary(session, kind, ""))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, classifyError("store.conversation_segments", err)
@@ -819,11 +945,12 @@ func (s *Store) conversationSegments(ctx context.Context, conversationID string,
 	return segments, nil
 }
 
-func sessionSummary(session model.Session, kind model.ConversationKind) model.SessionSummary {
+func sessionSummary(session model.Session, kind model.ConversationKind, title string) model.SessionSummary {
 	summary := model.SessionSummary{
 		ID:               session.ID,
 		ConversationID:   session.ConversationID,
 		ConversationKind: kind,
+		Title:            title,
 		ParentSessionID:  session.ParentSessionID,
 		Source:           session.Source,
 		Model:            session.Model,

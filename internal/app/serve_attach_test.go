@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"shelton/internal/config"
 	"shelton/internal/localapi"
+	"shelton/internal/model"
 )
 
 type serveProcess struct {
@@ -83,16 +85,24 @@ type attachOutcome struct {
 
 func startAttach(t *testing.T, home, socket string, input *io.PipeReader, out, errOut *syncBuffer) <-chan attachOutcome {
 	t.Helper()
+	return startAttachWithOptions(t, AttachOptions{
+		Home:    home,
+		Version: "test",
+		Socket:  socket,
+		In:      input,
+		Out:     out,
+		Err:     errOut,
+	})
+}
+
+func startAttachWithOptions(t *testing.T, options AttachOptions) <-chan attachOutcome {
+	t.Helper()
+	if options.Version == "" {
+		options.Version = "test"
+	}
 	done := make(chan attachOutcome, 1)
 	go func() {
-		result, err := Attach(context.Background(), AttachOptions{
-			Home:    home,
-			Version: "test",
-			Socket:  socket,
-			In:      input,
-			Out:     out,
-			Err:     errOut,
-		})
+		result, err := Attach(context.Background(), options)
 		done <- attachOutcome{result: result, err: err}
 	}()
 	return done
@@ -192,6 +202,87 @@ func TestServeAttachConversationOverUnixSocket(t *testing.T) {
 	}
 	if outcome.result.Turns != 2 {
 		t.Errorf("turns = %d, want 2", outcome.result.Turns)
+	}
+}
+
+// TestAttachResumeBySessionID creates a session on another key, then resumes
+// it through --resume. The client must attach to the resolved key without
+// creating a session for the id it was given.
+func TestAttachResumeBySessionID(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeChatConfig(t, home, fake.URL)
+	socket := shortSocketPath(t)
+	startServeProcess(t, home, socket, &syncBuffer{})
+
+	admin, err := localapi.NewUnixClient(socket)
+	if err != nil {
+		t.Fatalf("NewUnixClient() error = %v", err)
+	}
+	defer admin.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sessionID, err := admin.NewSession(ctx, "cli:local:resume-source")
+	if err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+
+	input, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	var out, errOut syncBuffer
+	done := startAttachWithOptions(t, AttachOptions{
+		Home:            home,
+		Version:         "test",
+		Socket:          socket,
+		ResumeSessionID: sessionID,
+		In:              input,
+		Out:             &out,
+		Err:             &errOut,
+	})
+	waitForOutput(t, &out, "session: cli:local:resume-source", 10*time.Second)
+	waitForOutput(t, &out, "session id: "+sessionID, 10*time.Second)
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close input: %v", err)
+	}
+	outcome := waitAttach(t, done)
+	if outcome.err != nil {
+		t.Fatalf("Attach(--resume) error = %v", outcome.err)
+	}
+	if outcome.result.SessionKey != "cli:local:resume-source" ||
+		outcome.result.SessionID != sessionID {
+		t.Errorf("resume result = %+v, want the resolved key and session", outcome.result)
+	}
+}
+
+func TestAttachResumeUnknownSessionFails(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeChatConfig(t, home, fake.URL)
+	socket := shortSocketPath(t)
+	startServeProcess(t, home, socket, &syncBuffer{})
+
+	var out, errOut syncBuffer
+	done := startAttachWithOptions(t, AttachOptions{
+		Home:            home,
+		Version:         "test",
+		Socket:          socket,
+		ResumeSessionID: "sess-does-not-exist",
+		In:              strings.NewReader(""),
+		Out:             &out,
+		Err:             &errOut,
+	})
+	outcome := waitAttach(t, done)
+	if outcome.err == nil {
+		t.Fatalf("Attach(--resume unknown) succeeded: %+v", outcome.result)
+	}
+	if !model.IsCode(outcome.err, model.CodeNotFound) {
+		t.Fatalf("Attach(--resume unknown) error = %v, want not found", outcome.err)
+	}
+	if outcome.result.SessionKey != "" {
+		t.Errorf("unknown resume created a session key %q", outcome.result.SessionKey)
+	}
+	if captured := fake.captured(); len(captured) != 0 {
+		t.Errorf("unknown resume reached the provider %d time(s)", len(captured))
 	}
 }
 

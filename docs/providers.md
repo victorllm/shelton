@@ -214,7 +214,8 @@ auxiliary:
 ```
 
 辅助任务有独立 fallback 链，不受 `model.fallbacks` 影响。`compression` 已接入
-上下文压缩；`title` 与 `curator` 为预留/可选审查。辅助任务不改变主会话模型。
+上下文压缩，`title` 接入 v1.4 自动会话标题（未配置时使用确定性标题），
+`curator` 为可选审查。辅助任务不改变主会话模型。
 
 ## 6. 定价与 usage
 

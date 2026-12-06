@@ -86,6 +86,16 @@ type BudgetSnapshot struct {
 	CostUnknown uint64
 }
 
+// NoteCostUnknown records one use of an unpriced model under an enabled cost
+// cap. Background callers outside the runner (for example automatic session
+// titles) use it to keep the process-wide counter consistent.
+func (c *BudgetCounters) NoteCostUnknown() {
+	if c == nil {
+		return
+	}
+	c.costUnknown.Add(1)
+}
+
 // Snapshot returns the current counter values.
 func (c *BudgetCounters) Snapshot() BudgetSnapshot {
 	if c == nil {

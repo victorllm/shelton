@@ -16,6 +16,7 @@ const (
 	CodeContextOverflow   ErrorCode = "context_overflow"
 	CodeNotFound          ErrorCode = "not_found"
 	CodeConflict          ErrorCode = "conflict"
+	CodeSessionDeleting   ErrorCode = "session_deleting"
 	CodeUnauthorized      ErrorCode = "unauthorized"
 	CodeForbidden         ErrorCode = "forbidden"
 	CodeRateLimited       ErrorCode = "rate_limited"

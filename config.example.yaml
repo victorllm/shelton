@@ -76,8 +76,10 @@ providers:
 auxiliary:
   # Auxiliary tasks may pin their own provider/model and an independent
   # fallback chain; the chain is not affected by model.fallbacks. `compression`
-  # is wired into the Runner; `curator` enables the optional model review in
-  # `shelton curator review --session <id>` and the runtime idle review.
+  # is wired into the Runner; `title` generates one automatic conversation title
+  # after the first successful turn (unset = deterministic fallback); `curator`
+  # enables the optional model review in `shelton curator review --session <id>`
+  # and the runtime idle review.
   compression:
     provider: openrouter
     model: openrouter/deepseek/deepseek-chat

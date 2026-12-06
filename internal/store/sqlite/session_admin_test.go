@@ -133,6 +133,128 @@ func TestListSessionSummariesAndShow(t *testing.T) {
 	}
 }
 
+func updateSessionStatus(t *testing.T, store *Store, sessionID string, status model.SessionStatus) {
+	t.Helper()
+	if _, err := store.db.ExecContext(context.Background(),
+		`UPDATE sessions SET status = ? WHERE id = ?`, string(status), sessionID); err != nil {
+		t.Fatalf("update session %s status: %v", sessionID, err)
+	}
+}
+
+func TestResolveActiveSessionFollowsCompression(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	seedAdminSession(t, store, "conv-resolve", "sess-parent", model.ConversationCLI,
+		model.SourceCLI, adminStarted(1), "")
+	if err := store.BindSession(ctx, Binding{
+		SessionKey:      "cli:local:resolve",
+		ConversationID:  "conv-resolve",
+		ActiveSessionID: "sess-parent",
+		UpdatedAt:       adminStarted(1),
+	}); err != nil {
+		t.Fatalf("bind session: %v", err)
+	}
+
+	byID, err := store.ResolveActiveSession(ctx, "sess-parent")
+	if err != nil {
+		t.Fatalf("resolve by id: %v", err)
+	}
+	if byID.SessionID != "sess-parent" || byID.SessionKey != "cli:local:resolve" ||
+		!byID.Active || byID.Status != model.SessionActive {
+		t.Fatalf("resolve by id = %+v", byID)
+	}
+	byKey, err := store.ResolveActiveSession(ctx, "cli:local:resolve")
+	if err != nil {
+		t.Fatalf("resolve by key: %v", err)
+	}
+	if byKey.SessionID != byID.SessionID || byKey.SessionKey != byID.SessionKey {
+		t.Fatalf("resolve by key = %+v, want %+v", byKey, byID)
+	}
+
+	// Compression retires the parent and creates the child segment. A binding
+	// still left on the compressed parent must follow the active child.
+	updateSessionStatus(t, store, "sess-parent", model.SessionEnded)
+	seedAdminSession(t, store, "conv-resolve", "sess-child", model.ConversationCLI,
+		model.SourceCLI, adminStarted(2), "sess-parent")
+	child, err := store.ResolveActiveSession(ctx, "sess-parent")
+	if err != nil {
+		t.Fatalf("resolve compressed parent: %v", err)
+	}
+	if child.SessionID != "sess-child" || !child.Active ||
+		child.SessionKey != "cli:local:resolve" {
+		t.Fatalf("resolve compressed parent = %+v", child)
+	}
+	childByKey, err := store.ResolveActiveSession(ctx, "cli:local:resolve")
+	if err != nil {
+		t.Fatalf("resolve stale binding key: %v", err)
+	}
+	if childByKey.SessionID != "sess-child" || childByKey.SessionKey != "cli:local:resolve" {
+		t.Fatalf("resolve stale binding key = %+v", childByKey)
+	}
+	// The runtime refreshes the binding when it reopens the key.
+	if err := store.BindSession(ctx, Binding{
+		SessionKey:      "cli:local:resolve",
+		ConversationID:  "conv-resolve",
+		ActiveSessionID: "sess-child",
+		UpdatedAt:       adminStarted(2),
+	}); err != nil {
+		t.Fatalf("rebind session: %v", err)
+	}
+
+	// An interrupted segment stays attachable; the runtime reactivates it.
+	updateSessionStatus(t, store, "sess-child", model.SessionInterrupted)
+	interrupted, err := store.ResolveActiveSession(ctx, "cli:local:resolve")
+	if err != nil {
+		t.Fatalf("resolve interrupted: %v", err)
+	}
+	if interrupted.SessionID != "sess-child" || interrupted.Active ||
+		interrupted.Status != model.SessionInterrupted {
+		t.Fatalf("resolve interrupted = %+v", interrupted)
+	}
+
+	// A terminated conversation cannot be attached.
+	updateSessionStatus(t, store, "sess-child", model.SessionEnded)
+	if _, err := store.ResolveActiveSession(ctx, "cli:local:resolve"); !model.IsCode(err, model.CodeConflict) {
+		t.Fatalf("resolve ended error = %v, want conflict", err)
+	}
+	if _, err := store.ResolveActiveSession(ctx, "sess-missing"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("resolve missing error = %v, want not found", err)
+	}
+	if _, err := store.ResolveActiveSession(ctx, "  "); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("resolve empty error = %v, want invalid input", err)
+	}
+}
+
+func TestSetSessionModelOnlyOnActiveSegment(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	seedAdminSession(t, store, "conv-model", "sess-model", model.ConversationCLI,
+		model.SourceCLI, adminStarted(1), "")
+
+	if err := store.SetSessionModel(ctx, "sess-model", "local/next-model"); err != nil {
+		t.Fatalf("SetSessionModel() error = %v", err)
+	}
+	stored, err := store.GetSession(ctx, "sess-model")
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if stored.Model != "local/next-model" {
+		t.Fatalf("model = %q, want local/next-model", stored.Model)
+	}
+
+	if err := store.SetSessionModel(ctx, "sess-model", "  "); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("empty model error = %v, want invalid input", err)
+	}
+	if err := store.SetSessionModel(ctx, "sess-missing", "local/next-model"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("missing session error = %v, want not found", err)
+	}
+
+	updateSessionStatus(t, store, "sess-model", model.SessionEnded)
+	if err := store.SetSessionModel(ctx, "sess-model", "local/next-model"); !model.IsCode(err, model.CodeConflict) {
+		t.Fatalf("ended session error = %v, want conflict", err)
+	}
+}
+
 // seedDeleteFixture builds a parent conversation with a compressed child
 // segment, a subagent child conversation, an unrelated conversation, and one
 // row in every table the cascade touches. It returns the parent conversation

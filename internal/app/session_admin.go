@@ -2,15 +2,23 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/session"
 	"shelton/internal/store/sqlite"
 )
+
+// sessionDeleteOnlineTimeout bounds one live cascade delete. Large
+// conversations may take longer than a normal command, but the transaction is
+// finite and single-shot.
+const sessionDeleteOnlineTimeout = 5 * time.Minute
 
 // SessionListCLI lists session metadata from a read-only database connection.
 // It does not take the profile lock, so it works while `shelton serve` is
@@ -98,6 +106,130 @@ func SessionDeleteCLI(ctx context.Context, options SessionDeleteOptions) (model.
 	}
 	writeSessionDeletedAudit(res.Config.Logging.AuditFile, plan)
 	return plan, nil
+}
+
+// SessionDeleteOnlineOptions configures a live delete through the running
+// runtime's Local API. It never opens the profile database for writing and
+// never takes the profile lock.
+type SessionDeleteOnlineOptions struct {
+	SessionCLIOptions
+	// Socket overrides the runtime Unix socket path.
+	Socket string
+	// ServerURL selects a TCP endpoint instead of the Unix socket.
+	ServerURL string
+	// Token is the TCP bearer token. Empty reads TokenFile.
+	Token     string
+	TokenFile string
+}
+
+// SessionDeleteOnline previews or deletes one conversation through a running
+// `shelton serve`. A session id is resolved to its binding key with the
+// read-only `session show` path before the request; an unknown identifier and
+// an unreachable runtime are reported distinctly so the CLI can point at the
+// offline mode.
+func SessionDeleteOnline(ctx context.Context, options SessionDeleteOnlineOptions, identifier string,
+	dryRun, confirm bool,
+) (localapi.SessionDeleteResult, error) {
+	if ctx == nil {
+		return localapi.SessionDeleteResult{}, model.NewError(model.CodeInvalidInput,
+			"app.session.delete_online", "context is nil")
+	}
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return localapi.SessionDeleteResult{}, model.NewError(model.CodeInvalidInput,
+			"app.session.delete_online", "session id or key is empty")
+	}
+	if !dryRun && !confirm {
+		return localapi.SessionDeleteResult{}, model.NewError(model.CodeInvalidInput,
+			"app.session.delete_online", "confirm is required to delete a session")
+	}
+	key, err := resolveOnlineDeleteKey(ctx, options, identifier)
+	if err != nil {
+		return localapi.SessionDeleteResult{}, err
+	}
+	res, err := config.LoadAndValidate(config.Options{
+		Home:       options.Home,
+		Profile:    options.Profile,
+		ConfigFile: options.ConfigFile,
+	})
+	if err != nil {
+		return localapi.SessionDeleteResult{}, err
+	}
+	client, endpoint, err := attachClient(AttachOptions{
+		Home:       options.Home,
+		Profile:    options.Profile,
+		ConfigFile: options.ConfigFile,
+		Version:    options.Version,
+		Socket:     options.Socket,
+		ServerURL:  options.ServerURL,
+		Token:      options.Token,
+		TokenFile:  options.TokenFile,
+	}, res)
+	if err != nil {
+		return localapi.SessionDeleteResult{}, err
+	}
+	defer client.CloseIdleConnections()
+
+	healthCtx, cancelHealth := context.WithTimeout(ctx, attachHealthTimeout)
+	_, healthErr := client.Health(healthCtx)
+	cancelHealth()
+	if healthErr != nil {
+		return localapi.SessionDeleteResult{}, model.WrapErrorf(model.CodeUnavailable,
+			"app.session.delete_online", healthErr,
+			"no running Shelton runtime at %s; stop `shelton serve` and delete offline without --online, or start serve",
+			endpoint)
+	}
+
+	requestCtx, cancel := context.WithTimeout(ctx, sessionDeleteOnlineTimeout)
+	defer cancel()
+	result, err := client.DeleteSession(requestCtx, key, localapi.SessionDeleteRequest{
+		Confirm: confirm,
+		DryRun:  dryRun,
+	})
+	if err != nil {
+		code := model.CodeUnavailable
+		var apiErr *localapi.APIError
+		if errors.As(err, &apiErr) && apiErr.Code != "" {
+			code = model.ErrorCode(apiErr.Code)
+		}
+		return localapi.SessionDeleteResult{}, model.WrapErrorf(code,
+			"app.session.delete_online", err, "delete session %q through %s", key, endpoint)
+	}
+	return result, nil
+}
+
+// resolveOnlineDeleteKey turns a session id or binding key into the key the
+// runtime endpoint addresses. A valid key is used as-is; anything else is
+// looked up read-only, which also works while serve is running.
+func resolveOnlineDeleteKey(ctx context.Context, options SessionDeleteOnlineOptions,
+	identifier string,
+) (string, error) {
+	if err := session.ValidateKey(identifier); err == nil {
+		return identifier, nil
+	}
+	detail, err := SessionShowCLI(ctx, options.SessionCLIOptions, identifier)
+	if err != nil {
+		return "", err
+	}
+	keys := append([]string(nil), detail.Session.SessionKeys...)
+	if len(keys) == 0 {
+		for _, binding := range detail.Bindings {
+			keys = append(keys, binding.SessionKey)
+		}
+	}
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if err := session.ValidateKey(key); err != nil {
+			continue
+		}
+		return key, nil
+	}
+	return "", model.NewError(model.CodeConflict, "app.session.delete_online",
+		fmt.Sprintf("session %q has no usable binding key; stop `shelton serve` and delete offline with --conversation %s",
+			identifier, detail.Conversation.ID))
 }
 
 func withReadOnlySessionStore(ctx context.Context, options SessionCLIOptions, fn func(context.Context, *sqlite.Store) error) error {

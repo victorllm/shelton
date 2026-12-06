@@ -51,6 +51,18 @@ func TestRunAttachRejectsConflictingEndpoints(t *testing.T) {
 	}
 }
 
+func TestRunAttachRejectsSessionAndResume(t *testing.T) {
+	var errOut bytes.Buffer
+	code := runAttach([]string{"--session", "cli:local:test", "--resume", "sess-1"},
+		strings.NewReader(""), io.Discard, &errOut)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "mutually exclusive") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
 func TestRunAttachRejectsExtraArguments(t *testing.T) {
 	var errOut bytes.Buffer
 	code := runAttach([]string{"unexpected"}, strings.NewReader(""), io.Discard, &errOut)

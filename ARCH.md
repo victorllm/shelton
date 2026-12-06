@@ -1,9 +1,11 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-05，M0–M6 已完成，v1.1.0 与 v1.2.0–v1.2.2 已发布；v1.2.1
-> 修复 v1.2.0 Windows SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session
-> workspace 与 `session/load`。本文是**当前实现的速览**，不是路线图；架构
-> 意图与取舍以 [design.md](./design.md) 为唯一事实来源，任务状态以
+> 基线：2026-12-06，M0–M8 已完成，v1.1.0、v1.2.0–v1.2.2 与 v1.3.0 已发布，
+> v1.4.0 开发完成、待发布。v1.2.2 加入 ACP per-session workspace 与
+> `session/load`；v1.3 加入预算硬保护、会话生命周期、指标与保留治理；
+> v1.4 对齐只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与
+> 自动会话标题。本文是**当前实现的速览**，不是路线图；架构意图与取舍以
+> [design.md](./design.md) 为唯一事实来源，任务状态以
 > [PLAN.md](./PLAN.md) 为准。
 
 ## 1. 一句话架构
@@ -62,8 +64,9 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 | 瘦客户端 | `shelton attach` | 无 DB、无模型调用 | 不持有 |
 | 编辑器桥 | `shelton acp` | 无 DB；JSON-RPC 2.0 stdio ↔ 运行中的 serve | 不持有 |
 | 独立会话 | `shelton chat` | 独立最小 Runtime、一个 CLI 会话 | 持有至退出 |
-| 离线管理 | `cron`/`session search`/`session delete`/`backup`/`restore` | 直接打开 profile | 持有 |
-| 只读聚合 | `usage`/`doctor`/`session list\|show` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
+| 离线管理 | `cron`/`session delete`（离线）/`backup`/`restore` | 直接打开 profile | 持有 |
+| 在线管理 | `session delete --online` | 经运行中 serve 的 Local API | 不持有（serve 持有） |
+| 只读聚合 | `usage`/`doctor`/`session list\|show\|search` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
 
 同一 profile 的第二个 `serve`/`chat` 会得到锁冲突，错误带 PID 并提示
 `shelton attach`。不同 profile 有独立 home/DB/锁。
@@ -124,7 +127,7 @@ user message
 | CLI REPL | `cmd/shelton/chat.go`、`internal/tui` | 流式、斜杠命令、审批 |
 | attach | `cmd/shelton/attach.go` | 无 DB 瘦客户端，SSE、重连 |
 | ACP | `internal/acp`、`cmd/shelton/acp.go` | stdio JSON-RPC ↔ Local API；无 DB，事件映射与审批桥 |
-| local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer；gateway 事件游标（控制面开启时） |
+| local API | `internal/localapi` | HTTP/JSON + SSE；Unix socket/回环 TCP bearer；gateway 事件游标与 SSE 跟随（控制面开启时） |
 | Dashboard | `internal/dashboard`、`web/` | 静态外壳公开，数据 API 需 token；Chat 面板经 Local API 会话/事件端点工作 |
 | Telegram | `internal/gateway/platform/telegram` | 长轮询、媒体、配对、命令 |
 | Webhook | `internal/gateway/platform/webhook` | HMAC、幂等、签名回调 |
@@ -209,16 +212,19 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 
 已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
 cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
-Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标、
+Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标与 SSE
+跟随、
 session LRU、M6 集成门禁（含 v1.1 互开验证）、跨平台发布、安装与部署、
 Windows 配置 smoke、预算硬保护（M7-01）、会话 `list/show/delete` 与级联删除
 （M7-02）、Prometheus `/local/metrics` 与可配置 gateway 限流/容量/保留阈值
 （M7-03）、artifact/审计/cron run 保留期清理与 `doctor` 只读容量报告（M7-04）、
 attach `/compact` 与只读 `/skills`/`/memory` 对齐（M7-05）、`make m7-gate`
 集成门禁与 v1.2.2 互开（M7-06），以及 `security.protected_paths` 传入
-local/docker 执行环境的安全前置补丁（M7-10）。v1.3.0 已发布（tag
-`v1.3.0` → `da46091`；Release run `47622668098`）；零迁移，schema 仍为
-v5。
+local/docker 执行环境的安全前置补丁（M7-10）、在线只读检索与统一命令面
+（M8-01/M8-02）、在线安全删除（M8-03）、gateway 事件 SSE 跟随（M8-04）、
+自动会话标题（M8-05）与 `make m8-gate` 集成门禁（M8-06）。v1.3.0 已发布
+（tag `v1.3.0` → `da46091`；Release run `47622668098`）；v1.4.0 开发
+完成、待发布；零迁移，schema 仍为 v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 

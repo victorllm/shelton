@@ -1,7 +1,8 @@
 # 会话生命周期：list / show / delete
 
-本文说明 `shelton session` 的会话管理命令（v1.3/M7-02）：只读列举与详情、
-以 conversation 为单位的级联删除、退出码与安全边界。检索语法见
+本文说明 `shelton session` 的会话管理命令（v1.3/M7-02；v1.4/M8-03 增加在线
+删除，M8-05 增加自动会话标题）：只读列举与详情、以 conversation 为单位的
+级联删除、在线 `--online` 删除、退出码与安全边界。检索语法见
 [m2-session-search.md](./m2-session-search.md)。
 
 ## 1. 命令
@@ -9,6 +10,7 @@
 ```bash
 shelton session list [--limit N] [--source S] [--json]
 shelton session show <session-id|session-key> [--json]
+shelton session delete <session-id|session-key> [--online] --yes [--dry-run] [--json]
 shelton session delete (--session <session-id|session-key> | --conversation <id>) \
   --yes [--dry-run] [--json]
 ```
@@ -17,12 +19,28 @@ shelton session delete (--session <session-id|session-key> | --conversation <id>
 
 `list` 默认 20 条、上限 200，按开始时间从新到旧。每条输出 session id、
 conversation id、kind、source、model、状态、消息数、token 总数、估算成本、
-起止时间与绑定 key；不读取、不输出消息正文。
+起止时间、标题与绑定 key；不读取、不输出消息正文。
 
 `show` 接受 session 段 id 或 `session_bindings` 中的绑定 key。输出同一组
 元数据，外加 conversation 信息（kind/title/workspace/parent）、按 conversation
 汇总的 usage、全部绑定、压缩血缘（同一 conversation 的所有 session 段）与
 相关子 Agent job 的状态。`*` 标记当前解析到的段。不打印 transcript。
+
+### 自动会话标题（v1.4/M8-05）
+
+交互会话（source 为 CLI，覆盖 CLI/ACP/Web chat/gateway 附着的会话）在首次
+成功且未触发 `budget_exceeded` 的 turn 后异步生成一次标题：
+
+- `auxiliary.title` 已配置时调用该辅助模型（15 秒超时、不重试；首条用户消息
+  与首条 assistant 文本各截断 2 KiB 作为输入）；模型失败、返回空或输出未通过
+  安全扫描时回退到首条用户消息首行的确定性标题。
+- cron 与 subagent 会话不生成标题；已有标题（metadata 或旧列）永不覆盖。
+- 每个 conversation 同时最多一个生成任务；模型输出清洗为单行、最多 40 rune。
+- 标题写入 `conversations.metadata["title"]`（零迁移，schema 仍为 v5），
+  `list`/`show` 与 Dashboard 优先展示它；没有 metadata 标题时回退到旧
+  `conversations.title` 列。v1.3 二进制忽略该 metadata。
+- 辅助调用产生的 usage 记入该会话，与实际服务的 provider/model 定价一致；
+  未定价且启用成本上限时记录 `budget.cost_unknown`。失败只写日志，不影响 turn。
 
 ```bash
 shelton session list --limit 50 --source gateway
@@ -34,14 +52,15 @@ shelton session show sess-abc123 --json
 profile 锁、不写数据库，因此可以在 `shelton serve` 运行时执行；它们也不会
 创建 session、触发 turn 或修改 FTS。
 
-## 2. 删除语义
+## 2. 离线删除语义
 
 删除以 **conversation** 为单位：`--session` 先解析到 conversation，压缩产生的
 同一 conversation 的其它 session 段会一起删除。`--conversation` 直接指定。
 
-`delete` 必须取得独占 profile 锁，因此需要先停止 `serve`；锁冲突沿用既有
-PID 提示（可用 `shelton attach` 或先 `systemctl --user stop shelton`）。
+离线 `delete` 必须取得独占 profile 锁，因此需要先停止 `serve`；锁冲突沿用
+既有 PID 提示（可用 `shelton attach` 或先 `systemctl --user stop shelton`）。
 不带 `--yes` 时命令拒绝执行（退出码 2）；`--dry-run` 不需要 `--yes`。
+默认（不带 `--online`）行为与 v1.3 完全一致。
 
 单个写事务内按以下顺序执行：
 
@@ -78,7 +97,47 @@ session_bindings、gateway_bindings、approvals、tool_audit、subagent_jobs、
 cron_runs_cleared、gateway_inbox、gateway_outbox）。`--dry-run` 与真实删除
 使用同一选择逻辑，因此计数一致。
 
-## 3. 退出码与错误
+## 3. 在线删除（`--online`）
+
+在线模式通过正在运行的 `shelton serve` 的 Local API 删除，不取 profile 锁、
+不直接打开数据库写连接：
+
+```bash
+# Unix socket（默认从 profile 配置解析）
+shelton session delete cli:local:old --online --dry-run
+shelton session delete cli:local:old --online --yes
+
+# 回环 TCP：显式地址 + token（或 --token-file）
+shelton session delete <session-id> --online --server http://127.0.0.1:8765 \
+  --token "$TOKEN" --yes
+```
+
+`--socket PATH` 覆盖 Unix socket；`--server URL` 选择 TCP。TCP token 缺省时
+从 `<run>/api.token` 读取，与 attach 相同。`--online` 只接受 session id 或
+binding key，不支持 `--conversation`。
+
+标识符解析：合法 session key 直接使用；否则先通过只读 `session show`
+（`OpenReadOnly`，不取 profile 锁）把 session id 解析为绑定 key。因此 id→key
+解析在 serve 运行时也可用，且不会创建会话。
+
+在线端点：`POST /local/sessions/{key}/delete`，请求体
+`{"confirm":true,"dry_run":false}`；TCP 仍需常规 Bearer 认证。
+
+- `--dry-run` 不需要 `--yes`，服务端零写入，返回与离线删除相同的 plan。
+- 真实删除必须同时满足 CLI `--yes` 与服务端 `confirm:true`；缺失任一即拒绝。
+- 仅当会话没有在途工作时才执行：Actor 必须 resident 且 idle、无排队消息、
+  无在线 SSE 订阅者、无 pending 审批、无未完成子 Agent 批次、相关
+  `gateway_inbox`/`gateway_outbox` 无终态外行，且没有另一个 resident key
+  绑定同一 conversation。任一条件不满足返回 409 与 `delete refused: ...`。
+- 删除期间该 key 被标记为 deleting：新的 Submit/Subscribe/命令返回
+  `SESSION_DELETING`（HTTP 409），不会重建绑定或写入半删状态；新消息在下一次
+  请求时创建全新 conversation。
+- 级联、零残留校验与审计（`session.deleted`，仅 id/计数）复用离线的单事务
+  实现；事务失败整体回滚、清除 deleting 标记，Actor 在下次请求时惰性重建。
+- serve 未运行或不可达时返回退出码 1，并提示：停止 `serve` 后用离线模式，
+  或先启动 serve；不会静默回退到离线模式。
+
+## 4. 退出码与错误
 
 | 退出码 | 含义 |
 |---|---|
@@ -89,7 +148,7 @@ cron_runs_cleared、gateway_inbox、gateway_outbox）。`--dry-run` 与真实删
 删除冲突（活跃子 Agent 或非终态 gateway 队列）返回非零并以
 `delete refused: ...` 说明原因；不会产生部分删除。
 
-## 4. 兼容与限制
+## 5. 兼容与限制
 
 - 零迁移：schema 仍为 v5，v1.2.x 二进制可继续打开同一数据库；删除只修改
   既有表。
@@ -97,16 +156,21 @@ cron_runs_cleared、gateway_inbox、gateway_outbox）。`--dry-run` 与真实删
 - `show` 不打印 transcript；查看消息请用 `session search` 或 attach/Dashboard。
 - 审计写入是 best-effort：删除已提交后，若审计目录不可写，数据仍已删除，
   只会有告警缺失。
-- `list`/`show` 不受 `serve` 影响；`delete`/`session search` 需要独占锁。
+- `list`/`show`/`search` 使用只读连接，不受 `serve` 影响；离线 `delete` 需要
+  独占锁，在线 `--online` 需要 serve 可达。
+- 在线删除要求会话当前 idle；长时间运行的 turn、排队消息或在线事件流需要先
+  停止/断开。ACP/Web chat/attach 断开后子进程或 SSE 仍可能短暂占用会话。
 
-## 5. 验证
+## 6. 验证
 
 ```bash
 go test ./internal/store/sqlite -run 'TestListSessionSummaries|TestPreviewAndDelete|TestDeleteSession' -count=1
-go test ./internal/app -run 'TestSession(List|Delete)' -count=1
+go test ./internal/app -run 'TestSession(List|Delete)|TestRuntimeDeleteSession|TestSessionDeleteOnline' -count=1
 go test ./cmd/shelton -run 'TestRunSession' -count=1
 go test -race ./internal/store/sqlite ./internal/app ./cmd/shelton -count=1
 ```
 
 测试全部使用临时 `SHELTON_HOME`，覆盖只读在线访问、删除拒绝/回滚、FTS 清理、
-cron run 保留、审计不含正文与参数校验。
+cron run 保留、审计不含正文、在线 dry-run/真实删除、id→key 解析、
+serve 不可达提示、运行中 turn/排队/订阅者/审批/子 Agent/gateway 队列/
+并发删除/共享 conversation 的拒绝矩阵与参数校验。

@@ -88,7 +88,6 @@ func (s *Store) GetConversation(ctx context.Context, id string) (model.Conversat
 		return model.Conversation{}, classifyError("store.get_conversation", err)
 	}
 	conversation.Kind = model.ConversationKind(kind)
-	conversation.Title = title.String
 	conversation.ParentConversationID = parentID.String
 	conversation.CreatedAt = timeFromUnix(createdAt)
 	conversation.UpdatedAt = timeFromUnix(updatedAt)
@@ -97,6 +96,7 @@ func (s *Store) GetConversation(ctx context.Context, id string) (model.Conversat
 		return model.Conversation{}, err
 	}
 	conversation.Metadata = decodedMetadata
+	conversation.Title = conversationDisplayTitle(title.String, decodedMetadata)
 	return conversation, nil
 }
 
@@ -220,6 +220,45 @@ func (s *Store) SetSessionPromptSnapshot(ctx context.Context, sessionID string, 
 	})
 }
 
+// SetSessionModel records the model selected for an active segment. The next
+// turn uses it after the runtime rebuilds the session runner; historical
+// segments keep the model they ran with.
+func (s *Store) SetSessionModel(ctx context.Context, sessionID, modelSpec string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_model", "session id is empty")
+	}
+	modelSpec = strings.TrimSpace(modelSpec)
+	if modelSpec == "" {
+		return model.NewError(model.CodeInvalidInput, "store.set_session_model", "model is empty")
+	}
+	return s.withWriteTx(ctx, "store.set_session_model", func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET model = ? WHERE id = ? AND status = ?`,
+			modelSpec, sessionID, string(model.SessionActive))
+		if err != nil {
+			return classifyError("store.set_session_model", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return classifyError("store.set_session_model", err)
+		}
+		if affected == 0 {
+			var status string
+			lookupErr := tx.QueryRowContext(ctx,
+				`SELECT status FROM sessions WHERE id = ?`, sessionID).Scan(&status)
+			if errors.Is(lookupErr, sql.ErrNoRows) {
+				return notFound("store.set_session_model", "session", sessionID)
+			}
+			if lookupErr != nil {
+				return classifyError("store.set_session_model", lookupErr)
+			}
+			return model.NewError(model.CodeConflict, "store.set_session_model",
+				fmt.Sprintf("session %q is not active", sessionID))
+		}
+		return nil
+	})
+}
+
 // ActiveSession returns the most recent active segment of a conversation.
 func (s *Store) ActiveSession(ctx context.Context, conversationID string) (model.Session, error) {
 	row := s.db.QueryRowContext(ctx, `
@@ -266,7 +305,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem,
 		       s.prompt_snapshot, s.status, s.started_at, s.ended_at, s.end_reason,
 		       s.message_count, s.tool_call_count, s.input_tokens, s.output_tokens,
 		       s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens, s.cost_usd, s.metadata,
-		       c.kind, c.title,
+		       c.kind, c.title, c.metadata,
 		       (SELECT b.session_key FROM session_bindings b
 		        WHERE b.active_session_id = s.id
 		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1)
@@ -282,18 +321,23 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem,
 	items := make([]SessionListItem, 0, limit)
 	for rows.Next() {
 		var (
-			kind  string
-			title sql.NullString
-			key   sql.NullString
+			kind     string
+			title    sql.NullString
+			metadata sql.NullString
+			key      sql.NullString
 		)
-		session, err := scanSessionWith(rows, &kind, &title, &key)
+		session, err := scanSessionWith(rows, &kind, &title, &metadata, &key)
 		if err != nil {
 			return nil, classifyError("store.list_sessions", err)
+		}
+		decoded, err := unmarshalStringMap(metadata)
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, SessionListItem{
 			Session:           session,
 			ConversationKind:  model.ConversationKind(kind),
-			ConversationTitle: title.String,
+			ConversationTitle: conversationDisplayTitle(title.String, decoded),
 			SessionKey:        key.String,
 		})
 	}

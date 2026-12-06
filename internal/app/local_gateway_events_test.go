@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -212,5 +213,165 @@ func TestLocalGatewayEventsEmptyAndDisabled(t *testing.T) {
 	}
 	if !strings.Contains(string(body), string(model.CodeNotFound)) {
 		t.Fatalf("disabled body = %s", body)
+	}
+}
+
+// appGatewaySSEFrame is one parsed SSE frame from the gateway event stream.
+type appGatewaySSEFrame struct {
+	id    string
+	event string
+	data  string
+}
+
+func openAppGatewayEventStream(t *testing.T, baseURL, query string) *http.Response {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		baseURL+"/local/gateway/events/stream?"+query, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("build stream request: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer secret-token")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		cancel()
+		t.Fatalf("open stream: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		cancel()
+		t.Fatalf("stream status = %d body=%s", response.StatusCode, body)
+	}
+	timer := time.AfterFunc(10*time.Second, cancel)
+	t.Cleanup(func() {
+		timer.Stop()
+		cancel()
+		response.Body.Close()
+	})
+	return response
+}
+
+func readAppGatewaySSEFrame(t *testing.T, reader *bufio.Reader) appGatewaySSEFrame {
+	t.Helper()
+	frame := appGatewaySSEFrame{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE frame: %v (frame=%+v)", err, frame)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if frame.id != "" || frame.event != "" || frame.data != "" {
+				return frame
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			frame.id = strings.TrimPrefix(line, "id: ")
+		case strings.HasPrefix(line, "event: "):
+			frame.event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			frame.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+}
+
+func TestLocalGatewayEventsStreamReplayFollowAndReset(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const session = "gw:telegram:private:1"
+	now := time.Now().UTC().Truncate(time.Second)
+	seed := []model.GatewayEvent{
+		{Type: "gateway.inbound", Channel: "telegram", PrincipalID: "prn_secret",
+			SessionKey: session, InboxID: "gwi_secret",
+			Summary: "first inbound", CreatedAt: now.Add(-2 * time.Minute)},
+		{Type: "gateway.delivery.sent", Channel: "telegram", PrincipalID: "prn_secret",
+			SessionKey: session, OutboxID: "gwo_secret",
+			Summary: "delivered", CreatedAt: now.Add(-time.Minute)},
+		{Type: "gateway.inbound", Channel: "webhook", PrincipalID: "prn_other",
+			SessionKey: "gw:webhook:private:2", Summary: "other session", CreatedAt: now},
+	}
+	for _, event := range seed {
+		if err := store.RecordGatewayEvent(ctx, event); err != nil {
+			t.Fatalf("record event: %v", err)
+		}
+	}
+
+	server := newGatewayEventsAPI(t, store, true)
+
+	// Replay: events after the cursor for the requested session only.
+	response := openAppGatewayEventStream(t, server.URL, "session="+session+"&cursor=evt_0")
+	stream := bufio.NewReader(response.Body)
+	first := readAppGatewaySSEFrame(t, stream)
+	if first.event != "gateway.event" || first.id != "1" ||
+		!strings.Contains(first.data, `"summary":"first inbound"`) {
+		t.Fatalf("first replay frame = %+v", first)
+	}
+	second := readAppGatewaySSEFrame(t, stream)
+	if second.event != "gateway.event" || second.id != "2" ||
+		!strings.Contains(second.data, `"summary":"delivered"`) {
+		t.Fatalf("second replay frame = %+v", second)
+	}
+	for _, frame := range []appGatewaySSEFrame{first, second} {
+		for _, forbidden := range []string{
+			"principal_id", "inbox_id", "outbox_id", "payload", "envelope",
+			"prn_secret", "gwi_secret", "gwo_secret", "prn_other",
+		} {
+			if strings.Contains(frame.data, forbidden) {
+				t.Fatalf("frame leaks %q: %s", forbidden, frame.data)
+			}
+		}
+	}
+
+	// Follow: a row appended after the replay is delivered without reopening
+	// the stream; the webhook row stays filtered out.
+	if err := store.RecordGatewayEvent(ctx, model.GatewayEvent{
+		Type: "gateway.delivery.sent", Channel: "telegram",
+		SessionKey: session, Summary: "live delivery", CreatedAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("record live event: %v", err)
+	}
+	live := readAppGatewaySSEFrame(t, stream)
+	if live.event != "gateway.event" || live.id != "4" ||
+		!strings.Contains(live.data, `"summary":"live delivery"`) {
+		t.Fatalf("live frame = %+v", live)
+	}
+
+	// Close the following stream before pruning so its next poll cannot race
+	// the reset expectations below.
+	response.Body.Close()
+
+	// Retention: pruning the oldest row turns an older cursor into a reset
+	// frame followed by the oldest retained row for this session.
+	if _, err := store.PruneGatewayEvents(ctx, now.Add(-90*time.Second), 0); err != nil {
+		t.Fatalf("prune events: %v", err)
+	}
+	resetResponse := openAppGatewayEventStream(t, server.URL, "session="+session+"&cursor=evt_0")
+	resetStream := bufio.NewReader(resetResponse.Body)
+	reset := readAppGatewaySSEFrame(t, resetStream)
+	if reset.event != "reset" {
+		t.Fatalf("reset frame = %+v", reset)
+	}
+	var bounds struct {
+		OldestSeq int64 `json:"oldest_seq"`
+		LatestSeq int64 `json:"latest_seq"`
+	}
+	if err := json.Unmarshal([]byte(reset.data), &bounds); err != nil {
+		t.Fatalf("decode reset: %v (%s)", err, reset.data)
+	}
+	if bounds.OldestSeq != 2 || bounds.LatestSeq != 4 {
+		t.Fatalf("reset bounds = %+v", bounds)
+	}
+	retained := readAppGatewaySSEFrame(t, resetStream)
+	if retained.event != "gateway.event" || retained.id != "2" {
+		t.Fatalf("retained frame = %+v", retained)
 	}
 }

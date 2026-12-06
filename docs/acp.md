@@ -157,6 +157,9 @@ ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即�
   - `message`/`skill`：命令端点已经把输入提交给 runtime，ACP 不再调用
     `/messages`，直接转发该 turn 的流式事件。
   - 控制面关闭的旧 runtime：仅接受普通文本；斜杠输入返回 `-32001`。
+- 命令面共享的 `/skills`、`/memory`、`/skills reload` 与 `/model [name]`
+  自动可用；`/skills reload` 与 `/model` 切换要求 runtime session idle。
+  `/resume` 不进入命令面，恢复由编辑器的 `session/load` 完成。
 - 提交前先订阅 `GET /local/events?session=<key>`，因此 `turn.started` 不会
   丢失。只转发当前 turn 与当前 ACP session 已知 runtime session id 的事件
   （上下文压缩会切换到新的 child session id）。

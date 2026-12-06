@@ -46,6 +46,11 @@ const (
 	// editor session was opened with. Conversations without it (legacy rows)
 	// use agent.workspace. The value is a canonical absolute path.
 	ConversationMetadataWorkspace = "workspace"
+	// ConversationMetadataTitle persists the automatic conversation title.
+	// It is written once after the first successful interactive turn and is
+	// never overwritten; readers prefer it over the legacy conversations.title
+	// column.
+	ConversationMetadataTitle = "title"
 )
 
 // Session is one active/compressed segment inside a conversation.

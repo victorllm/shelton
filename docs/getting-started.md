@@ -277,8 +277,10 @@ shelton attach
 ```
 
 `serve` 默认使用 `<profile>/run/shelton.sock`；同一 profile 只能有一个运行时。
-`attach` 退出不会结束 `serve`，再次 attach 会回到同一会话。需要浏览器
-Dashboard 或其他本地进程访问时使用回环 TCP：
+`attach` 退出不会结束 `serve`，再次 attach 会回到同一会话；也可以
+`shelton attach --resume <session-id>` 按 session id 恢复（resolve 端点只读，
+会自动跟随压缩后的 active 子段）。需要浏览器 Dashboard 或其他本地进程访问
+时使用回环 TCP：
 
 ```bash
 shelton serve --listen tcp://127.0.0.1:7788

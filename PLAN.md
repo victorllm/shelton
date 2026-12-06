@@ -156,15 +156,17 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 | M5（v1.1，v1.0 后） | §26 Gateway-centric | 约 22 人日 | Gateway 控制面、Local Channel、持久 Inbox/Outbox | 所有入口/出口经 Gateway；崩溃不丢入站与最终回复 |
 | M6（v1.2，v1.1 后） | §27 多入口/本地连续性 | 约 10.5 人日 | ACP v1、Web chat、事件游标、session LRU | 多入口可用；零迁移 |
 | M7（v1.3，v1.2 后） | §28 可靠运营 | 约 14 人日（P0 约 10.5） | 预算硬保护、会话生命周期、Prometheus 指标、可配置限制 | 预算可停止；会话可清理；状态可采集 |
+| M8（v1.4，v1.3 后） | §30 会话连续性与统一入口 | 约 9 人日（P0 约 5.5） | 只读在线检索、命令面对齐、在线删除、事件 SSE、自动标题 | 所有入口语义一致；零迁移 |
 | **v1.0 合计（M0–M4）** | | **约 78 人日** | | |
 | **v1.1 追加（M5）** | | **约 22 人日** | | |
 | **v1.2 追加（M6）** | | **约 10.5 人日** | | |
 | **v1.3 追加（M7）** | | **约 14 人日（P0 约 10.5）** | | |
-| **总计（至 v1.3）** | | **约 124.5 人日** | | |
+| **v1.4 追加（M8）** | | **约 9 人日（P0 约 5.5）** | | |
+| **总计（至 v1.4）** | | **约 133.5 人日** | | |
 
 > 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
 >
-> M5/M6/M7 均不属于前一版本的发布门禁，只有对应版本（v1.0/v1.1/v1.2）发布后才启动实现。M5 见 `design.md` §26，M6 见 §27，M7 见 §28；任务依赖与版本门禁见第 4 节对应章节。M7-10 与 M7-01..M7-06 已完成，v1.3.0 已发布；下一步为发布后真实平台/72h soak 人工验收与下一版本规划。
+> M5/M6/M7/M8 均不属于前一版本的发布门禁，只有对应版本（v1.0/v1.1/v1.2/v1.3）发布后才启动实现。M5 见 `design.md` §26，M6 见 §27，M7 见 §28，M8 见 §30；任务依赖与版本门禁见第 4 节对应章节。M7-10 与 M7-01..M7-06 已完成，v1.3.0 已发布；v1.4 的 M8-00..M8-06 已完成，v1.4.0 待发布，真实平台/72h soak 人工验收留发布日。
 
 ---
 
@@ -1941,6 +1943,279 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 ---
 
+### M8：会话连续性与统一入口（v1.4，v1.3 之后）
+
+**版本定位**：v1.4 不增加渠道、Provider、工具或数据库迁移；把已有会话
+与命令能力在所有入口上对齐，使只读操作不阻塞 serve、破坏性操作显式
+确认、外部渠道隐私边界一致。详细契约见 `design.md` §30。
+
+**P0 范围**：只读在线检索（M8-01）、统一命令面与 attach 恢复（M8-02）、
+在线安全删除（M8-03）。
+
+**P1 范围**：Gateway 事件 SSE（M8-04）、自动会话标题（M8-05）。P1 延期
+需用户明确同意，并在发布说明与 `PLAN.md` 记录。
+
+**非目标**：新渠道/Provider/工具、HTTP/SSE MCP、子 Agent 深度、PTY、
+legacy gateway 路径删除、排队消息持久化、运行中或带订阅者删除、轮次间
+后台压缩、`server.auto_start`、多租户/RBAC、新配置键与新迁移。
+
+**约束**：
+
+- 零迁移：schema 保持 v5；v1.2/v1.3/v1.4 数据库互开。
+- 零新增配置键；唯一激活的既有配置项是 `auxiliary.title`。
+- 行为变化仅限：serve 中可搜索、外部群聊拒绝内容型命令、在线删除需
+  显式 `--online`；必须写入 CHANGELOG 与 limitations。
+- 新端点继承 Local API Bearer 认证；删除、审批、黑名单、gateway 默认
+  拒绝与路径约束不得放宽。
+
+#### M8-00 设计冻结与任务切分
+
+- [x] 状态：done（2026-12-06）
+- 依赖：无
+- 设计依据：design.md §30
+- 内容：
+  - 冻结 v1.4 范围：只读检索、统一命令面、在线删除、事件 SSE、自动
+    标题。
+  - 冻结默认决策：P0+P1 全做；外部内容型命令仅私聊；在线删除显式
+    `--online`；标题默认确定性回退 + `auxiliary.title` 优化。
+  - 冻结零迁移、零新增配置键与 v1.3 互开约束；新增 M8-00..M8-06、
+    依赖、里程碑与 v1.4 门禁。
+- 产出：`design.md` §30；`PLAN.md` M8；`CLAUDE.md` 状态同步。
+- 验收：文档评审通过；无代码、运行时或 schema 变化。
+- 备注：2026-12-06 完成。用户确认 P0+P1 范围与四个默认决策。`design.md`
+  新增 §30（目标 30.1、约束 30.2、只读检索 30.3、命令面 30.4、在线删除
+  30.5、事件 SSE 30.6、自动标题 30.7、数据汇总 30.8、安全 30.9、验收
+  30.10、非目标 30.11、决策 30.12）；`PLAN.md` 新增 M8 章节与门禁。
+  零迁移，schema 保持 v5；无代码/运行时/schema 变化；下一步 M8-01。
+
+#### M8-01 只读 `session search`
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-00
+- 设计依据：design.md §30.3
+- 内容：
+  - `SessionSearchCLI` 改为 `config.Load` + `sqlite.OpenReadOnly`，
+    不取 profile 锁、不 `EnsureDirs`、不写数据库。
+  - 查询语义、过滤、游标、排序、`--json` 与退出码不变。
+  - 测试：serve 持锁时搜索可用；搜索零写入；FTS/trigram/LIKE 结果与
+    离线一致；损坏 DB fail-closed。
+- 验收：§30.10 第 1 条满足；`make check` 通过；文档更新。
+- 备注：2026-12-06 完成。`internal/app/session.go` 的 `SessionSearchCLI`
+  复用 `withReadOnlySessionStore`（`config.Load` + `OpenReadOnly`，不取
+  profile 锁、不写库）；查询、过滤、游标、`--json` 与退出码不变。
+  `internal/app/session_admin_test.go` 新增 `TestSessionSearchWorksUnder
+  ProfileLock`（持锁搜索 1 条命中，DB SHA-256 前后一致、无审计文件）与
+  `TestSessionSearchFailsClosedOnCorruptDatabase`。同步
+  docs/m2-session-search、troubleshooting、session-lifecycle、faq、
+  limitations 与 README/ARCH 的锁语义。`make check` 通过；零迁移，
+  schema 仍 v5；下一步 M8-02。
+
+#### M8-02 统一命令面与 attach 恢复
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-00、M8-01
+- 设计依据：design.md §30.4
+- 内容：
+  - Local API 新增只读 `GET /local/sessions/resolve`（跟随 active 段，
+    不创建会话）；`attach --resume <session-id>` 启动时解析 key。
+  - 共享 `localCommandPlane` 新增 `/model`（idle-only、校验、重建
+    Runner/Actor、写回 `sessions.model`、审计）与 `/skills reload`
+    （idle-only、重建 prompt 快照）；更新 HelpSuffix。
+  - 渠道策略：外部群聊拒绝 `/memory`、`/skills`、`/skills reload`、
+    `/model`；外部私聊、本地、ACP、Web chat 允许；legacy Router 不变。
+  - 测试：resolve 契约、attach e2e、模型切换与重启持久化、运行中拒绝、
+    skills reload 生效、群聊拒绝矩阵、ACP/Web 继承、`-race`。
+- 验收：§30.10 第 2–5 条满足；零迁移；文档更新。
+- 备注：2026-12-06 完成。Local API 新增只读 `GET /local/sessions/resolve`
+  （`Store.ResolveActiveSession` 跟随压缩后的 active 段，未知/已结束/未绑定
+  返回 404/409/409，空或 >512 字节 400，不创建 actor/会话/binding）；
+  `attach --resume <session-id>` 与 `--session` 互斥，连上 serve 后解析 key，
+  serve 不可达/404/409 退出 1 且不创建会话，attach 仍不打开 SQLite。
+  `localCommandPlane` 注册 `/model [name]`（无参数显示；切换要求 idle 且无
+  排队，`router.Resolve` 校验、`newRunner` 重建 Runner、`Actor.SwapRunner`
+  切换、写回 active 段 `sessions.model`、失败回滚、审计
+  `session.model.changed`）与 `/skills reload`（经 `Runtime.ReloadSkills`/
+  `Runner.ReloadPrompt` 重建快照）；`HelpSuffix` 仅说明 `/resume` 差异。
+  `privateOnlyAllowed` 按 gateway 规范化 `ChannelKind` + `chat_type` 收敛，
+  外部群聊/频道/缺失/损坏 metadata fail-closed，拒绝 `/skills`、
+  `/skills reload`、`/memory`、`/model`；本地/ACP/Web/外部私聊允许。
+  测试：resolve 契约与 store 解析/写回（含 stale binding、interrupted、
+  ended、未知、空值）、attach TCP e2e（按 id 恢复、未知 id 不创建会话、
+  `--session`/`--resume` 互斥）、`/model` 显示/切换/无效目标/重启持久化/
+  下次 provider 请求、busy `/model` 与 `/skills reload` 拒绝、群聊拒绝矩阵、
+  零迁移。`make check`（fmt/vet/test/全量 `-race`/build）通过；同步
+  docs/m2-serve-attach、limitations、gateways、telegram、web-chat、acp、
+  migration、getting-started、troubleshooting、README。零迁移，schema 仍
+  v5；下一步 M8-03。
+
+#### M8-03 在线安全删除
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-02
+- 设计依据：design.md §30.5
+- 内容：
+  - Local API 新增 `POST /local/sessions/{key}/delete`：`dry_run` 零写入；
+    真实删除要求 `confirm`；idle/无排队/无订阅/无审批/无未完成子
+    Agent/无非终态 gateway 队列才执行。
+  - Runtime `deleting` 标记阻止删除期间重建；复用单事务级联并验证零
+    残留；提交后写无正文 `session.deleted` 审计；失败回滚。
+  - CLI `session delete --online`（id→key 只读解析；`--dry-run` 免
+    `--yes`；serve 未运行提示离线模式）；离线行为不变。
+  - 测试：dry-run 零写入、级联/FTS/绑定清零、拒绝矩阵、并发提交冲突、
+    删除后新会话、审计脱敏、`-race`。
+- 验收：§30.10 第 6 条满足；文档更新。
+- 备注：已完成（2026-12-06）。`internal/app/session_delete.go`（Runtime
+  删除生命周期：`deleting` 标记、`createMu` 跨级联持有、目标
+  `lifecycle` 写锁、按 conversation 拒绝第二个 resident key、前置条件、
+  失败清理与惰性重建）、`internal/localapi`（路由/请求/客户端 +
+  `CodeSessionDeleting`→409）、`internal/app/session_admin.go`
+  （`SessionDeleteOnline`：id→key 经只读 `session show`、健康探测、
+  serve 不可达提示离线模式）、`cmd/shelton/session.go`（位置参数与
+  `--online/--socket/--server/--token/--token-file`）。删除期间同 key 的
+  Submit/Subscribe/命令与 `session()`/Open/New 返回 `SESSION_DELETING`；
+  dry-run 也检查共享 conversation。测试覆盖 dry-run 零写入、级联与 FTS/
+  绑定清零、审计仅计数、运行中 turn/排队/订阅者/审批/gateway 非终态/
+  并发删除/共享 key 拒绝矩阵、失败后可继续使用、删除后新会话、在线
+  id→key/dry-run/confirm/serve 不可达与 CLI flag 解析；`make check`
+  （含全量 `-race`）通过。零迁移，schema 仍 v5；下一步 M8-04。
+
+#### M8-04 Gateway 事件 SSE（P1）
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-00；复用既有 `gateway.EventCursor`
+- 设计依据：design.md §30.6
+- 内容：
+  - `GET /local/gateway/events/stream`：Bearer 认证，先回放后跟随；
+    投影与 REST 一致；`id`/`event`/heartbeat；裁剪或超前发送 reset；
+    支持 `Last-Event-ID`；并发上限 16；控制面关闭 404；零写入。
+  - 测试：实时事件、游标分页、reset、401/404、连接上限、serve 关闭、
+    投影无正文、`-race`。
+- 验收：§30.10 第 7 条满足；文档更新。
+- 备注：已完成（2026-12-06）。`internal/localapi/localapi.go` 新增
+  `GET /local/gateway/events/stream`：与 REST 共用 `GatewayEventReader`，
+  reader 缺失时 404；先做一次读取再写 SSE 头，非法 cursor 仍返回 JSON
+  400；随后按 500ms 轮询一页（100 条）跟随，`has_more` 积压立即续读。
+  帧为 `id: <seq>`、`event: gateway.event`、`data` 与 REST 投影完全一致；
+  裁剪/超前/空投影先发 `event: reset`（`oldest_seq`/`latest_seq`）；每
+  15 秒 `: heartbeat`。query `cursor` 优先，`Last-Event-ID` 的纯十进制
+  序号归一化为 `evt_<seq>`。并发信号量 16，超出 429；请求取消或 serve
+  关闭（BaseContext）时连接结束；全程只读零写入。测试覆盖回放/reset/
+  跟随/`Last-Event-ID` 优先级/401/404/400/16 连接上限/上下文取消/积压
+  续读，以及真实 store 上的回放、跟随、裁剪 reset 与投影脱敏；`make
+  check` 与未缓存全量 `-race` 通过。零迁移，schema 仍 v5；下一步 M8-05。
+
+#### M8-05 自动会话标题（P1）
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-00；复用既有 `auxiliary.title` 配置目标
+- 设计依据：design.md §30.7
+- 内容：
+  - 交互会话首次成功 turn 后异步生成一次标题；已有标题不覆盖；排除
+    cron/subagent；每 conversation 单飞；budget_exceeded 跳过。
+  - `auxiliary.title` 已配置时调用辅助模型（15s 超时、单行 ≤40 rune、
+    清洗）；未配置/失败时确定性回退（首条 user 首行 ≤40 rune）。
+  - 写入 `conversations.metadata["title"]`；usage 记入会话；`session
+    list/show` 与 Dashboard 展示；v1.3 忽略。
+  - 测试：一次生成、不重复、回退、预算跳过、并发单飞、usage、零迁移、
+    `-race`。
+- 验收：§30.10 第 8 条满足；文档更新。
+- 备注：已完成（2026-12-06）。`internal/app/session_titles.go` 的
+  `titleGenerator` 由 Runtime 与 standalone chat 装配：每个 conversation 首次
+  成功 turn 后异步一次，已有标题（metadata 或旧 `conversations.title` 列）
+  永不覆盖，cron/subagent 跳过，`budget_exceeded` 或空最终回答跳过，按
+  conversation 单飞、最多 2 个并发（非阻塞获取，否则直接回退）；`Close`
+  先给 2 秒宽限期再取消并再等 2 秒，`closed` 标记与 `wg.Add` 同锁避免
+  WaitGroup 竞态。`auxiliary.title` 配置时调用辅助模型（15s 超时、不重试、
+  首条 user/assistant 各 2 KiB、输出清洗为单行 ≤40 rune、`security.ScanMemory`
+  扫描），未配置/失败/空输出回退首条 user 首行确定性标题；usage 按实际服务
+  provider/model 定价记入会话，未定价且启用成本上限时发
+  `budget.cost_unknown` 并递增进程计数。写入
+  `conversations.metadata["title"]`（零迁移，schema 仍 v5）；
+  `internal/store/sqlite/session_titles.go` 提供 `ConversationOpeningTexts`
+  （跨压缩段）与 `SetConversationTitleIfEmpty`（单事务、双写路径判空）；
+  `GetConversation`/`ListSessions`/`ListSessionSummaries`/`ShowSession` 统一
+  优先 metadata 再回退旧列，`session list` 文本新增 title 字段，Dashboard
+  既有 `conversation_title` 自动生效，v1.3 忽略该 metadata。测试覆盖回退一次
+  写入、模型清洗/usage/定价、失败与空输出、已有标题零调用、cron/subagent
+  跳过、并发单飞、cost_unknown 事件、chat/Runtime 端到端、预算跳过与跨段
+  取值；`go test -race ./internal/app ./internal/store/sqlite ./internal/agent
+  ./internal/model ./cmd/shelton` 通过。文档同步 configuration/providers/
+  limitations/session-lifecycle/m3-dashboard/testing；下一步 M8-06。
+
+#### M8-06 v1.4 集成与门禁
+
+- [x] 状态：done（2026-12-06）
+- 依赖：M8-01..M8-05（P1 经确认可延期）
+- 设计依据：design.md §30.10
+- 内容：
+  - `cmd/shelton/m8_demo_test.go`：真实 `serve` + fake provider +
+    回环 TCP 覆盖只读搜索、attach resume、`/model`、`/skills reload`、
+    群聊拒绝、在线删除 dry-run/真实级联、SSE、标题与 v1.3 互开。
+  - 新增 `scripts/m8-gate.sh` 与 `make m8-gate`；15s soak、安全语料与
+    Markdown 检查。
+  - 文档：CHANGELOG、v1.4 发布说明/检查清单、README/ARCH/docs/
+    limitations/security/testing/PLAN/CLAUDE；明确行为变化与回滚。
+- 验收：§30.10 全部满足；无 P0；零迁移；发布材料可复现。
+- 完成备注：新增 `cmd/shelton/m8_demo_test.go`（`TestM8GateDemo` 以真实
+  `serve` + fake provider + 回环 TCP 与 Webhook gateway 覆盖 §30.10：
+  serve 持锁时只读 `session list/search/show`、attach `--resume` 与
+  `/status`/`/model`/`/skills reload`/`/memory`、模型切换跨 serve 重启
+  持久化、外部群聊内容型命令拒绝矩阵、在线删除 dry-run 零写入/
+  `SESSION_DELETING`/真实级联/删除后新会话、gateway 事件 SSE 认证/
+  回放/跟随/reset/投影脱敏、确定性标题的 `session list/show` 与
+  Dashboard 展示、`doctor` schema 5；`TestM8VersionInterop` 用
+  `SHELTON_M8_V13_BIN` 以 v1.3.0 二进制打开 v1.4 profile 验证
+  `doctor`/`session search`/`session list`/`backup` 与 v1.4 `restore`）、
+  `scripts/m8-gate.sh` 与 `make m8-gate`（v1.3 tag 缺失时明确 SKIPPED）；
+  新增 `docs/release-notes-v1.4.md`、`docs/v1.4-release-checklist.md`，
+  同步 CHANGELOG/README/ARCH/SECURITY/docs（README、testing、security、
+  limitations、session-lifecycle、m2-observability、m2-serve-attach、
+  configuration）与 PLAN/CLAUDE。验证：`make check`（fmt-check/vet/
+  test/test-race/build，exit 0）、未缓存 `go test -race -count=1 ./...`
+  （48 包 ok/0 失败）、`make m8-gate`（demo 14.37s/互开 1.41s）、
+  `make m6-gate`（1.56s/1.28s）、15s soak（118 turns/0 失败/WAL 0）、
+  安全语料（app 2 项 + gateway 7 子项/恶意 Channel 3 子项）、
+  `internal/app -count=3` 压力（117s，通过）与 Markdown 67 文件检查通过；
+  无 P0；零迁移，schema 仍 v5，零新增配置键。偏差：本机无 Docker/SSH/
+  Telegram 实机与 macOS/Windows，真实平台、72h soak 与发布日归档/
+  tag/Release/GHCR 留发布日执行；v1.4.0 待发布。
+
+**M8 内部里程碑**：
+
+| 里程碑 | 包含任务 | 结果 |
+|---|---|---|
+| M8-A 设计冻结 | M8-00 | §30 定稿，M8 任务与门禁就绪 |
+| M8-B 连续性核心 | M8-01、M8-02、M8-03 | 在线检索、命令对齐、在线删除可用 |
+| M8-C 入口打磨 | M8-04、M8-05 | 事件 SSE、自动标题 |
+| M8-D 门禁 | M8-06 | v1.4 集成门禁与 v1.3 互开 |
+
+**M8 依赖与并行**：
+
+- M8-01 与 M8-04/M8-05 可并行；M8-02 依赖 M8-01 的只读解析路径。
+- M8-03 依赖 M8-02 的 per-session 生命周期锁与命令面。
+- M8-06 依赖全部任务；P0 约 5.5 人日，含 P1 约 9 人日。
+
+**v1.4 发布门禁**：
+
+- [x] serve 运行时 `session search` 只读可用且零写入。
+- [x] `attach --resume`、`/model`、`/skills reload` 在约定的入口可用，
+  运行中拒绝与失败回滚符合 §30.4。
+- [x] 外部群聊内容型命令拒绝矩阵符合 §30.4.5，私聊/本地/ACP/Web 不
+  回归。
+- [x] 在线删除 dry-run、前置条件、级联、审计与失败回滚符合 §30.5。
+- [x] Gateway SSE 认证、投影、游标、reset、连接上限与关闭行为符合
+  §30.6。
+- [x] 自动标题生成、回退、单飞、预算跳过与展示符合 §30.7。
+- [x] 零迁移：schema 仍 v5；v1.3 二进制 `doctor`/`session search`/
+  `backup` 与 v1.4 `restore` 通过。
+- [x] 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不
+  回归；`make check`、未缓存全量 `-race`、`make m8-gate`、15s soak、
+  安全语料与 Markdown 检查通过；无已知 P0。
+- [x] 文档明确行为变化、隐私策略、删除边界、标题回退与回滚方式，不
+  宣称未实现能力。
+
+---
+
 ## 5. 关键路径与依赖
 
 ### 5.1 关键路径
@@ -1979,6 +2254,14 @@ M0-01 骨架
   → M5-10 恢复/幂等
   → M5-11 可观测性/安全
   → M5-12 v1.1 门禁
+  → M6-00..M6-06 v1.2 门禁
+  → M7-00..M7-06 v1.3 门禁
+  → M8-00 v1.4 设计冻结
+  → M8-01 只读在线检索
+  → M8-02 统一命令面
+  → M8-03 在线安全删除
+  → M8-04 / M8-05 P1
+  → M8-06 v1.4 门禁
 ```
 
 ### 5.2 可并行任务
@@ -1989,6 +2272,7 @@ M0-01 骨架
 - M3-01 Docker / M3-02 SSH 可并行；M3-03/04 provider 可并行；M3-05 Dashboard / M3-06 Hub / M3-07 Curator 可并行。
 - M5-02 Telegram/Webhook 包装与 M5-03 Principal/Binding 在 M5-01 后并行；M5-04 Inbox 与 M5-05 Command Service 在 M5-03 后并行。
 - M5-08 Cron / M5-09 Subagent 在 M5-07 后并行；M5-10 依赖两者；M5-11 可在 M5-10 后半段并行（接口先定）。
+- M8-01、M8-04、M8-05 可并行；M8-02 依赖 M8-01；M8-03 依赖 M8-02；M8-06 依赖全部 M8 任务。
 
 ### 5.3 依赖冻结点（接口先定）
 
@@ -2202,6 +2486,7 @@ make check
 | 2026-12-06 | M7 | M7-04 保留期与磁盘治理 | done | `context.artifact_ttl_days` 生效：`internal/app/retention.go` janitor 在 `serve`（gateway recovery 之后）与 standalone `chat` 启动后立即执行一次，之后 artifacts 每 6 小时、审计/cron 每 24 小时；`pruneArtifacts` 递归删除 mtime 超窗的普通文件，跳过符号链接/目录，0 关闭，失败 best-effort 并只记计数。新增 `logging.audit_retention_days`（默认 30）与 `cron.run_retention_days`（默认 90，0 取默认，0–3650 校验）。`observability.PruneAuditLogs` 只匹配 `<prefix>-YYYY-MM-DD.jsonl`，按 UTC 日历窗口删除，永不删除当天文件与目录中其他文件；`Store.PruneCronRuns` 仅删除终态且早于 cutoff 的 run，保留每个 job 最近一次终态结果与全部 `running`，1000 行批次和短事务。`doctor` 新增只读 `capacity`（DB+WAL、artifacts、审计、checkpoints、最大子目录，>2 GiB warn，200k 条目上限，从不删除）。清理结果写 `retention.prune` 审计（仅计数、无路径），不触碰 messages/usage/sessions/记忆/gateway 队列。测试覆盖 TTL/cutoff 边界、嵌套与符号链接跳过、0 关闭、janitor start/stop 首轮、审计当天文件与其他文件保护、cron 终态/最新结果/running 过滤与批量、doctor 报告/阈值/不删除，以及完整 runOnce 后消息/usage/MEMORY/USER 不变。文档更新 configuration/automation/limitations/m2-observability/tools/security/faq/m3-curator/docs index/README/ARCH/CHANGELOG。验证：`make check` 与 `make m6-gate` 通过；零迁移，schema 仍 v5；下一步 M7-05。 |
 | 2026-12-06 | M7 | M7-05 attach 命令对齐 | done | `internal/app/local_control_plane.go` 在既有命令面注册 `handleCompact`/`handleSkills`/`handleMemory`：`/compact` 仅 idle，经 `runtime.session` 调 `Actor.Compact`，成功后更新 `effect.sessionID`、清理旧段审批并跟随子段；`/skills`/`/memory` 只读。新增 `internal/app/command_format.go` 抽出 `skillsListText`/`memorySummaryText`/`compactSummaryText`，standalone chat 与 attach 共用同一输出。`CommandServiceOptions.HelpSuffix` 在 `/help` 追加 standalone-only 说明，不改注册表；attach 客户端仅为 `/compact` 使用 5 分钟超时，控制面关闭时客户端拒绝 `/compact`/`/skills`/`/memory`。测试：`TestLocalCommandPlaneReadOnlyAndCompactCommands`（输出、空压缩、两轮后压缩、actor/binding 新段、审批清理、provider 调用数）、`TestAttachControlPlaneCompactSkillsMemory`（TCP e2e：两轮 → `/skills`/`/memory` → 运行中拒绝 → 空闲压缩 → 新段）、`TestAttachDegradedRejectsControlPlaneCommands`（降级提示、零 provider 调用）、gateway help suffix 测试。文档更新 m2-serve-attach/limitations/README/CLAUDE/CHANGELOG。验证：`go vet`、`go test ./internal/app`、`go test -race ./internal/app ./internal/gateway`、`make check`、`make m6-gate` 与 Markdown 检查通过；零迁移，schema 仍 v5；下一步 M7-06。 |
 | 2026-12-06 | M7 | M7-06 v1.3 集成与门禁 | done | 新增 `cmd/shelton/m7_demo_test.go`：`TestM7GateDemo` 以真实 `serve` + fake provider + 回环 TCP 验证 `/local/metrics` 匿名/错误 token 401 与正确 token 的 200/内容类型/冻结分组/无密钥泄漏，80% `budget.warning`，预算越界 `budget.exceeded` 且工具文件未创建，子 Agent 与 cron 共享预算计数（子 Agent 通知带 `[budget reached]`、cron run success），SIGTERM 退出 0，serve 停止后 `session list --json`/`session search`/`delete --dry-run`（零写入）与真实级联删除（计数一致、FTS 归零、`session.deleted` 审计），审计含 budget/subagent/cron 事件且不含 prompt 正文，`doctor --json` 无 error 且 schema 5。`TestM7VersionInterop` 以 `SHELTON_M7_V12_BIN` 的 v1.2.2 二进制打开 v1.3 profile，验证 `doctor`/`session search`/`backup`，再由 v1.3 `restore` 并确认标记仍可检索。新增 `scripts/m7-gate.sh`（有 `v1.2.2` tag 时自动构建互开二进制，否则显式 skip）与 `make m7-gate`。验证：`make check` exit 0；`go test -race -count=1 ./...` 全包 exit 0（`cmd/shelton` 25.0s、`internal/app` 106.6s）；`make m7-gate`（demo 2.46s/互开 1.42s）；15s soak（60 turns/0 失败/WAL 0）；安全语料（`TestM1Security*` + `TestM5SecurityCorpus` 七类）；`make m6-gate`（demo 1.51s/互开 1.28s）；Markdown 64 文件检查。无 P0。文档新增 `docs/release-notes-v1.3.md`、`docs/v1.3-release-checklist.md`，更新 CHANGELOG/README/ARCH/docs index/limitations/security/faq/testing/PLAN/CLAUDE；明确预算边界、删除不可恢复、指标名称/标签与回滚需移除新配置键。零迁移，schema 仍 v5。发布：tag `v1.3.0` → `da46091`，Release run `47622668098` 的 verify/verify-windows/publish/docker 全部 success，GitHub Release 7 个资产（5 平台归档/`SHA256SUMS`/`install.sh`）与 GHCR `v1.3.0`/`latest` 已发布，Release 正文使用 `docs/release-notes-v1.3.md`；本机 `make release`、`sha256sum -c`（5/5）、`release-smoke`、`deploy-smoke`、`upgrade-smoke` 通过。剩余真实平台/72h soak 等发布后人工验收。 |
+| 2026-12-06 | M8 | M8-06 v1.4 集成与门禁 | done | 新增 `cmd/shelton/m8_demo_test.go`：`TestM8GateDemo` 以真实 `serve` + fake provider + 回环 TCP/Webhook gateway 覆盖 serve 持锁只读 `session list/search/show`、attach `--resume` 与 `/model`/`/skills reload`/`/memory`、模型跨重启持久化、群聊命令拒绝矩阵、在线删除 dry-run/409/级联/新会话、gateway SSE 认证/回放/跟随/reset/脱敏、标题展示与 `doctor` schema 5；`TestM8VersionInterop` 以 v1.3.0 二进制验证 `doctor`/`search`/`list`/`backup` 与 v1.4 `restore`；新增 `scripts/m8-gate.sh`/`make m8-gate`（tag 缺失明确 SKIPPED）与 v1.4 发布说明/检查清单，同步 CHANGELOG/README/ARCH/SECURITY/docs/PLAN/CLAUDE。验证：`make check` exit 0、未缓存全量 `-race`（48 包 ok/0 失败）、`make m8-gate`（14.37s/1.41s）、`make m6-gate`（1.56s/1.28s）、15s soak（118 turns/0 失败/WAL 0）、安全语料、`internal/app -count=3`（117s）与 Markdown 67 文件检查通过；无 P0；零迁移，schema 仍 v5，零新增配置键；v1.4.0 待发布。 |
 
 ---
 
@@ -2229,9 +2514,10 @@ make check
 | §19 可观测性 | M0-04、M2-09、M3-05、M5-11 |
 | §22 测试 | 所有门禁 |
 | §23 性能 | M4-04 |
-| §24 路线图 | M0–M7（M5 为 v1.1，M6 为 v1.2，M7 为 v1.3） |
+| §24 路线图 | M0–M8（M5 为 v1.1，M6 为 v1.2，M7 为 v1.3，M8 为 v1.4） |
 | §25 风险 | 第 7 节 |
 | §26 Gateway-centric / §26.11 迁移 | M5-00..M5-12 |
 | §27 v1.2 多入口/本地连续性 | M6-00..M6-06 |
 | §28 v1.3 可靠运营 | M7-00..M7-06 |
 | §29 per-session workspace | M7-08 |
+| §30 v1.4 会话连续性与统一入口 | M8-00..M8-06 |

@@ -83,11 +83,13 @@ active 子段。
 
 ### 能恢复删除的会话吗？
 
-`shelton session delete` 只能离线执行，会在单个事务内级联删除所选
-conversation 的消息/FTS、usage、绑定与相关子 Agent 记录，**不可恢复**；先用
-`--dry-run` 查看计数，删除前建议运行 `shelton backup`。压缩不删除历史，只是
-创建新的 session segment。若数据库损坏，用 `shelton backup`/`restore` 的
-归档恢复；恢复前会移走现有数据。
+`shelton session delete` 在单个事务内级联删除所选 conversation 的消息/FTS、
+usage、绑定与相关子 Agent 记录，**不可恢复**；先用 `--dry-run` 查看计数，
+删除前建议运行 `shelton backup`。离线模式需要先停止 `serve`；v1.4 起可加
+`--online` 在 serve 运行时删除，但要求该会话 idle、无排队消息/在线订阅者/
+pending 审批/未完成子 Agent，删除期间同 key 的新请求返回 409。压缩不删除
+历史，只是创建新的 session segment。若数据库损坏，用
+`shelton backup`/`restore` 的归档恢复；恢复前会移走现有数据。
 
 ### 能让 Agent 自动提交 git 吗？
 
@@ -180,10 +182,11 @@ profile 锁冲突；用 `shelton attach` 连接已有运行时。不同 profile 
 历史文件按 `logging.audit_retention_days`（默认 30 天）自动清理，当天文件不会
 删除；窗口内不按大小轮转，需要时可用 logrotate 或外部收集。日志和审计都是 0600。
 
-### 为什么 `cron`/`session search`/`backup` 要停 serve？
+### 为什么 `cron`/`backup` 要停 serve？
 
-它们直接打开 profile 数据库并持有 profile 锁，避免与常驻运行时并发写。`usage`
-只读，可以在 serve 运行时使用。运行时内用 `cronjob` 工具或 `attach` 管理 cron。
+它们直接打开 profile 数据库并持有 profile 锁，避免与常驻运行时并发写。`usage`、
+`session list/show/search` 只读，可以在 serve 运行时使用。运行时内用 `cronjob`
+工具或 `attach` 管理 cron。
 
 ### 怎么报告安全问题？
 

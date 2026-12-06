@@ -44,8 +44,8 @@ ps -fp <pid>                   # 确认进程
 kill -TERM <pid>               # 优雅停止
 ```
 
-`chat`、`cron`、`session search`、`backup`、`restore` 也持有 profile 锁。使用这些
-离线命令前先停止 `serve`；`usage` 是只读的，可以在 `serve` 运行时执行。
+`chat`、`cron`、`backup`、`restore` 也持有 profile 锁。使用这些离线命令前先停止
+`serve`；`usage`、`session list/show/search` 是只读的，可以在 `serve` 运行时执行。
 
 ### 2.2 锁文件残留
 
@@ -173,9 +173,11 @@ shelton restore --from <archive> --yes
 
 ### 5.3 找不到会话
 
-- `--resume` 使用 session id，不是 session key；
+- `--resume` 使用 session id，不是 session key；`chat --resume` 与
+  `attach --resume` 都可用；
 - 压缩后旧 session 已结束，`--resume` 会跟随 active 子段；
-- gateway 会话使用 `gw:...` key；`attach --session` 要匹配；
+- gateway 会话使用 `gw:...` key；`attach --session` 要匹配，或直接用
+  `attach --resume <session-id>` 解析对应 key；
 - `shelton session search` 可以跨会话检索；
 - 确认 `--profile`/`--home` 一致。
 

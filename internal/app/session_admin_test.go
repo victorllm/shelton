@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,75 @@ func TestSessionListShowWorkUnderProfileLock(t *testing.T) {
 	}
 	if detail.Session.ID != "sess-admin" || detail.Usage.InputTokens != 12 {
 		t.Fatalf("detail = %+v", detail)
+	}
+}
+
+func TestSessionSearchWorksUnderProfileLock(t *testing.T) {
+	home, paths := sessionAdminHome(t)
+	seedSessionAdminProfile(t, paths, "writelockmarker")
+
+	before, err := os.ReadFile(paths.StateDB())
+	if err != nil {
+		t.Fatalf("read database before search: %v", err)
+	}
+	beforeSum := sha256.Sum256(before)
+
+	lock, err := acquireProfileLock(paths, "test-version")
+	if err != nil {
+		t.Fatalf("acquire profile lock: %v", err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	options := SessionCLIOptions{Home: home, Version: "test-version"}
+	err = SessionSearchCLI(context.Background(), options, func(ctx context.Context, service *SessionSearchService) error {
+		result, searchErr := service.Search(ctx, model.SessionSearchQuery{
+			Query: "writelockmarker",
+			Limit: 10,
+		})
+		if searchErr != nil {
+			return searchErr
+		}
+		if len(result.Hits) != 1 {
+			t.Fatalf("hits = %d, want 1", len(result.Hits))
+		}
+		if result.Hits[0].SessionID != "sess-admin" {
+			t.Fatalf("hit session = %q, want sess-admin", result.Hits[0].SessionID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("search under profile lock: %v", err)
+	}
+
+	after, err := os.ReadFile(paths.StateDB())
+	if err != nil {
+		t.Fatalf("read database after search: %v", err)
+	}
+	if sha256.Sum256(after) != beforeSum {
+		t.Fatal("session search wrote to the database")
+	}
+	auditFiles, err := filepath.Glob(filepath.Join(paths.LogsDir(), "audit-*.jsonl"))
+	if err != nil {
+		t.Fatalf("glob audit files: %v", err)
+	}
+	if len(auditFiles) != 0 {
+		t.Fatalf("session search wrote audit files: %v", auditFiles)
+	}
+}
+
+func TestSessionSearchFailsClosedOnCorruptDatabase(t *testing.T) {
+	home, paths := sessionAdminHome(t)
+	if err := os.WriteFile(paths.StateDB(), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatalf("write corrupt database: %v", err)
+	}
+
+	options := SessionCLIOptions{Home: home, Version: "test-version"}
+	err := SessionSearchCLI(context.Background(), options, func(ctx context.Context, service *SessionSearchService) error {
+		_, searchErr := service.Search(ctx, model.SessionSearchQuery{Query: "needle", Limit: 10})
+		return searchErr
+	})
+	if err == nil {
+		t.Fatal("search on corrupt database succeeded, want error")
 	}
 }
 

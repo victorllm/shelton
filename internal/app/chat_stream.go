@@ -20,6 +20,7 @@ func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResul
 	if c.events == nil {
 		turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
 		c.adoptTurnSession(turn)
+		c.scheduleTitle(turn)
 		return turn, false, err
 	}
 
@@ -36,9 +37,31 @@ func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResul
 
 	turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
 	c.adoptTurnSession(turn)
+	c.scheduleTitle(turn)
 	sub.Close()
 	<-done
 	return turn, renderer.wroteText, err
+}
+
+// scheduleTitle requests one async automatic title after a successful final
+// answer. Failures are handled inside the generator and never affect the turn.
+func (c *chatRuntime) scheduleTitle(turn agent.TurnResult) {
+	if c.titles == nil || c.conversationID == "" {
+		return
+	}
+	if turn.Status != agent.TurnStatusCompleted || strings.TrimSpace(turn.Message.Text()) == "" {
+		return
+	}
+	sessionID := turn.SessionID
+	if sessionID == "" {
+		sessionID = c.sessionID
+	}
+	c.titles.Schedule(c.conversationID, sessionID, turn.TurnID, c.emitTitleEvent)
+}
+
+func (c *chatRuntime) emitTitleEvent(event model.Event) {
+	sink := &auditEventSink{next: c.events, audit: c.audit}
+	sink.Emit(context.Background(), event)
 }
 
 // adoptTurnSession follows a session segment created by compression, even when

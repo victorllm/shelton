@@ -1,6 +1,6 @@
 # M2-08 会话检索（`session_search` 与 FTS）
 
-本文说明 Shelton M2-08 的跨会话消息检索：模型工具 `session_search`、离线 CLI
+本文说明 Shelton M2-08 的跨会话消息检索：模型工具 `session_search`、只读 CLI
 `shelton session search`、查询语法、过滤与翻页语义，以及当前限制。
 
 ## 1. 能力概览
@@ -14,13 +14,13 @@
 - 结果按消息 id 从新到旧返回；每条命中可带同 session 内前后文窗口。
 - 返回真实 `model.Message`，不做摘要；`session_search` 不调用模型。
 - 不透明 `scroll` 游标支持向更旧（`next_scroll`）或更新（`prev_scroll`）翻页。
-- 每个 profile 使用独立数据库与独立 profile 锁；查询不会读取其他 profile。
+- 每个 profile 使用独立数据库；查询不会读取其他 profile。
 
 ## 2. CLI
 
-`session search` 直接打开 profile 数据库并持有 profile 锁，因此运行前需停止
-`shelton serve`（与 `shelton cron` 相同约束）。只读的 `session list/show` 不取
-锁，可在 serve 运行时执行，见 [session-lifecycle.md](./session-lifecycle.md)。
+`session search` 与 `session list/show` 一样以只读连接打开 profile 数据库，不取
+profile 锁、不写数据库，因此可以在 `shelton serve` 运行时执行。它不会创建会话或
+actor，也不写审计，见 [session-lifecycle.md](./session-lifecycle.md)。
 
 ```bash
 shelton session search "migration plan"
@@ -147,8 +147,8 @@ session 段（压缩后的子段属于不同 session），避免把已压缩历�
 
 ## 8. 限制
 
-- CLI 搜索持有 profile 锁：`serve` 运行期间请使用 Agent 的 `session_search`
-  工具或先停止 `serve`。
+- CLI 搜索与 `session list/show` 一样是只读的，可在 `serve` 运行期间执行；它只
+  看到已提交的数据，不参与运行中的 actor 状态。
 - 含短 CJK 词的查询走 `LIKE` 有界扫描，数据量大时可能变慢；没有独立的搜索
   超时配置。
 - 最多 50 条命中/页（CLI 与工具），store 层硬上限 200。

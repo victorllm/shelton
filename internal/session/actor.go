@@ -243,16 +243,32 @@ func (a *Actor) Interrupt() bool {
 	return true
 }
 
+// SwapRunner replaces the runner while the actor is idle and has no queued
+// messages. The session segment, queue mode and history are unchanged; the
+// next turn uses the new runner. Callers serialise live-session mutations
+// outside the actor so a submission cannot land on the old runner.
+func (a *Actor) SwapRunner(runner Runner) error {
+	if runner == nil {
+		return model.NewError(model.CodeInvalidInput, "session.swap_runner", "runner is nil")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.closed:
+		return model.NewError(model.CodeConflict, "session.swap_runner", "session is closing")
+	case a.state != StateIdle || len(a.queue) > 0:
+		return model.NewError(model.CodeConflict, "session.swap_runner",
+			"cannot switch the runner while a turn is running or queued")
+	}
+	a.runner = runner
+	return nil
+}
+
 // Compact compacts the current segment. It is only allowed while idle and with
 // no queued messages, so it cannot race a user turn.
 func (a *Actor) Compact(ctx context.Context) (agent.CompactResult, error) {
 	if ctx == nil {
 		return agent.CompactResult{}, model.NewError(model.CodeInvalidInput, "session.compact", "context is nil")
-	}
-	compactor, ok := a.runner.(Compactor)
-	if !ok {
-		return agent.CompactResult{}, model.NewError(model.CodeUnavailable, "session.compact",
-			"runner does not support compaction")
 	}
 
 	a.mu.Lock()
@@ -264,6 +280,12 @@ func (a *Actor) Compact(ctx context.Context) (agent.CompactResult, error) {
 		a.mu.Unlock()
 		return agent.CompactResult{}, model.NewError(model.CodeConflict, "session.compact",
 			"cannot compact while a turn is running or queued")
+	}
+	compactor, ok := a.runner.(Compactor)
+	if !ok {
+		a.mu.Unlock()
+		return agent.CompactResult{}, model.NewError(model.CodeUnavailable, "session.compact",
+			"runner does not support compaction")
 	}
 	a.state = StateCompressing
 	sessionID := a.sessionID
@@ -341,9 +363,10 @@ func (a *Actor) run() {
 			turnCtx, cancel := context.WithCancel(a.ctx)
 			a.turnCancel = cancel
 			sessionID := a.sessionID
+			runner := a.runner
 			a.mu.Unlock()
 
-			result, err := a.runTurn(turnCtx, agent.TurnInput{SessionID: sessionID, Text: text})
+			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{SessionID: sessionID, Text: text})
 			cancel()
 
 			a.mu.Lock()
@@ -357,7 +380,7 @@ func (a *Actor) run() {
 	}
 }
 
-func (a *Actor) runTurn(ctx context.Context, input agent.TurnInput) (result agent.TurnResult, err error) {
+func (a *Actor) runTurn(ctx context.Context, runner Runner, input agent.TurnInput) (result agent.TurnResult, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			panicErr := observability.Recover(value, a.logger, "session")
@@ -368,7 +391,7 @@ func (a *Actor) runTurn(ctx context.Context, input agent.TurnInput) (result agen
 			err = model.WrapError(model.CodeInternal, "session.turn", panicErr)
 		}
 	}()
-	return a.runner.RunTurn(ctx, input)
+	return runner.RunTurn(ctx, input)
 }
 
 func (a *Actor) enqueueOutcome(outcome Outcome) {

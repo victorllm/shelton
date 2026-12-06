@@ -30,6 +30,7 @@ type fakeChatServer struct {
 	*httptest.Server
 	mu       sync.Mutex
 	requests [][]wireMessage
+	models   []string
 }
 
 func newFakeChatServer(t *testing.T) *fakeChatServer {
@@ -42,6 +43,7 @@ func newFakeChatServer(t *testing.T) *fakeChatServer {
 			return
 		}
 		var wire struct {
+			Model    string        `json:"model"`
 			Messages []wireMessage `json:"messages"`
 		}
 		if err := json.Unmarshal(body, &wire); err != nil {
@@ -51,6 +53,7 @@ func newFakeChatServer(t *testing.T) *fakeChatServer {
 
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, wire.Messages)
+		fake.models = append(fake.models, wire.Model)
 		index := len(fake.requests)
 		fake.mu.Unlock()
 
@@ -71,6 +74,14 @@ func (f *fakeChatServer) captured() [][]wireMessage {
 	defer f.mu.Unlock()
 	out := make([][]wireMessage, len(f.requests))
 	copy(out, f.requests)
+	return out
+}
+
+func (f *fakeChatServer) capturedModels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.models))
+	copy(out, f.models)
 	return out
 }
 

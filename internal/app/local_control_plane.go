@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -104,16 +105,16 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			command.NameStatus:  gateway.CommandHandlerFunc(plane.handleStatus),
 			command.NameQueue:   gateway.CommandHandlerFunc(plane.handleQueue),
 			command.NameCompact: gateway.CommandHandlerFunc(plane.handleCompact),
+			command.NameModel:   gateway.CommandHandlerFunc(plane.handleModel),
 			command.NameSkills:  gateway.CommandHandlerFunc(plane.handleSkills),
 			command.NameMemory:  gateway.CommandHandlerFunc(plane.handleMemory),
 		},
-		Skills:    localSkillExpander{runtime: runtime},
-		Approvals: plane.gate,
-		State:     localCommandState{runtime: runtime},
-		Limiter:   limiter,
-		Audit:     runtime.audit,
-		HelpSuffix: "/model, /resume and /skills reload are only available in " +
-			"standalone chat.",
+		Skills:     localSkillExpander{runtime: runtime},
+		Approvals:  plane.gate,
+		State:      localCommandState{runtime: runtime},
+		Limiter:    limiter,
+		Audit:      runtime.audit,
+		HelpSuffix: "/resume is only available in standalone chat.",
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
@@ -134,6 +135,11 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		return localapi.CommandResponse{}, model.WrapError(model.CodeCanceled,
 			"app.local_command", err)
 	}
+	// Refuse before binding resolution can recreate rows for a key whose
+	// conversation is being cascaded away.
+	if p.runtime.sessionDeleting(key) {
+		return localapi.CommandResponse{}, sessionDeletingError()
+	}
 	inbound, err := p.channel.Inbound(gateway.LocalInbound{SessionKey: key, Text: text})
 	if err != nil {
 		return localapi.CommandResponse{}, gatewayToModelError("app.local_command", err)
@@ -149,6 +155,9 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 	if binding.SessionKey != inbound.Origin.Peer {
 		return localapi.CommandResponse{}, model.NewError(model.CodeForbidden,
 			"app.local_command", "resolved binding would change the requested local session key")
+	}
+	if p.runtime.sessionDeleting(binding.SessionKey) {
+		return localapi.CommandResponse{}, sessionDeletingError()
 	}
 	envelope, err := gateway.NewInboundEnvelope(inbound, principal, binding)
 	if err != nil {
@@ -272,6 +281,14 @@ func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.Com
 	if err != nil {
 		return "", err
 	}
+	// A model switch or skills reload owns the lifecycle write lock; queue
+	// mutations either finish first (so the switch sees pending work and
+	// refuses) or wait and land on the rebuilt runner.
+	managed.lifecycle.RLock()
+	defer managed.lifecycle.RUnlock()
+	if err := p.runtime.checkSessionOperation("app.local_command.queue", request.Binding.SessionKey, managed); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(invocation.RawArgs) == "" {
 		enabled := !managed.actor.QueueMode()
 		managed.actor.SetQueueMode(enabled)
@@ -309,6 +326,13 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 	if err != nil {
 		return "", err
 	}
+	// Compaction and runner mutations both need the idle actor; the reader
+	// lock makes the ordering deterministic instead of racing the swap.
+	managed.lifecycle.RLock()
+	defer managed.lifecycle.RUnlock()
+	if err := p.runtime.checkSessionOperation("app.local_command.compact", request.Binding.SessionKey, managed); err != nil {
+		return "", err
+	}
 	result, err := managed.actor.Compact(ctx)
 	if err != nil {
 		return "", err
@@ -327,33 +351,92 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 	return text, nil
 }
 
-// handleSkills returns the frozen-snapshot skill index. Reload is deliberately
-// rejected: rebuilding a prompt snapshot has no control-plane event and stays
-// a standalone-chat operation.
-func (p *localCommandPlane) handleSkills(ctx context.Context, _ gateway.CommandRequest, invocation command.Invocation) (string, error) {
+// handleModel shows or switches the session's model. Switching reconstructs
+// the runner while idle and persists the model on the active segment; the next
+// turn uses it. Display is read-only. Errors are returned as reply text so a
+// bad model name never turns into an infrastructure failure.
+func (p *localCommandPlane) handleModel(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", model.WrapError(model.CodeCanceled, "app.local_command.model", err)
+	}
+	if !privateOnlyAllowed(request) {
+		return "/model is only available in private chats.", nil
+	}
+	if len(invocation.Args) > 1 {
+		return "usage: /model [name]", nil
+	}
+	if len(invocation.Args) == 0 {
+		managed, err := p.runtime.session(ctx, request.Binding.SessionKey)
+		if err != nil {
+			return "", err
+		}
+		return "model: " + managed.currentModel(), nil
+	}
+	spec, err := p.runtime.SwitchModel(ctx, request.Binding.SessionKey, invocation.RawArgs)
+	if err != nil {
+		return "cannot switch model: " + err.Error(), nil
+	}
+	return "model: " + spec, nil
+}
+
+// handleSkills returns the frozen-snapshot skill index. `reload` rebuilds the
+// prompt snapshot through the same idle-only path as standalone chat.
+func (p *localCommandPlane) handleSkills(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", model.WrapError(model.CodeCanceled, "app.local_command.skills", err)
 	}
-	if len(invocation.Args) > 0 {
-		if len(invocation.Args) == 1 && strings.EqualFold(invocation.Args[0], "reload") {
-			return "/skills reload is only available in standalone chat.", nil
-		}
+	if !privateOnlyAllowed(request) {
+		return "/skills is only available in private chats.", nil
+	}
+	if len(invocation.Args) == 0 {
+		return skillsListText(p.runtime.skills)
+	}
+	if len(invocation.Args) != 1 || !strings.EqualFold(invocation.Args[0], "reload") {
 		return "usage: /skills", nil
 	}
-	return skillsListText(p.runtime.skills)
+	sessionID, err := p.runtime.ReloadSkills(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "cannot reload skills: " + err.Error(), nil
+	}
+	text, listErr := skillsListText(p.runtime.skills)
+	if listErr != nil {
+		return "", listErr
+	}
+	return fmt.Sprintf("skills reloaded: prompt snapshot rebuilt for session %s\n%s", sessionID, text), nil
 }
 
 // handleMemory returns the current MEMORY.md/USER.md usage and entries. It is
 // read-only and, like standalone chat, ignores arguments.
-func (p *localCommandPlane) handleMemory(ctx context.Context, _ gateway.CommandRequest, _ command.Invocation) (string, error) {
+func (p *localCommandPlane) handleMemory(ctx context.Context, request gateway.CommandRequest, _ command.Invocation) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", model.WrapError(model.CodeCanceled, "app.local_command.memory", err)
+	}
+	if !privateOnlyAllowed(request) {
+		return "/memory is only available in private chats.", nil
 	}
 	text, _, err := memorySummaryText(p.runtime.memories)
 	if err != nil {
 		return "", err
 	}
 	return text, nil
+}
+
+// privateOnlyAllowed decides whether a content-bearing command may run on this
+// channel. Local, ACP and Web chat events are not external; external channels
+// must prove a private chat through the gateway-normalized metadata. A missing
+// or malformed chat type fails closed.
+func privateOnlyAllowed(request gateway.CommandRequest) bool {
+	origin := request.Envelope.Origin
+	if origin.ChannelKind != gateway.ChannelExternal {
+		return origin.ChannelKind == gateway.ChannelLocal
+	}
+	var metadata struct {
+		ChatType gateway.ChatType `json:"chat_type"`
+	}
+	if err := json.Unmarshal(request.Envelope.Content.Metadata, &metadata); err != nil {
+		return false
+	}
+	return metadata.ChatType == gateway.ChatPrivate
 }
 
 // localSkillExpander resolves /<skill> for the command service.

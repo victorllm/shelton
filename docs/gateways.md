@@ -153,13 +153,20 @@ long polling 接收消息。
 | `/approve [id] [once\|session\|always\|confirm]` | 批准 |
 | `/deny [id]` | 拒绝 |
 | `/help` | 帮助 |
+| `/compact` | 压缩当前上下文（仅 idle） |
+| `/skills [reload]` | 技能索引；`reload` 重建 prompt 快照（仅 idle，私聊） |
+| `/memory` | 记忆用量与条目（私聊） |
+| `/model [name]` | 查看/切换模型（切换仅 idle，私聊） |
 | `/<skill> [args]` | 注入技能正文 |
 
 运行中普通消息默认中断当前 turn；queue 模式排队。审批/停止/状态命令旁路
-Actor。`/model`、`/compact` 等 idle-only 命令在运行中被拒绝。
+Actor。`/model`、`/compact`、`/skills reload` 等 idle-only 命令在运行中被拒绝。
 
-Telegram 当前不提供 `/skills`、`/memory`、`/compact`、`/resume`；这些仍用
-standalone `shelton chat`。
+控制面开启（v1.1 起默认）时，外部渠道按 `content.metadata.chat_type` 收敛：
+私聊允许 `/skills`、`/skills reload`、`/memory` 与 `/model`；群聊/频道拒绝这些
+private-only 命令并返回稳定提示，判定只依据 gateway 规范化后的渠道事实。
+`/resume` 不进入外部渠道，仍用 standalone `shelton chat --resume` 或
+`shelton attach --resume`。控制面关闭时回到 legacy Router，不提供新增命令。
 
 ### 3.4 投递
 

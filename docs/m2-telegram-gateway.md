@@ -90,11 +90,15 @@ Telegram gateway 支持：
 | `/approve [id] [once\|session\|always\|confirm]` | 审批待执行命令 |
 | `/deny [id]` | 拒绝待执行命令 |
 | `/help` | 命令帮助 |
+| `/compact` | 压缩当前上下文（仅 idle） |
+| `/skills [reload]` | 技能索引；`reload` 重建 prompt 快照（仅 idle，私聊） |
+| `/memory` | 记忆用量与条目（私聊） |
+| `/model [name]` | 查看/切换模型（切换仅 idle，私聊） |
 | `/<skill> [args]` | 将已安装技能正文作为 user 消息发送 |
 
-运行中收到普通消息默认中断当前 turn（旧 turn 已完成的工具结果保留）；queue 模式下列队等待。`/stop`、`/status`、`/approve`、`/deny` 旁路处理；`/model`、`/compact`、`/resume` 等改变 prompt 的操作在运行中会被拒绝并提示先 `/stop`。`/approve`/`/deny` 直接调用运行时审批 Broker，不触发中断；`always` 仍需 `/approve <id> confirm` 二次确认。
+运行中收到普通消息默认中断当前 turn（旧 turn 已完成的工具结果保留）；queue 模式下列队等待。`/stop`、`/status`、`/approve`、`/deny` 旁路处理；`/model`、`/compact`、`/skills reload` 等改变 prompt 的操作在运行中会被拒绝并提示先 `/stop`。`/approve`/`/deny` 直接调用运行时审批 Broker，不触发中断；`always` 仍需 `/approve <id> confirm` 二次确认。
 
-`/skills`、`/memory`、`/compact`、`/resume` 目前仍需使用 standalone `shelton chat`；gateway 会明确提示。
+`/skills`、`/skills reload`、`/memory` 与 `/model` 是 private-only：Telegram 私聊允许，群组/频道返回稳定拒绝。`/resume` 不进入 gateway，仍用 standalone `shelton chat --resume` 或 `shelton attach --resume`。控制面关闭时回到旧命令集并明确提示。
 
 ## 5. 投递
 
@@ -135,6 +139,6 @@ make check
 - 尚未实现 Webhook、Slack/Discord/飞书；M2-04 是通用 Webhook adapter。
 - Telegram 不支持消息编辑；adapter `Edit` 为 false。
 - `[[audio_as_voice]]` 当前仅剥离标记；语音发送留 P2。
-- 未接入 gateway 轮次间的后台压缩；`/compact` 仍需 standalone chat。
+- 未接入 gateway 轮次间的后台压缩；只能显式发送 `/compact`（仅 idle）。
 - Telegram 只支持一个 bot token/profile；多 bot、多 profile 需分别运行不同 profile 的 `serve`。
 - 配对管理只在 CLI；`attach` 不提供 `/pairing`。

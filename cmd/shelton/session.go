@@ -20,7 +20,8 @@ const sessionUsage = `Usage:
   shelton session search [flags] <query>
   shelton session list [flags]
   shelton session show <session-id|session-key> [flags]
-  shelton session delete (--session <id|key> | --conversation <id>) [--yes] [--dry-run] [flags]
+  shelton session delete (<session-id|key> | --session <id|key> | --conversation <id>) [--yes] [--dry-run] [flags]
+  shelton session delete <session-id|key> --online [--dry-run] [--yes] [flags]
 
 Search raw messages in the current profile's conversation history. Results are
 newest-first and include the matched message plus surrounding context. Search,
@@ -44,12 +45,21 @@ Search flags:
   --json           print the complete result as JSON
 
 Delete flags:
+  <session-id|key>      positional identifier (same as --session)
   --session ID          session id or binding key to delete
-  --conversation ID     conversation id to delete
+  --conversation ID     conversation id to delete (offline only)
   --yes                 required to delete; without it the command refuses
   --dry-run             print per-table counts without writing anything
   --json                print the delete plan/counts as JSON
-  Delete requires the exclusive profile lock, so stop "shelton serve" first.
+  --online              delete through the running "shelton serve" instead of
+                        stopping it; requires a session id or key
+  --socket PATH         online mode: runtime Unix socket
+  --server URL          online mode: loopback TCP endpoint instead of the socket
+  --token TOKEN         online mode: TCP bearer token (default: token file)
+  --token-file PATH     online mode: file containing the TCP bearer token
+  Offline delete requires the exclusive profile lock, so stop "shelton serve"
+  first. Online delete refuses a running turn, queued messages, live event
+  streams, pending approvals, unfinished subagents or queued gateway work.
   Deletion is permanent; run "shelton backup" first if you need a copy.
 
 Other flags:
@@ -294,6 +304,11 @@ func runSessionDelete(args []string, out, errOut io.Writer) int {
 	yes := fs.Bool("yes", false, "confirm the deletion")
 	dryRun := fs.Bool("dry-run", false, "print counts without writing")
 	asJSON := fs.Bool("json", false, "print JSON")
+	online := fs.Bool("online", false, "delete through a running serve")
+	socket := fs.String("socket", "", "online mode: Unix socket path")
+	serverURL := fs.String("server", "", "online mode: TCP endpoint")
+	token := fs.String("token", "", "online mode: TCP bearer token")
+	tokenFile := fs.String("token-file", "", "online mode: TCP token file")
 
 	flags, operands := splitSessionArgs(args)
 	if err := fs.Parse(flags); err != nil {
@@ -302,15 +317,31 @@ func runSessionDelete(args []string, out, errOut io.Writer) int {
 		}
 		return 2
 	}
-	if len(operands) > 0 {
-		fmt.Fprintln(errOut, "usage: shelton session delete (--session <id|key> | --conversation <id>) [--yes] [--dry-run] [--json]")
+	if len(operands) > 1 {
+		fmt.Fprintln(errOut, "usage: shelton session delete <session-id|key> [--online] [--yes] [--dry-run] [--json]")
 		return 2
+	}
+	if len(operands) == 1 {
+		if strings.TrimSpace(*sessionID) != "" || strings.TrimSpace(*conversationID) != "" {
+			fmt.Fprintln(errOut, "provide the identifier either as an argument or as --session/--conversation, not both")
+			return 2
+		}
+		*sessionID = operands[0]
 	}
 	target := model.SessionDeleteTarget{
 		Session:      strings.TrimSpace(*sessionID),
 		Conversation: strings.TrimSpace(*conversationID),
 	}
-	if err := target.Validate(); err != nil {
+	if *online {
+		if target.Conversation != "" {
+			fmt.Fprintln(errOut, "--online requires a session id or key, not --conversation")
+			return 2
+		}
+		if target.Session == "" {
+			fmt.Fprintln(errOut, "usage: shelton session delete <session-id|key> --online [--dry-run] [--yes] [--json]")
+			return 2
+		}
+	} else if err := target.Validate(); err != nil {
 		fmt.Fprintln(errOut, "provide exactly one of --session or --conversation")
 		return 2
 	}
@@ -320,6 +351,35 @@ func runSessionDelete(args []string, out, errOut io.Writer) int {
 	}
 	if !*dryRun && !*asJSON {
 		fmt.Fprintln(errOut, "note: deletion is permanent; run 'shelton backup' first if you need a copy")
+	}
+	if *online {
+		result, err := app.SessionDeleteOnline(context.Background(), app.SessionDeleteOnlineOptions{
+			SessionCLIOptions: app.SessionCLIOptions{
+				Home:       *home,
+				Profile:    *profile,
+				ConfigFile: *configFile,
+				Version:    version,
+			},
+			Socket:    *socket,
+			ServerURL: *serverURL,
+			Token:     *token,
+			TokenFile: *tokenFile,
+		}, target.Session, *dryRun, *yes)
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			encoded, err := json.MarshalIndent(result, "", "  ")
+			if err != nil {
+				fmt.Fprintf(errOut, "error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintln(out, string(encoded))
+			return 0
+		}
+		printSessionDelete(out, result.SessionDeletePlan, *dryRun)
+		return 0
 	}
 	plan, err := app.SessionDeleteCLI(context.Background(), app.SessionDeleteOptions{
 		SessionCLIOptions: app.SessionCLIOptions{
@@ -354,8 +414,9 @@ func printSessionList(out io.Writer, result model.SessionListResult) {
 		return
 	}
 	for _, session := range result.Sessions {
-		fmt.Fprintf(out, "%s  conversation=%s  kind=%s  source=%s  model=%s  status=%s  messages=%d  tokens=%d  cost=$%.6f  started=%s",
+		fmt.Fprintf(out, "%s  title=%s  conversation=%s  kind=%s  source=%s  model=%s  status=%s  messages=%d  tokens=%d  cost=$%.6f  started=%s",
 			session.ID,
+			dashSessionValue(session.Title),
 			session.ConversationID,
 			session.ConversationKind,
 			session.Source,
@@ -461,6 +522,7 @@ func splitSessionArgs(args []string) (flags, operands []string) {
 		"home": true, "profile": true, "config": true, "limit": true,
 		"context": true, "before": true, "after": true, "source": true,
 		"session": true, "scroll": true, "conversation": true,
+		"socket": true, "server": true, "token": true, "token-file": true,
 	}
 	for index := 0; index < len(args); index++ {
 		arg := args[index]

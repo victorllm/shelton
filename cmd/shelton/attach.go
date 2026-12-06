@@ -31,6 +31,7 @@ func runAttach(args []string, in io.Reader, out, errOut io.Writer) int {
 	profile := fs.String("profile", "", "Profile name")
 	configFile := fs.String("config", "", "Explicit config.yaml path")
 	sessionKey := fs.String("session", "", "Session key or local user (default: cli:local:default)")
+	resume := fs.String("resume", "", "Resume a persisted session id")
 	socket := fs.String("socket", "", "Unix socket path override")
 	serverURL := fs.String("server", "", "TCP local API base URL, e.g. http://127.0.0.1:8787")
 	token := fs.String("token", "", "TCP bearer token (default: read the token file)")
@@ -50,20 +51,25 @@ func runAttach(args []string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "shelton attach: --socket and --server are mutually exclusive")
 		return 2
 	}
+	if *sessionKey != "" && *resume != "" {
+		fmt.Fprintln(errOut, "shelton attach: --session and --resume are mutually exclusive")
+		return 2
+	}
 
 	_, err := app.Attach(context.Background(), app.AttachOptions{
-		Home:       *home,
-		Profile:    *profile,
-		ConfigFile: *configFile,
-		Version:    version,
-		SessionKey: *sessionKey,
-		Socket:     *socket,
-		ServerURL:  *serverURL,
-		Token:      *token,
-		TokenFile:  *tokenFile,
-		In:         in,
-		Out:        out,
-		Err:        errOut,
+		Home:            *home,
+		Profile:         *profile,
+		ConfigFile:      *configFile,
+		Version:         version,
+		SessionKey:      *sessionKey,
+		ResumeSessionID: *resume,
+		Socket:          *socket,
+		ServerURL:       *serverURL,
+		Token:           *token,
+		TokenFile:       *tokenFile,
+		In:              in,
+		Out:             out,
+		Err:             errOut,
 	})
 	if err != nil {
 		if model.IsCode(err, model.CodeCanceled) {
@@ -86,6 +92,7 @@ database. Reconnecting with the same session key resumes the same session.
 
 Flags:
   --session KEY               Session key or local user (default: cli:local:default)
+  --resume ID                 Resume a persisted session id
   --socket PATH               Unix socket path override
   --server URL                TCP local API base URL (loopback only)
   --token TOKEN               TCP bearer token
@@ -103,6 +110,10 @@ Attach commands:
   /queue <message>            Queue a message without interrupting
   /approve <id> [session|always|confirm]
   /deny <id>                  Deny a pending command
+  /model [name]               Show or switch the session model (idle)
+  /skills [reload]            List skills or reload the prompt snapshot (idle)
+  /memory                     Show memory usage
+  /compact                    Compact the conversation (idle)
   /<skill> [args]             Invoke a skill
   /exit                       Disconnect
 `)

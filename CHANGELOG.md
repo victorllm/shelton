@@ -4,6 +4,122 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.4.0] - 2026-12-06
+
+v1.4 会话连续性与统一入口：只读在线检索、统一命令面与 attach 恢复、外部
+渠道私聊命令策略、在线安全删除、gateway 事件 SSE、自动会话标题与 v1.4
+集成门禁。零迁移，schema 仍为 v5；零新增配置键。
+
+### Added
+
+- 只读在线检索（v1.4/M8-01）：`shelton session search` 改用
+  `config.Load` + `sqlite.OpenReadOnly`，不取 profile 锁、不
+  `EnsureDirs`、零写入；查询、过滤、游标、`--json` 与退出码不变。
+  `serve` 持有 profile 锁时也可搜索；损坏数据库 fail-closed，不创建
+  会话、不写审计。零迁移，schema 仍为 v5。
+- 统一命令面与 attach 恢复（v1.4/M8-02）：Local API 新增只读
+  `GET /local/sessions/resolve`（跟随压缩后的 active 段，未知/已结束/
+  未绑定 404/409/409，不创建会话）；`attach --resume <session-id>` 与
+  `--session` 互斥，serve 不可达或解析失败退出 1，attach 仍不打开
+  SQLite。共享 `localCommandPlane` 新增 `/model [name]`（无参数显示；
+  切换仅 idle 且无排队，校验目标、重建 Runner、写回 active 段
+  `sessions.model`、失败回滚、审计 `session.model.changed`）与
+  `/skills reload`（仅 idle，重建 prompt 快照）；standalone chat、attach、
+  ACP、Web chat 与外部私聊共享同一输出。零迁移，schema 仍为 v5。
+- 在线安全删除（v1.4/M8-03）：Local API 新增 Bearer 认证的
+  `POST /local/sessions/{key}/delete`；`dry_run` 零写入且免 `confirm`，
+  真实删除要求请求体 `confirm`。CLI 新增
+  `session delete <session-id|key> --online [--yes] [--dry-run]`，id→key
+  经只读 `session show` 解析，serve 不可达时提示改用离线模式（真实删除需
+  `--yes`，`--dry-run` 免确认）。在线删除要求
+  Actor idle、无排队、无 SSE 订阅者、无 pending 审批、无未完成子 Agent、
+  无第二个 resident key 共享 conversation；删除期间同 key 请求返回
+  `SESSION_DELETING`（HTTP 409）。复用单事务级联与零残留校验，提交后写
+  无正文 `session.deleted` 审计，失败清除标记并惰性重建。离线行为不变。
+  零迁移，schema 仍为 v5。
+- Gateway 事件 SSE（v1.4/M8-04）：Local API 新增 Bearer 认证的
+  `GET /local/gateway/events/stream`，与 REST 事件端点共用投影 reader。
+  先回放后每 500ms 轮询一页（100 条）跟随，`has_more` 积压立即续读；
+  帧为 `id: <seq>`、`event: gateway.event`、data 与 REST 投影一致；
+  裁剪/超前/空投影先发 `event: reset`（`oldest_seq`/`latest_seq`），每
+  15 秒 `: heartbeat`。query `cursor` 优先，`Last-Event-ID` 纯十进制序号
+  归一化为 `evt_<seq>`；并发上限 16 超出 429，控制面关闭 404，请求取消
+  或 serve 关闭时结束。只读零写入，投影不含 principal、队列或正文。
+- 自动会话标题（v1.4/M8-05）：每个交互会话（source 为 CLI，覆盖
+  CLI/ACP/Web chat/gateway 附着的会话）首次成功 turn 后异步生成一次标题，
+  已有标题永不覆盖；cron/subagent 跳过，
+  `budget_exceeded` 或空最终回答跳过，每个 conversation 单飞（最多 2 个
+  并发、非阻塞降级）。配置 `auxiliary.title` 时调用辅助模型（15 秒超时、
+  不重试；首条 user/assistant 各 2 KiB；输出清洗为单行 ≤40 rune 并经
+  `security.ScanMemory` 扫描），未配置/失败/空输出回退首条 user 首行的
+  确定性标题。usage 按实际服务 provider/model 定价记入会话，未定价且
+  启用成本上限时发 `budget.cost_unknown`。标题写入
+  `conversations.metadata["title"]`（零迁移）；`session list`/`show` 与
+  Dashboard `conversation_title` 展示，v1.3 二进制忽略该 metadata。
+- v1.4 集成门禁（v1.4/M8-06）：新增 `cmd/shelton/m8_demo_test.go`
+  （`TestM8GateDemo`/`TestM8VersionInterop`）、`scripts/m8-gate.sh` 与
+  `make m8-gate`。真实二进制 + fake provider + 回环 TCP 与 Webhook
+  gateway 覆盖只读在线检索、attach resume、`/model` 重启持久化、
+  `/skills reload`、群聊拒绝矩阵、在线删除 dry-run/订阅者冲突/级联/
+  删除后新会话、SSE 认证/回放/跟随/reset、标题展示与零迁移；有
+  `v1.3.0` tag 时构建该版本验证 `doctor`、`session search`、
+  `session list`、`backup` 与 v1.4 `restore`。
+
+### Changed
+
+- 外部渠道内容型命令仅在私聊可用（v1.4/M8-02）：Telegram/Webhook 群聊、
+  频道、缺失或损坏 chat metadata 一律 fail-closed 拒绝 `/memory`、
+  `/skills`、`/skills reload`、`/model`；外部私聊、本地、ACP 与 Web chat
+  继续允许。判定只依据 gateway 规范化后的 `ChannelKind` 与 `chat_type`，
+  legacy Router 路径不变。
+- `shelton session search` 不再需要停止 `serve`（v1.4/M8-01）；仍为只读，
+  不改变查询语义与结果。
+- 在线删除必须显式使用 `--online`（v1.4/M8-03）；不带该 flag 仍要求停止
+  `serve` 并持有独占 profile 锁。
+- `attach` 默认经共享命令面提供 `/model` 与 `/skills reload`（v1.4/M8-02）；
+  控制面关闭时仍由客户端拒绝并提示需要控制面。
+
+### Security
+
+- 在线删除（v1.4/M8-03）：Bearer 认证、`confirm` 显式确认、dry-run 零
+  写入；删除前检查 idle/排队/订阅者/审批/子 Agent/共享 conversation，
+  删除期间 `SESSION_DELETING` 阻止重建与并发访问；审计仅记删除计数，
+  不含正文；失败整体回滚。
+- 外部渠道命令策略（v1.4/M8-02）：群聊/频道/缺失或损坏 metadata
+  fail-closed；不信任消息内容自报的 chat 类型；本地/ACP/Web 为可信入口。
+- Gateway SSE（v1.4/M8-04）：Bearer 认证、并发 16 上限、投影与 REST
+  一致且不含 principal/队列/正文/payload；控制面关闭 404。
+- 自动标题（v1.4/M8-05）：模型输出经注入/凭据扫描并截断为单行 ≤40
+  rune；标题不进入记忆或系统 prompt；默认不发起额外网络请求。
+- `session search` 只读连接（v1.4/M8-01）：不取 profile 锁、不
+  `EnsureDirs`、零写入；损坏数据库 fail-closed。
+
+### Verification
+
+- `make check`（fmt-check/vet/test/test-race/build）通过；未缓存
+  `go test -race -count=1 ./...` 通过。
+- `make m8-gate` 通过：真实二进制 + fake provider + Webhook gateway 覆盖
+  §30.10 全部验收项；有 `v1.3.0` tag 时再构建 v1.3.0 二进制验证互开、
+  `doctor`、`session search`、`session list` 与备份/恢复。
+- 15 秒缩放 soak、安全语料与 Markdown 链接/围栏检查通过。
+- 真实 Docker/SSH、Telegram/Webhook、macOS/Windows/WSL、干净 VM、systemd
+  reboot、72 小时 soak 与离机加密备份仍为发布日人工门禁。
+
+### Limitations
+
+- 在线删除是安全删除而非强制删除：运行中 turn、排队消息、SSE 订阅者、
+  pending 审批、未完成子 Agent 或共享 conversation 返回 409；一次只删除
+  一个 conversation，不可恢复。
+- Gateway SSE 是 500ms 轮询跟随，不是推送总线；单连接并发上限 16；断线
+  后按 `reset` 处理，不保证逐条补发被裁剪事件。
+- 自动标题异步生成，turn 完成后可能短暂看不到标题；输出截断到 40 rune；
+  已有标题不覆盖，也没有手动编辑标题的命令。配置 `auxiliary.title` 时
+  首条 user/assistant 各最多 2 KiB 会发送给该辅助 provider。
+- `attach` 的 `/model` 与 `/skills reload` 仅 idle；`/resume` 仍只作为
+  `attach --resume` 启动参数，控制面关闭时不可用。
+- `make m8-gate` 的 v1.3 互开检查依赖本地 `v1.3.0` tag；没有该 tag 时
+  报告 skipped，不伪造通过。
+
 ## [1.3.0] - 2026-12-06
 
 v1.3 可靠运营：预算硬保护、会话生命周期 CLI、Prometheus 指标与可配置限制、

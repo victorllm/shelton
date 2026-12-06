@@ -260,6 +260,44 @@ curl -H "Authorization: Bearer $(cat ~/.shelton/run/api.token)" \
 
 Go 客户端可使用 `localapi.Client.GatewayEvents(ctx, key, cursor, limit)`。
 
+### 7.1 SSE 实时跟随 (`GET /local/gateway/events/stream`)
+
+控制面开启时，同一投影还提供 SSE 版本：先按游标回放，再增量跟随新事件。它
+只读、零写入，不创建 session、不触发 turn，也不经过 Runtime 事件总线。
+
+```bash
+curl -N -H "Authorization: Bearer $(cat ~/.shelton/run/api.token)" \
+  -H "Accept: text/event-stream" \
+  "http://127.0.0.1:8788/local/gateway/events/stream?session=gw:telegram:private:123&cursor=evt_3"
+```
+
+帧格式：
+
+```text
+id: 4
+event: gateway.event
+data: {"seq":4,"event_id":"gwe_...","type":"gateway.inbound","channel":"telegram","session_key":"gw:telegram:private:123","summary":"inbound message","created_at":"2026-12-06T10:00:00Z"}
+
+: heartbeat
+```
+
+语义：
+
+- `id` 是事件序号（纯十进制，供浏览器 `Last-Event-ID` 自动回传）；
+  `event` 固定为 `gateway.event`；`data` 与 REST 响应中的事件对象完全一致。
+- 每 15 秒发送一次 `: heartbeat` 注释，避免空闲连接被中间层回收。
+- 服务端每 500ms 轮询一页（最多 100 条）；`has_more` 的积压会立即续读，不等待
+  下一次轮询。心跳只在跟随空闲时发送。
+- query `cursor` 优先于 `Last-Event-ID`；`Last-Event-ID` 的纯十进制序号会被
+  归一化为 `evt_<seq>`，因此可直接用 REST 游标续传。
+- 游标被裁剪或超前时先发送 `event: reset`，`data` 为
+  `{"oldest_seq":N,"latest_seq":M}`，随后从最老保留事件回放。客户端应丢弃
+  本地位置并按新帧继续。
+- 并发连接上限 16，超出返回 429（`RATE_LIMITED`）；客户端断开、请求取消或
+  serve 关闭时连接结束，重连可带 `Last-Event-ID`。
+- 控制面关闭（或服务端未装配 reader）时返回 404；投影与 REST 一样不含
+  `principal_id`、inbox/outbox id、envelope/payload 或正文。
+
 ## 8. `shelton doctor`
 
 ```bash

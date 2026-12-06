@@ -36,6 +36,15 @@ const (
 	// cursor; maxGatewayEventLimit bounds one page (design.md §27.5).
 	defaultGatewayEventLimit = 100
 	maxGatewayEventLimit     = 1000
+	// maxGatewayEventStreams bounds concurrent SSE readers of the gateway
+	// observation projection (design.md §30.6). Each stream holds one slot for
+	// the lifetime of the connection; over the cap the endpoint answers 429.
+	maxGatewayEventStreams = 16
+	// gatewayEventStreamPage is the page size pulled per replay/follow read.
+	gatewayEventStreamPage = 100
+	// gatewayEventStreamPoll is the follow poll interval; the design range is
+	// 500ms–1s and 500ms keeps latency bounded without busy-waiting.
+	gatewayEventStreamPoll = 500 * time.Millisecond
 	// metricsContentType is the Prometheus text exposition format (design.md
 	// §28.4.1).
 	metricsContentType = "text/plain; version=0.0.4; charset=utf-8"
@@ -65,6 +74,9 @@ type Runtime interface {
 	// SessionExists reports whether the key has a persisted binding. Unlike
 	// SessionStatus it is strictly read-only and never creates a session.
 	SessionExists(ctx context.Context, key string) (bool, error)
+	// ResolveSession maps a session id or key to the conversation's active
+	// segment and its attachable key. It never creates a session or actor.
+	ResolveSession(ctx context.Context, identifier string) (SessionResolve, error)
 	// OpenSession creates or reopens a session bound to workspace. The
 	// workspace is fixed once the conversation exists; requesting a different
 	// one for an existing session returns a conflict.
@@ -77,6 +89,10 @@ type Runtime interface {
 	// Messages returns a bounded page of user/assistant messages from the
 	// active session segment, oldest first.
 	Messages(ctx context.Context, key string, limit int) (Messages, error)
+	// DeleteSession previews or performs the conversation-level cascade delete
+	// for a session key while the runtime is live. Dry-run never writes; a real
+	// delete requires Confirm.
+	DeleteSession(ctx context.Context, key string, request SessionDeleteRequest) (SessionDeleteResult, error)
 }
 
 // Submitted is the response to a message submission.
@@ -200,6 +216,16 @@ type SessionStatus struct {
 	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
 }
 
+// SessionResolve is the attachable view of a session id or key. SessionID is
+// the conversation's current active segment after compression.
+type SessionResolve struct {
+	SessionID  string `json:"session_id"`
+	SessionKey string `json:"session_key"`
+	Source     string `json:"source"`
+	Status     string `json:"status"`
+	Active     bool   `json:"active"`
+}
+
 // Message is one displayable conversation message. Tool traffic is omitted by
 // the runtime; frontends use the event stream for live tool progress.
 type Message struct {
@@ -217,6 +243,22 @@ type Messages struct {
 	Key       string    `json:"key"`
 	SessionID string    `json:"session_id"`
 	Messages  []Message `json:"messages"`
+}
+
+// SessionDeleteRequest selects a preview or a real conversation cascade
+// delete. DryRun never writes and does not require Confirm; a real delete
+// requires Confirm.
+type SessionDeleteRequest struct {
+	Confirm bool `json:"confirm"`
+	DryRun  bool `json:"dry_run"`
+}
+
+// SessionDeleteResult carries the same plan offline `session delete` prints.
+// Deleted is true only after the cascade committed; DryRun echoes the request.
+type SessionDeleteResult struct {
+	Deleted bool `json:"deleted"`
+	DryRun  bool `json:"dry_run"`
+	model.SessionDeletePlan
 }
 
 // Health is the readiness response used by attach and other local clients.
@@ -322,7 +364,10 @@ type Server struct {
 	logger        *slog.Logger
 	health        HealthReporter
 	workspace     string
-	handler       http.Handler
+	// gatewayEventSlots is the semaphore for SSE stream readers. It is always
+	// allocated; the route is only reachable while gatewayEvents is set.
+	gatewayEventSlots chan struct{}
+	handler           http.Handler
 }
 
 // NewServer validates options and builds the HTTP handler.
@@ -335,15 +380,16 @@ func NewServer(options Options) (*Server, error) {
 		logger = slog.Default()
 	}
 	server := &Server{
-		runtime:       options.Runtime,
-		commands:      options.Commands,
-		gatewayEvents: options.GatewayEvents,
-		metrics:       options.Metrics,
-		token:         strings.TrimSpace(options.Token),
-		version:       options.Version,
-		logger:        logger,
-		health:        options.Health,
-		workspace:     strings.TrimSpace(options.Workspace),
+		runtime:           options.Runtime,
+		commands:          options.Commands,
+		gatewayEvents:     options.GatewayEvents,
+		metrics:           options.Metrics,
+		token:             strings.TrimSpace(options.Token),
+		version:           options.Version,
+		logger:            logger,
+		health:            options.Health,
+		workspace:         strings.TrimSpace(options.Workspace),
+		gatewayEventSlots: make(chan struct{}, maxGatewayEventStreams),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/health", server.handleHealth)
@@ -351,12 +397,15 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
+	mux.HandleFunc("GET /local/sessions/resolve", server.handleResolveSession)
 	mux.HandleFunc("POST /local/sessions/{key}/open", server.handleOpenSession)
 	mux.HandleFunc("GET /local/sessions/{key}", server.handleStatus)
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
+	mux.HandleFunc("POST /local/sessions/{key}/delete", server.handleDeleteSession)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
+	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
 	mux.HandleFunc("GET /local/metrics", server.handleMetrics)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
 	if options.Dashboard != nil {
@@ -474,6 +523,167 @@ func (s *Server) handleGatewayEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+// gatewayEventReset is the SSE payload sent when the supplied cursor can no
+// longer be resumed. It carries the same bounds as the REST page so a stream
+// client can discard local state and continue from the oldest retained event.
+type gatewayEventReset struct {
+	OldestSeq int64 `json:"oldest_seq"`
+	LatestSeq int64 `json:"latest_seq"`
+}
+
+// handleGatewayEventStream replays the gateway observation projection after the
+// supplied cursor and then follows new rows until the client disconnects or the
+// server shuts down. It is strictly read-only: the production reader only
+// queries the bounded gateway_events projection, and the handler never touches
+// the runtime, a session actor, or the database write path.
+//
+// Cursor precedence is the query `cursor` then the SSE `Last-Event-ID` header.
+// We emit the bare sequence as the SSE id, so a reconnecting EventSource sends
+// a decimal header; it is normalized back to the opaque cursor form here. A
+// stale or ahead cursor produces an `event: reset` frame instead of silently
+// skipping history.
+func (s *Server) handleGatewayEventStream(w http.ResponseWriter, r *http.Request) {
+	if s.gatewayEvents == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.gateway_events_stream",
+			"gateway control plane is not enabled"))
+		return
+	}
+	key := strings.TrimSpace(r.URL.Query().Get("session"))
+	if key == "" {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.gateway_events_stream",
+			"session query parameter is required"))
+		return
+	}
+	if err := session.ValidateKey(key); err != nil {
+		writeError(w, err)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, model.NewError(model.CodeUnavailable, "localapi.gateway_events_stream",
+			"streaming is not supported"))
+		return
+	}
+	select {
+	case s.gatewayEventSlots <- struct{}{}:
+		defer func() { <-s.gatewayEventSlots }()
+	default:
+		writeError(w, model.NewError(model.CodeRateLimited, "localapi.gateway_events_stream",
+			"too many concurrent gateway event streams"))
+		return
+	}
+
+	// Fetch the first page before committing to SSE headers so an invalid
+	// cursor is still reported as a normal JSON 400 response.
+	page, err := s.gatewayEvents.Read(r.Context(), gatewayEventStreamCursor(r), key, gatewayEventStreamPage)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	headers := w.Header()
+	headers.Set("Content-Type", "text/event-stream")
+	headers.Set("Cache-Control", "no-cache")
+	headers.Set("Connection", "keep-alive")
+	headers.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(heartbeatInterval)
+	defer heartbeat.Stop()
+	poll := time.NewTicker(gatewayEventStreamPoll)
+	defer poll.Stop()
+
+	cursor := ""
+	for {
+		if !writeGatewayEventStreamPage(s.logger, w, flusher, page) {
+			return
+		}
+		cursor = page.Cursor
+		if page.HasMore {
+			// Drain a replay backlog immediately rather than waiting one poll
+			// interval per page. Reads stay bounded and the request context is
+			// re-checked on every page by the store call.
+			page, err = s.gatewayEvents.Read(r.Context(), cursor, key, gatewayEventStreamPage)
+			if err != nil {
+				s.logGatewayEventStreamError(err)
+				return
+			}
+			continue
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-poll.C:
+			page, err = s.gatewayEvents.Read(r.Context(), cursor, key, gatewayEventStreamPage)
+			if err != nil {
+				s.logGatewayEventStreamError(err)
+				return
+			}
+		}
+	}
+}
+
+// gatewayEventStreamCursor resolves the resume position. The query cursor wins
+// over the SSE Last-Event-ID header; a bare decimal header (what the stream
+// itself emits as `id`) is converted to the opaque cursor form.
+func gatewayEventStreamCursor(r *http.Request) string {
+	if cursor := strings.TrimSpace(r.URL.Query().Get("cursor")); cursor != "" {
+		return cursor
+	}
+	last := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if last == "" {
+		return ""
+	}
+	if seq, err := strconv.ParseInt(last, 10, 64); err == nil && seq >= 0 {
+		return "evt_" + last
+	}
+	return last
+}
+
+// writeGatewayEventStreamPage writes one replay/follow page: a reset frame
+// first (if any), then one `gateway.event` frame per row. The JSON data is the
+// same localapi.GatewayEvent projection the REST endpoint returns.
+func writeGatewayEventStreamPage(logger *slog.Logger, w io.Writer, flusher http.Flusher, page GatewayEventPage) bool {
+	if page.Reset {
+		data, err := json.Marshal(gatewayEventReset{OldestSeq: page.OldestSeq, LatestSeq: page.LatestSeq})
+		if err != nil {
+			logger.Warn("encode gateway event reset", slog.String("error", err.Error()))
+		} else if _, err := fmt.Fprintf(w, "event: reset\ndata: %s\n\n", data); err != nil {
+			return false
+		}
+	}
+	for _, event := range page.Events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			logger.Warn("encode gateway event", slog.String("error", err.Error()))
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: gateway.event\ndata: %s\n\n", event.Seq, data); err != nil {
+			return false
+		}
+	}
+	flusher.Flush()
+	return true
+}
+
+// logGatewayEventStreamError records a mid-stream read failure. Cancellation is
+// the normal shutdown path and is not logged as a warning.
+func (s *Server) logGatewayEventStreamError(err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	s.logger.Warn("gateway event stream read failed", slog.String("error", err.Error()))
+}
+
 // handleMetrics serves one Prometheus text scrape. Authentication is inherited
 // from the wrapping /local mux; a missing provider answers 404 like other
 // optional control-plane surfaces. The handler never writes to the runtime.
@@ -581,6 +791,23 @@ func (s *Server) handleSessionExists(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists})
 }
 
+// handleResolveSession resolves a session id or key to the attachable active
+// segment. It is read-only and does not create a session when the id is unknown.
+func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
+	identifier := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if identifier == "" || len(identifier) > 512 {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.resolve_session",
+			"session_id is required"))
+		return
+	}
+	resolved, err := s.runtime.ResolveSession(r.Context(), identifier)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resolved)
+}
+
 type openSessionRequest struct {
 	Workspace string `json:"workspace"`
 }
@@ -640,6 +867,29 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"session_id": sessionID})
+}
+
+// handleDeleteSession previews or deletes one conversation cascade. The
+// runtime still enforces its live-state preconditions and confirm flag; the
+// handler rejects an unconfirmed real delete before it can create the
+// deleting marker.
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	var request SessionDeleteRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	if !request.DryRun && !request.Confirm {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.delete_session",
+			"confirm is required to delete a session"))
+		return
+	}
+	result, err := s.runtime.DeleteSession(r.Context(), r.PathValue("key"), request)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 type approvalRequest struct {
@@ -766,7 +1016,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case model.CodeNotFound:
 		status = http.StatusNotFound
-	case model.CodeConflict:
+	case model.CodeConflict, model.CodeSessionDeleting:
 		status = http.StatusConflict
 	case model.CodeRateLimited:
 		status = http.StatusTooManyRequests

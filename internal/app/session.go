@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 
-	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
 )
@@ -17,8 +16,8 @@ type SessionCLIOptions struct {
 }
 
 // SessionSearchService exposes read-only cross-session search over one
-// profile database. It is used by the offline CLI and does not start any
-// runtime component.
+// profile database. It is used by the CLI and does not start any runtime
+// component.
 type SessionSearchService struct {
 	store *sqlite.Store
 }
@@ -32,38 +31,11 @@ func (s *SessionSearchService) Search(ctx context.Context, query model.SessionSe
 	return s.store.SearchSessionMessages(ctx, query)
 }
 
-// SessionSearchCLI opens the profile database for an offline search and calls
-// fn with a read-only service. Like the cron CLI it holds the profile lock, so
-// a running serve process must be stopped first.
+// SessionSearchCLI opens the profile database read-only and calls fn with a
+// search service. Like session list/show it does not take the profile lock, so
+// it works while `shelton serve` is running. No database writes occur.
 func SessionSearchCLI(ctx context.Context, options SessionCLIOptions, fn func(context.Context, *SessionSearchService) error) error {
-	if ctx == nil {
-		return model.NewError(model.CodeInvalidInput, "app.session.cli", "context is nil")
-	}
-	if fn == nil {
-		return model.NewError(model.CodeInvalidInput, "app.session.cli", "callback is nil")
-	}
-	res, err := config.LoadAndValidate(config.Options{
-		Home:       options.Home,
-		Profile:    options.Profile,
-		ConfigFile: options.ConfigFile,
+	return withReadOnlySessionStore(ctx, options, func(ctx context.Context, store *sqlite.Store) error {
+		return fn(ctx, &SessionSearchService{store: store})
 	})
-	if err != nil {
-		return err
-	}
-	if err := res.Paths.EnsureDirs(); err != nil {
-		return model.WrapError(model.CodeInternal, "app.session.cli", err)
-	}
-	lock, err := acquireProfileLock(res.Paths, options.Version)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-
-	store, err := sqlite.Open(ctx, res.Paths.StateDB())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = store.Close() }()
-
-	return fn(ctx, &SessionSearchService{store: store})
 }

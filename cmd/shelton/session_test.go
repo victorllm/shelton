@@ -118,6 +118,9 @@ func TestRunSessionUsageAndValidation(t *testing.T) {
 		{name: "delete operand", args: []string{"delete", "--session", "a", "extra", "--yes"}, want: 2},
 		{name: "delete missing yes", args: []string{"delete", "--session", "a"}, want: 2},
 		{name: "delete bad flag", args: []string{"delete", "--nope", "--yes"}, want: 2},
+		{name: "delete online no key", args: []string{"delete", "--online", "--yes"}, want: 2},
+		{name: "delete online conversation", args: []string{"delete", "--conversation", "c", "--online", "--yes"}, want: 2},
+		{name: "delete online operand and session", args: []string{"delete", "abc", "--session", "s", "--online", "--yes"}, want: 2},
 	}
 	for _, test := range tests {
 		test := test
@@ -310,6 +313,20 @@ func TestRunSessionListShowDelete(t *testing.T) {
 	}
 	if _, _, code = runSessionCLI(t, "delete", "--session", "sess-missing", "--yes", "--home", home); code != 1 {
 		t.Fatalf("missing delete exit code = %d, want 1", code)
+	}
+}
+
+// TestRunSessionDeleteOnlineUnreachable exercises the online branch and proves
+// the endpoint flags are parsed as value flags, not operands.
+func TestRunSessionDeleteOnlineUnreachable(t *testing.T) {
+	home := sessionTestHome(t)
+	out, errOut, code := runSessionCLI(t, "delete", "cli:local:unreachable", "--online",
+		"--server", "http://127.0.0.1:1", "--token", "test-token", "--dry-run", "--json", "--home", home)
+	if code != 1 {
+		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "delete offline without --online") {
+		t.Fatalf("stderr = %q, want offline guidance", errOut)
 	}
 }
 

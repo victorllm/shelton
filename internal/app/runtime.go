@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"shelton/internal/agent"
@@ -104,6 +105,8 @@ type Runtime struct {
 	// turnCounters counts terminal states of resident-session turns for
 	// /local/metrics. Chat/cron/subagent runners have no scrape surface.
 	turnCounters *turnCounters
+	// titles generates automatic conversation titles in the background.
+	titles *titleGenerator
 	// curator records skill usage and runs debounced idle reviews.
 	curator            *curator.Service
 	curatorReviewDelay time.Duration
@@ -125,6 +128,10 @@ type Runtime struct {
 
 	mu       sync.Mutex
 	sessions map[string]*runtimeSession
+	// deleting marks keys whose conversation cascade is in flight. It blocks
+	// actor creation/submission and turns other operations into
+	// SESSION_DELETING until the delete commits or rolls back.
+	deleting map[string]struct{}
 	closed   bool
 	// Session LRU cache. lastUsed is protected by mu; the counters are
 	// observability only and contain no session keys.
@@ -265,6 +272,10 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
 	}
+	titleTarget, err := factory.AuxiliaryTarget(router, cfg.Auxiliary["title"])
+	if err != nil {
+		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
+	}
 	// The skills manager is created below; the curator closure only reads it
 	// when a review runs, so the pointer can be assigned afterwards.
 	var skillsManager *skillstore.Manager
@@ -390,9 +401,17 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		curatorWake:        make(chan struct{}, 1),
 		curatorDone:        make(chan struct{}),
 		sessions:           make(map[string]*runtimeSession),
+		deleting:           make(map[string]struct{}),
 		sessionCacheSize:   effectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 		sessionIdleTimeout: effectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds),
 	}
+	runtime.titles = newTitleGenerator(titleGeneratorOptions{
+		Store:      store,
+		Target:     titleTarget,
+		Logger:     logger,
+		Budgets:    budgetCounters,
+		CostCapUSD: cfg.Agent.MaxCostPerSessionUSD,
+	})
 	runtime.startCuratorReviewer()
 	runtime.startSessionReaper()
 	ok = true
@@ -453,6 +472,10 @@ func (r *Runtime) Close() error {
 					observability.Component("app.runtime"),
 					observability.Err(err))
 			}
+		}
+		// Title workers only need the store; stop them before it closes.
+		if r.titles != nil {
+			r.titles.Close()
 		}
 
 		if r.tools != nil {
@@ -765,6 +788,22 @@ func (r *Runtime) Submit(ctx context.Context, key, text string, queue bool) (loc
 	if err != nil {
 		return localapi.Submitted{}, err
 	}
+	// A model switch or skills reload mutates the runner. Submissions that
+	// arrive during the switch are rejected instead of queueing onto the old
+	// runner; the reader lock keeps the window race-free.
+	if managed.switching.Load() {
+		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
+			"session is switching model or reloading skills; retry")
+	}
+	managed.lifecycle.RLock()
+	defer managed.lifecycle.RUnlock()
+	if err := r.checkSessionOperation("app.runtime.submit", key, managed); err != nil {
+		return localapi.Submitted{}, err
+	}
+	if managed.switching.Load() {
+		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
+			"session is switching model or reloading skills; retry")
+	}
 	var submitErr error
 	if queue {
 		submitErr = managed.actor.SubmitQueued(ctx, text)
@@ -802,10 +841,17 @@ func (r *Runtime) expandSkillCommand(ctx context.Context, text string) (string, 
 	return expanded, nil
 }
 
-// Subscribe implements localapi.Runtime.
+// Subscribe implements localapi.Runtime. A delete in flight rejects the
+// subscription; an existing subscriber keeps the delete from starting, so a
+// stream never outlives the conversation it is watching.
 func (r *Runtime) Subscribe(ctx context.Context, key string) (localapi.EventStream, error) {
 	managed, err := r.session(ctx, key)
 	if err != nil {
+		return nil, err
+	}
+	managed.lifecycle.RLock()
+	defer managed.lifecycle.RUnlock()
+	if err := r.checkSessionOperation("app.runtime.subscribe", key, managed); err != nil {
 		return nil, err
 	}
 	return managed.events.Subscribe(), nil
@@ -882,7 +928,7 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 		State:          string(managed.actor.State()),
 		QueueMode:      managed.actor.QueueMode(),
 		Queued:         managed.actor.Pending(),
-		Model:          managed.modelSpec,
+		Model:          managed.currentModel(),
 		Workspace:      managed.workspace,
 	}
 	stored, err := r.store.GetSession(ctx, sessionID)
@@ -893,6 +939,106 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 	status.Messages = stored.MessageCount
 	status.PendingApprovals = managed.pendingApprovals(r.approvals.Pending())
 	return status, nil
+}
+
+// SwitchModel rebuilds the session runner with modelSpec while the actor is
+// idle. The active segment records the new model so a restarted runtime reuses
+// it. Submissions during the switch are rejected (see Submit); the lifecycle
+// write lock serialises against compact, queue and skills reload.
+func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (string, error) {
+	modelSpec = strings.TrimSpace(modelSpec)
+	if modelSpec == "" {
+		return "", model.NewError(model.CodeInvalidInput, "app.runtime.model", "model is empty")
+	}
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	managed.lifecycle.Lock()
+	defer managed.lifecycle.Unlock()
+	managed.switching.Store(true)
+	defer managed.switching.Store(false)
+
+	if r.lookupSession(key) != managed {
+		return "", model.NewError(model.CodeConflict, "app.runtime.model",
+			"session was replaced; retry")
+	}
+	if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+		return "", model.NewError(model.CodeConflict, "app.runtime.model",
+			"cannot switch model while a turn is running or queued")
+	}
+	previous := managed.currentModel()
+	if modelSpec == previous {
+		return previous, nil
+	}
+	if _, err := r.router.Resolve(modelSpec); err != nil {
+		return "", model.WrapErrorf(model.CodeInvalidInput, "app.runtime.model", err,
+			"model %q", modelSpec)
+	}
+	runner, err := managed.newRunner(modelSpec)
+	if err != nil {
+		return "", err
+	}
+	sessionID := managed.actor.SessionID()
+	if err := r.store.SetSessionModel(ctx, sessionID, modelSpec); err != nil {
+		return "", err
+	}
+	if err := managed.actor.SwapRunner(runner); err != nil {
+		if restoreErr := r.store.SetSessionModel(ctx, sessionID, previous); restoreErr != nil {
+			r.logger.Warn("restore session model after failed switch",
+				observability.Component("app.runtime"),
+				observability.SessionID(sessionID),
+				observability.Err(restoreErr))
+		}
+		return "", err
+	}
+	// Keep the non-actor reference in sync so ReloadSkills and the next
+	// replacement built from this session use the current runner.
+	managed.runner = runner
+	managed.setModel(modelSpec)
+	r.recordModelChange(sessionID, managed.conversationID, previous, modelSpec)
+	return modelSpec, nil
+}
+
+// ReloadSkills rebuilds and persists the frozen prompt snapshot for the
+// session's active segment. The actor must be idle; submissions during the
+// reload are rejected just like during a model switch.
+func (r *Runtime) ReloadSkills(ctx context.Context, key string) (string, error) {
+	managed, err := r.session(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	managed.lifecycle.Lock()
+	defer managed.lifecycle.Unlock()
+	managed.switching.Store(true)
+	defer managed.switching.Store(false)
+
+	if r.lookupSession(key) != managed {
+		return "", model.NewError(model.CodeConflict, "app.runtime.skills",
+			"session was replaced; retry")
+	}
+	if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+		return "", model.NewError(model.CodeConflict, "app.runtime.skills",
+			"cannot reload skills while a turn is running or queued")
+	}
+	sessionID := managed.actor.SessionID()
+	if err := managed.runner.ReloadPrompt(ctx, sessionID); err != nil {
+		return "", err
+	}
+	return sessionID, nil
+}
+
+func (r *Runtime) recordModelChange(sessionID, conversationID, from, to string) {
+	if r.audit == nil {
+		return
+	}
+	r.audit.write(observability.AuditEvent{
+		Time:           time.Now().UTC(),
+		Type:           "session.model.changed",
+		SessionID:      sessionID,
+		ConversationID: conversationID,
+		Detail:         fmt.Sprintf("from=%s to=%s", from, to),
+	})
 }
 
 // OpenSession implements localapi.Runtime. It creates or reopens key with the
@@ -918,6 +1064,10 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 	}
 
 	r.createMu.Lock()
+	if r.sessionDeleting(key) {
+		r.createMu.Unlock()
+		return localapi.SessionStatus{}, sessionDeletingError()
+	}
 	if managed := r.lookupSession(key); managed != nil {
 		if resolved != "" && !sameWorkspace(managed.workspace, resolved) {
 			r.createMu.Unlock()
@@ -973,6 +1123,26 @@ func (r *Runtime) SessionExists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
+// ResolveSession implements localapi.Runtime. It follows compression to the
+// conversation's active segment and never creates a session, actor or binding.
+func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (localapi.SessionResolve, error) {
+	if err := ctx.Err(); err != nil {
+		return localapi.SessionResolve{}, model.WrapError(model.CodeCanceled,
+			"app.runtime.resolve_session", err)
+	}
+	resolved, err := r.store.ResolveActiveSession(ctx, identifier)
+	if err != nil {
+		return localapi.SessionResolve{}, err
+	}
+	return localapi.SessionResolve{
+		SessionID:  resolved.SessionID,
+		SessionKey: resolved.SessionKey,
+		Source:     string(resolved.Source),
+		Status:     string(resolved.Status),
+		Active:     resolved.Active,
+	}, nil
+}
+
 // Interrupt implements localapi.Runtime.
 func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	managed, err := r.session(ctx, key)
@@ -1001,6 +1171,10 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	if r.closed {
 		r.mu.Unlock()
 		return "", model.NewError(model.CodeConflict, "app.runtime.new_session", "runtime is shutting down")
+	}
+	if _, deleting := r.deleting[key]; deleting {
+		r.mu.Unlock()
+		return "", sessionDeletingError()
 	}
 	old := r.sessions[key]
 	delete(r.sessions, key)
@@ -1129,6 +1303,10 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 		r.mu.Unlock()
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
+	if _, deleting := r.deleting[key]; deleting {
+		r.mu.Unlock()
+		return nil, sessionDeletingError()
+	}
 	if managed := r.sessions[key]; managed != nil {
 		r.touchLocked(managed)
 		r.mu.Unlock()
@@ -1143,6 +1321,11 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 		r.mu.Unlock()
 		r.createMu.Unlock()
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	if _, deleting := r.deleting[key]; deleting {
+		r.mu.Unlock()
+		r.createMu.Unlock()
+		return nil, sessionDeletingError()
 	}
 	if managed := r.sessions[key]; managed != nil {
 		r.touchLocked(managed)
@@ -1572,8 +1755,44 @@ type runtimeSession struct {
 	sessionIDs map[string]struct{}
 	current    string
 	closed     bool
+	// lifecycle serialises runner mutations (/model, /skills reload) against
+	// turn submissions. switching is read by Submit without blocking so a
+	// submission during a switch gets a conflict instead of queueing on the
+	// old runner.
+	lifecycle sync.RWMutex
+	switching atomic.Bool
 	// lastUsed is the LRU timestamp. It is protected by Runtime.mu, not s.mu.
 	lastUsed time.Time
+}
+
+// currentModel returns the model the session's runner is configured with.
+func (s *runtimeSession) currentModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.modelSpec
+}
+
+func (s *runtimeSession) setModel(modelSpec string) {
+	s.mu.Lock()
+	s.modelSpec = modelSpec
+	s.mu.Unlock()
+}
+
+// newRunner builds a replacement runner with the given model, same event
+// wiring, tools and workspace as the current one. The caller holds the
+// lifecycle write lock.
+func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
+	if s.stack == nil {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.model",
+			"session tools are no longer available")
+	}
+	sink := &sessionEventSink{bus: s.events, observe: s.observeEventSession}
+	return s.runtime.buildRunner(modelSpec, &turnStateSink{
+		next:   sink,
+		store:  s.runtime.store,
+		logger: s.runtime.logger,
+		turns:  s.runtime.turnCounters,
+	}, s.workspace, s.stack.set)
 }
 
 func (s *runtimeSession) watch() {
@@ -1592,7 +1811,26 @@ func (s *runtimeSession) watch() {
 			continue
 		}
 		s.runtime.noteCuratorActivity(outcome.Turn.SessionID)
+		if s.runtime.titles != nil &&
+			outcome.Turn.Status == agent.TurnStatusCompleted &&
+			strings.TrimSpace(outcome.Turn.Message.Text()) != "" {
+			sessionID := outcome.Turn.SessionID
+			if sessionID == "" {
+				sessionID = s.currentSessionID()
+			}
+			s.runtime.titles.Schedule(s.conversationID, sessionID, outcome.Turn.TurnID, s.emitTitleEvent)
+		}
 	}
+}
+
+// emitTitleEvent forwards title-generated budget events through the same
+// session bus and audit pipeline as turn events.
+func (s *runtimeSession) emitTitleEvent(event model.Event) {
+	sink := &auditEventSink{
+		next:  &sessionEventSink{bus: s.events, observe: s.observeEventSession},
+		audit: s.runtime.audit,
+	}
+	sink.Emit(context.Background(), event)
 }
 
 // observeEventSession registers a segment id seen in an event. Compression can
@@ -1717,6 +1955,18 @@ func (s *runtimeSession) beginClose() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+}
+
+// isClosed reports whether the session has started closing. Operations that
+// already hold a pointer must re-check after taking the lifecycle lock: a
+// delete or /new may have replaced the session while they waited.
+func (s *runtimeSession) isClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // close stops the actor, then tears down the event bus and approval routes and
