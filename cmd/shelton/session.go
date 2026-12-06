@@ -18,11 +18,20 @@ import (
 
 const sessionUsage = `Usage:
   shelton session search [flags] <query>
+  shelton session list [flags]
+  shelton session show <session-id|session-key> [flags]
+  shelton session delete (--session <id|key> | --conversation <id>) [--yes] [--dry-run] [flags]
 
 Search raw messages in the current profile's conversation history. Results are
-newest-first and include the matched message plus surrounding context. The
-command opens the profile database directly and holds the profile lock, so stop
-"shelton serve" first.
+newest-first and include the matched message plus surrounding context. Search,
+list and show read the profile database directly; search holds the profile lock,
+so stop "shelton serve" first. List/show use a read-only connection and work
+while serve is running.
+
+List/show flags:
+  --limit N        sessions to list (default 20, max 200)
+  --source NAME    only sessions from one source
+  --json           print the complete result as JSON
 
 Search flags:
   --limit N        matches to return (default 10, max 50)
@@ -33,6 +42,15 @@ Search flags:
   --session ID     only this session segment
   --scroll TOKEN   next_scroll/prev_scroll cursor from a previous search
   --json           print the complete result as JSON
+
+Delete flags:
+  --session ID          session id or binding key to delete
+  --conversation ID     conversation id to delete
+  --yes                 required to delete; without it the command refuses
+  --dry-run             print per-table counts without writing anything
+  --json                print the delete plan/counts as JSON
+  Delete requires the exclusive profile lock, so stop "shelton serve" first.
+  Deletion is permanent; run "shelton backup" first if you need a copy.
 
 Other flags:
   --home DIR       Shelton home (default: $SHELTON_HOME or ~/.shelton)
@@ -56,12 +74,23 @@ func runSession(args []string, out, errOut io.Writer) int {
 		fmt.Fprint(out, sessionUsage)
 		return 0
 	}
-	if args[0] != "search" {
+	switch args[0] {
+	case "search":
+		return runSessionSearch(args[1:], out, errOut)
+	case "list":
+		return runSessionList(args[1:], out, errOut)
+	case "show":
+		return runSessionShow(args[1:], out, errOut)
+	case "delete":
+		return runSessionDelete(args[1:], out, errOut)
+	default:
 		fmt.Fprintf(errOut, "unknown session command %q\n\n", args[0])
 		fmt.Fprint(errOut, sessionUsage)
 		return 2
 	}
+}
 
+func runSessionSearch(args []string, out, errOut io.Writer) int {
 	fs := flag.NewFlagSet("session search", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.Usage = func() { fmt.Fprint(errOut, sessionUsage) }
@@ -77,7 +106,7 @@ func runSession(args []string, out, errOut io.Writer) int {
 	scroll := fs.String("scroll", "", "opaque pagination cursor")
 	asJSON := fs.Bool("json", false, "print JSON")
 
-	flags, operands := splitSessionArgs(args[1:])
+	flags, operands := splitSessionArgs(args)
 	if err := fs.Parse(flags); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -155,11 +184,283 @@ func runSession(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+func runSessionList(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session list", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() { fmt.Fprint(errOut, sessionUsage) }
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	limit := fs.Int("limit", 20, "number of sessions")
+	source := fs.String("source", "", "session source filter")
+	asJSON := fs.Bool("json", false, "print JSON")
+
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) > 0 {
+		fmt.Fprintln(errOut, "usage: shelton session list [flags]")
+		return 2
+	}
+	if *limit < 1 || *limit > 200 {
+		fmt.Fprintln(errOut, "--limit must be between 1 and 200")
+		return 2
+	}
+	sourceFilter := model.Source(strings.TrimSpace(*source))
+	if sourceFilter != "" && !sourceFilter.Valid() {
+		fmt.Fprintf(errOut, "invalid --source %q\n", sourceFilter)
+		return 2
+	}
+	result, err := app.SessionListCLI(context.Background(), app.SessionCLIOptions{
+		Home:       *home,
+		Profile:    *profile,
+		ConfigFile: *configFile,
+		Version:    version,
+	}, model.SessionListQuery{Limit: *limit, Source: sourceFilter})
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		encoded, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, string(encoded))
+		return 0
+	}
+	printSessionList(out, result)
+	return 0
+}
+
+func runSessionShow(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session show", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() { fmt.Fprint(errOut, sessionUsage) }
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	asJSON := fs.Bool("json", false, "print JSON")
+
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) != 1 || strings.TrimSpace(operands[0]) == "" {
+		fmt.Fprintln(errOut, "usage: shelton session show <session-id|session-key> [flags]")
+		return 2
+	}
+	identifier := strings.TrimSpace(operands[0])
+	detail, err := app.SessionShowCLI(context.Background(), app.SessionCLIOptions{
+		Home:       *home,
+		Profile:    *profile,
+		ConfigFile: *configFile,
+		Version:    version,
+	}, identifier)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		encoded, err := json.MarshalIndent(detail, "", "  ")
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, string(encoded))
+		return 0
+	}
+	printSessionDetail(out, detail)
+	return 0
+}
+
+func runSessionDelete(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session delete", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() { fmt.Fprint(errOut, sessionUsage) }
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	sessionID := fs.String("session", "", "session id or binding key")
+	conversationID := fs.String("conversation", "", "conversation id")
+	yes := fs.Bool("yes", false, "confirm the deletion")
+	dryRun := fs.Bool("dry-run", false, "print counts without writing")
+	asJSON := fs.Bool("json", false, "print JSON")
+
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) > 0 {
+		fmt.Fprintln(errOut, "usage: shelton session delete (--session <id|key> | --conversation <id>) [--yes] [--dry-run] [--json]")
+		return 2
+	}
+	target := model.SessionDeleteTarget{
+		Session:      strings.TrimSpace(*sessionID),
+		Conversation: strings.TrimSpace(*conversationID),
+	}
+	if err := target.Validate(); err != nil {
+		fmt.Fprintln(errOut, "provide exactly one of --session or --conversation")
+		return 2
+	}
+	if !*yes && !*dryRun {
+		fmt.Fprintln(errOut, "refusing to delete without --yes (use --dry-run to preview)")
+		return 2
+	}
+	if !*dryRun && !*asJSON {
+		fmt.Fprintln(errOut, "note: deletion is permanent; run 'shelton backup' first if you need a copy")
+	}
+	plan, err := app.SessionDeleteCLI(context.Background(), app.SessionDeleteOptions{
+		SessionCLIOptions: app.SessionCLIOptions{
+			Home:       *home,
+			Profile:    *profile,
+			ConfigFile: *configFile,
+			Version:    version,
+		},
+		Target: target,
+		DryRun: *dryRun,
+	})
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		encoded, err := json.MarshalIndent(plan, "", "  ")
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, string(encoded))
+		return 0
+	}
+	printSessionDelete(out, plan, *dryRun)
+	return 0
+}
+
+func printSessionList(out io.Writer, result model.SessionListResult) {
+	if len(result.Sessions) == 0 {
+		fmt.Fprintln(out, "no sessions")
+		return
+	}
+	for _, session := range result.Sessions {
+		fmt.Fprintf(out, "%s  conversation=%s  kind=%s  source=%s  model=%s  status=%s  messages=%d  tokens=%d  cost=$%.6f  started=%s",
+			session.ID,
+			session.ConversationID,
+			session.ConversationKind,
+			session.Source,
+			dashSessionValue(session.Model),
+			session.Status,
+			session.MessageCount,
+			session.Usage.Total(),
+			session.Usage.CostUSD,
+			session.StartedAt.UTC().Format(time.RFC3339),
+		)
+		if session.EndedAt != nil {
+			fmt.Fprintf(out, "  ended=%s", session.EndedAt.UTC().Format(time.RFC3339))
+		}
+		if len(session.SessionKeys) > 0 {
+			fmt.Fprintf(out, "  keys=%s", strings.Join(session.SessionKeys, ","))
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+func printSessionDetail(out io.Writer, detail model.SessionDetail) {
+	session := detail.Session
+	fmt.Fprintf(out, "session %s\n", session.ID)
+	fmt.Fprintf(out, "  conversation: %s (kind=%s)\n", session.ConversationID, session.ConversationKind)
+	if detail.Conversation.Title != "" {
+		fmt.Fprintf(out, "  title: %s\n", detail.Conversation.Title)
+	}
+	if detail.Conversation.Workspace != "" {
+		fmt.Fprintf(out, "  workspace: %s\n", detail.Conversation.Workspace)
+	}
+	if detail.Conversation.ParentConversationID != "" {
+		fmt.Fprintf(out, "  parent conversation: %s\n", detail.Conversation.ParentConversationID)
+	}
+	fmt.Fprintf(out, "  status: %s\n", session.Status)
+	fmt.Fprintf(out, "  source: %s\n", session.Source)
+	fmt.Fprintf(out, "  model: %s\n", dashSessionValue(session.Model))
+	fmt.Fprintf(out, "  messages: %d  tool calls: %d\n", session.MessageCount, session.ToolCallCount)
+	fmt.Fprintf(out, "  started: %s\n", session.StartedAt.UTC().Format(time.RFC3339))
+	if session.EndedAt != nil {
+		fmt.Fprintf(out, "  ended: %s\n", session.EndedAt.UTC().Format(time.RFC3339))
+	}
+	if session.EndReason != "" {
+		fmt.Fprintf(out, "  end reason: %s\n", session.EndReason)
+	}
+	usage := detail.Usage
+	fmt.Fprintf(out, "  usage: input=%d output=%d cache_read=%d cache_write=%d reasoning=%d total=%d cost=$%.6f\n",
+		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens,
+		usage.CacheWriteTokens, usage.ReasoningTokens, usage.Total(), usage.CostUSD)
+	for _, binding := range detail.Bindings {
+		fmt.Fprintf(out, "  binding: %s", binding.SessionKey)
+		if binding.UserID != "" {
+			fmt.Fprintf(out, " (user %s)", binding.UserID)
+		}
+		fmt.Fprintln(out)
+	}
+	if len(detail.Segments) > 1 {
+		fmt.Fprintln(out, "  segments:")
+		for _, segment := range detail.Segments {
+			marker := " "
+			if segment.ID == session.ID {
+				marker = "*"
+			}
+			fmt.Fprintf(out, "   %s %s  status=%s  messages=%d  tokens=%d\n",
+				marker, segment.ID, segment.Status, segment.MessageCount, segment.Usage.Total())
+		}
+	}
+	if len(detail.SubagentJobs) > 0 {
+		fmt.Fprintln(out, "  subagent jobs:")
+		for _, job := range detail.SubagentJobs {
+			fmt.Fprintf(out, "    %s  status=%s  parent=%s", job.ID, job.Status, job.ParentConversationID)
+			if job.ChildConversationID != "" {
+				fmt.Fprintf(out, "  child=%s", job.ChildConversationID)
+			}
+			fmt.Fprintln(out)
+		}
+	}
+}
+
+func printSessionDelete(out io.Writer, plan model.SessionDeletePlan, dryRun bool) {
+	if dryRun {
+		fmt.Fprintf(out, "dry run: would delete conversation %s\n", plan.TargetConversationID)
+	} else {
+		fmt.Fprintf(out, "deleted conversation %s\n", plan.TargetConversationID)
+	}
+	counts := plan.Counts
+	fmt.Fprintf(out, "  conversations=%d sessions=%d messages=%d usage_events=%d\n",
+		counts.Conversations, counts.Sessions, counts.Messages, counts.UsageEvents)
+	fmt.Fprintf(out, "  session_bindings=%d gateway_bindings=%d approvals=%d tool_audit=%d\n",
+		counts.SessionBindings, counts.GatewayBindings, counts.Approvals, counts.ToolAudit)
+	fmt.Fprintf(out, "  subagent_jobs=%d cron_runs_cleared=%d gateway_inbox=%d gateway_outbox=%d\n",
+		counts.SubagentJobs, counts.CronRunsCleared, counts.GatewayInbox, counts.GatewayOutbox)
+}
+
+func dashSessionValue(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "-"
+	}
+	return value
+}
+
 func splitSessionArgs(args []string) (flags, operands []string) {
 	valueFlags := map[string]bool{
 		"home": true, "profile": true, "config": true, "limit": true,
 		"context": true, "before": true, "after": true, "source": true,
-		"session": true, "scroll": true,
+		"session": true, "scroll": true, "conversation": true,
 	}
 	for index := 0; index < len(args); index++ {
 		arg := args[index]

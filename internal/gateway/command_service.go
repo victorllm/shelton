@@ -230,20 +230,25 @@ type CommandServiceOptions struct {
 	// Audit records unauthorized and rate-limited refusals. Nil disables the
 	// audit hook; command semantics are unchanged.
 	Audit CommandAuditSink
+	// HelpSuffix is appended to /help after the shared command list. Channels
+	// use it to explain command differences without forking the registry; it
+	// never changes which commands exist.
+	HelpSuffix string
 }
 
 // CommandService parses and dispatches commands for every frontend. It owns
 // running policy, priority and approval binding, but not execution: handlers
 // call the runtime, and approvals remain authoritative in approval.Broker.
 type CommandService struct {
-	registry  *command.Registry
-	handlers  map[command.Name]CommandHandler
-	skills    SkillExpander
-	approvals ApprovalGate
-	presenter ApprovalPresenter
-	state     CommandStateReader
-	limiter   InboundLimiter
-	audit     CommandAuditSink
+	registry   *command.Registry
+	handlers   map[command.Name]CommandHandler
+	skills     SkillExpander
+	approvals  ApprovalGate
+	presenter  ApprovalPresenter
+	state      CommandStateReader
+	limiter    InboundLimiter
+	audit      CommandAuditSink
+	helpSuffix string
 }
 
 // NewCommandService validates options and applies channel-neutral defaults.
@@ -266,14 +271,15 @@ func NewCommandService(options CommandServiceOptions) (*CommandService, error) {
 		handlers[name] = handler
 	}
 	return &CommandService{
-		registry:  registry,
-		handlers:  handlers,
-		skills:    options.Skills,
-		approvals: options.Approvals,
-		presenter: presenter,
-		state:     options.State,
-		limiter:   options.Limiter,
-		audit:     options.Audit,
+		registry:   registry,
+		handlers:   handlers,
+		skills:     options.Skills,
+		approvals:  options.Approvals,
+		presenter:  presenter,
+		state:      options.State,
+		limiter:    options.Limiter,
+		audit:      options.Audit,
+		helpSuffix: strings.TrimSpace(options.HelpSuffix),
 	}, nil
 }
 
@@ -292,6 +298,10 @@ func (s *CommandService) HelpText() string {
 		fmt.Fprintf(&out, "\n%s - %s", spec.Usage, spec.Summary)
 	}
 	out.WriteString("\n/<skill> [args] - apply an installed skill")
+	if s.helpSuffix != "" {
+		out.WriteString("\n\n")
+		out.WriteString(s.helpSuffix)
+	}
 	return out.String()
 }
 

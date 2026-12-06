@@ -73,15 +73,16 @@ func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approv
 // cronExecutor runs a claimed job. Script jobs bypass the model; prompt jobs
 // get a fresh cron conversation with an isolated workdir-rooted tool set.
 type cronExecutor struct {
-	cfg       *config.Config
-	paths     config.Paths
-	store     *sqlite.Store
-	router    *provider.Router
-	skills    *skillstore.Manager
-	approvals *approval.Broker
-	mcp       *mcpclient.Manager
-	logger    *slog.Logger
-	audit     *auditSink
+	cfg            *config.Config
+	paths          config.Paths
+	store          *sqlite.Store
+	router         *provider.Router
+	skills         *skillstore.Manager
+	approvals      *approval.Broker
+	mcp            *mcpclient.Manager
+	logger         *slog.Logger
+	audit          *auditSink
+	budgetCounters *agent.BudgetCounters
 }
 
 // Execute implements cron.Executor.
@@ -137,7 +138,7 @@ func (e *cronExecutor) resolveWorkdir(job model.CronJob) (string, error) {
 }
 
 func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
-	environment, _, err := newExecutionEnvironment(ctx, e.cfg, workdir)
+	environment, _, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
 	if err != nil {
 		return cron.Execution{}, err
 	}
@@ -207,13 +208,17 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		Memory:    nil,
 		Skills:    e.skills,
 
-		ProtectLastN:       e.cfg.Context.ProtectLastN,
-		PreflightThreshold: e.cfg.Context.PreflightThreshold,
-		MicroCompactChars:  e.cfg.Context.MicroCompactChars,
-		ArtifactsDir:       e.paths.ArtifactsDir(),
-		Tools:              tools,
-		ToolAudit:          e.audit,
-		SummaryTarget:      summaryTarget,
+		ProtectLastN:           e.cfg.Context.ProtectLastN,
+		PreflightThreshold:     e.cfg.Context.PreflightThreshold,
+		MicroCompactChars:      e.cfg.Context.MicroCompactChars,
+		ArtifactsDir:           e.paths.ArtifactsDir(),
+		Tools:                  tools,
+		ToolAudit:              e.audit,
+		SummaryTarget:          summaryTarget,
+		MaxTokensPerTurn:       e.cfg.Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
+		ConversationUsage:      e.store,
+		BudgetCounters:         e.budgetCounters,
 	})
 	if err != nil {
 		return execution, err
@@ -223,6 +228,15 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 	execution.Output = result.Message.Text()
 	if runErr != nil {
 		return execution, runErr
+	}
+	if result.Status == agent.TurnStatusBudgetExceeded {
+		// The deterministic budget summary is the run's output. Delivery still
+		// happens, so an operator sees that the job was truncated.
+		e.logger.Warn("cron agent turn reached its budget",
+			observability.Component("app.cron"),
+			observability.SessionID(execution.SessionID),
+			slog.String("job_id", job.ID))
+		return execution, nil
 	}
 	if result.Status != agent.TurnStatusCompleted {
 		return execution, model.NewError(model.CodeInternal, "app.cron",
@@ -240,7 +254,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 // tools cannot escape the job's configured directory. The cronjob and memory
 // tools are excluded by the "cron" preset.
 func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
-	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, workdir)
+	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -389,15 +403,16 @@ func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) 
 		return nil, nil
 	}
 	executor := &cronExecutor{
-		cfg:       cfg,
-		paths:     runtime.Paths(),
-		store:     runtime.store,
-		router:    runtime.router,
-		skills:    runtime.skills,
-		approvals: runtime.cronApprovals,
-		mcp:       runtime.mcp,
-		logger:    runtime.Logger(),
-		audit:     runtime.audit,
+		cfg:            cfg,
+		paths:          runtime.Paths(),
+		store:          runtime.store,
+		router:         runtime.router,
+		skills:         runtime.skills,
+		approvals:      runtime.cronApprovals,
+		mcp:            runtime.mcp,
+		logger:         runtime.Logger(),
+		audit:          runtime.audit,
+		budgetCounters: runtime.budgetCounters,
 	}
 	engine, err := cron.NewEngine(cron.EngineOptions{
 		Store:       runtime.store,

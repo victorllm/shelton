@@ -112,6 +112,9 @@ gateway 在启动时可用，不可用只记录警告，进程退出后未投递
   补跑一次，超出记 `missed`；
 - 启动恢复：遗留 `running` run 标记 `interrupted`；暂停任务的 next 清空；
   缺失 next 的循环任务重算；被抢占的一次性任务不重跑。
+- 保留期：启动后与每天清理超过 `cron.run_retention_days`（默认 90）的终态
+  run，始终保留每个 job 及其最近一次终态结果；`running` run 与 job 不删除。
+  清理以 1000 行有界批次执行，失败只记警告与 `retention.prune` 审计。
 
 ### 1.7 `cronjob` 工具
 
@@ -247,6 +250,7 @@ cron:
   max_parallel_jobs: 2
   default_timeout_seconds: 1800
   catch_up_grace_seconds: 3600
+  run_retention_days: 90
 
 delegation:
   enabled: true

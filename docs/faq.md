@@ -83,8 +83,11 @@ active 子段。
 
 ### 能恢复删除的会话吗？
 
-没有 `session delete` 命令，正常使用不会删除消息。压缩也不删除历史。若数据库
-损坏，用 `shelton backup`/`restore` 的归档恢复；恢复前会移走现有数据。
+`shelton session delete` 只能离线执行，会在单个事务内级联删除所选
+conversation 的消息/FTS、usage、绑定与相关子 Agent 记录，**不可恢复**；先用
+`--dry-run` 查看计数，删除前建议运行 `shelton backup`。压缩不删除历史，只是
+创建新的 session segment。若数据库损坏，用 `shelton backup`/`restore` 的
+归档恢复；恢复前会移走现有数据。
 
 ### 能让 Agent 自动提交 git 吗？
 
@@ -140,8 +143,12 @@ Telegram 入站支持 photo/document/audio/video，但附件只会下载到 work
 
 ### 有预算硬停止吗？
 
-`agent.max_tokens_per_turn` 和 `agent.max_cost_per_session_usd` 当前只校验和
-展示，**不会硬停止**。不要依赖它们控制支出；用 provider 侧配额和监控。
+有。`agent.max_tokens_per_turn` 限制单个 turn 的累计 token；
+`agent.max_cost_per_session_usd` 限制单个 conversation 的累计估算成本（`0`
+关闭）。达到上限后不再发起模型调用或执行工具，落盘确定性预算摘要并以
+`budget_exceeded` 结束；最终回答即使越限也会完成。80% 时审计日志记录一次
+`budget.warning`。成本依赖 `model.pricing`，未定价模型只能靠 token 上限；
+`doctor` 会提示缺少定价的模型。provider 侧配额与监控仍建议保留。
 
 ### 备份包含密钥吗？
 
@@ -169,8 +176,9 @@ profile 锁冲突；用 `shelton attach` 连接已有运行时。不同 profile 
 
 ### 日志在哪里？会轮转吗？
 
-`<home>/logs/shelton.log`，审计在 `<home>/logs/audit-YYYY-MM-DD.jsonl`。应用
-不自动轮转 JSONL；用 logrotate 或外部收集。日志和审计都是 0600。
+`<home>/logs/shelton.log`，审计在 `<home>/logs/audit-YYYY-MM-DD.jsonl`。审计
+历史文件按 `logging.audit_retention_days`（默认 30 天）自动清理，当天文件不会
+删除；窗口内不按大小轮转，需要时可用 logrotate 或外部收集。日志和审计都是 0600。
 
 ### 为什么 `cron`/`session search`/`backup` 要停 serve？
 

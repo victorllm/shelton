@@ -53,7 +53,7 @@ func TestRunDoctorHealthyProfile(t *testing.T) {
 	if report.Profile != "default" {
 		t.Errorf("profile = %q, want default", report.Profile)
 	}
-	for _, name := range []string{"profile", "config", "secrets", "database", "migrations", "lock", "disk", "provider"} {
+	for _, name := range []string{"profile", "config", "secrets", "database", "migrations", "lock", "disk", "capacity", "provider"} {
 		_ = findDoctorCheck(t, report, name)
 	}
 	if check := findDoctorCheck(t, report, "database"); check.Status != DoctorOK {
@@ -209,6 +209,86 @@ func TestRunDoctorDiskThresholdsWithInjectedFreeSpace(t *testing.T) {
 				t.Errorf("disk check = %+v, want %s", check, test.status)
 			}
 		})
+	}
+}
+
+func TestRunDoctorCapacityReportsManagedData(t *testing.T) {
+	home, paths := doctorProfile(t)
+	store, err := sqlite.Open(context.Background(), paths.StateDB())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	artifactPath := filepath.Join(paths.ArtifactsDir(), "conv", "turn", "out.txt")
+	if err := os.MkdirAll(filepath.Dir(artifactPath), 0o700); err != nil {
+		t.Fatalf("create artifact dir: %v", err)
+	}
+	if err := os.WriteFile(artifactPath, []byte(strings.Repeat("a", 4096)), 0o600); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+	checkpointPath := filepath.Join(paths.CheckpointDir(), "workspace", "snapshot")
+	if err := os.MkdirAll(filepath.Dir(checkpointPath), 0o700); err != nil {
+		t.Fatalf("create checkpoint dir: %v", err)
+	}
+	if err := os.WriteFile(checkpointPath, []byte(strings.Repeat("b", 2048)), 0o600); err != nil {
+		t.Fatalf("write checkpoint: %v", err)
+	}
+	auditPath := filepath.Join(paths.LogsDir(), "audit-2026-12-01.jsonl")
+	if err := os.WriteFile(auditPath, []byte(strings.Repeat("c", 1024)), 0o600); err != nil {
+		t.Fatalf("write audit file: %v", err)
+	}
+
+	report, err := RunDoctor(context.Background(), DoctorOptions{
+		Home:              home,
+		capacityWarnBytes: 1 << 40,
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "capacity")
+	if check.Status != DoctorOK {
+		t.Errorf("capacity check = %+v, want ok", check)
+	}
+	for _, want := range []string{"db ", "artifacts ", "audit ", "checkpoints ", "total ", "largest dir"} {
+		if !strings.Contains(check.Detail, want) {
+			t.Errorf("capacity detail %q missing %q", check.Detail, want)
+		}
+	}
+	for _, kept := range []string{artifactPath, checkpointPath, auditPath} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("doctor removed %s: %v", kept, err)
+		}
+	}
+}
+
+func TestRunDoctorCapacityWarnsWithoutDeleting(t *testing.T) {
+	home, paths := doctorProfile(t)
+	artifactPath := filepath.Join(paths.ArtifactsDir(), "conv", "turn", "out.txt")
+	if err := os.MkdirAll(filepath.Dir(artifactPath), 0o700); err != nil {
+		t.Fatalf("create artifact dir: %v", err)
+	}
+	if err := os.WriteFile(artifactPath, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+
+	report, err := RunDoctor(context.Background(), DoctorOptions{
+		Home:              home,
+		capacityWarnBytes: 1,
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "capacity")
+	if check.Status != DoctorWarn || !strings.Contains(check.Detail, "warning threshold") {
+		t.Errorf("capacity check = %+v, want warn over threshold", check)
+	}
+	if _, err := os.Stat(artifactPath); err != nil {
+		t.Errorf("doctor removed %s: %v", artifactPath, err)
+	}
+	if report.HasErrors() {
+		t.Errorf("capacity warning should not fail the report: %+v", report.Checks)
 	}
 }
 

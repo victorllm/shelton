@@ -310,3 +310,67 @@ func TestInspectRejectsCorruptAndNewerDatabases(t *testing.T) {
 		t.Error("inspect newer schema: want error")
 	}
 }
+
+func TestConversationUsageSumsAllSessionSegments(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	for _, conversationID := range []string{"conv-1", "conv-2"} {
+		if err := store.CreateConversation(ctx, model.Conversation{
+			ID:        conversationID,
+			Kind:      model.ConversationCLI,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("create conversation %s: %v", conversationID, err)
+		}
+	}
+	for _, session := range []struct{ id, conversationID string }{
+		{"sess-parent", "conv-1"},
+		{"sess-child", "conv-1"},
+		{"sess-other", "conv-2"},
+	} {
+		if err := store.CreateSession(ctx, model.Session{
+			ID:             session.id,
+			ConversationID: session.conversationID,
+			Source:         model.SourceCLI,
+			Model:          "model-a",
+			Status:         model.SessionActive,
+			StartedAt:      now,
+		}); err != nil {
+			t.Fatalf("create session %s: %v", session.id, err)
+		}
+	}
+	records := []model.UsageRecord{
+		{SessionID: "sess-parent", Usage: model.Usage{InputTokens: 100, OutputTokens: 10, CostUSD: 0.25}, CreatedAt: now},
+		{SessionID: "sess-child", Usage: model.Usage{InputTokens: 50, OutputTokens: 5, CostUSD: 0.5}, CreatedAt: now},
+		{SessionID: "sess-other", Usage: model.Usage{InputTokens: 900, OutputTokens: 90, CostUSD: 9}, CreatedAt: now},
+	}
+	for _, record := range records {
+		if err := store.RecordUsage(ctx, record); err != nil {
+			t.Fatalf("record usage: %v", err)
+		}
+	}
+
+	usage, err := store.ConversationUsage(ctx, "conv-1")
+	if err != nil {
+		t.Fatalf("ConversationUsage() error = %v", err)
+	}
+	if usage.InputTokens != 150 || usage.OutputTokens != 15 {
+		t.Errorf("tokens = %+v, want both segments of conv-1", usage)
+	}
+	if math.Abs(usage.CostUSD-0.75) > 1e-9 {
+		t.Errorf("cost = %f, want 0.75", usage.CostUSD)
+	}
+
+	empty, err := store.ConversationUsage(ctx, "conv-empty")
+	if err != nil {
+		t.Fatalf("ConversationUsage(empty) error = %v", err)
+	}
+	if empty != (model.Usage{}) {
+		t.Errorf("empty conversation usage = %+v, want zero", empty)
+	}
+	if _, err := store.ConversationUsage(ctx, " "); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("blank conversation id error = %v, want invalid input", err)
+	}
+}

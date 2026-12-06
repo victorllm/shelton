@@ -19,7 +19,8 @@
 ## 2. CLI
 
 `session search` 直接打开 profile 数据库并持有 profile 锁，因此运行前需停止
-`shelton serve`（与 `shelton cron` 相同约束）。
+`shelton serve`（与 `shelton cron` 相同约束）。只读的 `session list/show` 不取
+锁，可在 serve 运行时执行，见 [session-lifecycle.md](./session-lifecycle.md)。
 
 ```bash
 shelton session search "migration plan"
@@ -151,8 +152,8 @@ session 段（压缩后的子段属于不同 session），避免把已压缩历�
 - 含短 CJK 词的查询走 `LIKE` 有界扫描，数据量大时可能变慢；没有独立的搜索
   超时配置。
 - 最多 50 条命中/页（CLI 与工具），store 层硬上限 200。
-- 不提供 `session list/show/delete`、结果高亮、排序切换（固定最新优先）或
-  正则/布尔查询。
+- 不提供结果高亮、排序切换（固定最新优先）或正则/布尔查询；会话元数据与
+  删除见 [session-lifecycle.md](./session-lifecycle.md)。
 - 不做 LLM 摘要或重排；不生成 embedding/向量索引。
 - 上文提到的 JSON 转义与 FTS `content` 列表示限制。
 

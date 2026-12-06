@@ -55,8 +55,8 @@
 共同约束：
 
 - 路径相对 workspace，`PathGuard` 解析符号链接并拒绝逃逸；
-- 拒绝 `security.protected_paths` 中的路径（`.env`、`config.yaml`、`memories`、
-  `~/.ssh`、`/etc` 等）；
+- 拒绝内置受保护位置（profile/base home、`~/.shelton`、`~/.ssh`、`/etc`）以及
+  `security.protected_paths` 追加的路径；
 - 拒绝二进制文件和超过 2 MiB 的文件；
 - 写入是原子写，保留已有权限位，新文件默认 0644（受 umask 影响）；
 - `search_files` 跳过常见构建目录和受保护路径，不使用 ripgrep。
@@ -208,7 +208,8 @@ Docker 宿主只支持 Linux/macOS；Windows 宿主路径不能直接作为 Linu
 - 文件权限 0600，目录 0700；
 - 返回头尾预览，中间以截断标记代替；
 - 模型看到的是预览，不是完整内容；
-- artifact 目前不会自动清理（`context.artifact_ttl_days` 尚未实现）；
+- artifact 在 `serve`/`chat` 启动后与每 6 小时按 `context.artifact_ttl_days`
+  （默认 30 天，0 关闭）清理过期普通文件；符号链接与目录不删除；
 - 审计只记录脱敏截断摘要，不记录完整参数/结果。
 
 ## 6. MCP 工具

@@ -213,6 +213,21 @@ func (a *auditSink) RecordEvent(event model.Event) {
 		}
 		audit.Detail += "error_code=" + string(event.Error.Code)
 	}
+	if len(event.Data) > 0 {
+		var payload struct {
+			Dimension string  `json:"dimension"`
+			Used      float64 `json:"used"`
+			Limit     float64 `json:"limit"`
+			Percent   int     `json:"percent"`
+		}
+		if err := json.Unmarshal(event.Data, &payload); err == nil && payload.Dimension != "" {
+			if audit.Detail != "" {
+				audit.Detail += " "
+			}
+			audit.Detail += fmt.Sprintf("dimension=%s used=%g limit=%g percent=%d",
+				payload.Dimension, payload.Used, payload.Limit, payload.Percent)
+		}
+	}
 	a.write(audit)
 }
 
@@ -331,6 +346,12 @@ func auditEventType(eventType model.EventType) string {
 		return "turn.end"
 	case model.EventContextCompressed:
 		return "context.compressed"
+	case model.EventBudgetWarning:
+		return "budget.warning"
+	case model.EventBudgetExceeded:
+		return "budget.exceeded"
+	case model.EventBudgetCostUnknown:
+		return "budget.cost_unknown"
 	case model.EventSessionError:
 		return "session.error"
 	default:
@@ -376,7 +397,9 @@ func (s *auditEventSink) Emit(ctx context.Context, event model.Event) {
 	}
 	switch event.Type {
 	case model.EventTurnStarted, model.EventTurnFinished,
-		model.EventContextCompressed, model.EventSessionError:
+		model.EventContextCompressed, model.EventBudgetWarning,
+		model.EventBudgetExceeded, model.EventBudgetCostUnknown,
+		model.EventSessionError:
 		s.audit.RecordEvent(event)
 	case model.EventApprovalRequested:
 		s.audit.RecordApprovalRequest(ctx, event)

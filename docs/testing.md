@@ -86,6 +86,9 @@ SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
 # M6/v1.2 集成门禁：真实 serve + fake provider（ACP/Web/游标/LRU/零迁移）
 make m6-gate
 
+# M7/v1.3 集成门禁：预算/指标/会话删除/零迁移 + v1.2.2 互开
+make m7-gate
+
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 
@@ -266,6 +269,30 @@ schema v5 零迁移。`scripts/m6-gate.sh` 在有 `v1.1.0` tag 时构建 v1.1 �
 `session search`；无 tag 时明确 SKIPPED。详见
 [m6-gate-report.md](./m6-gate-report.md)。
 
+### 3.12 M7 集成门禁与零迁移
+
+```bash
+make m7-gate
+# 只跑 demo：
+go test ./cmd/shelton -run '^TestM7GateDemo$' -count=1 -v -timeout 20m
+```
+
+`TestM7GateDemo` 用真实二进制启动一个回环 TCP `serve`（bearer token 写在
+`<home>/run/api.token`，控制面开启，`agent.max_tokens_per_turn=1000`），由
+脚本化 SSE provider 驱动：80% `budget.warning`；工具调用越界时
+`budget.exceeded`、工具不执行、assistant tool-call + `CANCELED` 结果与确定性
+摘要落盘；子 Agent 与 cron run 在同一上限停止并分别以 `[budget reached]`
+前缀/run 输出收尾；`/local/metrics` 无 token/错 token 401、正确 token 200
+且为 `text/plain; version=0.0.4`，实时计数器与真实状态一致；停止 `serve` 后
+`session list --json`、`session search`、`session delete --dry-run` 与正式
+删除，删除后 FTS 不再命中；审计含 budget/subagent/cron/session.deleted 且
+不含 prompt 正文；`doctor` 报告 schema 5 零迁移。
+
+`scripts/m7-gate.sh` 在有 `v1.2.2` tag 时构建该版本二进制并运行
+`TestM7VersionInterop`：v1.2.2 对 v1.3 profile 执行 `doctor`（schema 5）、
+`session search` 与 `backup`，当前二进制再 `restore` 并复核消息可见；无 tag
+时明确 SKIPPED。详见 [v1.3-release-checklist.md](./v1.3-release-checklist.md)。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
@@ -278,6 +305,7 @@ schema v5 零迁移。`scripts/m6-gate.sh` 在有 `v1.1.0` tag 时构建 v1.1 �
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
 | M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
 | M6/v1.2 集成门禁 | `make m6-gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
+| M7/v1.3 集成门禁 | `make m7-gate`；v1.2.2 互开子项需要本地 `v1.2.2` tag，否则 SKIPPED |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |
@@ -351,4 +379,5 @@ JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
 - Windows 只做交叉编译和部分测试；进程树清理、PTY、Unix socket 行为不同。
 - Dashboard 的浏览器验收只覆盖 Chat 面板功能（opt-in），没有视觉回归、可访问性
   审计或非 Chrome 浏览器矩阵。
-- 审计/日志轮转依赖外部工具，测试不覆盖长期磁盘压力。
+- 保留期清理有边界/默认值/不触碰用户数据的单元测试，但不覆盖长期磁盘压力或
+  TB 级 profile；窗口内日志按大小轮转仍依赖外部工具。

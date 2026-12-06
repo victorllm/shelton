@@ -120,11 +120,18 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 	if err != nil {
 		return nil, gatewayToModelError("app.gateway_control_plane", err)
 	}
-	inbox, err := gateway.NewInboxManager(gateway.InboxManagerOptions{Store: runtime.store})
+	limits := runtime.controlPlaneLimits()
+	inbox, err := gateway.NewInboxManager(gateway.InboxManagerOptions{
+		Store:    runtime.store,
+		Capacity: limits.inboxCapacity,
+	})
 	if err != nil {
 		return nil, gatewayToModelError("app.gateway_control_plane", err)
 	}
-	outbox, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{Store: runtime.store})
+	outbox, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{
+		Store:    runtime.store,
+		Capacity: limits.outboxCapacity,
+	})
 	if err != nil {
 		return nil, gatewayToModelError("app.gateway_control_plane", err)
 	}
@@ -838,55 +845,17 @@ func (cp *gatewayControlPlane) handleSessionEvent(sub *controlPlaneSubscription,
 func (cp *gatewayControlPlane) deliverTurn(sub *controlPlaneSubscription, event model.Event) {
 	switch event.Status {
 	case "completed":
-		sessionID := strings.TrimSpace(event.SessionID)
-		var page gateway.Messages
-		var err error
-		if sessionID != "" {
-			page, err = gatewayRuntime{runtime: cp.runtime}.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage)
-		} else {
-			page, err = gatewayRuntime{runtime: cp.runtime}.Messages(cp.ctx, sub.key, controlPlaneMessagePage)
+		cp.deliverAssistantMessages(sub, event)
+	case "budget_exceeded":
+		// A budget termination persists a deterministic summary as the final
+		// assistant message. Deliver it like a normal reply; only fall back to
+		// a generic notice if nothing new was persisted.
+		if !cp.deliverAssistantMessages(sub, event) {
+			key := fmt.Sprintf("budget:%s:%s", event.SessionID, event.TurnID)
+			cp.sendSessionText(sub,
+				"The turn stopped because it reached its configured budget.", key)
 		}
-		if err != nil {
-			cp.logger.Warn("could not read the finished turn",
-				observability.Component("app.gateway_control_plane"),
-				slog.String("session_key", sub.key),
-				observability.Err(err))
-			return
-		}
-		spec := sub.latestSpec()
-		if spec == nil {
-			return
-		}
-		for _, message := range page.Messages {
-			if message.Role != "assistant" {
-				continue
-			}
-			if !sub.remember(message.ID) {
-				continue
-			}
-			if message.HasToolCalls || strings.TrimSpace(message.Text) == "" {
-				continue
-			}
-			text, attachments := gateway.ParseOutboundContent(message.Text,
-				spec.mediaMounts, gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
-			if strings.TrimSpace(text) == "" && len(attachments) == 0 {
-				continue
-			}
-			principal, binding, origin, ok := sub.identity()
-			if !ok {
-				continue
-			}
-			if err := cp.enqueueForIdentity(sub, spec, principal, binding, origin,
-				gateway.KindMessage, text, attachments,
-				"reply:"+event.SessionID+":"+message.ID,
-				gateway.Trace{TurnID: event.TurnID}); err != nil {
-				cp.logger.Warn("could not enqueue the assistant reply",
-					observability.Component("app.gateway_control_plane"),
-					slog.String("session_key", sub.key),
-					observability.Err(err))
-			}
-		}
-	case "failed", "budget_exceeded":
+	case "failed":
 		text := eventErrorText(event)
 		if text == "" {
 			text = "The turn failed."
@@ -896,6 +865,64 @@ func (cp *gatewayControlPlane) deliverTurn(sub *controlPlaneSubscription, event 
 	case "canceled":
 		// The turn keeps its tool results in history but has no final reply.
 	}
+}
+
+// deliverAssistantMessages enqueues assistant messages that were persisted by
+// the finished turn and not delivered before. It reports whether at least one
+// message was enqueued so callers can fall back to a synthetic notice.
+func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscription, event model.Event) bool {
+	sessionID := strings.TrimSpace(event.SessionID)
+	var page gateway.Messages
+	var err error
+	if sessionID != "" {
+		page, err = gatewayRuntime{runtime: cp.runtime}.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage)
+	} else {
+		page, err = gatewayRuntime{runtime: cp.runtime}.Messages(cp.ctx, sub.key, controlPlaneMessagePage)
+	}
+	if err != nil {
+		cp.logger.Warn("could not read the finished turn",
+			observability.Component("app.gateway_control_plane"),
+			slog.String("session_key", sub.key),
+			observability.Err(err))
+		return false
+	}
+	spec := sub.latestSpec()
+	if spec == nil {
+		return false
+	}
+	delivered := false
+	for _, message := range page.Messages {
+		if message.Role != "assistant" {
+			continue
+		}
+		if !sub.remember(message.ID) {
+			continue
+		}
+		if message.HasToolCalls || strings.TrimSpace(message.Text) == "" {
+			continue
+		}
+		text, attachments := gateway.ParseOutboundContent(message.Text,
+			spec.mediaMounts, gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
+		if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+			continue
+		}
+		principal, binding, origin, ok := sub.identity()
+		if !ok {
+			continue
+		}
+		if err := cp.enqueueForIdentity(sub, spec, principal, binding, origin,
+			gateway.KindMessage, text, attachments,
+			"reply:"+event.SessionID+":"+message.ID,
+			gateway.Trace{TurnID: event.TurnID}); err != nil {
+			cp.logger.Warn("could not enqueue the assistant reply",
+				observability.Component("app.gateway_control_plane"),
+				slog.String("session_key", sub.key),
+				observability.Err(err))
+			continue
+		}
+		delivered = true
+	}
+	return delivered
 }
 
 func (cp *gatewayControlPlane) deliverApproval(sub *controlPlaneSubscription, event model.Event) {

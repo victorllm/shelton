@@ -198,8 +198,8 @@ agent:
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `max_iterations` | 200 | 单个 turn 内最多模型调用次数；耗尽返回 `budget_exceeded` |
-| `max_tokens_per_turn` | 120000 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
-| `max_cost_per_session_usd` | 5 | 已校验并在 Dashboard 展示；当前版本未做硬停止 |
+| `max_tokens_per_turn` | 120000 | 单个 turn 内所有模型调用（含压缩摘要）的输入+输出 token 硬上限，必须 > 0；到达上限后不再发起模型调用或执行工具，落盘确定性预算摘要并以 `budget_exceeded` 结束 |
+| `max_cost_per_session_usd` | 5 | 按 conversation 累计的估算成本硬上限，必须 ≥ 0；`0` 关闭。turn 开始时从 `usage_events` 读取基线，压缩不重置；压缩、cron run、每个子 Agent 任务各自是新 conversation。未知定价时成本无法累计但 token 上限仍生效 |
 | `interrupt_behavior` | `interrupt` | 运行中收到新消息：`interrupt` 取消当前 turn，`queue` 排队 |
 | `workspace` | `.` | 默认 workspace；文件工具与项目上下文发现的根；相对路径按进程 cwd 解析 |
 | `workspace_roots` | 空 | ACP 编辑器 session 额外可绑定的绝对目录列表；空表示仅 `workspace` |
@@ -213,6 +213,14 @@ agent:
 子目录允许。创建后 workspace 随 conversation 保存，`session/load` 与重启后
 恢复；同一 session 不能中途切换。cron、subagent 与 standalone chat 始终使用
 `workspace`。详见 [acp.md](./acp.md)。
+
+预算检查发生在模型调用边界（不是流式过程中间）。已完成的最终回答即使越过上限
+也会正常返回；越过上限时模型若还返回了工具调用，该批工具不会执行，历史中写入
+`CANCELED` 结果和预算摘要。达到 80% 时每次 turn 每个维度只告警一次
+（`budget.warning`），越限写 `budget.exceeded`，未知定价写一次
+`budget.cost_unknown`；这些事件进入审计日志但不含 prompt/回复/工具参数正文。
+成本上限需要模型定价（`model.pricing`）；`shelton doctor` 会在成本上限启用但
+存在未定价模型时给出警告。
 
 ## 7. `context`
 
@@ -231,7 +239,12 @@ context:
 | `gateway_threshold` | 0.85 | 预留的轮次间后台压缩阈值 |
 | `protect_last_n` | 20 | 压缩时保留的最近消息数 |
 | `micro_compact_chars` | 50000 | 单个工具结果触发 artifact/微压缩的字符阈值 |
-| `artifact_ttl_days` | 30 | 预留；artifact TTL 清理尚未实现 |
+| `artifact_ttl_days` | 30 | artifacts 清理窗口；`0` 关闭清理 |
+
+`serve` 与 standalone `chat` 在启动后立即、之后每 6 小时清理
+`<home>/artifacts` 下 mtime 超过 `artifact_ttl_days` 的普通文件；符号链接、
+目录与非普通文件不会删除。清理失败只记警告和审计，不阻塞 turn；不会触碰
+消息、usage、会话、记忆或 gateway 队列。`0` 表示不自动清理。
 
 压缩会创建新的 session segment，不删除历史；原消息仍可用 `session_search`
 检索。`auxiliary.compression` 可把摘要调用路由到独立模型。
@@ -377,6 +390,22 @@ gateway:
   # the v1.0 delivery paths without dropping persisted inbox/outbox rows.
   control_plane:
     enabled: true
+    # v1.3 operation limits. Every value is the default; 0 also selects the
+    # default and out-of-range values are rejected by `shelton config check`.
+    limits:
+      principal_per_minute: 60
+      channel_per_minute: 120
+      limiter_max_keys: 10000
+      inbox_capacity: 10000
+      outbox_capacity: 10000
+      backlog_warn: 8000
+      oldest_pending_warn_seconds: 300
+      inbox_terminal_retention_days: 7
+      inbox_unknown_retention_days: 30
+      outbox_sent_retention_days: 7
+      outbox_terminal_retention_days: 30
+      event_retention_days: 7
+      event_max_rows: 100000
   telegram:
     enabled: false
     token_env: TELEGRAM_BOT_TOKEN
@@ -416,11 +445,36 @@ outbox；Local API 在 `/local/health` 广告 `control_plane` feature 并提供
 [gateways.md §6.1](./gateways.md#61-控制面恢复与幂等)。
 
 控制面开启后，`/healthz` 增加 `gateway_inbox`/`gateway_outbox` 积压与 worker
-检查，以及 Channel 健康与入站限流计数。入站限流默认每 principal 60 条/分钟、
-每 channel 120 条/分钟（突发为额度 1/4），队列容量 10,000；这些数值当前硬编码
-在 `internal/gateway`，尚无 YAML 配置项。超限返回结构化
-`GATEWAY_RATE_LIMITED`/`GATEWAY_QUEUE_FULL`。限流与健康阈值的接入范围和限制
-见 [gateways.md §6.2](./gateways.md#62-可观测性限流与附件边界)。
+检查，以及 Channel 健康与入站限流计数。超限返回结构化
+`GATEWAY_RATE_LIMITED`/`GATEWAY_QUEUE_FULL`。`GET /local/metrics` 提供
+Prometheus 文本格式的只读指标（Bearer 认证，见
+[m2-observability.md §6](./m2-observability.md#6-localmetrics)）；部分
+数据源失败时跳过该分组并累加 `shelton_metrics_collect_errors_total`，不影响
+HTTP 200。
+
+`gateway.control_plane.limits` 调整入站限流、持久队列容量、`/healthz` 积压
+阈值与恢复期保留策略。所有值为 `0` 时使用下表默认值，与 v1.2 行为一致；
+越界值被 `shelton config check` 拒绝。控制面关闭时这些值不影响旧路径。
+
+| 字段 | 默认 | 范围 | 作用 |
+|---|---|---|---|
+| `principal_per_minute` | 60 | 1–10,000 | 每 principal 入站消息/分钟（突发为 1/4） |
+| `channel_per_minute` | 120 | 1–10,000 | 每 channel 入站消息/分钟（突发为 1/4） |
+| `limiter_max_keys` | 10,000 | 1–1,000,000 | 限流器跟踪的 bucket 上限 |
+| `inbox_capacity` | 10,000 | 1–200,000 | 非终态 inbox 行上限 |
+| `outbox_capacity` | 10,000 | 1–200,000 | 非终态 outbox 行上限 |
+| `backlog_warn` | 8,000 | 1–200,000 | `/healthz` 深度降级阈值（两个队列共享） |
+| `oldest_pending_warn_seconds` | 300 | 1–86,400 | `/healthz` 最老待处理降级阈值 |
+| `inbox_terminal_retention_days` | 7 | 1–3,650 | inbox 终态行保留期 |
+| `inbox_unknown_retention_days` | 30 | 1–3,650 | inbox `unknown` 行保留期 |
+| `outbox_sent_retention_days` | 7 | 1–3,650 | outbox `sent` 行保留期 |
+| `outbox_terminal_retention_days` | 30 | 1–3,650 | outbox 失败/`unknown` 行保留期 |
+| `event_retention_days` | 7 | 1–3,650 | `gateway_events` 时间保留期 |
+| `event_max_rows` | 100,000 | 1–1,000,000 | `gateway_events` 行数上限 |
+
+回滚到 v1.2 二进制前必须删除整个 `limits` 块：v1.2 的严格 YAML 解码会拒绝
+未知的 `limits` 键，导致启动失败。限流与健康阈值的接入范围和限制见
+[gateways.md §6.2](./gateways.md#62-可观测性限流与附件边界)。
 
 Telegram：
 
@@ -452,6 +506,7 @@ cron:
   max_parallel_jobs: 2
   default_timeout_seconds: 1800
   catch_up_grace_seconds: 3600
+  run_retention_days: 90
 ```
 
 | 字段 | 默认 | 说明 |
@@ -460,6 +515,11 @@ cron:
 | `max_parallel_jobs` | 2 | 全局并行任务上限 |
 | `default_timeout_seconds` | 1800 | 单次 run 超时 |
 | `catch_up_grace_seconds` | 3600 | 错过的循环任务在该窗口内补跑一次 |
+| `run_retention_days` | 90 | 终态 run 清理窗口；`0` 取默认值（90），范围 0–3650 |
+
+清理只删除超过窗口的终态 run，并始终保留每个 job 及其最近一次终态结果；
+`running` run、job 本身和消息/usage 不受影响。清理在启动后与每天各执行一次，
+使用 1000 行有界批次和短事务，失败仅记警告与审计。
 
 调度表达式、脚本模式、投递和恢复语义见 [automation.md](./automation.md) 与
 [m2-cron.md](./m2-cron.md)。
@@ -538,7 +598,7 @@ security:
 | `scan_memory` | true | 扫描记忆 |
 | `redact_secrets` | true | 日志/审计脱敏 |
 | `ssrf_protection` | true | 预留；当前没有通用网络抓取工具 |
-| `protected_paths` | home 下 `.env`/`config.yaml`/`memories`、`~/.ssh`、`/etc` | 文件工具拒绝读写的路径 |
+| `protected_paths` | 上述列表 | 追加到内置基线（profile/base home、`~/.shelton`、`~/.ssh`、`/etc`）的受保护路径；内置保护不能被移除以关闭文件工具检查 |
 
 扫描目前始终开启；这些开关保留为配置/告警项，关闭不会禁用安全检查。详见
 [security.md](./security.md)。
@@ -551,6 +611,7 @@ logging:
   format: text
   file: '${SHELTON_HOME}/logs/shelton.log'
   audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
+  audit_retention_days: 30
 ```
 
 | 字段 | 默认 | 说明 |
@@ -559,9 +620,12 @@ logging:
 | `format` | text | `text` 或 `json` |
 | `file` | `<home>/logs/shelton.log` | 文件日志；目录 0700、文件 0600 |
 | `audit_file` | `<home>/logs/audit.jsonl` | 审计基名；实际写入 `audit-YYYY-MM-DD.jsonl` |
+| `audit_retention_days` | 30 | 每日审计文件清理窗口；`0` 取默认值（30），范围 0–3650 |
 
 日志 message 和字段都经过脱敏 handler；但脱敏只是纵深防御，不能替代“不记录
-密钥”的约定。审计写入是 best-effort，失败只记警告。
+密钥”的约定。审计写入是 best-effort，失败只记警告。审计清理在启动后与每天
+各执行一次，只删除匹配 `<prefix>-YYYY-MM-DD.jsonl` 且早于窗口的历史文件；
+当天的文件与目录中的其他文件永远不会被删除。
 
 ## 19. 环境变量
 

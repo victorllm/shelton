@@ -13,7 +13,6 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/command"
 	"shelton/internal/config"
-	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/session"
@@ -355,34 +354,23 @@ func (c *chatRuntime) commandSkills(ctx context.Context, invocation command.Invo
 }
 
 func (c *chatRuntime) writeSkills() {
-	entries, err := c.skills.List()
+	text, err := skillsListText(c.skills)
 	if err != nil {
-		fmt.Fprintf(c.errOut, "error: list skills: %v\n", err)
+		fmt.Fprintf(c.errOut, "error: %v\n", err)
 		return
 	}
-	fmt.Fprintf(c.out, "skills: %d active\n", len(entries))
-	for _, entry := range entries {
-		fmt.Fprintf(c.out, "  %s - %s\n", entry.Name, entry.Description)
-	}
+	fmt.Fprintln(c.out, text)
 }
 
 func (c *chatRuntime) commandMemory() {
-	if c.memories == nil {
-		fmt.Fprintln(c.errOut, "error: memory is unavailable")
+	text, problems, err := memorySummaryText(c.memories)
+	for _, problem := range problems {
+		fmt.Fprintf(c.errOut, "error: %v\n", problem)
+	}
+	if err != nil || text == "" {
 		return
 	}
-	for _, target := range []memorystore.Target{memorystore.TargetMemory, memorystore.TargetUser} {
-		state, err := c.memories.State(target)
-		if err != nil {
-			fmt.Fprintf(c.errOut, "error: read %s memory: %v\n", target, err)
-			continue
-		}
-		fmt.Fprintf(c.out, "%s: %d/%d chars (%d%%), %d entries\n",
-			target, state.Usage.Chars, state.Usage.Limit, state.Usage.Percent, len(state.Entries))
-		for _, entry := range state.Entries {
-			fmt.Fprintf(c.out, "  - %s\n", summarizeForStatus(entry, statusMemoryEntry))
-		}
-	}
+	fmt.Fprintln(c.out, text)
 }
 
 func (c *chatRuntime) commandCompact(ctx context.Context, actor *session.Actor) (commandResult, error) {
@@ -402,17 +390,13 @@ func (c *chatRuntime) commandCompact(ctx context.Context, actor *session.Actor) 
 	if compacted.SessionID != "" {
 		c.sessionID = compacted.SessionID
 	}
-	if !compacted.Compressed {
-		fmt.Fprintln(c.out, "nothing to compact")
-		return commandResult{action: commandHandled}, nil
-	}
-	if previousSessionID != c.sessionID {
+	text, note := compactSummaryText(compacted)
+	if compacted.Compressed && previousSessionID != c.sessionID {
 		c.clearApprovalSession(previousSessionID)
 	}
-	fmt.Fprintf(c.out, "compacted: session %s (summarized %d messages)\n",
-		c.sessionID, compacted.MessagesSummarized)
-	if compacted.SummaryFallback {
-		fmt.Fprintln(c.errOut, "note: summary model unavailable; used deterministic fallback")
+	fmt.Fprintln(c.out, text)
+	if note != "" {
+		fmt.Fprintln(c.errOut, note)
 	}
 	return commandResult{action: commandHandled}, nil
 }

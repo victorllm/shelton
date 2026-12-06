@@ -159,5 +159,5 @@ auxiliary:
 - 过期判断基于本地技能且要求历史用量；新安装、从未加载的技能不会被标记。
 - 模型审查每次只读最近 40 条消息，且只有 `--session`（CLI）或最近成功 turn（运行时）触发；不做跨会话聚类。
 - 建议只修改 `MEMORY.md`/`USER.md`，不会编辑 `SKILL.md`；技能建议仅供人工处理。
-- 审计 JSONL 不自动轮转；`audit` 只读尾部 8 MiB。
+- 审计 JSONL 按天分文件并按窗口清理；`audit` 只读尾部 8 MiB。
 - 文件锁按 curator 目录跨进程互斥；手动编辑 `usage.json`/`suggestions.json` 可能被后续写入覆盖。

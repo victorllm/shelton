@@ -64,6 +64,40 @@ type UsageRecorder interface {
 	RecordUsage(ctx context.Context, record model.UsageRecord) error
 }
 
+// ConversationUsageReader returns the accumulated usage of a logical
+// conversation. The cost budget uses it at turn start so compaction segments
+// (which share a conversation) count toward the same cap.
+type ConversationUsageReader interface {
+	ConversationUsage(ctx context.Context, conversationID string) (model.Usage, error)
+}
+
+// BudgetCounters counts budget warnings and terminations process-wide. The
+// zero value is ready to use and all methods are safe for concurrent use.
+type BudgetCounters struct {
+	warnings    atomic.Uint64
+	exceeded    atomic.Uint64
+	costUnknown atomic.Uint64
+}
+
+// BudgetSnapshot is one consistent read of the process budget counters.
+type BudgetSnapshot struct {
+	Warnings    uint64
+	Exceeded    uint64
+	CostUnknown uint64
+}
+
+// Snapshot returns the current counter values.
+func (c *BudgetCounters) Snapshot() BudgetSnapshot {
+	if c == nil {
+		return BudgetSnapshot{}
+	}
+	return BudgetSnapshot{
+		Warnings:    c.warnings.Load(),
+		Exceeded:    c.exceeded.Load(),
+		CostUnknown: c.costUnknown.Load(),
+	}
+}
+
 // ToolAuditSink persists or forwards one redacted tool-call audit record.
 // Implementations must be safe for concurrent use and should bound their own
 // work; the runner supplies a short deadline and never fails a turn on audit
@@ -156,6 +190,19 @@ type Options struct {
 	// MaxTokens is the max output requested per model call. Zero means the
 	// model's MaxOutputTokens.
 	MaxTokens int
+	// MaxTokensPerTurn caps the total tokens (input+output) of every model
+	// call in one turn, including compaction summaries. Zero disables the cap.
+	MaxTokensPerTurn int
+	// MaxConversationCostUSD caps the estimated cost of one conversation across
+	// turns and compaction segments. Zero disables the cap. A positive value
+	// requires ConversationUsage, otherwise NewRunner fails closed.
+	MaxConversationCostUSD float64
+	// ConversationUsage reads the conversation's accumulated usage at turn
+	// start. It is required when MaxConversationCostUSD is positive.
+	ConversationUsage ConversationUsageReader
+	// BudgetCounters accumulates process-wide warning/exceeded counters. Nil
+	// disables counting.
+	BudgetCounters *BudgetCounters
 	// Temperature is passed through to provider requests when set.
 	Temperature *float64
 	// Logger receives turn lifecycle logs. Defaults to slog.Default.
@@ -215,21 +262,25 @@ type AgentRunner = Runner
 
 // Runner executes platform-independent conversation turns.
 type Runner struct {
-	store         Store
-	target        provider.Target
-	summaryTarget *provider.Target
-	prompt        *prompt.Builder
-	promptModel   provider.ModelInfo
-	maxIterations int
-	maxTokens     int
-	temperature   *float64
-	logger        *slog.Logger
-	eventSink     EventSink
-	workspace     string
-	home          string
-	memory        MemorySnapshotProvider
-	skills        SkillsIndexProvider
-	notices       NoticeProvider
+	store                  Store
+	target                 provider.Target
+	summaryTarget          *provider.Target
+	prompt                 *prompt.Builder
+	promptModel            provider.ModelInfo
+	maxIterations          int
+	maxTokens              int
+	maxTokensPerTurn       int
+	maxConversationCostUSD float64
+	conversationUsage      ConversationUsageReader
+	budgetCounters         *BudgetCounters
+	temperature            *float64
+	logger                 *slog.Logger
+	eventSink              EventSink
+	workspace              string
+	home                   string
+	memory                 MemorySnapshotProvider
+	skills                 SkillsIndexProvider
+	notices                NoticeProvider
 
 	protectLastN       int
 	preflightThreshold float64
@@ -302,6 +353,18 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
 			fmt.Sprintf("max tokens %d exceeds model %q output limit %d",
 				maxTokens, target.Info.ID, target.Info.MaxOutputTokens))
+	}
+	if options.MaxTokensPerTurn < 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"max tokens per turn must be non-negative")
+	}
+	if options.MaxConversationCostUSD < 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"max conversation cost must be non-negative")
+	}
+	if options.MaxConversationCostUSD > 0 && options.ConversationUsage == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "agent.new_runner",
+			"conversation usage reader is required when a cost budget is set")
 	}
 
 	var temperature *float64
@@ -376,32 +439,36 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 	promptModel.MaxOutputTokens = maxTokens
 
 	return &Runner{
-		store:              store,
-		target:             target,
-		summaryTarget:      summaryTarget,
-		prompt:             prompt.NewBuilder(),
-		promptModel:        promptModel,
-		maxIterations:      maxIterations,
-		maxTokens:          maxTokens,
-		temperature:        temperature,
-		logger:             logger,
-		eventSink:          options.EventSink,
-		workspace:          options.Workspace,
-		home:               options.Home,
-		memory:             options.Memory,
-		skills:             options.Skills,
-		notices:            options.Notices,
-		protectLastN:       protectLastN,
-		preflightThreshold: preflight,
-		micro:              micro,
-		calibrator:         &ctxmgr.Calibrator{},
-		tools:              options.Tools,
-		toolDefinitions:    toolDefinitions,
-		toolNames:          toolNames,
-		toolParallelism:    toolParallelism,
-		toolAudit:          options.ToolAudit,
-		active:             make(map[string]string),
-		snapshots:          make(map[string]prompt.Snapshot),
+		store:                  store,
+		target:                 target,
+		summaryTarget:          summaryTarget,
+		prompt:                 prompt.NewBuilder(),
+		promptModel:            promptModel,
+		maxIterations:          maxIterations,
+		maxTokens:              maxTokens,
+		maxTokensPerTurn:       options.MaxTokensPerTurn,
+		maxConversationCostUSD: options.MaxConversationCostUSD,
+		conversationUsage:      options.ConversationUsage,
+		budgetCounters:         options.BudgetCounters,
+		temperature:            temperature,
+		logger:                 logger,
+		eventSink:              options.EventSink,
+		workspace:              options.Workspace,
+		home:                   options.Home,
+		memory:                 options.Memory,
+		skills:                 options.Skills,
+		notices:                options.Notices,
+		protectLastN:           protectLastN,
+		preflightThreshold:     preflight,
+		micro:                  micro,
+		calibrator:             &ctxmgr.Calibrator{},
+		tools:                  options.Tools,
+		toolDefinitions:        toolDefinitions,
+		toolNames:              toolNames,
+		toolParallelism:        toolParallelism,
+		toolAudit:              options.ToolAudit,
+		active:                 make(map[string]string),
+		snapshots:              make(map[string]prompt.Snapshot),
 	}, nil
 }
 
@@ -629,12 +696,14 @@ func (r *Runner) ReloadPrompt(ctx context.Context, sessionID string) error {
 }
 
 type compactionOutcome struct {
-	compacted  bool
-	session    model.Session
-	snapshot   prompt.Snapshot
-	history    []model.Message
-	summarized int
-	fallback   bool
+	compacted   bool
+	session     model.Session
+	snapshot    prompt.Snapshot
+	history     []model.Message
+	summarized  int
+	fallback    bool
+	usage       model.Usage
+	usageTarget provider.Target
 }
 
 // compact summarizes the middle of a history and atomically starts a child
@@ -658,18 +727,24 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 	if err != nil {
 		return compactionOutcome{}, err
 	}
+	// From here on a failure still reports the summary usage that was already
+	// recorded, so the caller's turn budget accounts for it even though the
+	// segment switch did not complete.
+	outcome := compactionOutcome{}
 	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
 		summaryUsage.CostUSD = summaryTarget.Info.EstimateCost(summaryUsage)
 		if err := r.recordUsage(ctx,
 			agentUsageRecord(parent.ID, summaryTarget, summaryUsage, summaryLatency)); err != nil {
 			return compactionOutcome{}, err
 		}
+		outcome.usage = summaryUsage
+		outcome.usageTarget = summaryTarget
 	}
 
 	now := time.Now().UTC()
 	childID, err := newSessionID()
 	if err != nil {
-		return compactionOutcome{}, err
+		return outcome, err
 	}
 	child := model.Session{
 		ID:              childID,
@@ -688,17 +763,17 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 	}
 	childSnapshot, err := r.buildSnapshot(ctx, summaryText, "", false)
 	if err != nil {
-		return compactionOutcome{}, err
+		return outcome, err
 	}
 	encoded, err := childSnapshot.Encode()
 	if err != nil {
-		return compactionOutcome{}, err
+		return outcome, err
 	}
 	child.PromptSnapshot = encoded
 
 	storedTail, err := r.store.CompactSession(ctx, parent.ID, child, plan.Tail)
 	if err != nil {
-		return compactionOutcome{}, err
+		return outcome, err
 	}
 	r.cacheSnapshot(child.ID, childSnapshot)
 	r.adoptTurn(parent.ID, child.ID, turnID)
@@ -713,14 +788,13 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 		slog.Bool("summary_fallback", summaryFallback))
 	r.emitCompressedEvent(ctx, parent, child, plan, summaryFallback, reason, turnID)
 
-	return compactionOutcome{
-		compacted:  true,
-		session:    child,
-		snapshot:   childSnapshot,
-		history:    storedTail,
-		summarized: len(plan.Middle),
-		fallback:   summaryFallback,
-	}, nil
+	outcome.compacted = true
+	outcome.session = child
+	outcome.snapshot = childSnapshot
+	outcome.history = storedTail
+	outcome.summarized = len(plan.Middle)
+	outcome.fallback = summaryFallback
+	return outcome, nil
 }
 
 func (r *Runner) summarize(ctx context.Context, target provider.Target, middle []model.Message) (string, bool, model.Usage, time.Duration, error) {
@@ -933,6 +1007,20 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		return turnFailure(result, model.NewError(model.CodeConflict, "agent.turn",
 			fmt.Sprintf("session %q is not active", sessionID)))
 	}
+	budget := &turnBudget{
+		maxTokens: r.maxTokensPerTurn,
+		maxCost:   r.maxConversationCostUSD,
+	}
+	if budget.maxCost > 0 {
+		// The cost cap is per conversation, so the baseline includes every
+		// earlier turn and every compacted segment. A read failure fails the
+		// turn: without the baseline the cap could be silently bypassed.
+		baseline, usageErr := r.conversationUsage.ConversationUsage(ctx, session.ConversationID)
+		if usageErr != nil {
+			return turnFailure(result, usageErr)
+		}
+		budget.cost = baseline.CostUSD
+	}
 	history, err := r.prepareHistory(ctx, sessionID, turnID)
 	if err != nil {
 		return turnFailure(result, err)
@@ -979,12 +1067,24 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		if err := ctx.Err(); err != nil {
 			return turnFailure(result, model.WrapError(model.CodeCanceled, "agent.turn", err))
 		}
+		if dimension, used, limit, over := budget.exceeded(); over {
+			return r.finishBudget(ctx, result, session, turnID, nil, dimension, used, limit)
+		}
 		iterations++
 		result.Iterations = iterations
 
 		requestHistory := r.microCompact(ctx, history, session, turnID)
 		if r.shouldCompact(snapshot, requestHistory) {
 			outcome, compactErr := r.compact(ctx, compactionReasonPreflight, session, turnID, history)
+			if outcome.usage.Total() > 0 {
+				// A compaction summary is a model call and counts against the
+				// turn budget even when the segment switch later failed.
+				totalUsage.Add(outcome.usage)
+				result.Usage = totalUsage
+				budget.add(outcome.usage)
+				r.noteCostUnknown(ctx, budget, session, turnID, outcome.usageTarget, outcome.usage)
+				r.emitBudgetWarnings(ctx, budget, session, turnID)
+			}
 			switch {
 			case compactErr != nil && (ctx.Err() != nil || model.IsCode(compactErr, model.CodeCanceled)):
 				return turnFailure(result, compactErr)
@@ -1004,6 +1104,11 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 				result.SessionID = sessionID
 				requestHistory = r.microCompact(ctx, history, session, turnID)
 			}
+		}
+		// Compaction may have crossed the budget with its summary call; stop
+		// before spending another model call.
+		if dimension, used, limit, over := budget.exceeded(); over {
+			return r.finishBudget(ctx, result, session, turnID, nil, dimension, used, limit)
 		}
 		requestEstimate := r.estimateRequest(snapshot, requestHistory)
 
@@ -1062,8 +1167,13 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		if err := r.recordUsage(ctx, agentUsageRecord(sessionID, servedBy, response.Usage, latency)); err != nil {
 			return turnFailure(result, err)
 		}
+		budget.add(response.Usage)
+		r.noteCostUnknown(ctx, budget, session, turnID, servedBy, response.Usage)
+		r.emitBudgetWarnings(ctx, budget, session, turnID)
 
 		if !response.Message.HasToolCalls() {
+			// A final answer completes even when this call crossed the budget;
+			// the cap only prevents further model calls and tool executions.
 			stored, err := r.store.AppendMessage(ctx, sessionID, response.Message)
 			if err != nil {
 				return turnFailure(result, err)
@@ -1071,6 +1181,13 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			result.Status = TurnStatusCompleted
 			result.Message = stored
 			return result, nil
+		}
+
+		// The response requested tools but the budget was already crossed by
+		// this call. Persist the assistant request with CANCELED results so
+		// the history stays valid, then close the turn without running tools.
+		if dimension, used, limit, over := budget.exceeded(); over {
+			return r.finishBudget(ctx, result, session, turnID, &response.Message, dimension, used, limit)
 		}
 
 		// Persist the complete assistant tool-call message before executing so
@@ -1563,6 +1680,172 @@ func unavailableToolResults(calls []model.ToolCall) []model.Message {
 
 func budgetSummary(iterations int) string {
 	return fmt.Sprintf("The turn reached its iteration limit after %d model calls before a final answer was produced. Pending work is unfinished.", iterations)
+}
+
+// budgetEventData is the stable payload of budget events. It intentionally
+// carries only limits and consumption, never prompts, replies or tool
+// arguments.
+type budgetEventData struct {
+	Dimension string  `json:"dimension"`
+	Used      float64 `json:"used,omitempty"`
+	Limit     float64 `json:"limit,omitempty"`
+	Percent   int     `json:"percent,omitempty"`
+}
+
+// turnBudget tracks one turn's token consumption and the conversation's cost
+// consumption. It is owned by the turn goroutine; counters crossed by the
+// runner are atomic.
+type turnBudget struct {
+	maxTokens int
+	maxCost   float64
+	tokens    int
+	cost      float64
+
+	tokenWarned       bool
+	costWarned        bool
+	costUnknownWarned bool
+}
+
+func (b *turnBudget) add(usage model.Usage) {
+	b.tokens += usage.Total()
+	b.cost += usage.CostUSD
+}
+
+// exceeded reports the dimension that is at or over its limit. Token takes
+// precedence when both cross at the same observation point.
+func (b *turnBudget) exceeded() (string, float64, float64, bool) {
+	if b.maxTokens > 0 && b.tokens >= b.maxTokens {
+		return "tokens", float64(b.tokens), float64(b.maxTokens), true
+	}
+	if b.maxCost > 0 && b.cost >= b.maxCost {
+		return "cost", b.cost, b.maxCost, true
+	}
+	return "", 0, 0, false
+}
+
+// warning reports the next dimension that crossed 80% and has not warned this
+// turn. Each dimension warns at most once per turn.
+func (b *turnBudget) warning() (string, float64, float64, bool) {
+	if b.maxTokens > 0 && !b.tokenWarned && b.tokens*5 >= b.maxTokens*4 {
+		b.tokenWarned = true
+		return "tokens", float64(b.tokens), float64(b.maxTokens), true
+	}
+	if b.maxCost > 0 && !b.costWarned && b.cost*5 >= b.maxCost*4 {
+		b.costWarned = true
+		return "cost", b.cost, b.maxCost, true
+	}
+	return "", 0, 0, false
+}
+
+func budgetPercent(used, limit float64) int {
+	if limit <= 0 {
+		return 0
+	}
+	return int(used * 100 / limit)
+}
+
+func budgetSummaryFor(dimension string, used, limit float64) string {
+	if dimension == "tokens" {
+		return fmt.Sprintf(
+			"The turn reached its token budget after using %d of %d tokens before a final answer was produced. Pending work is unfinished.",
+			int(used), int(limit))
+	}
+	return fmt.Sprintf(
+		"The conversation reached its cost budget after using %s of %s USD before a final answer was produced. Pending work is unfinished.",
+		strconv.FormatFloat(used, 'f', 4, 64), strconv.FormatFloat(limit, 'f', 4, 64))
+}
+
+func (r *Runner) emitBudgetEvent(ctx context.Context, eventType model.EventType, session model.Session, turnID string, data budgetEventData) {
+	raw, err := model.MarshalStable(data)
+	if err != nil {
+		return
+	}
+	r.emitEvent(ctx, model.Event{
+		Type:           eventType,
+		At:             time.Now().UTC(),
+		SessionID:      session.ID,
+		ConversationID: session.ConversationID,
+		TurnID:         turnID,
+		Data:           raw,
+	})
+}
+
+func (r *Runner) emitBudgetWarnings(ctx context.Context, budget *turnBudget, session model.Session, turnID string) {
+	for {
+		dimension, used, limit, ok := budget.warning()
+		if !ok {
+			return
+		}
+		if r.budgetCounters != nil {
+			r.budgetCounters.warnings.Add(1)
+		}
+		r.emitBudgetEvent(ctx, model.EventBudgetWarning, session, turnID, budgetEventData{
+			Dimension: dimension,
+			Used:      used,
+			Limit:     limit,
+			Percent:   budgetPercent(used, limit),
+		})
+	}
+}
+
+// noteCostUnknown warns once per turn when the cost cap is enabled but the
+// target has no pricing, because then the cost cap cannot be trusted. Token
+// protection remains active.
+func (r *Runner) noteCostUnknown(ctx context.Context, budget *turnBudget, session model.Session, turnID string, target provider.Target, usage model.Usage) {
+	if r.maxConversationCostUSD <= 0 || budget.costUnknownWarned {
+		return
+	}
+	if usage.Total() <= 0 || target.Info.Pricing != nil {
+		return
+	}
+	budget.costUnknownWarned = true
+	if r.budgetCounters != nil {
+		r.budgetCounters.costUnknown.Add(1)
+	}
+	r.emitBudgetEvent(ctx, model.EventBudgetCostUnknown, session, turnID, budgetEventData{
+		Dimension: "cost",
+	})
+}
+
+// finishBudget closes a turn that reached a budget. When assistant is set it
+// is a tool-call response whose tools must not run: the assistant message and
+// one CANCELED result per call are persisted first, keeping the history valid.
+// The returned status reuses the iteration-budget state, so no schema changes
+// are needed.
+func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session model.Session, turnID string,
+	assistant *model.Message, dimension string, used, limit float64) (TurnResult, error) {
+	if assistant != nil {
+		if _, err := r.store.AppendMessage(ctx, session.ID, *assistant); err != nil {
+			return turnFailure(result, err)
+		}
+		toolMessages := make([]model.Message, 0, len(assistant.ToolCalls))
+		for _, call := range assistant.ToolCalls {
+			toolMessages = append(toolMessages, interruptedToolResult(call).Message())
+		}
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolResultPersistTimeout)
+		_, persistErr := r.store.AppendMessages(persistCtx, session.ID, toolMessages)
+		cancel()
+		if persistErr != nil {
+			return turnFailure(result, persistErr)
+		}
+	}
+	summary := model.AssistantMessage(budgetSummaryFor(dimension, used, limit))
+	stored, err := r.store.AppendMessage(ctx, session.ID, summary)
+	if err != nil {
+		return turnFailure(result, err)
+	}
+	if r.budgetCounters != nil {
+		r.budgetCounters.exceeded.Add(1)
+	}
+	r.emitBudgetEvent(ctx, model.EventBudgetExceeded, session, turnID, budgetEventData{
+		Dimension: dimension,
+		Used:      used,
+		Limit:     limit,
+		Percent:   budgetPercent(used, limit),
+	})
+	result.Status = TurnStatusBudgetExceeded
+	result.Message = stored
+	return result, nil
 }
 
 func cloneTemperature(value *float64) *float64 {

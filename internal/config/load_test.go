@@ -131,6 +131,51 @@ gateway:
 	}
 }
 
+func TestLoadGatewayControlPlaneLimits(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(home, "config.yaml"), `
+config_version: 1
+model:
+  default: test/model
+gateway:
+  control_plane:
+    enabled: true
+    limits:
+      principal_per_minute: 30
+      channel_per_minute: 90
+      limiter_max_keys: 500
+      inbox_capacity: 2000
+      outbox_capacity: 3000
+      backlog_warn: 1500
+      oldest_pending_warn_seconds: 120
+      inbox_terminal_retention_days: 3
+      inbox_unknown_retention_days: 14
+      outbox_sent_retention_days: 5
+      outbox_terminal_retention_days: 21
+      event_retention_days: 10
+      event_max_rows: 50000
+`, 0o600)
+	res, err := Load(Options{Home: home, Environ: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := res.Config.Gateway.ControlPlane.Limits
+	want := ControlPlaneLimits{
+		PrincipalPerMinute: 30, ChannelPerMinute: 90, LimiterMaxKeys: 500,
+		InboxCapacity: 2_000, OutboxCapacity: 3_000, BacklogWarn: 1_500,
+		OldestPendingWarnSeconds: 120, InboxTerminalRetentionDays: 3,
+		InboxUnknownRetentionDays: 14, OutboxSentRetentionDays: 5,
+		OutboxTerminalRetentionDays: 21, EventRetentionDays: 10,
+		EventMaxRows: 50_000,
+	}
+	if got != want {
+		t.Fatalf("limits = %+v, want %+v", got, want)
+	}
+	if err := res.Config.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
 func TestDefaultsProtectSensitivePaths(t *testing.T) {
 	base := t.TempDir()
 	profile := filepath.Join(base, "profiles", "work")

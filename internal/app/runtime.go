@@ -98,6 +98,12 @@ type Runtime struct {
 	cronService   *cron.Service
 	cronApprovals *approval.Broker
 	subagents     *subagent.Manager
+	// budgetCounters aggregates budget warnings and terminations for health and
+	// metrics. It is shared by session, cron and subagent runners.
+	budgetCounters *agent.BudgetCounters
+	// turnCounters counts terminal states of resident-session turns for
+	// /local/metrics. Chat/cron/subagent runners have no scrape surface.
+	turnCounters *turnCounters
 	// curator records skill usage and runs debounced idle reviews.
 	curator            *curator.Service
 	curatorReviewDelay time.Duration
@@ -332,8 +338,11 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if err := composed.RegisterSkills(skills); err != nil {
 		return nil, err
 	}
+	// One counter set per process: chat, cron and subagent runners share it so
+	// metrics report every budget crossing.
+	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit)
+		logger, composed.registry, composed.MCP(), audit, budgetCounters)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +375,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		cronService:        cronService,
 		cronApprovals:      cronApprovals,
 		subagents:          subagents,
+		budgetCounters:     budgetCounters,
+		turnCounters:       &turnCounters{},
 		workspaces:         workspaces,
 		defaultWorkspace:   workspaces.Default(),
 		workspaceStacks:    make(map[string]*workspaceStack),
@@ -1380,8 +1391,12 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		lastUsed:       time.Now(),
 	}
 	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession}
-	runner, err := r.buildRunner(modelSpec, &turnStateSink{next: sink, store: r.store, logger: r.logger},
-		stack.workspace, stack.set)
+	runner, err := r.buildRunner(modelSpec, &turnStateSink{
+		next:   sink,
+		store:  r.store,
+		logger: r.logger,
+		turns:  r.turnCounters,
+	}, stack.workspace, stack.set)
 	if err != nil {
 		events.Close()
 		r.releaseWorkspaceStack(stack)
@@ -1428,13 +1443,17 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 		Skills:        r.skills,
 		Notices:       r.subagents,
 
-		ProtectLastN:       r.cfg.Context.ProtectLastN,
-		PreflightThreshold: r.cfg.Context.PreflightThreshold,
-		MicroCompactChars:  r.cfg.Context.MicroCompactChars,
-		ArtifactsDir:       r.paths.ArtifactsDir(),
-		Tools:              tools,
-		ToolAudit:          r.audit,
-		SummaryTarget:      summaryTarget,
+		ProtectLastN:           r.cfg.Context.ProtectLastN,
+		PreflightThreshold:     r.cfg.Context.PreflightThreshold,
+		MicroCompactChars:      r.cfg.Context.MicroCompactChars,
+		ArtifactsDir:           r.paths.ArtifactsDir(),
+		Tools:                  tools,
+		ToolAudit:              r.audit,
+		SummaryTarget:          summaryTarget,
+		MaxTokensPerTurn:       r.cfg.Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: r.cfg.Agent.MaxCostPerSessionUSD,
+		ConversationUsage:      r.store,
+		BudgetCounters:         r.budgetCounters,
 	})
 }
 

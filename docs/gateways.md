@@ -304,7 +304,7 @@ worker 开始接收前执行一次有界启动恢复（30 秒），顺序为：
 3. 回收已过期的 worker 租约；
 4. 对 `unknown` 行执行和解；
 5. 按保留期裁剪终态行与 `gateway_events`（默认终态 7 天、失败/`unknown` 30 天，
-   事件 7 天且最多 100,000 行）。
+   事件 7 天且最多 100,000 行；可由 `gateway.control_plane.limits` 调整）。
 
 和解策略是确定性的：
 
@@ -337,11 +337,12 @@ Runtime。
   （`allowed`/`denied_principal`/`denied_channel`/`tracked`）；任一渠道
   `unavailable` 使该检查为 `error`，`degraded` 使检查降级。
 
-阈值：深度 ≥ 8,000、最老待处理 ≥ 5 分钟、inbox `unknown` > 0、outbox
-`unknown`/`dead` > 0 时降级；`retry_wait` 只作为计数展示（瞬时重试不单独触发
-降级）。缺少 worker/恢复循环、统计不可用或 worker 已停止时该检查为 `error`。
-只有总体 `error` 才返回 HTTP 503。
-检查详情只包含计数和时长，不含消息正文、principal、session key 或附件路径。
+阈值（默认值，可用 `gateway.control_plane.limits` 调整）：深度 ≥ 8,000、最老
+待处理 ≥ 5 分钟、inbox `unknown` > 0、outbox `unknown`/`dead` > 0 时降级；
+`retry_wait` 只作为计数展示（瞬时重试不单独触发降级）。缺少 worker/恢复循环、
+统计不可用或 worker 已停止时该检查为 `error`。只有总体 `error` 才返回
+HTTP 503。检查详情只包含计数和时长，不含消息正文、principal、session key 或
+附件路径。
 
 限流与容量：
 
@@ -350,9 +351,18 @@ Runtime。
   时长，普通消息/技能入口被拒绝，命令与审批不受消息限流影响；
 - 持久 inbox/outbox 的非终态容量各为 10,000，超限返回
   `GATEWAY_QUEUE_FULL`，不会静默丢弃；
-- 限流器是进程内 token bucket，重启后清零；当前没有 YAML 配置项。
+- 以上数值、`/healthz` 阈值与恢复期保留策略由
+  `gateway.control_plane.limits` 配置；`0` 使用 v1.2 默认值，越界值被
+  `shelton config check` 拒绝，完整字段与范围见
+  [configuration.md §13](./configuration.md#13-gateway)；
+- 限流器是进程内 token bucket，重启后清零。
 - 控制面开启后，Local API/attach/交互式 chat 与 Telegram/Webhook 共用同一
   限流器；关闭开关时 Telegram/Webhook 回到旧 Router，Local 命令面也不挂载。
+
+`GET /local/metrics`（Bearer 认证）把同一批队列、渠道、限流与预算计数导出为
+Prometheus 文本；控制面关闭时省略 gateway 指标，单个数据源失败只递增
+`shelton_metrics_collect_errors_total`。指标集与降级语义见
+[m2-observability.md §6](./m2-observability.md#6-localmetrics)。
 
 附件始终按引用传递：
 

@@ -211,8 +211,8 @@ shelton restore --from <archive> --yes
 ### 6.4 文件工具拒绝
 
 - 路径逃逸 workspace；
-- 命中 `security.protected_paths`（`.env`、`config.yaml`、`memories`、`~/.ssh`、
-  `/etc`）；
+- 命中内置受保护位置（profile/base home、`~/.shelton`、`~/.ssh`、`/etc`）或
+  `security.protected_paths` 追加的路径；
 - 文件超过 2 MiB 或为二进制；
 - 符号链接指向允许根之外；
 - 写入目标是目录。
@@ -222,8 +222,9 @@ shelton restore --from <archive> --yes
 
 ### 6.5 输出被截断
 
-大工具结果会写入 artifacts，并给模型头尾预览。 artifacts 有 TTL（当前未自动
-清理）和权限限制。需要完整内容时让模型分段读取或用 `search_files`。
+大工具结果会写入 artifacts，并给模型头尾预览。artifacts 在 `serve`/`chat`
+启动后与每 6 小时按 `context.artifact_ttl_days`（默认 30 天，`0` 关闭）清理，
+并且有权限限制。需要完整内容时让模型分段读取或用 `search_files`。
 
 ## 7. Gateway
 

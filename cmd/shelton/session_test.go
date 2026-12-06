@@ -107,6 +107,17 @@ func TestRunSessionUsageAndValidation(t *testing.T) {
 		{name: "reversed range", args: []string{"search", "--after", "2026-02-01", "--before", "2026-01-01", "needle"}, want: 2},
 		{name: "bad source", args: []string{"search", "--source", "pigeon", "needle"}, want: 2},
 		{name: "bad flag", args: []string{"search", "--nope", "needle"}, want: 2},
+		{name: "list bad limit", args: []string{"list", "--limit", "0"}, want: 2},
+		{name: "list over limit", args: []string{"list", "--limit", "201"}, want: 2},
+		{name: "list bad source", args: []string{"list", "--source", "pigeon"}, want: 2},
+		{name: "list operand", args: []string{"list", "extra"}, want: 2},
+		{name: "show missing operand", args: []string{"show"}, want: 2},
+		{name: "show too many operands", args: []string{"show", "a", "b"}, want: 2},
+		{name: "delete neither", args: []string{"delete", "--yes"}, want: 2},
+		{name: "delete both", args: []string{"delete", "--session", "a", "--conversation", "b", "--yes"}, want: 2},
+		{name: "delete operand", args: []string{"delete", "--session", "a", "extra", "--yes"}, want: 2},
+		{name: "delete missing yes", args: []string{"delete", "--session", "a"}, want: 2},
+		{name: "delete bad flag", args: []string{"delete", "--nope", "--yes"}, want: 2},
 	}
 	for _, test := range tests {
 		test := test
@@ -208,6 +219,97 @@ func TestRunSessionSearchJSONAndFilters(t *testing.T) {
 	}
 	if second.Hits[0].Message.ID == result.Hits[0].Message.ID {
 		t.Fatal("scroll returned the same hit")
+	}
+}
+
+func TestRunSessionListShowDelete(t *testing.T) {
+	home := sessionTestHome(t)
+	sessionID := seedSessionMessage(t, home, "default", "admin cli needle")
+
+	out, errOut, code := runSessionCLI(t, "list", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("list exit code = %d, stderr = %s", code, errOut)
+	}
+	var listed model.SessionListResult
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("decode list JSON: %v\n%s", err, out)
+	}
+	if len(listed.Sessions) != 1 || listed.Sessions[0].ID != sessionID {
+		t.Fatalf("listed = %+v", listed.Sessions)
+	}
+	if listed.Sessions[0].MessageCount != 2 || listed.Sessions[0].Usage.Total() != 0 {
+		t.Fatalf("summary = %+v", listed.Sessions[0])
+	}
+
+	out, errOut, code = runSessionCLI(t, "list", "--source", "cron", "--home", home)
+	if code != 0 {
+		t.Fatalf("filtered list exit code = %d, stderr = %s", code, errOut)
+	}
+	if !strings.Contains(out, "no sessions") {
+		t.Fatalf("filtered list output = %q", out)
+	}
+
+	out, errOut, code = runSessionCLI(t, "show", "--json", sessionID, "--home", home)
+	if code != 0 {
+		t.Fatalf("show exit code = %d, stderr = %s", code, errOut)
+	}
+	var detail model.SessionDetail
+	if err := json.Unmarshal([]byte(out), &detail); err != nil {
+		t.Fatalf("decode show JSON: %v\n%s", err, out)
+	}
+	if detail.Session.ID != sessionID || detail.Session.MessageCount != 2 {
+		t.Fatalf("detail = %+v", detail)
+	}
+	if strings.Contains(out, "admin cli needle") {
+		t.Fatal("show leaked message text")
+	}
+
+	// Missing --yes refuses before touching the database.
+	if _, errOut, code = runSessionCLI(t, "delete", "--session", sessionID, "--home", home); code != 2 {
+		t.Fatalf("delete without --yes exit code = %d, stderr = %s", code, errOut)
+	} else if !strings.Contains(errOut, "refusing") {
+		t.Fatalf("delete without --yes stderr = %q", errOut)
+	}
+
+	// Dry-run prints counts and writes nothing.
+	out, errOut, code = runSessionCLI(t, "delete", "--session", sessionID, "--dry-run", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("dry-run exit code = %d, stderr = %s", code, errOut)
+	}
+	var plan model.SessionDeletePlan
+	if err := json.Unmarshal([]byte(out), &plan); err != nil {
+		t.Fatalf("decode dry-run JSON: %v\n%s", err, out)
+	}
+	if plan.Counts.Messages != 2 || plan.Counts.Sessions != 1 {
+		t.Fatalf("dry-run plan = %+v", plan)
+	}
+	if _, errOut, code = runSessionCLI(t, "show", sessionID, "--home", home); code != 0 {
+		t.Fatalf("show after dry-run exit code = %d, stderr = %s", code, errOut)
+	}
+
+	out, errOut, code = runSessionCLI(t, "delete", "--session", sessionID, "--yes", "--home", home)
+	if code != 0 {
+		t.Fatalf("delete exit code = %d, stderr = %s", code, errOut)
+	}
+	if !strings.Contains(out, "deleted conversation") {
+		t.Fatalf("delete output = %q", out)
+	}
+	out, errOut, code = runSessionCLI(t, "list", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("list after delete exit code = %d, stderr = %s", code, errOut)
+	}
+	var empty model.SessionListResult
+	if err := json.Unmarshal([]byte(out), &empty); err != nil {
+		t.Fatalf("decode empty list: %v", err)
+	}
+	if len(empty.Sessions) != 0 {
+		t.Fatalf("sessions after delete = %+v", empty.Sessions)
+	}
+	if _, _, code = runSessionCLI(t, "show", sessionID, "--home", home); code != 1 {
+		t.Fatalf("show after delete exit code = %d, want 1", code)
+	}
+	if _, _, code = runSessionCLI(t, "delete", "--session", "sess-missing", "--yes", "--home", home); code != 1 {
+		t.Fatalf("missing delete exit code = %d, want 1", code)
 	}
 }
 

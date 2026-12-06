@@ -182,6 +182,20 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err != nil {
 		return result, err
 	}
+	// Standalone chat also owns this profile while it runs, so it performs the
+	// same startup retention pass as serve.
+	janitor := newRetentionJanitor(retentionJanitorOptions{
+		Store:           store,
+		Audit:           audit,
+		Logger:          logger,
+		ArtifactsDir:    res.Paths.ArtifactsDir(),
+		ArtifactTTLDays: cfg.Context.ArtifactTTLDays,
+		AuditFile:       cfg.Logging.AuditFile,
+		AuditKeepDays:   cfg.Logging.AuditRetentionDays,
+		CronRunKeepDays: cfg.Cron.RunRetentionDays,
+	})
+	janitor.start()
+	defer janitor.stop()
 	approvalSink := &auditEventSink{next: events, audit: audit}
 	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit, logger, interactive && !opts.OneShot)
 	if err != nil {
@@ -243,8 +257,9 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err := composed.RegisterSkills(skills); err != nil {
 		return result, err
 	}
+	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit)
+		logger, composed.registry, composed.MCP(), audit, budgetCounters)
 	if err != nil {
 		return result, err
 	}
@@ -285,13 +300,17 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			Skills:        skills,
 			Notices:       subagents,
 
-			ProtectLastN:       cfg.Context.ProtectLastN,
-			PreflightThreshold: cfg.Context.PreflightThreshold,
-			MicroCompactChars:  cfg.Context.MicroCompactChars,
-			ArtifactsDir:       res.Paths.ArtifactsDir(),
-			Tools:              availableTools,
-			ToolAudit:          audit,
-			SummaryTarget:      summaryTarget,
+			ProtectLastN:           cfg.Context.ProtectLastN,
+			PreflightThreshold:     cfg.Context.PreflightThreshold,
+			MicroCompactChars:      cfg.Context.MicroCompactChars,
+			ArtifactsDir:           res.Paths.ArtifactsDir(),
+			Tools:                  availableTools,
+			ToolAudit:              audit,
+			SummaryTarget:          summaryTarget,
+			MaxTokensPerTurn:       cfg.Agent.MaxTokensPerTurn,
+			MaxConversationCostUSD: cfg.Agent.MaxCostPerSessionUSD,
+			ConversationUsage:      store,
+			BudgetCounters:         budgetCounters,
 		})
 	}
 	runner, err := buildRunner(cfg.Model.Default)
@@ -330,7 +349,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		queueMode: cfg.Agent.InterruptBehavior == "queue",
 	}
 	if cfg.Gateway.ControlPlane.Enabled {
-		plane, err := newChatCommandPlane(runtime)
+		plane, err := newChatCommandPlane(runtime, cfg.Gateway.ControlPlane.Limits)
 		if err != nil {
 			return result, model.WrapError(model.CodeInternal, "app.chat.control_plane", err)
 		}
@@ -406,7 +425,7 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 	}
 	writeUsage(c.errOut, turn.Usage)
 	if turn.Status == agent.TurnStatusBudgetExceeded {
-		fmt.Fprintln(c.errOut, "note: iteration limit reached before a final answer")
+		fmt.Fprintln(c.errOut, "note: budget reached before a final answer")
 	}
 	result.Turns = 1
 	return result, nil
@@ -489,7 +508,7 @@ func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult,
 			// conversation so interactive pipes stay readable.
 			writeUsage(c.errOut, turn.Usage)
 			if turn.Status == agent.TurnStatusBudgetExceeded {
-				fmt.Fprintln(c.errOut, "note: iteration limit reached before a final answer")
+				fmt.Fprintln(c.errOut, "note: budget reached before a final answer")
 			}
 		}
 	}
@@ -719,7 +738,7 @@ func (c *chatRuntime) renderOutcome(ctx context.Context, renderer *streamRendere
 	}
 	writeUsage(c.errOut, turn.Usage)
 	if turn.Status == agent.TurnStatusBudgetExceeded {
-		fmt.Fprintln(c.errOut, "note: iteration limit reached before a final answer")
+		fmt.Fprintln(c.errOut, "note: budget reached before a final answer")
 	}
 	renderer.reset()
 }

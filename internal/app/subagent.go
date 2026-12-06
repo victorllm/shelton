@@ -37,7 +37,7 @@ const subagentToolCleanupTimeout = 5 * time.Second
 func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
 	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager,
-	audit *auditSink) (*subagent.Manager, error) {
+	audit *auditSink, budgetCounters *agent.BudgetCounters) (*subagent.Manager, error) {
 	if cfg == nil || store == nil || router == nil || registry == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.subagent", "incomplete dependencies")
 	}
@@ -53,16 +53,17 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		return nil, model.WrapError(model.CodeInvalidInput, "app.subagent.approval", err)
 	}
 	executor := &subagentExecutor{
-		cfg:       cfg,
-		paths:     paths,
-		store:     store,
-		router:    router,
-		memories:  memories,
-		skills:    skills,
-		approvals: headless,
-		mcp:       mcpManager,
-		logger:    logger,
-		audit:     audit,
+		cfg:            cfg,
+		paths:          paths,
+		store:          store,
+		router:         router,
+		memories:       memories,
+		skills:         skills,
+		approvals:      headless,
+		mcp:            mcpManager,
+		logger:         logger,
+		audit:          audit,
+		budgetCounters: budgetCounters,
 	}
 	// With the control plane enabled, completion notices are admitted through
 	// the durable gateway inbox before they reach the parent session. The
@@ -98,16 +99,17 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 // its own local environment, process manager and headless approval broker, so
 // child processes die with the child and cannot use the parent's grants.
 type subagentExecutor struct {
-	cfg       *config.Config
-	paths     config.Paths
-	store     *sqlite.Store
-	router    *provider.Router
-	memories  *memorystore.Manager
-	skills    *skillstore.Manager
-	approvals *approval.Broker
-	mcp       *mcpclient.Manager
-	logger    *slog.Logger
-	audit     *auditSink
+	cfg            *config.Config
+	paths          config.Paths
+	store          *sqlite.Store
+	router         *provider.Router
+	memories       *memorystore.Manager
+	skills         *skillstore.Manager
+	approvals      *approval.Broker
+	mcp            *mcpclient.Manager
+	logger         *slog.Logger
+	audit          *auditSink
+	budgetCounters *agent.BudgetCounters
 }
 
 // Execute implements subagent.Executor.
@@ -165,18 +167,22 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		Logger:        e.logger,
 		// Child turns are headless: no parent event stream. The turn marker is
 		// still written so an unclean shutdown marks the child session.
-		EventSink:          &auditEventSink{next: &turnStateSink{store: e.store, logger: e.logger}, audit: e.audit},
-		Workspace:          e.cfg.Agent.Workspace,
-		Home:               "", // children never load SOUL.md
-		Memory:             e.memories,
-		Skills:             e.skills,
-		ProtectLastN:       e.cfg.Context.ProtectLastN,
-		PreflightThreshold: e.cfg.Context.PreflightThreshold,
-		MicroCompactChars:  e.cfg.Context.MicroCompactChars,
-		ArtifactsDir:       e.paths.ArtifactsDir(),
-		Tools:              tools,
-		ToolAudit:          e.audit,
-		SummaryTarget:      summaryTarget,
+		EventSink:              &auditEventSink{next: &turnStateSink{store: e.store, logger: e.logger}, audit: e.audit},
+		Workspace:              e.cfg.Agent.Workspace,
+		Home:                   "", // children never load SOUL.md
+		Memory:                 e.memories,
+		Skills:                 e.skills,
+		ProtectLastN:           e.cfg.Context.ProtectLastN,
+		PreflightThreshold:     e.cfg.Context.PreflightThreshold,
+		MicroCompactChars:      e.cfg.Context.MicroCompactChars,
+		ArtifactsDir:           e.paths.ArtifactsDir(),
+		Tools:                  tools,
+		ToolAudit:              e.audit,
+		SummaryTarget:          summaryTarget,
+		MaxTokensPerTurn:       e.cfg.Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
+		ConversationUsage:      e.store,
+		BudgetCounters:         e.budgetCounters,
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)
@@ -195,10 +201,10 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		// marker instead of discarding the only output.
 		summary := strings.TrimSpace(result.Message.Text())
 		if summary == "" {
-			summary = "iteration budget reached"
+			summary = "budget reached"
 		}
-		execution.Summary = "[iteration budget reached] " + summary
-		e.logger.Info("subagent turn reached its iteration budget",
+		execution.Summary = "[budget reached] " + summary
+		e.logger.Info("subagent turn reached its budget",
 			observability.Component("app.subagent"),
 			observability.SessionID(sessionID),
 			slog.String("job_id", request.JobID))
@@ -277,7 +283,7 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, workspace)
+	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workspace)
 	if err != nil {
 		return nil, nil, err
 	}

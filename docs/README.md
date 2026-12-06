@@ -1,9 +1,10 @@
 # Shelton 文档
 
-> 适用版本：M0–M6，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
+> 适用版本：M0–M7，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
-> `session/load`）。
+> `session/load`）；v1.3.0（M7）开发与集成门禁已完成，发布材料就绪，tag/
+> 发布待发布日执行。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -20,12 +21,14 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.3.md](./release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [release-notes-v1.2.2.md](./release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
 | [release-notes-v1.2.1.md](./release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复与发布门禁 |
 | [release-notes-v1.2.0.md](./release-notes-v1.2.0.md) | v1.2.0 ACP/Web/事件游标/LRU、升级/回滚与已知限制 |
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 
 ## 2. 使用手册
 
@@ -41,9 +44,10 @@
 | [m3-dashboard.md](./m3-dashboard.md) | 本地 Web Dashboard、认证与操作边界 |
 | [web-chat.md](./web-chat.md) | Web chat shell：token、session key、控制面/降级、审批与浏览器验收 |
 | [m2-session-search.md](./m2-session-search.md) | 跨会话检索、过滤、游标 |
+| [session-lifecycle.md](./session-lifecycle.md) | `session list/show/delete`、级联删除、审计与限制 |
 | [m3-checkpoint.md](./m3-checkpoint.md) | workspace 快照与回滚 |
 | [m3-curator.md](./m3-curator.md) | 记忆/技能使用审查与建议 |
-| [m2-observability.md](./m2-observability.md) | usage、成本、审计、doctor、`/healthz` |
+| [m2-observability.md](./m2-observability.md) | usage、成本、审计与保留期、doctor（含容量报告）、`/healthz`、`/local/metrics` |
 | [m2-mcp.md](./m2-mcp.md) | stdio MCP server 配置、隔离与审批 |
 
 ## 3. 安全与运维
@@ -52,7 +56,7 @@
 |---|---|
 | [security.md](./security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
 | [../SECURITY.md](../SECURITY.md) | 漏洞报告、支持版本与安全范围 |
-| [limitations.md](./limitations.md) | v1.0 前的已知限制与发布门禁 |
+| [limitations.md](./limitations.md) | 当前已知限制与发布门禁 |
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |

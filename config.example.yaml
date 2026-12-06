@@ -94,7 +94,16 @@ auxiliary:
 
 agent:
   max_iterations: 200
+  # Hard per-turn token cap across every model call in the turn, including
+  # compaction summaries. Must be > 0. Reaching it stops further model calls
+  # and tool execution, persists a deterministic summary and ends the turn as
+  # budget_exceeded; a final answer already produced still completes.
   max_tokens_per_turn: 120000
+  # Hard per-conversation cost cap in USD, estimated from `model.pricing`.
+  # `0` disables the cap. The baseline is read from usage_events at turn
+  # start, so compaction does not reset it; each cron run and each subagent
+  # task is its own conversation. Unpriced models accrue zero cost and rely on
+  # the token cap; `shelton doctor` warns about them.
   max_cost_per_session_usd: 5
   interrupt_behavior: interrupt
   # Workspace root for file tools and project context discovery
@@ -115,6 +124,8 @@ context:
   gateway_threshold: 0.85
   protect_last_n: 20
   micro_compact_chars: 50000
+  # Artifacts older than this many days are deleted by serve/chat at startup
+  # and every 6 hours. 0 disables artifact cleanup.
   artifact_ttl_days: 30
 
 memory:
@@ -212,6 +223,24 @@ gateway:
   # persisted queue rows are preserved for a later re-enable.
   control_plane:
     enabled: true
+    # v1.3 operation limits. Every value shown is the default; 0 also selects
+    # the default. Out-of-range values are rejected by `shelton config check`.
+    # Rollback to a v1.2 binary requires removing this block: v1.2 strict YAML
+    # rejects the new key.
+    limits:
+      principal_per_minute: 60
+      channel_per_minute: 120
+      limiter_max_keys: 10000
+      inbox_capacity: 10000
+      outbox_capacity: 10000
+      backlog_warn: 8000
+      oldest_pending_warn_seconds: 300
+      inbox_terminal_retention_days: 7
+      inbox_unknown_retention_days: 30
+      outbox_sent_retention_days: 7
+      outbox_terminal_retention_days: 30
+      event_retention_days: 7
+      event_max_rows: 100000
   telegram:
     enabled: false
     token_env: TELEGRAM_BOT_TOKEN
@@ -245,6 +274,9 @@ cron:
   max_parallel_jobs: 2
   default_timeout_seconds: 1800
   catch_up_grace_seconds: 3600
+  # Terminal runs older than this many days are pruned daily while each job's
+  # newest result is kept. 0 selects the default (90).
+  run_retention_days: 90
 
 delegation:
   enabled: true
@@ -288,8 +320,11 @@ security:
   scan_memory: true
   redact_secrets: true
   ssrf_protection: true
-  # File tools refuse to read or write these paths. Relative entries resolve
-  # against the workspace; ~ and ${VAR} are expanded.
+  # Additional paths file tools refuse to read or write. The resolved profile
+  # home, base home, ~/.shelton, ~/.ssh and /etc remain protected regardless of
+  # this list; entries only add to that baseline. Relative entries resolve
+  # against the workspace; ~ and ${VAR} are expanded. SSH uses its own remote
+  # fixed list.
   protected_paths:
     - '${SHELTON_HOME}/.env'
     - '${SHELTON_HOME}/config.yaml'
@@ -304,3 +339,6 @@ logging:
   # Base path for the JSONL audit trail. The directory and file-name prefix are
   # used for daily files: logs/audit.jsonl -> logs/audit-YYYY-MM-DD.jsonl.
   audit_file: '${SHELTON_HOME}/logs/audit.jsonl'
+  # Daily audit files older than this many days are pruned at startup and once
+  # a day; today's file is never deleted. 0 selects the default (30).
+  audit_retention_days: 30

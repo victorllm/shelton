@@ -243,6 +243,28 @@ type GatewayConfig struct {
 // legacy v1.0 paths authoritative and preserves persisted queue rows.
 type ControlPlaneConfig struct {
 	Enabled bool `yaml:"enabled"`
+	// Limits tunes inbound rate limiting, durable queue capacity, health
+	// thresholds and retention. Zero values select the v1.2 defaults so an
+	// existing config keeps its behavior.
+	Limits ControlPlaneLimits `yaml:"limits"`
+}
+
+// ControlPlaneLimits mirrors design.md §28.5. Every field uses zero to mean
+// "documented default"; Validate rejects negative and out-of-range values.
+type ControlPlaneLimits struct {
+	PrincipalPerMinute          int `yaml:"principal_per_minute"`
+	ChannelPerMinute            int `yaml:"channel_per_minute"`
+	LimiterMaxKeys              int `yaml:"limiter_max_keys"`
+	InboxCapacity               int `yaml:"inbox_capacity"`
+	OutboxCapacity              int `yaml:"outbox_capacity"`
+	BacklogWarn                 int `yaml:"backlog_warn"`
+	OldestPendingWarnSeconds    int `yaml:"oldest_pending_warn_seconds"`
+	InboxTerminalRetentionDays  int `yaml:"inbox_terminal_retention_days"`
+	InboxUnknownRetentionDays   int `yaml:"inbox_unknown_retention_days"`
+	OutboxSentRetentionDays     int `yaml:"outbox_sent_retention_days"`
+	OutboxTerminalRetentionDays int `yaml:"outbox_terminal_retention_days"`
+	EventRetentionDays          int `yaml:"event_retention_days"`
+	EventMaxRows                int `yaml:"event_max_rows"`
 }
 
 // PairingConfig controls DM pairing authorization.
@@ -290,6 +312,10 @@ type CronConfig struct {
 	MaxParallelJobs       int  `yaml:"max_parallel_jobs"`
 	DefaultTimeoutSeconds int  `yaml:"default_timeout_seconds"`
 	CatchUpGraceSeconds   int  `yaml:"catch_up_grace_seconds"`
+	// RunRetentionDays deletes terminal cron runs older than this many days
+	// while keeping each job's most recent run. Zero selects the default (90);
+	// valid explicit values are 0–3650.
+	RunRetentionDays int `yaml:"run_retention_days"`
 }
 
 // DelegationConfig controls child agents.
@@ -342,6 +368,10 @@ type LoggingConfig struct {
 	Format    string `yaml:"format"`
 	File      string `yaml:"file"`
 	AuditFile string `yaml:"audit_file"`
+	// AuditRetentionDays deletes daily audit files older than this many days.
+	// The current day's file is never removed. Zero selects the default (30);
+	// valid explicit values are 0–3650.
+	AuditRetentionDays int `yaml:"audit_retention_days"`
 }
 
 // Defaults returns the built-in configuration for the given profile home.
@@ -436,6 +466,7 @@ func Defaults(paths Paths) Config {
 			MaxParallelJobs:       2,
 			DefaultTimeoutSeconds: 1800,
 			CatchUpGraceSeconds:   3600,
+			RunRetentionDays:      90,
 		},
 		Delegation: DelegationConfig{
 			Enabled:               true,
@@ -453,10 +484,11 @@ func Defaults(paths Paths) Config {
 			ProtectedPaths:   protectedPaths,
 		},
 		Logging: LoggingConfig{
-			Level:     "info",
-			Format:    "text",
-			File:      filepath.Join(paths.HomeDir, "logs", "shelton.log"),
-			AuditFile: filepath.Join(paths.HomeDir, "logs", "audit.jsonl"),
+			Level:              "info",
+			Format:             "text",
+			File:               filepath.Join(paths.HomeDir, "logs", "shelton.log"),
+			AuditFile:          filepath.Join(paths.HomeDir, "logs", "audit.jsonl"),
+			AuditRetentionDays: 30,
 		},
 	}
 }

@@ -84,6 +84,38 @@ func (s *Store) RecordUsage(ctx context.Context, record model.UsageRecord) error
 	})
 }
 
+// ConversationUsage returns the accumulated usage of every session segment in
+// one conversation. Compaction starts a child session inside the same
+// conversation, so joining usage events through sessions keeps a conversation's
+// cost total stable across compression. It is the cost-budget baseline read by
+// the agent runner at turn start.
+func (s *Store) ConversationUsage(ctx context.Context, conversationID string) (model.Usage, error) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return model.Usage{}, model.NewError(model.CodeInvalidInput,
+			"store.conversation_usage", "conversation id is empty")
+	}
+	var usage model.Usage
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(u.input_tokens),0), COALESCE(SUM(u.output_tokens),0),
+		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cache_write_tokens),0),
+		       COALESCE(SUM(u.reasoning_tokens),0), COALESCE(SUM(u.cost_usd),0)
+		FROM usage_events u
+		JOIN sessions s ON s.id = u.session_id
+		WHERE s.conversation_id = ?`, conversationID).Scan(
+		&usage.InputTokens,
+		&usage.OutputTokens,
+		&usage.CacheReadTokens,
+		&usage.CacheWriteTokens,
+		&usage.ReasoningTokens,
+		&usage.CostUSD,
+	)
+	if err != nil {
+		return model.Usage{}, classifyError("store.conversation_usage", err)
+	}
+	return usage, nil
+}
+
 // usageWhere builds the shared predicate for usage queries. Callers must keep
 // the placeholders in the same order as the arguments.
 func usageWhere(filter model.UsageFilter) (string, []any) {

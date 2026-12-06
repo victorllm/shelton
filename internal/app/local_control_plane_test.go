@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +19,28 @@ import (
 	"shelton/internal/localapi"
 	"shelton/internal/session"
 )
+
+// writeControlPlaneCommandConfig enables the control plane and shortens the
+// protected tail so two turns are enough for a real /compact.
+func writeControlPlaneCommandConfig(t *testing.T, home, baseURL string) {
+	t.Helper()
+	content := fmt.Sprintf(`config_version: 1
+model:
+  default: local/test-model
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+context:
+  protect_last_n: 2
+gateway:
+  control_plane:
+    enabled: true
+`, baseURL)
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
 
 // writeControlPlaneConfig enables the v1.1 gateway control plane for tests
 // that exercise the Local Channel path.
@@ -145,7 +170,12 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if help.Outcome != localapi.CommandOutcomeHandled {
 		t.Fatalf("/help outcome = %q, want handled", help.Outcome)
 	}
-	for _, want := range []string{"Shelton commands:", "/approve", "/queue"} {
+	for _, want := range []string{
+		"Shelton commands:",
+		"/approve",
+		"/queue",
+		"/model, /resume and /skills reload are only available in standalone chat.",
+	} {
 		if !strings.Contains(help.Text, want) {
 			t.Errorf("/help text = %q, want substring %q", help.Text, want)
 		}
@@ -546,5 +576,361 @@ func TestChatControlPlaneSequentialCommands(t *testing.T) {
 	}
 	if captured := fake.captured(); len(captured) != 1 {
 		t.Errorf("provider requests = %d, want 1", len(captured))
+	}
+}
+
+// TestLocalCommandPlaneReadOnlyAndCompactCommands covers the M7-05 handlers at
+// the plane level: /skills and /memory render the same summaries as standalone
+// chat, /skills reload stays standalone-only, and /compact creates a child
+// segment and reports the new session id.
+func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeControlPlaneCommandConfig(t, home, fake.URL)
+	writeAppSkill(t, home, "attach-helper", "helps attached clients", "body")
+	writeAppMemory(t, home, "MEMORY.md", "alpha memory entry\n")
+	writeAppMemory(t, home, "USER.md", "beta user entry\n")
+
+	runtime := openTestRuntime(t, home)
+	plane, err := newLocalCommandPlane(runtime)
+	if err != nil {
+		t.Fatalf("newLocalCommandPlane() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := runtimeTestKey
+
+	skills, err := plane.Command(ctx, key, "/skills", false)
+	if err != nil {
+		t.Fatalf("Command(/skills) error = %v", err)
+	}
+	if skills.Outcome != localapi.CommandOutcomeHandled || skills.Name != "skills" {
+		t.Fatalf("/skills response = %#v", skills)
+	}
+	for _, want := range []string{"skills: 1 active", "attach-helper - helps attached clients"} {
+		if !strings.Contains(skills.Text, want) {
+			t.Errorf("/skills text = %q, want substring %q", skills.Text, want)
+		}
+	}
+
+	reload, err := plane.Command(ctx, key, "/skills reload", false)
+	if err != nil {
+		t.Fatalf("Command(/skills reload) error = %v", err)
+	}
+	if reload.Outcome != localapi.CommandOutcomeHandled ||
+		!strings.Contains(reload.Text, "only available in standalone chat") {
+		t.Fatalf("/skills reload response = %#v", reload)
+	}
+	if len(fake.captured()) != 0 {
+		t.Fatalf("/skills reload reached the provider")
+	}
+
+	memory, err := plane.Command(ctx, key, "/memory", false)
+	if err != nil {
+		t.Fatalf("Command(/memory) error = %v", err)
+	}
+	if memory.Outcome != localapi.CommandOutcomeHandled || memory.Name != "memory" {
+		t.Fatalf("/memory response = %#v", memory)
+	}
+	for _, want := range []string{"memory: ", "alpha memory entry", "user: ", "beta user entry"} {
+		if !strings.Contains(memory.Text, want) {
+			t.Errorf("/memory text = %q, want substring %q", memory.Text, want)
+		}
+	}
+
+	empty, err := plane.Command(ctx, key, "/compact", false)
+	if err != nil {
+		t.Fatalf("Command(/compact empty) error = %v", err)
+	}
+	if empty.Outcome != localapi.CommandOutcomeHandled || empty.Text != "nothing to compact" {
+		t.Fatalf("/compact empty response = %#v", empty)
+	}
+
+	for i, message := range []string{"first message", "second message"} {
+		response, err := plane.Command(ctx, key, message, false)
+		if err != nil {
+			t.Fatalf("Command(%q) error = %v", message, err)
+		}
+		if response.Outcome != localapi.CommandOutcomeMessage {
+			t.Fatalf("message response = %#v", response)
+		}
+		waitProviderRequestsAndIdle(t, runtime, key, fake, i+1, 15*time.Second)
+	}
+
+	managed := runtime.lookupSession(key)
+	if managed == nil {
+		t.Fatal("runtime has no managed session")
+	}
+	before := managed.actor.SessionID()
+	compacted, err := plane.Command(ctx, key, "/compact", false)
+	if err != nil {
+		t.Fatalf("Command(/compact) error = %v", err)
+	}
+	if compacted.Outcome != localapi.CommandOutcomeHandled || compacted.Name != "compact" {
+		t.Fatalf("/compact response = %#v", compacted)
+	}
+	if !strings.Contains(compacted.Text, "compacted: session ") ||
+		!strings.Contains(compacted.Text, "summarized 2 messages") {
+		t.Errorf("/compact text = %q", compacted.Text)
+	}
+	if compacted.SessionID == "" || compacted.SessionID == before {
+		t.Errorf("/compact session = %q, want a new id (previous %q)",
+			compacted.SessionID, before)
+	}
+	if actorID := managed.actor.SessionID(); actorID != compacted.SessionID {
+		t.Errorf("actor session = %q, want %q", actorID, compacted.SessionID)
+	}
+	binding, err := runtime.store.Binding(ctx, key)
+	if err != nil {
+		t.Fatalf("Binding() error = %v", err)
+	}
+	if binding.ActiveSessionID != compacted.SessionID {
+		t.Errorf("binding active session = %q, want %q",
+			binding.ActiveSessionID, compacted.SessionID)
+	}
+	if got := len(fake.captured()); got != 3 {
+		t.Errorf("provider requests = %d, want 2 turns + 1 summary", got)
+	}
+}
+
+type gatedChatServer struct {
+	*httptest.Server
+	mu       sync.Mutex
+	requests int
+	gate     chan struct{}
+}
+
+// newGatedChatServer answers like fakeChatServer but can hold every provider
+// request until release, so a test can observe a genuinely running turn.
+func newGatedChatServer(t *testing.T) *gatedChatServer {
+	t.Helper()
+	server := &gatedChatServer{}
+	server.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read body", http.StatusBadRequest)
+			return
+		}
+		var wire struct {
+			Messages []wireMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &wire); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		server.mu.Lock()
+		server.requests++
+		index := server.requests
+		gate := server.gate
+		server.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{
+			"id": "chatcmpl-%d",
+			"model": "test-model",
+			"choices": [{"index": 0, "message": {"role": "assistant", "content": "reply-%d"}, "finish_reason": "stop"}],
+			"usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+		}`, index, index)
+	}))
+	t.Cleanup(server.Server.Close)
+	return server
+}
+
+func (s *gatedChatServer) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+func (s *gatedChatServer) hold() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate == nil {
+		s.gate = make(chan struct{})
+	}
+}
+
+func (s *gatedChatServer) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate != nil {
+		close(s.gate)
+		s.gate = nil
+	}
+}
+
+func waitProviderCount(t *testing.T, server *gatedChatServer, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if server.count() >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("provider requests = %d, want at least %d", server.count(), want)
+}
+
+func waitRuntimeSessionIdle(t *testing.T, runtime *Runtime, key string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		managed := runtime.lookupSession(key)
+		if managed != nil && managed.actor.State() == session.StateIdle &&
+			managed.actor.Pending() == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("runtime session %q did not become idle", key)
+}
+
+// TestAttachControlPlaneCompactSkillsMemory is the M7-05 TCP end-to-end: an
+// attached client reads skills and memory, is refused /compact while a turn is
+// running, and compacts once the session is idle.
+func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
+	home := t.TempDir()
+	fake := newGatedChatServer(t)
+	writeControlPlaneCommandConfig(t, home, fake.URL)
+	writeAppSkill(t, home, "attach-helper", "helps attached clients", "body")
+	writeAppMemory(t, home, "MEMORY.md", "alpha attach memory\n")
+
+	runtime := openTestRuntime(t, home)
+	plane, err := newLocalCommandPlane(runtime)
+	if err != nil {
+		t.Fatalf("newLocalCommandPlane() error = %v", err)
+	}
+	api, err := localapi.NewServer(localapi.Options{
+		Runtime:  runtime,
+		Commands: plane,
+		Token:    "test-token",
+		Version:  "test",
+		Logger:   runtime.Logger(),
+	})
+	if err != nil {
+		t.Fatalf("localapi.NewServer() error = %v", err)
+	}
+	server := httptest.NewServer(api.Handler())
+	t.Cleanup(server.Close)
+
+	key := "cli:local:attach-commands"
+	input, writer := io.Pipe()
+	var out, errOut syncBuffer
+	done := startAttachTCP(t, home, server.URL, "test-token", key, input, &out, &errOut)
+	t.Cleanup(func() { _ = writer.Close() })
+	waitForOutput(t, &out, "Type /help for commands", 10*time.Second)
+
+	for i := 1; i <= 2; i++ {
+		if _, err := fmt.Fprintf(writer, "turn-%d\n", i); err != nil {
+			t.Fatalf("write turn-%d: %v", i, err)
+		}
+		waitProviderCount(t, fake, i, 15*time.Second)
+		waitForOutput(t, &out, fmt.Sprintf("reply-%d", i), 15*time.Second)
+		waitRuntimeSessionIdle(t, runtime, key, 15*time.Second)
+	}
+
+	if _, err := io.WriteString(writer, "/skills\n"); err != nil {
+		t.Fatalf("write /skills: %v", err)
+	}
+	waitForOutput(t, &out, "skills: 1 active", 10*time.Second)
+	waitForOutput(t, &out, "attach-helper - helps attached clients", 10*time.Second)
+
+	if _, err := io.WriteString(writer, "/memory\n"); err != nil {
+		t.Fatalf("write /memory: %v", err)
+	}
+	waitForOutput(t, &out, "alpha attach memory", 10*time.Second)
+
+	// Hold the third turn open so the shared idle check sees a running actor.
+	fake.hold()
+	if _, err := io.WriteString(writer, "blocked turn\n"); err != nil {
+		t.Fatalf("write blocked turn: %v", err)
+	}
+	waitProviderCount(t, fake, 3, 15*time.Second)
+	if _, err := io.WriteString(writer, "/compact\n"); err != nil {
+		t.Fatalf("write busy /compact: %v", err)
+	}
+	waitForOutput(t, &errOut, "The session is busy. Send /stop before /compact.",
+		10*time.Second)
+	fake.release()
+	waitForOutput(t, &out, "reply-3", 15*time.Second)
+	waitRuntimeSessionIdle(t, runtime, key, 15*time.Second)
+
+	managed := runtime.lookupSession(key)
+	if managed == nil {
+		t.Fatal("runtime has no managed session")
+	}
+	before := managed.actor.SessionID()
+	if _, err := io.WriteString(writer, "/compact\n"); err != nil {
+		t.Fatalf("write /compact: %v", err)
+	}
+	waitForOutput(t, &out, "compacted: session ", 30*time.Second)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && managed.actor.SessionID() == before {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if managed.actor.SessionID() == before {
+		t.Fatalf("session id stayed %q after /compact", before)
+	}
+	if _, err := io.WriteString(writer, "/exit\n"); err != nil {
+		t.Fatalf("write /exit: %v", err)
+	}
+	if outcome := waitAttach(t, done); outcome.err != nil {
+		t.Fatalf("Attach() error = %v", outcome.err)
+	}
+}
+
+// TestAttachDegradedRejectsControlPlaneCommands keeps the pre-control-plane
+// protocol path unchanged: attach rejects /compact, /skills and /memory
+// client-side and never reaches the provider.
+func TestAttachDegradedRejectsControlPlaneCommands(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeChatConfig(t, home, fake.URL)
+
+	runtime := openTestRuntime(t, home)
+	api, err := localapi.NewServer(localapi.Options{
+		Runtime: runtime,
+		Token:   "test-token",
+		Version: "test",
+		Logger:  runtime.Logger(),
+	})
+	if err != nil {
+		t.Fatalf("localapi.NewServer() error = %v", err)
+	}
+	server := httptest.NewServer(api.Handler())
+	t.Cleanup(server.Close)
+
+	key := "cli:local:degraded"
+	input, writer := io.Pipe()
+	var out, errOut syncBuffer
+	done := startAttachTCP(t, home, server.URL, "test-token", key, input, &out, &errOut)
+	t.Cleanup(func() { _ = writer.Close() })
+	waitForOutput(t, &out, "Type /help for commands", 10*time.Second)
+
+	for _, name := range []string{"compact", "skills", "memory"} {
+		if _, err := fmt.Fprintf(writer, "/%s\n", name); err != nil {
+			t.Fatalf("write /%s: %v", name, err)
+		}
+		waitForOutput(t, &errOut, fmt.Sprintf("error: /%s is not available in attach mode", name),
+			10*time.Second)
+	}
+	if _, err := io.WriteString(writer, "/help\n"); err != nil {
+		t.Fatalf("write /help: %v", err)
+	}
+	waitForOutput(t, &out, "require the gateway control plane", 10*time.Second)
+	if _, err := io.WriteString(writer, "/exit\n"); err != nil {
+		t.Fatalf("write /exit: %v", err)
+	}
+	if outcome := waitAttach(t, done); outcome.err != nil {
+		t.Fatalf("Attach() error = %v", outcome.err)
+	}
+	if captured := fake.captured(); len(captured) != 0 {
+		t.Errorf("degraded commands reached the provider: %d request(s)", len(captured))
 	}
 }

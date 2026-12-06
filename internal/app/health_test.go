@@ -329,7 +329,7 @@ func TestQueueHealthThresholds(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			status, notes := queueHealth(test.stats, now, test.delivery)
+			status, notes := queueHealth(test.stats, now, test.delivery, queueThresholds{})
 			if status != test.want {
 				t.Fatalf("status = %q, want %q (notes=%v)", status, test.want, notes)
 			}

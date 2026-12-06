@@ -41,7 +41,8 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 	if runtime == nil || runtime.store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, op, "runtime is not open")
 	}
-	coordinator, err := newGatewayRecoveryCoordinator(runtime.store, runtime.Logger())
+	coordinator, err := newGatewayRecoveryCoordinator(
+		runtime.store, runtime.controlPlaneLimits().retention, runtime.Logger())
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +131,9 @@ func stopGatewayRecovery(recovery *gatewayRecoveryRuntime) error {
 // newGatewayRecoveryCoordinator assembles the store, managers and reconcilers.
 // The subagent notice reconciler is the only automatic inbox reconciliation:
 // other unknown rows cannot be proven finished without re-executing a turn.
-func newGatewayRecoveryCoordinator(store *sqlite.Store, logger *slog.Logger) (*gateway.RecoveryCoordinator, error) {
+func newGatewayRecoveryCoordinator(store *sqlite.Store, retention gateway.RetentionPolicy,
+	logger *slog.Logger,
+) (*gateway.RecoveryCoordinator, error) {
 	const op = "app.gateway_recovery"
 	if store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, op, "store is nil")
@@ -151,6 +154,7 @@ func newGatewayRecoveryCoordinator(store *sqlite.Store, logger *slog.Logger) (*g
 		Inbox:           inbox,
 		InboxReconciler: subagentNoticeReconciler{store: store},
 		OutboxReplayer:  outbox,
+		Retention:       retention,
 		Logger:          logger,
 	})
 	if err != nil {

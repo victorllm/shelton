@@ -848,6 +848,20 @@ func TestCommandServiceHelpText(t *testing.T) {
 			t.Errorf("help text missing %q:\n%s", want, help)
 		}
 	}
+	if strings.Contains(help, "\n\n") {
+		t.Errorf("help text without a suffix has a trailing block:\n%s", help)
+	}
+}
+
+func TestCommandServiceHelpSuffix(t *testing.T) {
+	service := newTestCommandService(t, CommandServiceOptions{
+		HelpSuffix: "/model and /resume are only available in standalone chat.",
+	})
+	help := service.HelpText()
+	if !strings.HasSuffix(help,
+		"\n\n/model and /resume are only available in standalone chat.") {
+		t.Errorf("help suffix missing or misplaced:\n%s", help)
+	}
 }
 
 type fakeInboundLimiter struct {

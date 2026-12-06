@@ -69,7 +69,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.tools", err,
 			"workspace %q", toolsConfig.workspace)
 	}
-	environment, containerBackend, err := newExecutionEnvironment(ctx, cfg, workspace)
+	environment, containerBackend, err := newExecutionEnvironment(ctx, cfg, paths, workspace)
 	if err != nil {
 		return nil, err
 	}

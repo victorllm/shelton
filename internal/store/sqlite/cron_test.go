@@ -377,6 +377,88 @@ func TestRecoverableCronRuns(t *testing.T) {
 	}
 }
 
+func TestPruneCronRunsKeepsRunningAndLatestResult(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	mustCreateCronJob(t, store, cronTestJob("job-1", "one", testBaseTime))
+	mustCreateCronJob(t, store, cronTestJob("job-2", "two", testBaseTime))
+
+	claim := func(jobID, runID string, expectedNext, next, started time.Time, status model.CronRunStatus) {
+		t.Helper()
+		run := model.CronRun{ID: runID, JobID: jobID, StartedAt: started, Status: status}
+		claimed, err := store.ClaimCronRun(ctx, jobID, expectedNext, next, run)
+		if err != nil || !claimed {
+			t.Fatalf("claim %s = %v, %v", runID, claimed, err)
+		}
+	}
+	finish := func(runID string, status model.CronRunStatus, ended time.Time) {
+		t.Helper()
+		updated, err := store.FinishCronRun(ctx, runID, status, "out", "", "sess", ended)
+		if err != nil || !updated {
+			t.Fatalf("finish %s = %v, %v", runID, updated, err)
+		}
+	}
+
+	// job-1: two old terminal runs, one old running run, and a recent result.
+	claim("job-1", "run-4", testBaseTime, testBaseTime.Add(time.Minute),
+		testBaseTime.AddDate(0, 0, -1), model.CronRunRunning)
+	claim("job-1", "run-2", testBaseTime.Add(time.Minute), testBaseTime.Add(2*time.Minute),
+		testBaseTime.AddDate(0, 0, -9), model.CronRunRunning)
+	claim("job-1", "run-1", testBaseTime.Add(2*time.Minute), testBaseTime.Add(3*time.Minute),
+		testBaseTime.AddDate(0, 0, -10), model.CronRunRunning)
+	claim("job-1", "run-3", testBaseTime.Add(3*time.Minute), testBaseTime.Add(4*time.Minute),
+		testBaseTime.AddDate(0, 0, -11), model.CronRunRunning)
+	finish("run-4", model.CronRunSuccess, testBaseTime.AddDate(0, 0, -1))
+	finish("run-2", model.CronRunSuccess, testBaseTime.AddDate(0, 0, -9))
+	finish("run-1", model.CronRunSuccess, testBaseTime.AddDate(0, 0, -10))
+
+	// job-2: a missed tick without ended_at is older than the kept latest
+	// result, so only the missed tick is eligible.
+	claim("job-2", "run-6", testBaseTime, testBaseTime.Add(time.Minute),
+		testBaseTime.AddDate(0, 0, -9), model.CronRunMissed)
+	claim("job-2", "run-5", testBaseTime.Add(time.Minute), testBaseTime.Add(2*time.Minute),
+		testBaseTime.AddDate(0, 0, -8), model.CronRunRunning)
+	finish("run-5", model.CronRunSuccess, testBaseTime.AddDate(0, 0, -8))
+
+	cutoff := testBaseTime.AddDate(0, 0, -5)
+	total := 0
+	for {
+		deleted, err := store.PruneCronRuns(ctx, cutoff, 1)
+		if err != nil {
+			t.Fatalf("PruneCronRuns() error = %v", err)
+		}
+		total += deleted
+		if deleted == 0 {
+			break
+		}
+	}
+	if total != 3 {
+		t.Fatalf("pruned %d runs, want 3", total)
+	}
+
+	runs, err := store.CronRuns(ctx, "job-1", 10)
+	if err != nil {
+		t.Fatalf("CronRuns(job-1) error = %v", err)
+	}
+	if len(runs) != 2 || runs[0].ID != "run-4" || runs[1].ID != "run-3" {
+		t.Fatalf("job-1 runs = %+v, want run-4 and running run-3", runs)
+	}
+	runs, err = store.CronRuns(ctx, "job-2", 10)
+	if err != nil {
+		t.Fatalf("CronRuns(job-2) error = %v", err)
+	}
+	if len(runs) != 1 || runs[0].ID != "run-5" {
+		t.Fatalf("job-2 runs = %+v, want latest result run-5", runs)
+	}
+	if _, err := store.GetCronJob(ctx, "job-1"); err != nil {
+		t.Fatalf("cron job was removed: %v", err)
+	}
+
+	if _, err := store.PruneCronRuns(ctx, time.Time{}, 10); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("zero cutoff error = %v, want invalid input", err)
+	}
+}
+
 func TestDeleteCronJobRetainsRuns(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

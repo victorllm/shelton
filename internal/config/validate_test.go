@@ -34,6 +34,25 @@ func TestValidateDefaults(t *testing.T) {
 		t.Errorf("session cache defaults = %d/%d, want 128/2700",
 			cfg.Server.SessionCacheSize, cfg.Server.SessionIdleTimeoutSeconds)
 	}
+	if cfg.Logging.AuditRetentionDays != 30 {
+		t.Errorf("logging.audit_retention_days default = %d, want 30", cfg.Logging.AuditRetentionDays)
+	}
+	if cfg.Cron.RunRetentionDays != 90 {
+		t.Errorf("cron.run_retention_days default = %d, want 90", cfg.Cron.RunRetentionDays)
+	}
+	if cfg.Context.ArtifactTTLDays != 30 {
+		t.Errorf("context.artifact_ttl_days default = %d, want 30", cfg.Context.ArtifactTTLDays)
+	}
+}
+
+func TestValidateRetentionZeroSelectsDefaults(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Logging.AuditRetentionDays = 0
+	cfg.Cron.RunRetentionDays = 0
+	cfg.Context.ArtifactTTLDays = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() with zero retention values: %v", err)
+	}
 }
 
 func TestValidateWorkspaceRoots(t *testing.T) {
@@ -55,6 +74,56 @@ func TestValidateSSHBackend(t *testing.T) {
 	cfg.Terminal.SSH.KnownHosts = "~/.ssh/known_hosts"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidateControlPlaneLimits(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Gateway.ControlPlane.Limits = ControlPlaneLimits{
+		PrincipalPerMinute:          30,
+		ChannelPerMinute:            60,
+		LimiterMaxKeys:              500,
+		InboxCapacity:               2_000,
+		OutboxCapacity:              3_000,
+		BacklogWarn:                 1_500,
+		OldestPendingWarnSeconds:    120,
+		InboxTerminalRetentionDays:  3,
+		InboxUnknownRetentionDays:   14,
+		OutboxSentRetentionDays:     5,
+		OutboxTerminalRetentionDays: 21,
+		EventRetentionDays:          10,
+		EventMaxRows:                50_000,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with explicit limits: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*ControlPlaneLimits)
+	}{
+		{"principal_per_minute", func(l *ControlPlaneLimits) { l.PrincipalPerMinute = -1 }},
+		{"channel_per_minute", func(l *ControlPlaneLimits) { l.ChannelPerMinute = 10_001 }},
+		{"limiter_max_keys", func(l *ControlPlaneLimits) { l.LimiterMaxKeys = -1 }},
+		{"inbox_capacity", func(l *ControlPlaneLimits) { l.InboxCapacity = 200_001 }},
+		{"outbox_capacity", func(l *ControlPlaneLimits) { l.OutboxCapacity = -1 }},
+		{"backlog_warn", func(l *ControlPlaneLimits) { l.BacklogWarn = 200_001 }},
+		{"oldest_pending_warn_seconds", func(l *ControlPlaneLimits) { l.OldestPendingWarnSeconds = 86_401 }},
+		{"inbox_terminal_retention_days", func(l *ControlPlaneLimits) { l.InboxTerminalRetentionDays = -1 }},
+		{"inbox_unknown_retention_days", func(l *ControlPlaneLimits) { l.InboxUnknownRetentionDays = 3_651 }},
+		{"outbox_sent_retention_days", func(l *ControlPlaneLimits) { l.OutboxSentRetentionDays = -1 }},
+		{"outbox_terminal_retention_days", func(l *ControlPlaneLimits) { l.OutboxTerminalRetentionDays = 3_651 }},
+		{"event_retention_days", func(l *ControlPlaneLimits) { l.EventRetentionDays = -1 }},
+		{"event_max_rows", func(l *ControlPlaneLimits) { l.EventMaxRows = 1_000_001 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			tc.edit(&cfg.Gateway.ControlPlane.Limits)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), "gateway.control_plane.limits."+tc.name) {
+				t.Fatalf("Validate error = %v, want %s problem", err, tc.name)
+			}
+		})
 	}
 }
 
@@ -207,6 +276,18 @@ func TestValidationErrors(t *testing.T) {
 		}},
 		{"logging level", "logging.level", func(c *Config) { c.Logging.Level = "verbose" }},
 		{"logging format", "logging.format", func(c *Config) { c.Logging.Format = "xml" }},
+		{"audit retention negative", "logging.audit_retention_days", func(c *Config) {
+			c.Logging.AuditRetentionDays = -1
+		}},
+		{"audit retention too large", "logging.audit_retention_days", func(c *Config) {
+			c.Logging.AuditRetentionDays = 3651
+		}},
+		{"cron run retention negative", "cron.run_retention_days", func(c *Config) {
+			c.Cron.RunRetentionDays = -1
+		}},
+		{"cron run retention too large", "cron.run_retention_days", func(c *Config) {
+			c.Cron.RunRetentionDays = 3651
+		}},
 		{"provider type", "providers.bad.type", func(c *Config) {
 			c.Providers["bad"] = ProviderConfig{Type: "unknown"}
 		}},

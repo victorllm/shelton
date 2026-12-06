@@ -21,6 +21,9 @@ const (
 	EventApprovalRequested EventType = "approval.requested"
 	EventApprovalResolved  EventType = "approval.resolved"
 	EventContextCompressed EventType = "context.compressed"
+	EventBudgetWarning     EventType = "budget.warning"
+	EventBudgetExceeded    EventType = "budget.exceeded"
+	EventBudgetCostUnknown EventType = "budget.cost_unknown"
 	EventTurnFinished      EventType = "turn.finished"
 	EventSessionError      EventType = "session.error"
 )

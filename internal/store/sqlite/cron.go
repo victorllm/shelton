@@ -381,6 +381,51 @@ func (s *Store) CronRuns(ctx context.Context, jobID string, limit int) ([]model.
 	return runs, nil
 }
 
+// PruneCronRuns deletes at most limit terminal runs whose end time (or start
+// time for runs that never recorded an end, such as missed ticks) is before
+// cutoff. Each job's most recent terminal run is always kept, so pruning never
+// empties a job's result history. Running rows are never deleted.
+func (s *Store) PruneCronRuns(ctx context.Context, cutoff time.Time, limit int) (int, error) {
+	if cutoff.IsZero() {
+		return 0, model.NewError(model.CodeInvalidInput, "store.prune_cron_runs", "cutoff is zero")
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	var deleted int64
+	err := s.withWriteTx(ctx, "store.prune_cron_runs", func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM cron_runs
+			WHERE id IN (
+				SELECT run.id FROM cron_runs run
+				WHERE run.status <> ?
+				  AND COALESCE(run.ended_at, run.started_at) < ?
+				  AND run.id <> (
+					SELECT latest.id FROM cron_runs latest
+					WHERE latest.job_id = run.job_id AND latest.status <> ?
+					ORDER BY latest.started_at DESC, latest.id DESC
+					LIMIT 1
+				  )
+				ORDER BY run.started_at ASC, run.id ASC
+				LIMIT ?
+			)`,
+			string(model.CronRunRunning), cutoff.UTC().Unix(),
+			string(model.CronRunRunning), limit)
+		if err != nil {
+			return classifyError("store.prune_cron_runs", err)
+		}
+		deleted, err = result.RowsAffected()
+		if err != nil {
+			return classifyError("store.prune_cron_runs", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return int(deleted), nil
+}
+
 // RecoverableCronRuns returns finished execution runs that may still need
 // delivery after a restart. Only success/error/timeout runs are eligible:
 // skipped, missed and interrupted runs never execute and are not delivery

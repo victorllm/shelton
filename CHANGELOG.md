@@ -4,7 +4,110 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.3.0] - 2026-12-06
+
+v1.3 可靠运营：预算硬保护、会话生命周期 CLI、Prometheus 指标与可配置限制、
+保留期与磁盘治理、attach 命令对齐，以及受保护路径配置接线。零迁移，
+schema 仍为 v5。
+
+### Added
+
+- attach 命令对齐（v1.3/M7-05）：`shelton attach` 在控制面开启（默认）时经
+  既有的 `POST /local/sessions/{key}/commands` 支持 `/compact`（仅 idle，
+  压缩后跟随新 session 段并刷新 binding）、只读 `/skills` 与 `/memory`，
+  输出与 standalone chat 一致；复用 `CommandService` 与
+  `CommandResponse.text`，不新增端点或事件，协议不变。`/model`、`/resume`
+  与 `/skills reload` 仍只在 standalone chat 提供，`/help` 会说明差异。
+  客户端仅为 `/compact` 使用 5 分钟超时（摘要模型调用可能超过普通命令的
+  15 秒）。控制面关闭时 attach 保持 v1.0 客户端命令路径，三个命令被本地
+  拒绝并提示需要控制面。零迁移，schema 仍为 v5。
+- 保留期与磁盘治理（v1.3/M7-04）：`context.artifact_ttl_days` 现在生效，
+  `serve`/standalone `chat` 在启动后立即、之后每 6 小时删除 `<home>/artifacts`
+  下 mtime 超窗的普通文件；符号链接、目录与非普通文件跳过，`0` 关闭。新增
+  `logging.audit_retention_days`（默认 30）与 `cron.run_retention_days`
+  （默认 90，`0` 取默认），启动后与每天清理历史 `audit-YYYY-MM-DD.jsonl`
+  （当天文件与其他文件永不删除）以及超过窗口的终态 cron run（每个 job 及
+  其最近一次终态结果保留，`running` 不删除）。清理使用 1000 行有界批次与短
+  事务，失败 best-effort 并写 `retention.prune` 审计（仅计数）；不会删除
+  消息、usage、会话、记忆或 gateway 队列。`shelton doctor` 新增只读
+  `capacity` 检查，报告 DB+WAL、artifacts、审计与 checkpoints 大小及最大
+  子目录，超过 2 GiB 只告警、从不删除。零迁移，schema 仍为 v5。
+- Prometheus 指标（v1.3/M7-03）：Local API 新增 Bearer 认证的
+  `GET /local/metrics`，手写 Prometheus 文本 exposition
+  （`text/plain; version=0.0.4; charset=utf-8`），导出 build/uptime、session
+  LRU、turn 状态、预算、gateway inbox/outbox 状态与最老待处理时长、渠道健康、
+  入站限流拒绝与 cron 任务计数。控制面关闭时省略 gateway 指标，cron 关闭时
+  省略 cron 指标；单个数据源失败只跳过该分组并递增
+  `shelton_metrics_collect_errors_total{source}`，抓取仍返回 200。标签只含
+  固定枚举、渠道名与 build 信息，不含 session key/id、principal、chat id、
+  正文或模型名。抓取为只读、5 秒上限，不创建 session、不写数据库。
+- 可配置 gateway 限制（v1.3/M7-03）：新增
+  `gateway.control_plane.limits`，覆盖入站限流（principal/channel 每分钟、
+  key 上限）、inbox/outbox 容量、`/healthz` 积压阈值与恢复期保留策略；
+  默认值等于 v1.2 的硬编码值，`0` 也取默认，越界值被 `shelton config check`
+  拒绝。回滚到 v1.2 二进制前需删除整个 `limits` 块（v1.2 严格 YAML 会拒绝
+  未知键）。零迁移，schema 仍为 v5。
+- 会话生命周期（v1.3/M7-02）：`shelton session list`（默认 20、上限 200，
+  可按 source 过滤）、`shelton session show <session-id|session-key>` 输出
+  元数据、usage、绑定与压缩/子 Agent 血缘，二者使用只读连接，可在 `serve`
+  运行时执行且不取 profile 锁。`shelton session delete` 以 conversation 为
+  单位在单个事务内级联删除消息、FTS、usage、审批/工具审计、绑定、gateway
+  终态队列与子 Agent 记录，`cron_runs.session_id` 置 NULL 保留历史，保留
+  `gateway_principals`/`gateway_events`；存在活跃子 Agent job 或非终态
+  gateway 队列时整体拒绝。删除需独占 profile 锁、`--yes`，支持 `--dry-run`
+  零写入预览与 `--json`；提交后写一条不含正文的 `session.deleted` 审计行。
+  零迁移，schema 仍为 v5。
+- 预算硬保护（v1.3/M7-01）：`agent.max_tokens_per_turn` 现在按 turn 累计
+  所有模型调用（含压缩摘要）的 input+output token 并硬停止；
+  `agent.max_cost_per_session_usd` 按 conversation（含压缩段，`0` 关闭）
+  累计 `usage_events` 估算成本并在 turn 开始时读取基线。模型调用边界越界
+  时停止后续模型调用与工具执行，落盘确定性预算摘要并以 `budget_exceeded`
+  结束；工具调用越界时写入 assistant tool-call 与全部 `CANCELED` 结果，
+  已生成的最终回答仍正常完成。80% 时每 turn/维度记录一次
+  `budget.warning`，越界记录 `budget.exceeded`，未配置 `model.pricing`
+  时每 turn 记录一次 `budget.cost_unknown`（token 上限仍生效）；
+  `shelton doctor` 对未定价模型给出警告。审计与事件不含 prompt、回复或
+  工具参数正文。零迁移，schema 仍为 v5。
+
+### Security
+
+- 受保护路径配置接线（v1.3/M7-10）：`security.protected_paths` 之前只写入
+  配置与文档，`app.newExecutionEnvironment` 从未把它传给 local/docker 执行
+  环境，文件工具始终使用内置默认列表。现在 local/docker 收到有效保护路径
+  并集：profile/base home、`security.DefaultProtectedPaths()` 与
+  `security.protected_paths`，配置项只增不减；`--home` 指定的 profile home
+  即使未导出 `SHELTON_HOME` 也受保护。SSH 继续使用远端固定列表，不把本地
+  路径映射为远端路径。零迁移，schema 仍为 v5。
+
+### Verification
+
+- `make check`（fmt-check/vet/test/test-race/build）通过；未缓存
+  `go test -race ./...` 通过。
+- `make m7-gate` 通过：真实二进制 + fake provider 覆盖 80% 警告、预算越界
+  终止与工具不执行、子 Agent/cron 预算、`/local/metrics` 认证与格式、
+  session list/dry-run/delete 与 FTS 清理、schema 5；有 `v1.2.2` tag 时再
+  构建 v1.2.2 二进制验证互开、`doctor`、`session search` 与备份/恢复。
+- 15 秒缩放 soak（60 turns/0 失败/WAL 0）、安全语料、`make m6-gate` 回归
+  与 Markdown（64 个文件）链接/围栏检查通过。
+- 真实 Docker/SSH、Telegram/Webhook、macOS/Windows/WSL、干净 VM、systemd
+  reboot、72 小时 soak 与离机加密备份仍为发布日人工门禁。
+
+### Limitations
+
+- 预算检查以模型调用为边界：正在生成的单次回答不会被中途截断，越界后不再
+  发起新的模型调用或执行工具；未配置 `model.pricing` 的模型成本记为 0，
+  成本上限无法触发（token 上限仍生效，并每 turn 记一次
+  `budget.cost_unknown`）。
+- `session delete` 仅离线执行且不可恢复；一次删除一个 conversation，不提供
+  批量/按时间清理。`session search` 仍持有 profile 锁，需先停止 `serve`。
+- `/local/metrics` 是聚合快照：无 histogram/summary，无 session/model 维度，
+  进程重启后计数器清零；指标标签不含 session key/principal/正文。
+- 保留治理只按时间窗口清理，不按总大小触发；`doctor` 的容量报告只告警，
+  从不自动删除用户数据。
+- attach 的 `/compact` 仅 idle；`/model`、`/resume`、`/skills reload` 仍只
+  在 standalone chat 提供。
+- `make m7-gate` 的 v1.2.2 互开检查依赖本地 `v1.2.2` tag；没有该 tag 时
+  报告 skipped，不伪造通过。
 
 ## [1.2.2] - 2026-12-05
 

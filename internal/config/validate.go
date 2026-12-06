@@ -373,6 +373,7 @@ func (c *Config) Validate() error {
 		}
 		addWebhookRouteProblems(c.Gateway.Webhook.Routes, add)
 	}
+	validateControlPlaneLimits(c.Gateway.ControlPlane.Limits, add)
 
 	if c.Cron.MaxParallelJobs <= 0 {
 		add("cron.max_parallel_jobs must be > 0")
@@ -382,6 +383,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Cron.CatchUpGraceSeconds < 0 {
 		add("cron.catch_up_grace_seconds must be >= 0")
+	}
+	if c.Cron.RunRetentionDays < 0 || c.Cron.RunRetentionDays > 3650 {
+		add("cron.run_retention_days must be between 0 and 3650 (0 selects the default)")
 	}
 
 	if c.Delegation.MaxConcurrentChildren <= 0 {
@@ -429,6 +433,9 @@ func (c *Config) Validate() error {
 	}
 	if !logFormats[c.Logging.Format] {
 		add("logging.format must be text or json")
+	}
+	if c.Logging.AuditRetentionDays < 0 || c.Logging.AuditRetentionDays > 3650 {
+		add("logging.audit_retention_days must be between 0 and 3650 (0 selects the default)")
 	}
 
 	if len(problems) == 0 {
@@ -599,6 +606,33 @@ func validRouteText(value string, limit int) bool {
 		return false
 	}
 	return strings.IndexFunc(value, func(r rune) bool { return r < ' ' || r == 0x7f }) < 0
+}
+
+// validateControlPlaneLimits enforces the §28.5 ranges. Zero keeps meaning
+// "use the documented default", so only explicit values are range-checked.
+func validateControlPlaneLimits(limits ControlPlaneLimits, add func(string, ...any)) {
+	check := func(name string, value, min, max int) {
+		if value == 0 {
+			return
+		}
+		if value < min || value > max {
+			add("gateway.control_plane.limits.%s must be 0 (default) or between %d and %d",
+				name, min, max)
+		}
+	}
+	check("principal_per_minute", limits.PrincipalPerMinute, 1, 10_000)
+	check("channel_per_minute", limits.ChannelPerMinute, 1, 10_000)
+	check("limiter_max_keys", limits.LimiterMaxKeys, 1, 1_000_000)
+	check("inbox_capacity", limits.InboxCapacity, 1, 200_000)
+	check("outbox_capacity", limits.OutboxCapacity, 1, 200_000)
+	check("backlog_warn", limits.BacklogWarn, 1, 200_000)
+	check("oldest_pending_warn_seconds", limits.OldestPendingWarnSeconds, 1, 86_400)
+	check("inbox_terminal_retention_days", limits.InboxTerminalRetentionDays, 1, 3_650)
+	check("inbox_unknown_retention_days", limits.InboxUnknownRetentionDays, 1, 3_650)
+	check("outbox_sent_retention_days", limits.OutboxSentRetentionDays, 1, 3_650)
+	check("outbox_terminal_retention_days", limits.OutboxTerminalRetentionDays, 1, 3_650)
+	check("event_retention_days", limits.EventRetentionDays, 1, 3_650)
+	check("event_max_rows", limits.EventMaxRows, 1, 1_000_000)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

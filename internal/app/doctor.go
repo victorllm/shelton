@@ -3,15 +3,19 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
 	"shelton/internal/config"
 	"shelton/internal/model"
+	"shelton/internal/observability"
 	"shelton/internal/provider"
 	"shelton/internal/provider/factory"
 	"shelton/internal/store/sqlite"
@@ -27,6 +31,13 @@ const (
 	doctorDiskErrorBytes = 100 << 20
 	// doctorDiskWarnBytes is the free-space level that produces a warning.
 	doctorDiskWarnBytes = 1 << 30
+	// doctorCapacityWarnBytes is the total managed-data size (SQLite + WAL,
+	// artifacts, audit files and checkpoints) above which doctor warns. The
+	// report is read-only; nothing is deleted.
+	doctorCapacityWarnBytes int64 = 2 << 30
+	// doctorCapacityMaxEntries bounds the capacity walk so a large checkpoint
+	// tree cannot stall doctor indefinitely.
+	doctorCapacityMaxEntries = 200000
 )
 
 // Doctor status values.
@@ -46,6 +57,9 @@ type DoctorOptions struct {
 	// diskFree overrides the filesystem free-space probe. Tests use it to
 	// exercise warning/error thresholds without filling a real disk.
 	diskFree func(string) (int64, error)
+	// capacityWarnBytes overrides the managed-data warning threshold for
+	// tests; zero uses doctorCapacityWarnBytes.
+	capacityWarnBytes int64
 }
 
 // DoctorCheck is one diagnostic result.
@@ -106,16 +120,23 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		ConfigFile: options.ConfigFile,
 	})
 	loadDone = true
+	configValid := false
 	if loadErr != nil {
 		add("config", DoctorError, loadErr.Error())
 	} else if validateErr := res.Config.Validate(); validateErr != nil {
 		add("config", DoctorError, validateErr.Error())
-	} else if warnings := res.AllWarnings(); len(warnings) > 0 {
-		add("config", DoctorWarn, strings.Join(warnings, "; "))
-	} else if !res.ConfigExists {
-		add("config", DoctorWarn, "config.yaml not found; built-in defaults are in use")
 	} else {
-		add("config", DoctorOK, "config.yaml valid")
+		configValid = true
+		if warnings := res.AllWarnings(); len(warnings) > 0 {
+			add("config", DoctorWarn, strings.Join(warnings, "; "))
+		} else if !res.ConfigExists {
+			add("config", DoctorWarn, "config.yaml not found; built-in defaults are in use")
+		} else {
+			add("config", DoctorOK, "config.yaml valid")
+		}
+	}
+	if configValid {
+		checkBudgetPricing(res.Config, add)
 	}
 
 	checkSecretFile(paths, add)
@@ -126,6 +147,12 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 	}
 	checkLock(paths, add)
 	checkDisk(paths, add, options.diskFree)
+	auditFile := filepath.Join(paths.LogsDir(), "audit.jsonl")
+	if configValid && res != nil && res.Config != nil &&
+		strings.TrimSpace(res.Config.Logging.AuditFile) != "" {
+		auditFile = res.Config.Logging.AuditFile
+	}
+	checkCapacity(ctx, paths, auditFile, add, options.capacityWarnBytes)
 
 	if options.Connectivity {
 		if !loadDone || loadErr != nil || res == nil || res.Config == nil {
@@ -137,6 +164,84 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		add("provider", DoctorSkip, "use --connectivity to probe the default model")
 	}
 	return report, nil
+}
+
+// checkBudgetPricing warns when the cost budget is enabled but a configured
+// model has no pricing. EstimateCost returns zero for unpriced models, so the
+// cost cap cannot trigger for them; the token cap still applies. This is a
+// configuration heuristic: it compares the last path segment of each model
+// spec and pricing key rather than resolving aliases.
+func checkBudgetPricing(cfg *config.Config, add func(string, string, string)) {
+	if cfg.Agent.MaxCostPerSessionUSD <= 0 {
+		add("budget", DoctorSkip, "cost budget disabled (agent.max_cost_per_session_usd=0)")
+		return
+	}
+	specs := make([]string, 0, 4+len(cfg.Model.Fallbacks)+len(cfg.Auxiliary))
+	if spec := strings.TrimSpace(cfg.Model.Default); spec != "" {
+		specs = append(specs, spec)
+	}
+	specs = append(specs, cfg.Model.Fallbacks...)
+	for _, name := range sortedAuxiliaryNames(cfg.Auxiliary) {
+		aux := cfg.Auxiliary[name]
+		if spec, ok := factory.AuxiliarySpec(aux); ok {
+			specs = append(specs, spec)
+		}
+		specs = append(specs, aux.Fallbacks...)
+	}
+	seen := make(map[string]bool, len(specs))
+	missing := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		spec = strings.TrimSpace(spec)
+		if spec == "" || seen[spec] {
+			continue
+		}
+		seen[spec] = true
+		if !pricingCovers(cfg.Model.Pricing, spec) {
+			missing = append(missing, spec)
+		}
+	}
+	if len(missing) == 0 {
+		add("budget", DoctorOK,
+			fmt.Sprintf("cost budget of $%.2f is enabled and configured models have pricing",
+				cfg.Agent.MaxCostPerSessionUSD))
+		return
+	}
+	add("budget", DoctorWarn,
+		"cost budget enabled but these models have no pricing, so it cannot trigger for them: "+
+			strings.Join(missing, ", "))
+}
+
+func sortedAuxiliaryNames(auxiliary map[string]config.AuxModelConfig) []string {
+	names := make([]string, 0, len(auxiliary))
+	for name := range auxiliary {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// pricingCovers reports whether any pricing key names the same model. A key
+// may be a bare model id, "provider/model", or an alias that resolves to the
+// model; matching the last segment covers all three without a router.
+func pricingCovers(pricing map[string]config.ModelPricing, spec string) bool {
+	modelID := spec
+	if index := strings.LastIndex(spec, "/"); index >= 0 {
+		modelID = spec[index+1:]
+	}
+	for key := range pricing {
+		key = strings.TrimSpace(key)
+		if key == spec {
+			return true
+		}
+		keyModel := key
+		if index := strings.LastIndex(key, "/"); index >= 0 {
+			keyModel = key[index+1:]
+		}
+		if keyModel != "" && keyModel == modelID {
+			return true
+		}
+	}
+	return false
 }
 
 // checkProfileDir verifies the profile home exists and is not readable by
@@ -293,6 +398,177 @@ func checkDisk(paths config.Paths, add func(string, string, string),
 	default:
 		add("disk", DoctorOK, humanBytes(free)+" free")
 	}
+}
+
+// capacityUsage summarizes one managed directory tree. largest is the size of
+// the biggest immediate subdirectory (for example one checkpoint workspace).
+type capacityUsage struct {
+	total     int64
+	largest   int64
+	truncated bool
+}
+
+// checkCapacity reports the disk footprint of the profile's managed data. It
+// is read-only and never deletes; crossing the threshold only produces a
+// warning so an operator can decide what to prune.
+func checkCapacity(ctx context.Context, paths config.Paths, auditFile string,
+	add func(string, string, string), warnBytes int64) {
+	if warnBytes <= 0 {
+		warnBytes = doctorCapacityWarnBytes
+	}
+	dbBytes := regularFileSize(paths.StateDB()) +
+		regularFileSize(paths.StateDB()+"-wal") +
+		regularFileSize(paths.StateDB()+"-shm")
+	artifacts, artifactsErr := measureTree(ctx, paths.ArtifactsDir())
+	checkpoints, checkpointsErr := measureTree(ctx, paths.CheckpointDir())
+	auditBytes, auditErr := auditFilesSize(auditFile)
+	total := dbBytes + artifacts.total + checkpoints.total + auditBytes
+
+	parts := []string{
+		"db " + humanBytes(dbBytes),
+		"artifacts " + humanBytes(artifacts.total),
+		"audit " + humanBytes(auditBytes),
+		"checkpoints " + humanBytes(checkpoints.total),
+		"total " + humanBytes(total),
+	}
+	if artifacts.largest > 0 {
+		parts[1] += fmt.Sprintf(" (largest dir %s)", humanBytes(artifacts.largest))
+	}
+	if checkpoints.largest > 0 {
+		parts[3] += fmt.Sprintf(" (largest dir %s)", humanBytes(checkpoints.largest))
+	}
+	detail := strings.Join(parts, "; ")
+
+	status := DoctorOK
+	if total > warnBytes {
+		status = DoctorWarn
+		detail += fmt.Sprintf("; exceeds warning threshold %s", humanBytes(warnBytes))
+	}
+	scanErr := errors.Join(artifactsErr, checkpointsErr, auditErr)
+	if scanErr != nil {
+		status = DoctorWarn
+		detail += "; scan incomplete: " + scanErr.Error()
+	}
+	if artifacts.truncated || checkpoints.truncated {
+		detail += fmt.Sprintf("; scan stopped after %d entries", doctorCapacityMaxEntries)
+	}
+	add("capacity", status, detail)
+}
+
+// measureTree sums regular files under root and tracks the largest immediate
+// subdirectory. Symbolic links and non-regular files are skipped.
+func measureTree(ctx context.Context, root string) (capacityUsage, error) {
+	var usage capacityUsage
+	info, err := os.Lstat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return usage, nil
+		}
+		return usage, err
+	}
+	if !info.IsDir() {
+		return usage, fmt.Errorf("%s is not a directory", root)
+	}
+	perDir := make(map[string]int64)
+	entries := 0
+	var firstErr error
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if walkErr != nil {
+			if firstErr == nil {
+				firstErr = walkErr
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		entries++
+		if entries > doctorCapacityMaxEntries {
+			usage.truncated = true
+			return fs.SkipAll
+		}
+		entryInfo, err := entry.Info()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return nil
+		}
+		if !entryInfo.Mode().IsRegular() {
+			return nil
+		}
+		usage.total += entryInfo.Size()
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		top := "."
+		if index := strings.IndexRune(rel, filepath.Separator); index >= 0 {
+			top = rel[:index]
+		}
+		perDir[top] += entryInfo.Size()
+		return nil
+	})
+	for _, size := range perDir {
+		if size > usage.largest {
+			usage.largest = size
+		}
+	}
+	if walkErr != nil {
+		return usage, walkErr
+	}
+	return usage, firstErr
+}
+
+// regularFileSize returns a file's size when it is a regular file and zero
+// otherwise (including missing paths and symbolic links).
+func regularFileSize(path string) int64 {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	return info.Size()
+}
+
+// auditFilesSize sums the daily audit files that the writer owns, matching the
+// same <prefix>-YYYY-MM-DD.jsonl shape used by observability.PruneAuditLogs.
+func auditFilesSize(auditFile string) (int64, error) {
+	if strings.TrimSpace(auditFile) == "" {
+		return 0, nil
+	}
+	dir, prefix, err := observability.AuditBase(auditFile)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var total int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix+"-") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return total, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		total += info.Size()
+	}
+	return total, nil
 }
 
 // checkProviderConnectivity performs one tiny non-streamed request against the

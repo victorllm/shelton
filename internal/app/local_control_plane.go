@@ -83,7 +83,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		return nil, gatewayToModelError("app.local_command", err)
 	}
 
-	limiter, err := gateway.NewInboundRateLimiter(gateway.InboundRateLimiterOptions{})
+	limits := runtime.controlPlaneLimits()
+	limiter, err := gateway.NewInboundRateLimiter(limits.limiterOptions())
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
 	}
@@ -98,16 +99,21 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 	plane.gate = &runtimeApprovalGate{runtime: runtime}
 	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
 		Handlers: map[command.Name]gateway.CommandHandler{
-			command.NameNew:    gateway.CommandHandlerFunc(plane.handleNew),
-			command.NameStop:   gateway.CommandHandlerFunc(plane.handleStop),
-			command.NameStatus: gateway.CommandHandlerFunc(plane.handleStatus),
-			command.NameQueue:  gateway.CommandHandlerFunc(plane.handleQueue),
+			command.NameNew:     gateway.CommandHandlerFunc(plane.handleNew),
+			command.NameStop:    gateway.CommandHandlerFunc(plane.handleStop),
+			command.NameStatus:  gateway.CommandHandlerFunc(plane.handleStatus),
+			command.NameQueue:   gateway.CommandHandlerFunc(plane.handleQueue),
+			command.NameCompact: gateway.CommandHandlerFunc(plane.handleCompact),
+			command.NameSkills:  gateway.CommandHandlerFunc(plane.handleSkills),
+			command.NameMemory:  gateway.CommandHandlerFunc(plane.handleMemory),
 		},
 		Skills:    localSkillExpander{runtime: runtime},
 		Approvals: plane.gate,
 		State:     localCommandState{runtime: runtime},
 		Limiter:   limiter,
 		Audit:     runtime.audit,
+		HelpSuffix: "/model, /resume and /skills reload are only available in " +
+			"standalone chat.",
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
@@ -289,6 +295,65 @@ func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.Com
 		effect.sessionID = managed.actor.SessionID()
 	}
 	return fmt.Sprintf("queued (%d pending)", managed.actor.Pending()), nil
+}
+
+// handleCompact runs manual compaction through the live Actor, so idle-only
+// policy and mailbox serialisation match every other entry point. The Actor
+// owns the active segment; CompactSession redirects the binding, and the
+// response carries the new session id back to the client.
+func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 0 {
+		return "usage: /compact", nil
+	}
+	managed, err := p.runtime.session(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	result, err := managed.actor.Compact(ctx)
+	if err != nil {
+		return "", err
+	}
+	// Grants made for the previous segment do not carry into the new one.
+	if result.PreviousSessionID != "" && result.PreviousSessionID != result.SessionID {
+		p.runtime.approvals.ClearSession(result.PreviousSessionID)
+	}
+	if effect := effectFromContext(ctx); effect != nil {
+		effect.sessionID = managed.actor.SessionID()
+	}
+	text, note := compactSummaryText(result)
+	if note != "" {
+		text += "\n" + note
+	}
+	return text, nil
+}
+
+// handleSkills returns the frozen-snapshot skill index. Reload is deliberately
+// rejected: rebuilding a prompt snapshot has no control-plane event and stays
+// a standalone-chat operation.
+func (p *localCommandPlane) handleSkills(ctx context.Context, _ gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", model.WrapError(model.CodeCanceled, "app.local_command.skills", err)
+	}
+	if len(invocation.Args) > 0 {
+		if len(invocation.Args) == 1 && strings.EqualFold(invocation.Args[0], "reload") {
+			return "/skills reload is only available in standalone chat.", nil
+		}
+		return "usage: /skills", nil
+	}
+	return skillsListText(p.runtime.skills)
+}
+
+// handleMemory returns the current MEMORY.md/USER.md usage and entries. It is
+// read-only and, like standalone chat, ignores arguments.
+func (p *localCommandPlane) handleMemory(ctx context.Context, _ gateway.CommandRequest, _ command.Invocation) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", model.WrapError(model.CodeCanceled, "app.local_command.memory", err)
+	}
+	text, _, err := memorySummaryText(p.runtime.memories)
+	if err != nil {
+		return "", err
+	}
+	return text, nil
 }
 
 // localSkillExpander resolves /<skill> for the command service.

@@ -13,8 +13,10 @@ JSONL + SQLite 审计、`/healthz` 健康检查，以及 `shelton doctor` 离线
 - 工具调用与审批同时写入 SQLite（`tool_audit`、`approvals`）和每日 JSONL 审计
   （`logs/audit-YYYY-MM-DD.jsonl`）；参数与命令只保存脱敏、截断摘要。
 - `/healthz` 返回运行时、数据库、profile 锁、gateway、cron 状态；不需要 token。
-- `shelton doctor` 检查配置、权限、数据库完整性、迁移、锁、磁盘和可选 provider
-  连通性；不启动运行时。
+- v1.3 起 `GET /local/metrics` 以 Prometheus 文本导出运行时、session LRU、
+  turn/预算、gateway 队列/渠道/限流与 cron 计数；Bearer 认证、只读、5 秒超时。
+- `shelton doctor` 检查配置、权限、数据库完整性、迁移、锁、磁盘、托管数据容量和
+  可选 provider 连通性；不启动运行时。
 
 ## 2. `shelton usage`
 
@@ -92,6 +94,10 @@ tokens、成本、延迟和 UTC 时间。压缩摘要调用同样记录，因此
 - `detail` 会再次脱敏并截至 2000 rune；命令/参数原文不会写入。
 - 写入是 best-effort：失败只记 warn，不阻塞 turn；磁盘满时可能丢失审计行，需通过
   监控日志或 doctor 的磁盘检查发现。
+- v1.3 起 `serve`/`chat` 在启动后与每天按 `logging.audit_retention_days`
+  （默认 30）清理早于窗口的历史每日文件；只匹配 `<前缀>-YYYY-MM-DD.jsonl`，
+  当天文件与目录中其他文件永不删除。清理结果写 `retention.prune` 审计事件
+  （仅计数，不含路径）。
 
 事件类型：
 
@@ -106,6 +112,7 @@ tokens、成本、延迟和 UTC 时间。压缩摘要调用同样记录，因此
 | `cron.run.start` / `cron.run.end` | cron 执行 |
 | `subagent.completed` | 子 Agent 批次完成 |
 | `gateway.denied` | gateway 授权拒绝（不含消息正文） |
+| `retention.prune` | artifacts/审计/cron run 清理（仅计数；无删除时不写） |
 
 ### 4.2 SQLite
 
@@ -154,7 +161,55 @@ curl http://127.0.0.1:8788/healthz
 
 超时为 3 秒，避免数据库卡死拖住探针。
 
-## 6. Gateway 事件游标 (`GET /local/gateway/events`)
+## 6. `/local/metrics`
+
+v1.3 起 Local API 提供 Prometheus 文本格式的只读指标端点。它使用与其余
+`/local/*` 端点相同的 Bearer 认证（复用 `GET /local/metrics`，TCP token 或
+Unix socket）：
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8788/local/metrics
+```
+
+响应 `Content-Type: text/plain; version=0.0.4; charset=utf-8`，手写 exposition，
+不引入第三方依赖。每次抓取最多 5 秒，只读：不创建 session、不触发 turn、不写
+数据库。端点只做聚合查询，指标标签只含固定枚举、渠道名与 build 信息，不含
+session key/id、conversation id、principal id、chat id、消息正文或模型名。
+
+冻结指标集：
+
+| 指标 | 类型 | 标签 | 说明 |
+|---|---|---|---|
+| `shelton_build_info` | gauge | `version`,`commit` | 恒为 1 |
+| `shelton_uptime_seconds` | gauge | — | 进程运行秒数 |
+| `shelton_sessions_active` | gauge | — | 常驻 session actor 数 |
+| `shelton_sessions_over_cap` | gauge | — | 超过 LRU 软上限的数量 |
+| `shelton_sessions_evictions_total` | counter | — | LRU 驱逐次数 |
+| `shelton_turns_total` | counter | `status` | `completed`/`canceled`/`budget_exceeded`/`failed`/`unknown` |
+| `shelton_budget_warnings_total` | counter | — | 80% 预算警告次数 |
+| `shelton_budget_exceeded_total` | counter | — | 预算终止次数 |
+| `shelton_gateway_inbox_messages` | gauge | `status` | 持久 inbox 按状态计数 |
+| `shelton_gateway_outbox_messages` | gauge | `status` | 持久 outbox 按状态计数 |
+| `shelton_gateway_oldest_pending_seconds` | gauge | `queue` | 最老非终态行的年龄 |
+| `shelton_gateway_channels` | gauge | `channel`,`healthy` | 已启用渠道健康，恒为 1 |
+| `shelton_gateway_rate_limited_total` | counter | — | 被入站限流拒绝的消息数 |
+| `shelton_cron_jobs` | gauge | `state` | `active`/`paused` |
+| `shelton_metrics_collect_errors_total` | counter | `source` | `runtime`/`inbox`/`outbox`/`channels`/`cron` |
+
+降级语义：
+
+- `gateway.control_plane.enabled=false` 时不输出任何 `shelton_gateway_*` 指标，
+  也不在 collect-errors 中列出 gateway 来源；`cron.enabled=false` 时同理省略
+  `shelton_cron_jobs`。
+- 单个数据源失败（例如 SQLite 查询错误）只跳过该分组，并递增
+  `shelton_metrics_collect_errors_total{source="..."}`；抓取仍返回 200，使
+  Prometheus 能区分“进程在但数据源坏了”和“进程不在”。
+- 认证失败返回 401，未装配指标（例如测试或旧构造方式）返回 404。
+- 计数器是进程内值，重启后清零；`shelton_turns_*` 只统计常驻 Runtime 的
+  session turn，cron/subagent 的预算计数进入共享 budget 计数器，但它们的 turn
+  状态不进入 `shelton_turns_total`。
+
+## 7. Gateway 事件游标 (`GET /local/gateway/events`)
 
 控制面开启时（`gateway.control_plane.enabled=true`），Local API 提供一个只读的
 `gateway_events` 观测游标，用于运维脚本或客户端追赶事件投影：
@@ -205,7 +260,7 @@ curl -H "Authorization: Bearer $(cat ~/.shelton/run/api.token)" \
 
 Go 客户端可使用 `localapi.Client.GatewayEvents(ctx, key, cursor, limit)`。
 
-## 7. `shelton doctor`
+## 8. `shelton doctor`
 
 ```bash
 shelton doctor
@@ -225,6 +280,7 @@ shelton doctor help
 | `migrations` | schema 版本与内嵌最新版本比较 | 落后为 warn，超前为 error |
 | `lock` | profile 锁是否被活跃运行时持有 | 读不了 lock 为 error；被持有报信息性 `ok`（含 PID/版本） |
 | `disk` | profile 所在文件系统剩余空间 | <1 GiB 为 warn，<100 MiB 为 error |
+| `capacity` | 只读统计 DB+WAL、artifacts、审计与 checkpoints 大小及最大子目录 | 合计 >2 GiB 为 warn；扫描失败/截断为 warn；从不删除 |
 | `provider` | `--connectivity` 时对默认模型发一次极小请求 | 失败为 error；未启用为 skip |
 
 退出码：`0` 无 error（允许 warn/skip），`1` 存在 error 或运行失败，`2` 参数错误。
@@ -233,27 +289,33 @@ doctor 以只读方式打开数据库，不会触发迁移，也不启动运行�
 运行时诊断。锁被持有是正常状态，doctor 只报告占用进程信息。`--connectivity` 会
 消耗少量 token，默认关闭。
 
-## 8. 限制与后续
+## 9. 限制与后续
 
-- `/metrics`（Prometheus）尚未实现（design.md 标记为 P1）。
-- 预算预警与自动停止尚未接入；当前仅记录成本。
+- `/local/metrics` 是聚合快照：没有 histogram/summary，没有按 session/model
+  的维度，也不包含队列最老行的具体时间戳；需要细粒度排查时使用 `usage`、
+  `doctor` 与审计 JSONL。
+- 预算预警与硬停止已在 v1.3/M7-01 接入；语义见
+  `docs/configuration.md` 的 `agent.max_tokens_per_turn` 与
+  `agent.max_cost_per_session_usd`。
 - 成本依赖用户配置的 `model.pricing`，未配置时为 0；缓存 token 的计费规则以
   provider 返回的 input 总数包含缓存为前提，若某些 provider 语义不同，需要调整
   定价配置或后续引入 provider 级计费策略。
-- JSONL 审计目前不自动轮转/压缩/删除；长期运行需外部日志轮转或定期清理。
-- doctor 的磁盘检查在 Windows 上返回 skip；gateway token/凭据有效性检查尚未单独
-  实现（仅检查 `.env` 权限）。
+- JSONL 审计按天自动删除历史文件，但不压缩；窗口内文件不会因大小或总量提前清理。
+- doctor 的磁盘检查在 Windows 上返回 skip；容量扫描最多遍历 200,000 个条目，
+  超出后报告截断；两者都不会自动删除数据。
+- gateway token/凭据有效性检查尚未单独实现（仅检查 `.env` 权限）。
 - `usage` 只按时间/session/model 聚合，没有导出 CSV 或按 conversation 聚合。
 - 审计写入 best-effort，磁盘满或 SQLite 不可写时可能丢失；关键合规场景需配合
   SQLite 备份与外部日志收集。
 
-## 9. 验证
+## 10. 验证
 
 ```bash
-go test ./internal/app -run 'TestUsage|TestDoctor|TestHealth|TestAudit|TestLocalGatewayEvents' -count=1
-go test ./internal/localapi -run 'TestGatewayEvents' -count=1
-go test ./internal/gateway -run 'TestEventCursor' -count=1
-go test ./internal/store/sqlite -run 'TestUsage|TestToolAudit|TestInspect' -count=1
+go test ./internal/app -run 'TestUsage|TestDoctor|TestHealth|TestAudit|TestLocalGatewayEvents|TestMetrics|TestControlPlaneLimits|TestRetention|TestPruneArtifacts' -count=1
+go test ./internal/localapi -run 'TestGatewayEvents|TestMetrics' -count=1
+go test ./internal/gateway -run 'TestEventCursor|TestInboundRateLimiter|TestRecovery' -count=1
+go test ./internal/observability -run 'TestAudit|TestPruneAuditLogs' -count=1
+go test ./internal/store/sqlite -run 'TestUsage|TestToolAudit|TestInspect|TestPruneCronRuns' -count=1
 go test ./cmd/shelton -run 'TestRunUsage|TestRunDoctor' -count=1
 go test ./... -count=1
 go test -race ./... -count=1

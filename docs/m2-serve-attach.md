@@ -69,7 +69,8 @@ shelton attach [flags]
 - 输入普通文本即提交；`/new` 通过 API 新建会话并重新订阅。
 - 断线后按 200ms → 5s 指数退避重连；会话由服务端 binding 保持，attach 本身不保存历史。
 - 支持命令：`/help`、`/new`、`/stop`、`/status`、`/queue [msg]`、`/approve [id] [once|session|always|confirm]`、`/deny [id]`、`/exit`，以及 `/<skill> [args]`。
-- 未实现命令（`/compact`、`/model`、`/resume`、`/skills`、`/memory`）会提示改用 standalone chat；未知非技能斜杠会转交运行时展开技能。
+- 控制面开启（`gateway.control_plane.enabled=true`，v1.1 起默认）时，attach 还支持：`/compact`（仅 idle，经 Runtime Actor 压缩并跟随新 session 段）、`/skills`（只读技能索引）、`/memory`（只读 MEMORY/USER 用量与条目）。三者与 standalone chat 输出一致，复用 `POST /local/sessions/{key}/commands` 与 `CommandResponse.text`，不新增端点或事件。
+- `/model`、`/resume` 与 `/skills reload` 仍只在 standalone chat 提供；`/help` 会显示这条差异。控制面关闭时 attach 退回 v1.0 客户端命令路径，`/compact`、`/skills`、`/memory` 会被客户端拒绝并提示需要控制面；未知非技能斜杠会转交运行时展开技能。
 
 ### 2.3 Session key
 

@@ -38,6 +38,8 @@ type ServeOptions struct {
 	Profile    string
 	ConfigFile string
 	Version    string
+	// Commit is the injected VCS revision exposed by shelton_build_info.
+	Commit string
 	// Socket overrides the Unix socket path. Ignored when Listen is set.
 	Socket string
 	// Listen selects the transport. Empty means the Unix socket; otherwise
@@ -95,6 +97,13 @@ func Serve(parent context.Context, options ServeOptions) error {
 			}
 		}()
 	}
+
+	// Retention cleanup starts once the runtime owns the profile and recovery
+	// has finished, so background pruning cannot race startup recovery. Its
+	// first pass runs immediately; later passes are best-effort.
+	janitor := newRuntimeRetentionJanitor(runtime)
+	janitor.start()
+	defer janitor.stop()
 
 	// External channels have exactly one owner. With the flag on they hand
 	// every verified event to the durable inbox and the legacy routers are not
@@ -218,10 +227,26 @@ func Serve(parent context.Context, options ServeOptions) error {
 		gatewayEvents = localGatewayEventReader{cursor: cursor}
 	}
 
+	var channels channelHealthSource
+	if controlPlane != nil {
+		channels = controlPlane
+	}
+	limits := runtime.controlPlaneLimits()
+	metrics := newMetricsCollector(metricsOptions{
+		runtime:  runtime,
+		store:    runtime.store,
+		gateway:  runtime.cfg.Gateway.ControlPlane.Enabled,
+		channels: channels,
+		limiter:  limiter,
+		cron:     runtime.cfg.Cron.Enabled,
+		version:  options.Version,
+		commit:   options.Commit,
+	})
 	api, err := localapi.NewServer(localapi.Options{
 		Runtime:       runtime,
 		Commands:      commands,
 		GatewayEvents: gatewayEvents,
+		Metrics:       metrics,
 		Token:         token,
 		Version:       options.Version,
 		Logger:        runtime.Logger(),
@@ -235,6 +260,16 @@ func Serve(parent context.Context, options ServeOptions) error {
 			outbox:           outbox,
 			recovery:         recovery,
 			limiter:          limiter,
+			inboxQueue: queueThresholds{
+				Capacity:   limits.inboxCapacity,
+				Warn:       limits.backlogWarn,
+				OldestWarn: limits.oldestPendingWarn,
+			},
+			outboxQueue: queueThresholds{
+				Capacity:   limits.outboxCapacity,
+				Warn:       limits.backlogWarn,
+				OldestWarn: limits.oldestPendingWarn,
+			},
 		},
 		Dashboard: dash,
 	})

@@ -1,11 +1,11 @@
 # Shelton 执行计划（Implementation Plan）
 
 - 依据：[design.md](./design.md) v0.1
-- 计划版本：v0.7（2026-12-05 M7-09 v1.2.2 补丁发布；此前 M7-08 per-session workspace、M7-07 ACP `session/load` 与有界历史重放；v1.3 预算硬保护、会话生命周期、Prometheus 指标与可配置限制、零迁移）
-- 日期：2026-12-05
+- 计划版本：v0.8（2026-12-06 M7-01 预算硬保护；此前 M7-09 v1.2.2 补丁发布、M7-08 per-session workspace、M7-07 ACP `session/load` 与有界历史重放；v1.3 会话生命周期、Prometheus 指标与可配置限制、零迁移）
+- 日期：2026-12-06
 - 执行方式：单人 + Claude Code，按阶段顺序推进，阶段门禁通过后才进入下一阶段
 - 预估总量：v1.0 约 75–85 人日（M0–M4；其中 M0–M2 为 MVP 约 54 人日，单人全职约 15–17 周）；v1.1 追加约 22 人日（M5）；v1.2 追加约 10.5 人日（M6）；v1.3 追加约 14 人日（M7，其中 P0 约 10.5 人日）
-- 状态：v1.2.2 已发布（2026-12-05；M7-07 ACP `session/load` 与 M7-08 per-session workspace 及 provider 工具调用修复进入 v1.2.2；零迁移，schema 仍 v5；本机门禁与发布材料见 `docs/v1.2.2-release-checklist.md`；下一步 v1.3/M7-01）。此前 M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5-00（v1.1 Gateway Foundation 设计冻结与任务切分）已完成（2026-12-02；design.md §26.18 定稿，用户确认全量 M5、迁移 0005 五表与开关默认策略；契约 fixture/测试就绪）；M5-01（Gateway Core 契约与骨架）已完成（2026-12-02；Envelope/Principal/Binding/Channel/Admission/Route/OutboundDelivery 接口与校验、14 个错误码、严格 JSON 解码、敏感 metadata 拒绝、fake channel 闭环测试与 `gateway.control_plane.enabled` 配置；`make check` 通过；开关未接入运行时，旧路径行为不变）；M5-02（Telegram 与 Webhook 包装为 Channel）已完成（2026-12-02；`NewInboundFromEvent` 映射与稳定幂等键、`PlatformChannel` Channel 实现、能力降级/结构化失败、webhook 失败 withholding ack、Telegram/Webhook 契约与旧 Router 行为对照测试）；M5-03（Principal 与 Binding 持久化）已完成（2026-12-02；迁移 0005 五表与索引、v4→v5 备份/幂等测试、canonical `session_bindings`/消息保持可读；`internal/model/gateway.go` 持久化记录、`internal/store/sqlite/gateway.go` principal/binding repository 与同事务 `gateway_events` 审计；`internal/gateway/resolver.go` 按 AuthKind 映射 principal、精确/thread 回退/unified/新建 binding 策略、跨 principal 显式授权；`make check` 与 `-race` 通过；未接入 `app`，开发期开关仍默认 `false`）；M5-04（持久 Inbox）已完成（2026-12-02；`gateway_inbox` 幂等/容量/状态机/租约/启动恢复与 kill -9 持久性测试；`InboxManager`/`InboxWorker` 消费者与续租；`make check` 与 `-race` 通过；未接入 `app`，开关仍默认 `false`；下一步 M5-05）；M5-05（统一 Command Service）已完成（2026-12-02；`CommandService` 以 Envelope 为输入统一解析/优先级/运行策略/审批绑定，`ApprovalPresenter` 与 `ApprovalGate` 分离展示与决策，local/Telegram 跨入口对照测试通过；`make check` 与 `-race` 通过）；M5-06（Local Channel 与 CLI/attach 接入）已完成（2026-12-02；`LocalChannel` + canonical `local_owner` 解析、`localCommandPlane` 统一命令面与 session 级审批门禁、`POST /local/sessions/{key}/commands` 与 `FeatureControlPlane`、attach/chat 控制面接线、跨 session 审批拒绝与嵌入式 chat 测试；开关默认 `false` 时旧路径与协议不变；`make check` 与 `-race` 通过；本地入站尚未经 `gateway_inbox` 持久化，留待 M5-10；下一步 M5-07）；M5-07（持久 Outbox）已完成（2026-12-02；`gateway_outbox` 幂等/容量/优先级 claim/租约续租/启动恢复/过期租约/死信与 `gateway_events` 审计；`OutboxManager` 实现 `OutboundDelivery`（outbound Envelope 稳定 JSON、按 kind 优先级、`ResolveUnknown` 仅 sent/failed/dead）；`OutboxWorker` 探测渠道健康、30s 发送超时、20s 续租并在租约丢失时取消发送，成功写 receipt，限流尊重 `Retry-After`（封顶 15m），指数退避 1s×2 封顶 5m，永久/不支持→failed，未分类/超时/停止→unknown，耗尽→dead；`gateway_outbox` 测试覆盖 64 条转移边、恢复/对账、17 类非法记录与 kill -9 持久性，gateway 测试覆盖重试/死信/幂等/损坏 payload；`make check` 与三包 `-race` 通过；未接入 `app` 与实际发送路径（切换留 M5-08/M5-10/M5-12），开关仍默认 `false`；死信按冻结转移表经 `sending → unknown → dead`；下一步 M5-08）；M5-08（Cron Internal Origin）已完成（2026-12-02；`internal/gateway/internal_origin.go` 新增 `InternalOriginRouter`，cron 结果以 `cron` internal origin（system principal、空 scope、job 级 `cron:<jobID>` binding）构造 outbound `job_event` 并写入持久 outbox，默认幂等键 `cron:<jobID>:<runID>:delivery`；`internal/app/outbox.go` 新增 `startOutbox`/`stopOutbox` 与包装 legacy `Delivery` 的 `deliveryOutboxSender`，`gatewayRunner` 暴露 `SenderForChannel`；`internal/app/cron_control_plane.go` 新增 `cronInternalDeliverer` 与 `recoverCronDeliveries`（24h/500 条），`internal/store/sqlite/cron.go` 新增 `RecoverableCronRuns`，`serve.go` 仅在控制面开启时接入 outbox、恢复与 internal deliverer，关闭时旧路径不变；`make check` 通过；M5-09（Subagent Internal Origin）已完成（2026-12-02；`internal/gateway/subagent_origin.go` 新增 `SubagentOriginRouter`：批次完成通知以 `subagent` internal origin（system principal、空 scope、父会话 key 的路由级 binding）构造 internal `subagent_event` 进入持久 inbox，稳定幂等键 `subagent:<batchID>:notice`，优先级 bulk；`DeliverNotice` 驱动 `received→…→running` 后调用可注入 sink，成功关闭为 `completed`，sink 失败置 `unknown`（`sink_error`）供下轮重试；`EnqueueResult` 为可选外部投递解析 binding 后写 outbox（`subagent:<batchID>:delivery`）；`internal/subagent/notice.go` 抽取 `BatchNotice`/`NoticeDeliverer`/`StoreNoticeDeliverer`/`NoticeMessages`，`Manager` 默认仍直接写 SQLite；`internal/app/subagent_control_plane.go` 仅在 `gateway.control_plane.enabled` 时装配，经 `ActiveSessionKey` 判定有 binding 的会话走 gateway inbox、无 binding（standalone chat）回退直接写入，并在启动时先执行 inbox recovery；测试覆盖身份/绑定/幂等重放/sink 失败转 unknown/崩溃遗留 unknown/文本清洗与 64 KiB 截断/外部投递 outbox、manager 注入 deliverer、app 有 binding 与无 binding 两条路径及重启去重；`make check` 通过；限制：子 Agent 外部投递目标尚无配置入口，控制面通知上限 64 KiB，崩溃遗留 unknown 行的统一和解留待 M5-10）；M5-10（恢复、幂等与事件游标）已完成（2026-12-02；`internal/gateway/recovery.go` 新增 `RecoveryCoordinator`/`RetentionPolicy`：`Startup` 在 Channel 与 worker 启动前依次做 inbox/outbox 崩溃重分类、过期租约回收、unknown 和解与保留期裁剪（失败语义明确），`Reap`/`Prune` 供运行期每分钟/每 6h 调用；inbox unknown 仅在能证明副作用已完成时关闭（app 侧 `subagentNoticeReconciler` 依据 `subagent_jobs.delivered_at` 以 `reconciled_delivered` 关闭且不重跑 sink），outbox unknown 仅 `KindMessage` 以确定性 `replay_<id>` 幂等键自动重放一次、非消息/损坏/replay 行保持人工；`internal/gateway/event_cursor.go` 新增 `evt_<seq>` 有界游标（limit 1–1000、fresh reader 从最老保留事件开始、裁剪/超前/空投影返回 `Reset` 与可续传游标，仅读 `gateway_events` 观测投影）；`internal/app/gateway_recovery.go` 仅在控制面开关开启时于 `serve` 启动前执行 30s 有界恢复并在关闭时先停止；store/gateway/app 三层测试覆盖启动顺序/中止/裁剪失败/和解矩阵/重放去重/跨数据库重启续传/生命周期；`make check` 与四包 `-race` 通过；偏差：Runtime 为取得 Store 先打开，但恢复在无在途 turn 的窗口内完成；事件游标暂未挂 Local API SSE，留 M5-11；`startOutbox`/`newSubagentNoticeDeliverer` 的 `Recover` 保留为幂等安全网）；M5-11（可观测性、安全与限流）已完成（2026-12-02；`internal/gateway/ratelimit.go` 新增 per-principal/channel 入站限流（60/120 每分钟、突发 1/4、key 上限 10,000），`CommandService` 仅对消息/技能消耗配额并返回结构化 `GATEWAY_RATE_LIMITED` + `RetryAfter`，命令/审批旁路；`CommandAuditSink` 记录 `gateway.command.rejected` 且不含正文；`GatewayInboxStats`/`GatewayOutboxStats` 暴露全状态计数、深度与最老等待；`/healthz` 在控制面开启时新增 inbox/outbox 积压与 worker/恢复检查、已启用渠道与限流计数（阈值 8,000/5m，关闭开关行为不变）；附件引用拒绝绝对路径/`~`/盘符/`..` 并经 PathGuard 解析；Channel receipt 校验与错误摘要脱敏；outbox 观测事件按 §26.14 对齐 `gateway.delivery.*`（failed/dead/unknown 分开）；`m5_security_test.go` 覆盖伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 七类语料；`make check` 与四包 `-race` 通过；偏差：限流/容量/健康阈值硬编码、重试率仅以 `retry_wait` 计数呈现、限流尚未接 Telegram/Webhook 控制面、事件游标未挂 SSE、审批 `gateway.approval.*` 的 `gateway_events` 投影，均留 M5-12；下一步 M5-12）；M5-12（集成、迁移与 v1.1 门禁）已完成（2026-12-03；`internal/app/gateway_channels.go` 抽取共享 external channel spec，`internal/app/gateway_control_plane.go` 装配外部渠道/inbox worker/outbox 入队/审批投影/渠道健康，`serve.go` 按 recovery→local plane→channels→outbox→cron 顺序接线且关闭开关保持 legacy 路径，`local_control_plane.go` 改用 context 传递已验证 principal，`gateway.control_plane.enabled` 默认改为 `true`；`m5_12_test.go` 覆盖 Telegram fake/Webhook/审批投影/健康聚合/回滚备份/未授权零状态/重复 stop，`make check`、`go test -race ./...`、15s soak（60 turns/0 失败/WAL 0）、kill -9 持久性与安全语料通过；文档新增 v1.1 发布说明/检查清单并更新 gateways/configuration/automation/limitations/CHANGELOG/README；边界（2026-12-03 用户确认）：CLI/attach/Local API 保留 v1.0 同步请求/响应，不写 `gateway_inbox`/`gateway_outbox`；design.md §26.18.9 已记录理由与影响，§26.15 第 2 条按“外部渠道与 internal origin”限定。剩余仅为发布日人工门禁）；M6-00（v1.2 多入口与本地连续性设计冻结）已完成（2026-12-03；design.md §27 定稿 ACP v1 瘦客户端、Web chat shell、本地 gateway 事件游标、session actor LRU 128/45m、零迁移与 Windows 配置 smoke 修复；PLAN 新增 M6-00..M6-06、里程碑、依赖与 v1.2 门禁；无代码/运行时/schema 变化；下一步 M6-01）；M6-01（Session actor LRU 与健康计数）已完成（2026-12-03；`server.session_cache_size` 128/1–10000 与 `server.session_idle_timeout_seconds` 2700/60–86400；`lastUsed` LRU 与审批 touch、1 分钟 idle reaper、容量检查排除当前获取 key、只淘汰 idle+无排队+无订阅+无待审批+无未完成子 Agent 的 actor、软上限保留超额；`/healthz` runtime 输出 `sessions N/L; evictions; over_cap` 仅计数；容量/重开历史/idle/订阅/软上限/运行中排队/审批/并发测试通过；`make check` 通过；零迁移；下一步 M6-02）；M6-02（ACP v1 瘦客户端）已完成（2026-12-03；新增 `internal/acp` 按行 JSON-RPC 2.0 stdio 桥（1 MiB 帧/64 KiB prompt、严格 v1 initialize、`session/new` workspace 符号链接相等与 `acp_<hex>`↔`acp:local:<hex>`、idle-only 单 in-flight prompt、订阅 SSE 先于 `/commands` 且 message/skill 不重复提交、事件/stopReason/审批 once-session-deny/取消/错误脱敏映射）；`/local/health` 新增 `workspace` 加法字段与 `Options.Workspace`；`cmd/shelton acp` 以 `--socket/--server/--token(-file)` 覆盖薄客户端连接，不打开 SQLite/不取 profile 锁/不自动启动 serve；fake Local API 契约/安全测试与真实 `serve`+`acp` stdio e2e 通过，`go test -race ./internal/acp/ ./cmd/shelton/` 通过；design §27.3.1/§27.3.4 更新，新增 docs/acp.md；`make check` 通过；限制：无 loadSession/ACP MCP/client fs/terminal，仅文本；下一步 M6-03）；M6-03（Web chat shell）已完成（2026-12-03；Dashboard `web/` 新增 Chat 面板：token 仅 `sessionStorage`，`/local/health` 探测 control_plane/workspace，默认 key `web:local:default` 并校验切换，加载 `/local/sessions/{key}` 与 `/messages?limit=100`，`fetch`+Authorization 读 SSE 并在重连/`turn.finished` 后重拉历史；控制面开启发送走 `/commands` 且 `message`/`skill` 不重复 POST `/messages`（单 turn），关闭时纯文本降级 `/messages`、斜杠命令客户端拒绝；渲染流式文本/thinking/工具/审批 once-session-deny/压缩/错误/Stop/New，全部 `textContent`/`pre`，无 `innerHTML`/第三方脚本/cookie/localStorage/URL token；`TestChatShellUsesSafeRenderingAndLocalEndpoints`、`TestWebChatFlowFeatureAndDegradedPaths` 与 opt-in `TestWebChatBrowserSmoke`（真实 serve+fake provider+headless Chrome，控制面/降级/审批/取消/新会话/无重复提交，本机 PASS）通过；新增 `docs/web-chat.md`；`make check`、`go test -race ./...` 与标记检查通过；限制：纯文本/100 条历史/单 key/需回环 TCP/不写 gateway inbox-outbox；下一步 M6-04）；M6-04（本地 gateway 事件游标）已完成（2026-12-03；Local API 新增 `GET /local/gateway/events`：bearer、session 必填并 `session.ValidateKey`、cursor `evt_<seq>`、limit 1–1000 默认 100；仅控制面开启时装配 `gateway.EventCursor`，关闭 404；响应 events/cursor/has_more/reset/oldest_seq/latest_seq，投影仅 seq/event_id/type/channel/session_key/summary/created_at；`localapi.Client.GatewayEvents` 与 app adapter；测试覆盖分页/过滤/裁剪 Reset/超前 cursor/空投影/非法 cursor/认证/关闭/脱敏；真实 serve 手工验证 200/401/400/404；`make check` 与 `-race` 通过；下一步 M6-05）；M6-05（Windows 配置 smoke 修复）已完成（2026-12-03；`config.example.yaml`、文档示例与测试夹具中 `${SHELTON_HOME}` 路径改 YAML 单引号，避免 Windows `C:\Users\...` 在双引号标量触发 `\U` 非法转义；新增 Windows 风格 home 加载真实样例的 `TestExampleConfigLoadsWithWindowsStyleHome`；`.github/workflows/ci.yml` 恢复 `Release smoke (windows-latest)` 为必过项；`go test ./internal/config`、Linux `TestReleaseSmoke`、`make check` 与 Markdown 检查通过；Windows runner 实际通过需下一次 CI 确认）；M6-06（v1.2 集成与门禁）已完成（2026-12-03；新增 `cmd/shelton/m6_demo_test.go`（`TestM6GateDemo` 以真实 `serve` + fake provider 覆盖 ACP 多轮/工具审批/取消/安全拒绝、Web chat `/commands`+SSE 单次提交、gateway 事件游标原始投影、LRU 驱逐与历史重开）、`TestM6VersionInterop`、`scripts/m6-gate.sh` 与 `make m6-gate`；零迁移验证 schema 仍 v5、`doctor`/`backup`/`restore` 与 v1.1 二进制互开；修复 ACP fake SSE 单通道竞争与 demo 的 idle 等待；`make check`、未缓存 `go test -race -count=1 ./...`、`make m6-gate`（demo 1.27s/互开 1.06s）、15s soak（60 turns/0 失败/WAL 0）、安全语料与 Markdown 检查通过；无 P0；v1.2.0 tag/GitHub Release 已发布（Windows 归档因 SQLite URI 启动缺陷由 v1.2.1 修复并重新发布，发布 workflow 现以 windows-latest 冒烟为 publish/docker 前置门禁）；真实平台与 72h soak 仍留发布日）；M7-00（v1.3 可靠运营设计冻结）已完成（2026-12-03；design.md §28 定稿预算硬保护（token 按 turn、成本按 conversation、80% 警告与 `budget_exceeded`）、会话 list/show/delete（离线、`--yes`/`--dry-run`、conversation 级联）、`/local/metrics` 手写 Prometheus 文本与低基数指标、gateway 限流/容量/保留可配置且默认不变、P1 保留治理/attach 命令对齐、legacy 删除仅评估，ACP `session/load` 后经用户确认提前实现；PLAN 新增 M7-00..M7-06；零迁移与 v1.2 互开；无代码/运行时/schema 变化）；M7-07（ACP `session/load` 与有界历史重放）已完成（2026-12-04；`internal/acp/load.go` 将 `acp_<32 hex>` 映射为 `acp:local:<hex>`，校验 workspace/mcpServers 后以只读 `GET /local/sessions/{key}/exists` 探测持久绑定，未知 id 返回 `-32602` 且不创建会话，旧 serve 404→`-32001`；`GET .../messages?limit=100&max_text_bytes=4096` 重放最近 100 条 user/assistant 展示消息（每条 ≤4 KiB，工具/审批不重放）后返回 `{}`，同一进程重复 load 不二次重放；`initialize` 广告 `loadSession: true`；Local API 新增只读 exists 端点与 `max_text_bytes` 展示截断（不改存储），并修复响应截断别名修改存储消息的问题；`internal/acp`/`localapi`/`app` 测试与 `-race` 通过；零迁移；下一步 M7-01）；M7-08（per-session workspace）已完成（2026-12-05；一个 `serve` 服务多个 ACP session，每个 session 绑定自己的 cwd：`agent.workspace_roots` 白名单（默认仅 `agent.workspace`，允许子目录，解析符号链接与已存在目录校验）、`conversations.metadata["workspace"]` 零迁移持久化、`Runtime.OpenSession` + `POST /local/sessions/{key}/open`、`/new` 沿用 key 当前 workspace、已绑定不同 workspace 返回 conflict、失效保存值 fail closed；每 workspace 独立执行环境/checkpoint/进程管理器/冻结工具集，默认栈共享、非默认栈引用计数并在 LRU 驱逐时关闭，MCP 保持进程级；ACP `session/new` 使用 editor cwd、`session/load` 要求 cwd 等于保存 workspace，旧 serve 单 workspace 降级明确报错；`design.md` §29 定稿并同步 §27；`make check`（含全量 `-race`）通过；限制：subagent/cron/standalone chat 仍用默认 workspace，不支持 session 内切换与每 session MCP；下一步 M7-01）
+- 状态：v1.2.2 已发布（2026-12-05；M7-07 ACP `session/load` 与 M7-08 per-session workspace 及 provider 工具调用修复进入 v1.2.2；零迁移，schema 仍 v5；本机门禁与发布材料见 `docs/v1.2.2-release-checklist.md`）。M7-01（预算硬保护）已完成（2026-12-06；`agent.Runner` 按 turn 累计 `Usage.Total()`（含压缩摘要）、按 conversation 从 `usage_events` 读取成本基线且读取失败 fail-closed；模型调用边界检查，越界落盘确定性摘要并以 `budget_exceeded` 结束，工具调用越界写 assistant tool-call + 全部 `CANCELED` 结果，最终回答越界仍完成；80% 每 turn/维度一次 `budget.warning`，越界 `budget.exceeded`，未知定价 `budget.cost_unknown` 且 token 上限仍生效，`doctor` 对未定价模型 warn；chat/serve/gateway/cron/subagent 全部装配并共享进程计数，gateway 投递预算摘要；`internal/agent/budget_test.go` 与 `internal/app/budget_app_test.go` 覆盖边界/累计/子 Agent 独立/`0` 关闭/未知定价/各入口；零迁移，schema 仍 v5）。M7-02（会话生命周期 CLI）已完成（2026-12-06；新增只读 `shelton session list`（默认 20、上限 200、可按 source 过滤）与 `shelton session show <session-id|session-key>`，二者使用 `OpenReadOnly`、不取 profile 锁，serve 运行时可执行，`show` 输出元数据/usage/绑定/压缩与子 Agent 血缘；新增 `shelton session delete`（独占 profile 锁、`--yes` 必需、`--dry-run` 零写入预览、`--json`），以 conversation 为单位在单个事务内按 §28.3.2 级联压缩段与 subagent 子孙、messages/FTS、usage、approvals/tool_audit、session/gateway bindings、gateway 终态队列与终态子 Agent job，`cron_runs.session_id` 置 NULL 保留历史，`gateway_principals`/`gateway_events` 保留；存在 queued/running 子 Agent job 或非终态 gateway 队列行时整体拒绝（回滚），删除后逐表验证零残留，提交后写不含正文的 `session.deleted` 审计；`internal/model/session_admin.go`、`internal/store/sqlite/session_admin.go`、`internal/app/session_admin.go`、`cmd/shelton/session.go` 与 store/app/CLI 三层测试覆盖级联计数、拒绝、外键回滚、锁冲突、dry-run 与审计；`docs/session-lifecycle.md` 新增并同步 README/ARCH/docs/limitations/CHANGELOG；零迁移，schema 仍 v5；`make check` 与 `make m6-gate` 通过；下一步 M7-03）。M7-03（Prometheus 指标与可配置限制）已完成（2026-12-06；Local API 新增 Bearer 认证的 `GET /local/metrics`（`text/plain; version=0.0.4; charset=utf-8`，手写 exposition，5s 上限，只读零写入），输出 build/uptime、session LRU、turn 状态、预算、gateway inbox/outbox 状态与最老待处理、渠道健康、限流拒绝与 cron job 状态；控制面/cron 关闭时省略对应分组，单源失败只递增 `shelton_metrics_collect_errors_total{source}` 并仍返回 200，标签仅固定枚举/渠道名/build 信息；新增 `gateway.control_plane.limits`（13 字段，默认等于 v1.2 硬编码值，`0` 取默认，越界被 `config validate` 拒绝）并装配到 limiter、inbox/outbox 容量、`/healthz` backlog/oldest 阈值与 `RetentionPolicy`；v1.2 默认行为不变，回滚 v1.2 需删除 `limits` 块；零迁移，schema 仍 v5；`make check` 与 `make m6-gate` 通过；下一步 M7-04）。M7-04（保留期与磁盘治理）已完成（2026-12-06；`context.artifact_ttl_days` 生效，`serve`/standalone `chat` 启动后立即执行一次、之后每 6 小时清理 `<home>/artifacts` 下 mtime 超窗的普通文件（符号链接/目录/非普通文件跳过，0 关闭）；新增 `logging.audit_retention_days`（默认 30）与 `cron.run_retention_days`（默认 90，0 取默认），启动后与每天清理历史 `audit-YYYY-MM-DD.jsonl`（当天文件与其他文件永不删除）和超过窗口的终态 cron run（每个 job 最新终态结果与全部 running 保留），1000 行有界批次与短事务；`shelton doctor` 新增只读 `capacity` 报告（DB+WAL/artifacts/审计/checkpoints、最大子目录、>2 GiB warn、200k 条目上限、从不删除）；清理失败 best-effort 并写仅含计数的 `retention.prune` 审计，不触碰消息/usage/会话/记忆/gateway 队列；零迁移，schema 仍 v5；`make check` 与 `make m6-gate` 通过；下一步 M7-05）。M7-05（attach 命令对齐）已完成（2026-12-06；`localCommandPlane` 经既有 `POST /local/sessions/{key}/commands` 注册 `/compact`（仅 idle，经 Runtime Actor 压缩并跟随新段/刷新 binding/清理旧段审批）、只读 `/skills` 与 `/memory`；格式化抽到 `internal/app/command_format.go` 并与 standalone chat 共用，输出一致；`CommandServiceOptions.HelpSuffix` 说明 `/model`、`/resume`、`/skills reload` 仅 standalone chat；attach 客户端仅为 `/compact` 使用 5 分钟超时，控制面关闭时客户端拒绝三命令；测试覆盖平面输出/压缩/binding、TCP e2e（运行中拒绝→空闲压缩→新段）、降级路径与 help suffix；零迁移，schema 仍 v5；`make check`、`make m6-gate` 与 Markdown 检查通过；下一步 M7-06）。此前 M2-10 已完成（2026-11-29；10 分钟缩放 soak 1783 turns/0 失败通过；72h soak 与真实 Telegram 手工验收留作发布前门禁）；M3-01 Docker 执行后端已完成（2026-12-01；本机无 Docker，真实集成测试待有 daemon 的机器执行）；M3-02 SSH 执行后端已完成（2026-12-02；本机无可用 sshd，真实集成测试待有远端主机的环境执行）；M3-03 Anthropic Messages Adapter 已完成（2026-12-02；golden 请求、非流式响应与 SSE 契约 fixture 通过）；M3-04 OpenAI Responses Adapter、Fallback 与 Credential Pool 已完成（2026-12-02；契约/策略/factory/配置/辅助压缩测试通过）；M3-05 Web Dashboard 已完成（2026-12-02；嵌入静态资源、bearer 保护的只读数据 API、同源/确认保护的 cron 操作与 dashboard.action 审计；`make check`/未缓存 race/五平台交叉编译通过）；M3-06 Skills Hub 导入与 Bundles 已完成（2026-12-02；URL/GitHub/官方导入、quarantine/扫描/SHA256 lock/审计、引用文件复制、bundle 解析与 `shelton skills` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-07 Memory/Skill Curator 已完成（2026-12-02；技能使用统计、确定性/可选模型审查、建议 apply/dismiss/rollback、`memory.auto_curate` 低风险新增、JSONL 审计与 `shelton curator` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-08 Checkpoint / Rollback 已完成（2026-12-02；shadow git 快照、写前/终端自动 checkpoint、文件级/会话级回滚、配额裁剪、JSONL 审计与 `shelton checkpoint` CLI；`make check`/未缓存 race/五平台交叉编译通过）；M3-09 M3 集成与门禁已完成（2026-12-02；真实二进制 demo 覆盖容器内不可信任务、429 fallback、缓存成本、Dashboard 认证/脱敏、技能导入审计与 SSRF 拒绝、checkpoint 回滚与压缩 token 对比；`make m3-gate` 通过，真实 Docker 集成测试本机 skip 并列为发布前门禁）；M4-01 跨平台构建与打包已完成（2026-12-02；五平台 CGO-free release 归档 + SHA256、可选 GPG 签名、Dockerfile/GHCR release workflow、版本注入与 `TestReleaseSmoke`、Windows/WSL 文档；Linux 本机验收，macOS/Windows/Docker 运行时验证依赖 CI/人工门禁）；M4-02 安装与常驻部署已完成（2026-12-02；release 下载/校验安装、`shelton backup/restore`、systemd/launchd/Compose 示例与 `deploy-smoke` 通过；干净 VM/真实 systemd reboot/macOS/Docker/Windows 原生服务列为发布前门禁）；M4-03 用户与开发者文档已完成（2026-12-02；新增入门/配置/provider/工具/记忆/技能/自动化/gateway/安全/排障/FAQ/迁移/开发/测试/限制文档与索引，重写 README 与 ARCH；Markdown 链接与围栏检查通过）；M4-04 性能、稳定性与崩溃恢复演练已完成（2026-12-02；冷启动 42ms、空闲 RSS 21.4 MiB、100 会话 30.4 MiB、8 并行工具 1.02s、SQLite append P95 0.86ms；kill -9/磁盘满/DB 损坏/provider 全挂/gateway 断网演练通过；`make m4-gate`）；M4-05 v1.0 发布清单已完成（2026-12-02；CHANGELOG/SECURITY/发布说明/发布检查清单；LICENSE 经用户确认不添加；`make release VERSION=v1.0.0` 五平台归档、`deploy-smoke` 与新增 `upgrade-smoke` PASS；tag/push 与平台门禁留待发布日）；M5-00（v1.1 Gateway Foundation 设计冻结与任务切分）已完成（2026-12-02；design.md §26.18 定稿，用户确认全量 M5、迁移 0005 五表与开关默认策略；契约 fixture/测试就绪）；M5-01（Gateway Core 契约与骨架）已完成（2026-12-02；Envelope/Principal/Binding/Channel/Admission/Route/OutboundDelivery 接口与校验、14 个错误码、严格 JSON 解码、敏感 metadata 拒绝、fake channel 闭环测试与 `gateway.control_plane.enabled` 配置；`make check` 通过；开关未接入运行时，旧路径行为不变）；M5-02（Telegram 与 Webhook 包装为 Channel）已完成（2026-12-02；`NewInboundFromEvent` 映射与稳定幂等键、`PlatformChannel` Channel 实现、能力降级/结构化失败、webhook 失败 withholding ack、Telegram/Webhook 契约与旧 Router 行为对照测试）；M5-03（Principal 与 Binding 持久化）已完成（2026-12-02；迁移 0005 五表与索引、v4→v5 备份/幂等测试、canonical `session_bindings`/消息保持可读；`internal/model/gateway.go` 持久化记录、`internal/store/sqlite/gateway.go` principal/binding repository 与同事务 `gateway_events` 审计；`internal/gateway/resolver.go` 按 AuthKind 映射 principal、精确/thread 回退/unified/新建 binding 策略、跨 principal 显式授权；`make check` 与 `-race` 通过；未接入 `app`，开发期开关仍默认 `false`）；M5-04（持久 Inbox）已完成（2026-12-02；`gateway_inbox` 幂等/容量/状态机/租约/启动恢复与 kill -9 持久性测试；`InboxManager`/`InboxWorker` 消费者与续租；`make check` 与 `-race` 通过；未接入 `app`，开关仍默认 `false`；下一步 M5-05）；M5-05（统一 Command Service）已完成（2026-12-02；`CommandService` 以 Envelope 为输入统一解析/优先级/运行策略/审批绑定，`ApprovalPresenter` 与 `ApprovalGate` 分离展示与决策，local/Telegram 跨入口对照测试通过；`make check` 与 `-race` 通过）；M5-06（Local Channel 与 CLI/attach 接入）已完成（2026-12-02；`LocalChannel` + canonical `local_owner` 解析、`localCommandPlane` 统一命令面与 session 级审批门禁、`POST /local/sessions/{key}/commands` 与 `FeatureControlPlane`、attach/chat 控制面接线、跨 session 审批拒绝与嵌入式 chat 测试；开关默认 `false` 时旧路径与协议不变；`make check` 与 `-race` 通过；本地入站尚未经 `gateway_inbox` 持久化，留待 M5-10；下一步 M5-07）；M5-07（持久 Outbox）已完成（2026-12-02；`gateway_outbox` 幂等/容量/优先级 claim/租约续租/启动恢复/过期租约/死信与 `gateway_events` 审计；`OutboxManager` 实现 `OutboundDelivery`（outbound Envelope 稳定 JSON、按 kind 优先级、`ResolveUnknown` 仅 sent/failed/dead）；`OutboxWorker` 探测渠道健康、30s 发送超时、20s 续租并在租约丢失时取消发送，成功写 receipt，限流尊重 `Retry-After`（封顶 15m），指数退避 1s×2 封顶 5m，永久/不支持→failed，未分类/超时/停止→unknown，耗尽→dead；`gateway_outbox` 测试覆盖 64 条转移边、恢复/对账、17 类非法记录与 kill -9 持久性，gateway 测试覆盖重试/死信/幂等/损坏 payload；`make check` 与三包 `-race` 通过；未接入 `app` 与实际发送路径（切换留 M5-08/M5-10/M5-12），开关仍默认 `false`；死信按冻结转移表经 `sending → unknown → dead`；下一步 M5-08）；M5-08（Cron Internal Origin）已完成（2026-12-02；`internal/gateway/internal_origin.go` 新增 `InternalOriginRouter`，cron 结果以 `cron` internal origin（system principal、空 scope、job 级 `cron:<jobID>` binding）构造 outbound `job_event` 并写入持久 outbox，默认幂等键 `cron:<jobID>:<runID>:delivery`；`internal/app/outbox.go` 新增 `startOutbox`/`stopOutbox` 与包装 legacy `Delivery` 的 `deliveryOutboxSender`，`gatewayRunner` 暴露 `SenderForChannel`；`internal/app/cron_control_plane.go` 新增 `cronInternalDeliverer` 与 `recoverCronDeliveries`（24h/500 条），`internal/store/sqlite/cron.go` 新增 `RecoverableCronRuns`，`serve.go` 仅在控制面开启时接入 outbox、恢复与 internal deliverer，关闭时旧路径不变；`make check` 通过；M5-09（Subagent Internal Origin）已完成（2026-12-02；`internal/gateway/subagent_origin.go` 新增 `SubagentOriginRouter`：批次完成通知以 `subagent` internal origin（system principal、空 scope、父会话 key 的路由级 binding）构造 internal `subagent_event` 进入持久 inbox，稳定幂等键 `subagent:<batchID>:notice`，优先级 bulk；`DeliverNotice` 驱动 `received→…→running` 后调用可注入 sink，成功关闭为 `completed`，sink 失败置 `unknown`（`sink_error`）供下轮重试；`EnqueueResult` 为可选外部投递解析 binding 后写 outbox（`subagent:<batchID>:delivery`）；`internal/subagent/notice.go` 抽取 `BatchNotice`/`NoticeDeliverer`/`StoreNoticeDeliverer`/`NoticeMessages`，`Manager` 默认仍直接写 SQLite；`internal/app/subagent_control_plane.go` 仅在 `gateway.control_plane.enabled` 时装配，经 `ActiveSessionKey` 判定有 binding 的会话走 gateway inbox、无 binding（standalone chat）回退直接写入，并在启动时先执行 inbox recovery；测试覆盖身份/绑定/幂等重放/sink 失败转 unknown/崩溃遗留 unknown/文本清洗与 64 KiB 截断/外部投递 outbox、manager 注入 deliverer、app 有 binding 与无 binding 两条路径及重启去重；`make check` 通过；限制：子 Agent 外部投递目标尚无配置入口，控制面通知上限 64 KiB，崩溃遗留 unknown 行的统一和解留待 M5-10）；M5-10（恢复、幂等与事件游标）已完成（2026-12-02；`internal/gateway/recovery.go` 新增 `RecoveryCoordinator`/`RetentionPolicy`：`Startup` 在 Channel 与 worker 启动前依次做 inbox/outbox 崩溃重分类、过期租约回收、unknown 和解与保留期裁剪（失败语义明确），`Reap`/`Prune` 供运行期每分钟/每 6h 调用；inbox unknown 仅在能证明副作用已完成时关闭（app 侧 `subagentNoticeReconciler` 依据 `subagent_jobs.delivered_at` 以 `reconciled_delivered` 关闭且不重跑 sink），outbox unknown 仅 `KindMessage` 以确定性 `replay_<id>` 幂等键自动重放一次、非消息/损坏/replay 行保持人工；`internal/gateway/event_cursor.go` 新增 `evt_<seq>` 有界游标（limit 1–1000、fresh reader 从最老保留事件开始、裁剪/超前/空投影返回 `Reset` 与可续传游标，仅读 `gateway_events` 观测投影）；`internal/app/gateway_recovery.go` 仅在控制面开关开启时于 `serve` 启动前执行 30s 有界恢复并在关闭时先停止；store/gateway/app 三层测试覆盖启动顺序/中止/裁剪失败/和解矩阵/重放去重/跨数据库重启续传/生命周期；`make check` 与四包 `-race` 通过；偏差：Runtime 为取得 Store 先打开，但恢复在无在途 turn 的窗口内完成；事件游标暂未挂 Local API SSE，留 M5-11；`startOutbox`/`newSubagentNoticeDeliverer` 的 `Recover` 保留为幂等安全网）；M5-11（可观测性、安全与限流）已完成（2026-12-02；`internal/gateway/ratelimit.go` 新增 per-principal/channel 入站限流（60/120 每分钟、突发 1/4、key 上限 10,000），`CommandService` 仅对消息/技能消耗配额并返回结构化 `GATEWAY_RATE_LIMITED` + `RetryAfter`，命令/审批旁路；`CommandAuditSink` 记录 `gateway.command.rejected` 且不含正文；`GatewayInboxStats`/`GatewayOutboxStats` 暴露全状态计数、深度与最老等待；`/healthz` 在控制面开启时新增 inbox/outbox 积压与 worker/恢复检查、已启用渠道与限流计数（阈值 8,000/5m，关闭开关行为不变）；附件引用拒绝绝对路径/`~`/盘符/`..` 并经 PathGuard 解析；Channel receipt 校验与错误摘要脱敏；outbox 观测事件按 §26.14 对齐 `gateway.delivery.*`（failed/dead/unknown 分开）；`m5_security_test.go` 覆盖伪造 principal、重放、跨 session 审批、队列洪水、附件逃逸、outbox 泄漏、恶意 Channel 七类语料；`make check` 与四包 `-race` 通过；偏差：限流/容量/健康阈值硬编码、重试率仅以 `retry_wait` 计数呈现、限流尚未接 Telegram/Webhook 控制面、事件游标未挂 SSE、审批 `gateway.approval.*` 的 `gateway_events` 投影，均留 M5-12；下一步 M5-12）；M5-12（集成、迁移与 v1.1 门禁）已完成（2026-12-03；`internal/app/gateway_channels.go` 抽取共享 external channel spec，`internal/app/gateway_control_plane.go` 装配外部渠道/inbox worker/outbox 入队/审批投影/渠道健康，`serve.go` 按 recovery→local plane→channels→outbox→cron 顺序接线且关闭开关保持 legacy 路径，`local_control_plane.go` 改用 context 传递已验证 principal，`gateway.control_plane.enabled` 默认改为 `true`；`m5_12_test.go` 覆盖 Telegram fake/Webhook/审批投影/健康聚合/回滚备份/未授权零状态/重复 stop，`make check`、`go test -race ./...`、15s soak（60 turns/0 失败/WAL 0）、kill -9 持久性与安全语料通过；文档新增 v1.1 发布说明/检查清单并更新 gateways/configuration/automation/limitations/CHANGELOG/README；边界（2026-12-03 用户确认）：CLI/attach/Local API 保留 v1.0 同步请求/响应，不写 `gateway_inbox`/`gateway_outbox`；design.md §26.18.9 已记录理由与影响，§26.15 第 2 条按“外部渠道与 internal origin”限定。剩余仅为发布日人工门禁）；M6-00（v1.2 多入口与本地连续性设计冻结）已完成（2026-12-03；design.md §27 定稿 ACP v1 瘦客户端、Web chat shell、本地 gateway 事件游标、session actor LRU 128/45m、零迁移与 Windows 配置 smoke 修复；PLAN 新增 M6-00..M6-06、里程碑、依赖与 v1.2 门禁；无代码/运行时/schema 变化；下一步 M6-01）；M6-01（Session actor LRU 与健康计数）已完成（2026-12-03；`server.session_cache_size` 128/1–10000 与 `server.session_idle_timeout_seconds` 2700/60–86400；`lastUsed` LRU 与审批 touch、1 分钟 idle reaper、容量检查排除当前获取 key、只淘汰 idle+无排队+无订阅+无待审批+无未完成子 Agent 的 actor、软上限保留超额；`/healthz` runtime 输出 `sessions N/L; evictions; over_cap` 仅计数；容量/重开历史/idle/订阅/软上限/运行中排队/审批/并发测试通过；`make check` 通过；零迁移；下一步 M6-02）；M6-02（ACP v1 瘦客户端）已完成（2026-12-03；新增 `internal/acp` 按行 JSON-RPC 2.0 stdio 桥（1 MiB 帧/64 KiB prompt、严格 v1 initialize、`session/new` workspace 符号链接相等与 `acp_<hex>`↔`acp:local:<hex>`、idle-only 单 in-flight prompt、订阅 SSE 先于 `/commands` 且 message/skill 不重复提交、事件/stopReason/审批 once-session-deny/取消/错误脱敏映射）；`/local/health` 新增 `workspace` 加法字段与 `Options.Workspace`；`cmd/shelton acp` 以 `--socket/--server/--token(-file)` 覆盖薄客户端连接，不打开 SQLite/不取 profile 锁/不自动启动 serve；fake Local API 契约/安全测试与真实 `serve`+`acp` stdio e2e 通过，`go test -race ./internal/acp/ ./cmd/shelton/` 通过；design §27.3.1/§27.3.4 更新，新增 docs/acp.md；`make check` 通过；限制：无 loadSession/ACP MCP/client fs/terminal，仅文本；下一步 M6-03）；M6-03（Web chat shell）已完成（2026-12-03；Dashboard `web/` 新增 Chat 面板：token 仅 `sessionStorage`，`/local/health` 探测 control_plane/workspace，默认 key `web:local:default` 并校验切换，加载 `/local/sessions/{key}` 与 `/messages?limit=100`，`fetch`+Authorization 读 SSE 并在重连/`turn.finished` 后重拉历史；控制面开启发送走 `/commands` 且 `message`/`skill` 不重复 POST `/messages`（单 turn），关闭时纯文本降级 `/messages`、斜杠命令客户端拒绝；渲染流式文本/thinking/工具/审批 once-session-deny/压缩/错误/Stop/New，全部 `textContent`/`pre`，无 `innerHTML`/第三方脚本/cookie/localStorage/URL token；`TestChatShellUsesSafeRenderingAndLocalEndpoints`、`TestWebChatFlowFeatureAndDegradedPaths` 与 opt-in `TestWebChatBrowserSmoke`（真实 serve+fake provider+headless Chrome，控制面/降级/审批/取消/新会话/无重复提交，本机 PASS）通过；新增 `docs/web-chat.md`；`make check`、`go test -race ./...` 与标记检查通过；限制：纯文本/100 条历史/单 key/需回环 TCP/不写 gateway inbox-outbox；下一步 M6-04）；M6-04（本地 gateway 事件游标）已完成（2026-12-03；Local API 新增 `GET /local/gateway/events`：bearer、session 必填并 `session.ValidateKey`、cursor `evt_<seq>`、limit 1–1000 默认 100；仅控制面开启时装配 `gateway.EventCursor`，关闭 404；响应 events/cursor/has_more/reset/oldest_seq/latest_seq，投影仅 seq/event_id/type/channel/session_key/summary/created_at；`localapi.Client.GatewayEvents` 与 app adapter；测试覆盖分页/过滤/裁剪 Reset/超前 cursor/空投影/非法 cursor/认证/关闭/脱敏；真实 serve 手工验证 200/401/400/404；`make check` 与 `-race` 通过；下一步 M6-05）；M6-05（Windows 配置 smoke 修复）已完成（2026-12-03；`config.example.yaml`、文档示例与测试夹具中 `${SHELTON_HOME}` 路径改 YAML 单引号，避免 Windows `C:\Users\...` 在双引号标量触发 `\U` 非法转义；新增 Windows 风格 home 加载真实样例的 `TestExampleConfigLoadsWithWindowsStyleHome`；`.github/workflows/ci.yml` 恢复 `Release smoke (windows-latest)` 为必过项；`go test ./internal/config`、Linux `TestReleaseSmoke`、`make check` 与 Markdown 检查通过；Windows runner 实际通过需下一次 CI 确认）；M6-06（v1.2 集成与门禁）已完成（2026-12-03；新增 `cmd/shelton/m6_demo_test.go`（`TestM6GateDemo` 以真实 `serve` + fake provider 覆盖 ACP 多轮/工具审批/取消/安全拒绝、Web chat `/commands`+SSE 单次提交、gateway 事件游标原始投影、LRU 驱逐与历史重开）、`TestM6VersionInterop`、`scripts/m6-gate.sh` 与 `make m6-gate`；零迁移验证 schema 仍 v5、`doctor`/`backup`/`restore` 与 v1.1 二进制互开；修复 ACP fake SSE 单通道竞争与 demo 的 idle 等待；`make check`、未缓存 `go test -race -count=1 ./...`、`make m6-gate`（demo 1.27s/互开 1.06s）、15s soak（60 turns/0 失败/WAL 0）、安全语料与 Markdown 检查通过；无 P0；v1.2.0 tag/GitHub Release 已发布（Windows 归档因 SQLite URI 启动缺陷由 v1.2.1 修复并重新发布，发布 workflow 现以 windows-latest 冒烟为 publish/docker 前置门禁）；真实平台与 72h soak 仍留发布日）；M7-00（v1.3 可靠运营设计冻结）已完成（2026-12-03；design.md §28 定稿预算硬保护（token 按 turn、成本按 conversation、80% 警告与 `budget_exceeded`）、会话 list/show/delete（离线、`--yes`/`--dry-run`、conversation 级联）、`/local/metrics` 手写 Prometheus 文本与低基数指标、gateway 限流/容量/保留可配置且默认不变、P1 保留治理/attach 命令对齐、legacy 删除仅评估，ACP `session/load` 后经用户确认提前实现；PLAN 新增 M7-00..M7-06；零迁移与 v1.2 互开；无代码/运行时/schema 变化）；M7-07（ACP `session/load` 与有界历史重放）已完成（2026-12-04；`internal/acp/load.go` 将 `acp_<32 hex>` 映射为 `acp:local:<hex>`，校验 workspace/mcpServers 后以只读 `GET /local/sessions/{key}/exists` 探测持久绑定，未知 id 返回 `-32602` 且不创建会话，旧 serve 404→`-32001`；`GET .../messages?limit=100&max_text_bytes=4096` 重放最近 100 条 user/assistant 展示消息（每条 ≤4 KiB，工具/审批不重放）后返回 `{}`，同一进程重复 load 不二次重放；`initialize` 广告 `loadSession: true`；Local API 新增只读 exists 端点与 `max_text_bytes` 展示截断（不改存储），并修复响应截断别名修改存储消息的问题；`internal/acp`/`localapi`/`app` 测试与 `-race` 通过；零迁移；下一步 M7-01）；M7-08（per-session workspace）已完成（2026-12-05；一个 `serve` 服务多个 ACP session，每个 session 绑定自己的 cwd：`agent.workspace_roots` 白名单（默认仅 `agent.workspace`，允许子目录，解析符号链接与已存在目录校验）、`conversations.metadata["workspace"]` 零迁移持久化、`Runtime.OpenSession` + `POST /local/sessions/{key}/open`、`/new` 沿用 key 当前 workspace、已绑定不同 workspace 返回 conflict、失效保存值 fail closed；每 workspace 独立执行环境/checkpoint/进程管理器/冻结工具集，默认栈共享、非默认栈引用计数并在 LRU 驱逐时关闭，MCP 保持进程级；ACP `session/new` 使用 editor cwd、`session/load` 要求 cwd 等于保存 workspace，旧 serve 单 workspace 降级明确报错；`design.md` §29 定稿并同步 §27；`make check`（含全量 `-race`）通过；限制：subagent/cron/standalone chat 仍用默认 workspace，不支持 session 内切换与每 session MCP；下一步 M7-01）。M7-06（v1.3 集成与门禁）已完成（2026-12-06；新增 `cmd/shelton/m7_demo_test.go`：`TestM7GateDemo` 以真实 `serve` + fake provider + 回环 TCP 覆盖匿名/错误 token 401 与正确 token 的 `/local/metrics` 格式、80% `budget.warning`、预算越界 `budget.exceeded` 与工具未执行、子 Agent/cron 共享预算计数、cron run 成功、SIGTERM 退出 0、serve 停止后 `session list/search`/`delete --dry-run` 零写入/实际级联计数/FTS 归零/`session.deleted` 审计与 `doctor` schema 5；`TestM7VersionInterop` 以 v1.2.2 二进制打开 v1.3 profile 验证 `doctor`/`session search`/`backup`，v1.3 `restore` 后数据仍可检索；新增 `scripts/m7-gate.sh` 与 `make m7-gate`；验证 `make check`、未缓存 `go test -race -count=1 ./...`、`make m7-gate`（demo 2.46s/互开 1.42s）、15s soak（60 turns/0 失败/WAL 0）、安全语料、`make m6-gate`（demo 1.51s/互开 1.28s）与 Markdown（64 个文件）全部通过，无 P0；文档新增 v1.3 发布说明/检查清单并同步 CHANGELOG/README/ARCH/docs/PLAN/CLAUDE；零迁移，schema 仍 v5；剩余仅发布日 tag/GitHub Release/GHCR、真实平台与 72h soak 等人工门禁）
 
 ---
 
@@ -164,7 +164,7 @@ M3/M4 属于 v1.0 强化与发布，不阻塞 MVP 演示；M5 属于 v1.0 之后
 
 > 上述为按任务自下而上的估算；单人按 5 天/周计，v1.0 约 15–17 周（含 20% 缓冲约 18–20 周），v1.1 再增加约 5–6 周。`design.md` 的 10–14 周是理想估算；若必须压缩到 10–14 周，优先并行投入或裁剪 M3-05 Dashboard、M3-06 Hub、M3-07 Curator，而不是压缩测试与安全任务。
 >
-> M5/M6/M7 均不属于前一版本的发布门禁，只有对应版本（v1.0/v1.1/v1.2）发布后才启动实现。M5 见 `design.md` §26，M6 见 §27，M7 见 §28；任务依赖与版本门禁见第 4 节对应章节。当前下一步为 M7-01。
+> M5/M6/M7 均不属于前一版本的发布门禁，只有对应版本（v1.0/v1.1/v1.2）发布后才启动实现。M5 见 `design.md` §26，M6 见 §27，M7 见 §28；任务依赖与版本门禁见第 4 节对应章节。M7-10 与 M7-01..M7-06 已完成；当前下一步为 v1.3 发布日门禁（tag/GitHub Release/GHCR 与真实平台/72h soak 人工验收）。
 
 ---
 
@@ -1588,7 +1588,7 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 #### M7-01 预算硬保护
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06）
 - 依赖：M7-00
 - 设计依据：design.md §28.2
 - 内容：
@@ -1604,14 +1604,37 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
     事件与审计、进程内计数；未知 pricing 降级为 token-only 并让 `doctor`
     warn。
   - chat、Runtime/serve、gateway、cron 与 subagent 装配配置；`/status`
-    可选展示本轮用量，不改变协议。
+    可选展示本轮用量，不改变协议（可选部分未实现，协议不变）。
   - 测试：边界、跨 turn/压缩累计、子 Agent 独立、`0` 关闭成本、未知
     定价、工具越界序列、各入口 app 级与 `-race`。
 - 验收：§28.2.4 全部满足；审计/事件无正文；无 schema 变化。
+- 备注：2026-12-06 完成。`internal/agent/runner.go` 实现 `turnBudget`
+  （token 先于 cost 判定，`Usage.Total()` 只累加 input+output）、turn
+  开始读取 conversation 基线、模型调用/压缩摘要后累加、工具越界走
+  `finishBudget`（assistant tool-call + 全部 `CANCELED` 结果 + 确定性摘要）、
+  最终回答越界仍 `completed`；`BudgetCounters` 进程计数；
+  `budget.warning`/`budget.exceeded`/`budget.cost_unknown` 事件与审计行只含
+  dimension/used/limit/percent。`internal/store/sqlite/usage.go` 新增
+  `ConversationUsage`（按 `sessions.conversation_id` 汇总，含压缩段）。
+  `Runtime`/chat/cron/subagent 共用配置与计数，cron 以摘要为输出、subagent
+  加 `[budget reached]` 前缀；gateway `budget_exceeded` 改为投递持久化的
+  预算摘要（无摘要时才回退通用提示）。`shelton doctor` 新增成本定价检查
+  （未定价模型 warn，不阻断）。测试：`internal/agent/budget_test.go` 覆盖
+  等于/超过边界、跨 turn/压缩段成本、`0` 关闭、未知定价、读取失败
+  fail-closed、选项校验与无正文；`internal/app/budget_app_test.go` 覆盖
+  chat、Local API/serve、cron、subagent 与 Telegram/Webhook 控制面两个维度
+  （token 越界摘要与下一 turn 成本基线立即终止，模型仅 1 次调用）。
+  文档更新 configuration/limitations/faq/README 与 `config.example.yaml`。
+  零迁移，schema 仍 v5。
 
 #### M7-02 会话生命周期 CLI
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06）
+  备注：`list/show` 使用 `OpenReadOnly`、不取 profile 锁，serve 运行时可执行；
+  `delete` 持独占锁并要求 `--yes`（`--dry-run` 免 `--yes`），与执行共享同一
+  选择逻辑；单事务按 §28.3.2 级联 conversation 及压缩/子 Agent 子孙，活跃子
+  Agent 或非终态 gateway 队列行整体拒绝、失败回滚；提交后写无正文
+  `session.deleted` 审计。零迁移，schema 仍 v5。
 - 依赖：M7-00
 - 设计依据：design.md §28.3
 - 内容：
@@ -1632,7 +1655,20 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 #### M7-03 Prometheus 指标与可配置限制
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06）
+  - 备注：Local API 新增 Bearer 认证的 `GET /local/metrics`
+    （`text/plain; version=0.0.4; charset=utf-8`，手写 exposition，5s 上限，
+    只读零写入）；`internal/app/metrics.go` 采集 build/uptime、session LRU、
+    turn 状态、预算计数、gateway inbox/outbox 状态与最老待处理、渠道健康、
+    限流拒绝与 cron job 状态，控制面/cron 关闭时省略对应分组，单源失败只递增
+    `shelton_metrics_collect_errors_total{source}` 并仍返回 200；标签仅为固定
+    枚举/渠道名/build 信息。新增 `gateway.control_plane.limits`（13 字段，
+    默认等于 v1.2 硬编码值，`0` 取默认，越界被 `config validate` 拒绝）并装配
+    到 limiter、inbox/outbox 容量、`/healthz` backlog/oldest 阈值与
+    `RetentionPolicy`；v1.2 默认行为不变，回滚需删除整个 `limits` 块。测试：
+    config 默认/越界/加载、localapi 认证/格式/方法/404、app 冻结指标集与真实
+    store 计数、单源失败、关闭降级、并发 scrape、limits 映射与 limiter 接线；
+    零迁移，schema 仍 v5。下一步 M7-04。
 - 依赖：M7-00、M7-01（预算计数）
 - 设计依据：design.md §28.4、§28.5
 - 内容：
@@ -1653,7 +1689,7 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 #### M7-04 保留期与磁盘治理（P1）
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06）
 - 依赖：M7-00、M7-03（保留期配置）
 - 设计依据：design.md §28.6
 - 内容：
@@ -1666,10 +1702,19 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
   - 测试：TTL 边界、符号链接、当天文件保护、cron 终态过滤、doctor 报告、
     配置禁用/默认与 `-race`。
 - 验收：安全清理且不触碰用户消息/usage/记忆；文档更新。
+- 完成备注：`internal/app/retention.go` 的 janitor 在 `serve`（gateway
+  recovery 之后）与 standalone `chat` 启动后立即执行一次，之后 artifacts
+  每 6 小时、审计/cron 每 24 小时；`observability.PruneAuditLogs` 只匹配
+  `<prefix>-YYYY-MM-DD.jsonl` 且永不删除当天文件；`Store.PruneCronRuns`
+  保留每个 job 的最近一次终态结果与全部 `running` 行，1000 行有界批次。
+  `doctor` 新增只读 `capacity` 检查（合计 >2 GiB warn、200k 条目上限、
+  不删除）。新增 `retention.prune` 审计仅含计数；测试覆盖 TTL 边界/符号
+  链接/当天文件/cron 过滤/批量/默认值以及消息、usage、MEMORY/USER 不被
+  触碰。零迁移，schema 仍 v5；`make check` 通过；下一步 M7-05。
 
 #### M7-05 attach 命令对齐（P1）
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06）
 - 依赖：M7-00；M5-06 的 Local API 命令面
 - 设计依据：design.md §28.7
 - 内容：
@@ -1679,10 +1724,27 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
   - `/model`、`/resume` 继续仅 standalone chat，`/help` 与文档说明差异。
   - 测试：attach TCP e2e 覆盖压缩、技能/记忆输出、运行中拒绝与降级路径。
 - 验收：三命令行为与 standalone 一致；协议不变。
+- 完成备注：`localCommandPlane` 注册 `handleCompact`/`handleSkills`/
+  `handleMemory`；格式化抽到 `internal/app/command_format.go`
+  （`skillsListText`/`memorySummaryText`/`compactSummaryText`），standalone
+  chat 与 attach 共用同一字节输出。`/compact` 经 `runtime.session` →
+  `Actor.Compact`，压缩后刷新 `effect.sessionID`、清理旧段审批并跟随新段；
+  运行中由 CommandService 的 idle-only 策略返回既有 busy 文案。
+  `CommandServiceOptions.HelpSuffix` 为本地命令面追加
+  “`/model, /resume and /skills reload are only available in standalone
+  chat.`”，不改注册表。attach 客户端仅为 `/compact` 使用 5 分钟超时（摘要
+  模型调用可能超过普通命令 15 秒），控制面关闭时三个命令被客户端拒绝。
+  测试：`TestLocalCommandPlaneReadOnlyAndCompactCommands`（平面输出/压缩/
+  binding/审批清理）、`TestAttachControlPlaneCompactSkillsMemory`（TCP e2e
+  两轮 → `/skills`/`/memory` → 运行中拒绝 → 空闲压缩 → 新段）、
+  `TestAttachDegradedRejectsControlPlaneCommands`（降级提示与零 provider
+  调用）、gateway help suffix 测试。零迁移，schema 仍 v5；`make check`、
+  `make m6-gate` 与 Markdown 检查通过；下一步 M7-06。
 
 #### M7-06 v1.3 集成与门禁
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-06；本机门禁全部通过，发布材料就绪；tag/Release/
+  GHCR 与真实平台验收留发布日）
 - 依赖：M7-01..M7-05（P1 经确认可延期）
 - 设计依据：design.md §28.9
 - 内容：
@@ -1697,6 +1759,33 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
     security/limitations/README/ARCH/CLAUDE；明确预算语义、删除不可恢复、
     指标名称/标签、回滚需移除新配置键。
 - 验收：§28.9 全部满足；无 P0；发布材料可复现。
+- 备注：2026-12-06 完成。`cmd/shelton/m7_demo_test.go` 的 `TestM7GateDemo`
+  以真实 `serve` + fake provider + 回环 TCP 覆盖：匿名/错误 token 的
+  `/local/metrics` 401 与正确 token 的 200/内容类型/冻结指标分组、无密钥与
+  prompt 泄漏；80% `budget.warning`；预算越界 `budget.exceeded`、工具文件未
+  创建、确定性摘要；子 Agent 与 cron 共享预算计数并分别产生
+  `[budget reached]` 通知和成功 run；SIGTERM 退出 0；serve 停止后
+  `session list --json`/`session search`/`delete --dry-run`（零写入）与真实
+  级联删除（计数与 dry-run 一致、FTS 归零、`session.deleted` 审计）；审计
+  含 `budget.warning`/`budget.exceeded`/`subagent.completed`/`cron.run.end`
+  且不含 prompt 正文；`doctor --json` 无 error 且 schema 5。`TestM7VersionInterop`
+  以 `SHELTON_M7_V12_BIN` 指定的 v1.2.2 二进制打开 v1.3 profile，验证
+  `doctor`/`session search`/`backup`，再由 v1.3 `restore` 并确认数据仍可
+  检索。`scripts/m7-gate.sh` 在存在本地 `v1.2.2` tag 时自动构建互开二进制，
+  否则显式 skip；`make m7-gate` 已接入 Makefile。
+  验证结果：`make check`（fmt-check/vet/test/test-race/build）exit 0；
+  `go test -race -count=1 ./...` 全包 exit 0（`cmd/shelton` 25.0s、
+  `internal/app` 106.6s）；`make m7-gate`（demo 2.46s/互开 1.42s）；
+  15s soak（60 turns/0 失败/WAL 0）；安全语料（`TestM1Security*` 与
+  `TestM5SecurityCorpus` 七类）通过；`make m6-gate`（demo 1.51s/互开
+  1.28s）回归通过；Markdown 链接/围栏检查（64 个文件）通过。无 P0。
+  文档：CHANGELOG `[1.3.0]`、`docs/release-notes-v1.3.md`、
+  `docs/v1.3-release-checklist.md`、README/ARCH/docs/PLAN/CLAUDE 同步；
+  明确预算边界、删除不可恢复、指标名称/标签、回滚需移除新配置键。
+  零迁移，schema 仍 v5。发布日仍需 `make release VERSION=v1.3.0`、
+  `sha256sum -c`、`release-smoke`、`deploy-smoke`/`upgrade-smoke`、tag 与
+  GitHub Actions，以及真实 Docker/SSH/Telegram/Webhook/macOS/Windows/WSL、
+  干净 VM、systemd reboot、72h soak 与离机加密备份人工门禁。
 
 #### M7-07 ACP `session/load` 与有界历史重放（补丁）
 
@@ -1779,6 +1868,31 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
   docker 全部通过。发布材料与发布日结果见
   [v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md)。
 
+#### M7-10 保护路径配置接线（安全前置补丁）
+
+- [x] 状态：done（2026-12-06）
+- 依赖：无
+- 设计依据：design.md 安全模型；docs/security.md、docs/configuration.md
+- 背景：`security.protected_paths` 已写入配置、文档与样例，但
+  `app.newExecutionEnvironment` 从未把它传给 local/docker 执行环境，文件工具
+  始终使用 `security.DefaultProtectedPaths()`；同时默认值依赖进程环境
+  `SHELTON_HOME`，`--home` 指定的 profile home 未必自动受保护。
+- 内容：
+  - `newExecutionEnvironment` 接收 `config.Paths`，local/docker 传入有效保护
+    路径；SSH 继续使用远端固定列表，不把本地路径映射为远端路径。
+  - 有效列表为 profile/base home、`security.DefaultProtectedPaths()` 与
+    `security.protected_paths` 的并集；配置项只增不减，避免修复后反而削弱
+    现有默认保护。
+  - 测试：自定义保护路径被 `read_file`/`write_file` 拒绝；自定义 `--home`
+    在未导出 `SHELTON_HOME` 时仍保护 profile home；未配置时默认保护不变；
+    app 级 `-race`。
+  - 文档：configuration/security/config.example 说明“内置基线 + 追加”语义。
+- 验收：文件工具实际执行配置的保护路径；默认安全不回归；`make check` 通过。
+- 备注：2026-12-06 完成。local/docker 现在接收有效保护路径；`--home` profile
+  home 与 base home 始终受保护；`security.protected_paths` 仅追加。新增
+  `internal/app/environment_test.go` 覆盖自定义路径读写拒绝、profile home
+  保护与并集语义；`make check`（含全量 `-race`）通过。SSH 行为不变。
+
 **M7 内部里程碑**：
 
 | 里程碑 | 包含任务 | 结果 |
@@ -1786,7 +1900,7 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 | M7-A 设计冻结 | M7-00 | §28 定稿，M7 任务与门禁就绪 |
 | M7-B 运营核心 | M7-01、M7-02、M7-03 | 预算、会话、指标可用 |
 | M7-C 运营打磨 | M7-04、M7-05 | 保留治理、命令对齐 |
-| M7-D 发布 | M7-06 | v1.3 集成、回归与发布材料 |
+| M7-D 发布 | M7-06 | 本机门禁通过，发布材料就绪（tag/Release 留发布日） |
 | M7-E ACP 恢复补丁 | M7-07 | `session/load` 与有界历史重放 |
 | M7-F per-session workspace | M7-08 | 单进程多 ACP 项目目录，cwd 持久化/恢复 |
 | M7-G v1.2.2 补丁发布 | M7-09 | 已发布（run `47495303815`；GitHub Release 7 资产与 GHCR 镜像） |
@@ -1802,23 +1916,23 @@ Rollback-safe（v1.1/v1.2 数据库互开）。详细契约见 `design.md` §27�
 
 **v1.3 发布门禁**：
 
-- [ ] 预算 token/成本上限在 chat/serve/gateway/cron/subagent 强制执行；
+- [x] 预算 token/成本上限在 chat/serve/gateway/cron/subagent 强制执行；
   80% 警告、未知定价降级与预算审计符合 §28.2。
-- [ ] `session list/show` 可在 serve 运行时只读使用；`delete` 离线、需
+- [x] `session list/show` 可在 serve 运行时只读使用；`delete` 离线、需
   `--yes`、支持 `--dry-run`，级联与拒绝矩阵符合 §28.3。
-- [ ] `GET /local/metrics` 认证、格式、低基数标签与降级符合 §28.4；值与
+- [x] `GET /local/metrics` 认证、格式、低基数标签与降级符合 §28.4；值与
   真实状态一致。
-- [ ] gateway 限流/容量/健康阈值/保留期可配置，默认值与 v1.2 行为一致，
+- [x] gateway 限流/容量/健康阈值/保留期可配置，默认值与 v1.2 行为一致，
   非法值拒绝。
-- [ ] P1 完成，或经用户明确同意延期并在发布说明/PLAN 记录。
-- [ ] 零迁移：schema 仍 v5；v1.2/v1.3 数据库互开；备份/恢复通过。
+- [x] P1 完成，或经用户明确同意延期并在发布说明/PLAN 记录。
+- [x] 零迁移：schema 仍 v5；v1.2/v1.3 数据库互开；备份/恢复通过。
 - [x] ACP `session/load`：能力广告、只读存在性探测、有界重放、未知 id
   不创建会话与旧 serve 降级符合 §27.3.7；`make m6-gate` 与 ACP/attach
   回归通过。
-- [ ] 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不
+- [x] 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不
   回归；`make check`、未缓存 `go test -race ./...`、`make m7-gate`、
   15s soak、安全语料与 Markdown 检查通过；无已知 P0。
-- [ ] 文档明确预算/删除/指标/配置/回滚与未实现项，不宣称未实现能力。
+- [x] 文档明确预算/删除/指标/配置/回滚与未实现项，不宣称未实现能力。
 
 ---
 
@@ -2076,6 +2190,13 @@ make check
 | 2026-12-05 | M7 | M7-08 per-session workspace | done | 借鉴 Hermes per-session cwd：新增 `agent.workspace_roots` 白名单（默认仅 `agent.workspace`，绝对路径校验；解析符号链接、要求已存在目录、允许根与子目录，Windows 大小写不敏感），`internal/app/workspace.go` 提供 policy/resolve/containment；`conversations.metadata["workspace"]` 零迁移保存 canonical 路径，`Runtime.OpenSession(key, workspace)` 创建/重开并在已绑定不同 workspace 时返回 conflict、保存值失效时 fail closed，`/new` 沿用 key 当前 workspace；Local API 新增 `POST /local/sessions/{key}/open` 与 `SessionStatus.workspace` 加法字段；`internal/app/workspace_stack.go` 按 canonical workspace 引用计数缓存独立执行环境/checkpoint/进程管理器/冻结工具集，默认栈共享、LRU 驱逐释放、并发构建去重，MCP 保持进程级共享；ACP `session/new` 经 open 端点绑定 editor cwd（旧 serve 404 且 cwd 等于 health workspace 才降级，否则 `-32001`），`session/load` 要求 cwd 等于保存 workspace（否则 `-32602`）；测试覆盖白名单/符号链接逃逸、双 session 不同目录执行 `pwd`、持久化与重启恢复、`/new` 保持目录、冲突/越界、栈共享与驱逐重建、ACP new/load 旧 runtime、Local API 路由与配置校验；`make check`（fmt/vet/test/全量 `-race`/build）通过；`design.md` 新增 §29 并同步 §27.2/§27.3.3/§27.3.6/§27.3.7/§27.8/§27.10/§27.11；零迁移，schema 仍 v5；限制：subagent/cron/standalone chat 仍用默认 workspace，不支持 session 内切换、每 session MCP 或 SSH workspace；下一步 M7-01。 |
 | 2026-12-05 | M7 | M7-09 v1.2.2 补丁发布 | done | 发布范围 v1.2.1..v1.2.2：ACP per-session workspace（M7-08）、ACP `session/load` 与有界重放（M7-07）、provider 截断/累计工具调用参数修复（`3e9e046`）；更新 CHANGELOG、`docs/release-notes-v1.2.2.md`、`docs/v1.2.2-release-checklist.md`、README/ARCH/docs/acp/limitations/SECURITY/文档索引/PLAN/CLAUDE；零迁移，schema 仍 v5。本机门禁：`make check`（fmt/vet/test/全量 `-race`/build）、未缓存 `go test -race -count=1 ./...`、`make m6-gate`（demo 1.68s/v1.1 互开 1.46s）、15s soak（60 turns/0 失败/WAL 0）、Gateway 安全语料、ACP/localapi、Markdown 62 文件 0 错误、`make release VERSION=v1.2.2`（五平台归档 + `SHA256SUMS`，host smoke v1.2.2）与 `sha256sum -c` 5/5、`release-smoke`、`DEPLOY_SMOKE_VERSION=v1.2.2 make deploy-smoke`（systemd SIGKILL 重启与备份/恢复 PASS）、`UPGRADE_SMOKE_NEW_VERSION=v1.2.2 make upgrade-smoke`（v0.9.0-upgrade-smoke → v1.2.2 PASS）。发布日 tag/CI/Release/GHCR 结果见检查清单。 |
 | 2026-12-05 | M7 | M7-09 v1.2.2 发布日 | done | 首次 tag `v1.2.2` → `3165b0f`，Release run `47494671707` 的 verify 在 `TestLocalCommandPlaneUsesSharedCommandService` 因 `/queue` 计数断言调度竞争失败（`queued (0 pending)`），verify-windows 通过、publish/docker 跳过。修复提交 `3253031` 将断言改为稳定响应形状（`go test -race -count=30` 与 `make check` 通过），远程 main 与 tag 移动到该提交（远程 tagged commit `3253031`；远程 tag object `6321f4f`，本地 `fa59f1e`，tagger 规范化差异）。Release run `47495303815` 的 verify、verify-windows、publish、docker 全部通过；GitHub Release 7 个资产（五平台归档、`SHA256SUMS`、`install.sh`），`SHA256SUMS` 自身 SHA256 与 API digest 一致、五个归档 digest 逐项匹配；GHCR `ghcr.io/victorllm/shelton:v1.2.2` OCI index 含 linux/amd64 与 attestation；Release 页面正文替换为中文发布说明。因 `github.com:443` 不可达，main/tag 经 GitHub Git Data API 更新；`objects.githubusercontent.com` 限速导致未完整下载归档复算。未执行：GHCR `docker run`/`chat -q`（本机无 Docker）、macOS/Windows 手工/WSL、真实 Docker/SSH、Telegram/Webhook、systemd reboot、72h soak 与离机加密备份。 |
+| 2026-12-06 | M7 | M7-10 保护路径配置接线 | done | 安全前置补丁：`app.newExecutionEnvironment` 接收 `config.Paths`，local/docker 使用有效保护路径并集（profile/base home + `security.DefaultProtectedPaths()` + `security.protected_paths`，只增不减），修复配置项从未传到执行环境、以及 `--home` 未导出 `SHELTON_HOME` 时 profile home 不受保护的问题；SSH 保持远端固定列表。新增 `internal/app/environment_test.go` 覆盖自定义路径读写拒绝、profile home 保护与并集语义；`make check`（含全量 `-race`）通过；docs/configuration/security/tools/troubleshooting 与 config.example 更新；零迁移。 |
+| 2026-12-06 | M7 | M7-01 预算硬保护 | done | `internal/agent/runner.go` 实现 §28.2：`turnBudget` 按 turn 累加 `Usage.Total()`（含 preflight 压缩摘要，压缩失败也计入），成本在 turn 开始时经 `ConversationUsage` 从 `usage_events` 按 `sessions.conversation_id` 读取（含压缩段，失败 fail-closed），`0` 关闭成本；每次模型调用前与压缩后检查，越界追加确定性英文摘要并以 `budget_exceeded` 结束，工具越界时不执行工具、先落盘 assistant tool-call 与全部 `CANCELED` 结果，最终回答越界仍 `completed`；80% 每 turn/维度一次 `budget.warning`，越界 `budget.exceeded`，未定价目标每次 turn 一次 `budget.cost_unknown`（token 上限仍生效），事件仅含 dimension/used/limit/percent，审计无正文；`BudgetCounters` 提供进程计数。`internal/store/sqlite/usage.go` 新增 `ConversationUsage` 与聚合测试。`Runtime`/chat 统一装配，cron 以预算摘要为 run 输出，subagent 加 `[budget reached]` 前缀并保持独立 conversation；gateway `budget_exceeded` 投递持久化摘要（无摘要回退通用提示）。`shelton doctor` 新增成本定价检查（warn 不阻断）。测试：`internal/agent/budget_test.go`（等于/超过边界、跨 turn/压缩累计、`0`、未知定价、读取失败、选项校验、无正文）与 `internal/app/budget_app_test.go`（chat、Local API/serve、cron、subagent、Telegram/Webhook 控制面；token 越界与下一 turn 成本基线均只发起 1 次模型调用）。文档更新 configuration/limitations/faq/README/config.example.yaml 与 PLAN。验证：`go test -race ./internal/agent/ ./internal/app/ ./internal/store/sqlite/ -count=1` 通过；零迁移，schema 仍 v5；下一步 M7-02。 |
+| 2026-12-06 | M7 | M7-02 会话生命周期 CLI | done | `shelton session list/show` 只读（`OpenReadOnly`、不取 profile 锁、serve 运行时可执行；`list` 默认 20/上限 200、source 过滤；`show` 支持 session id 或 binding key，输出元数据/usage/绑定/压缩与子 Agent 血缘）。`shelton session delete` 持独占 profile 锁并要求 `--yes`（`--dry-run` 免 `--yes`），`--json` 输出计划/结果；`internal/store/sqlite/session_admin.go` 以共享 `buildSessionDeletionSelection` 支撑预览与执行，单事务按 §28.3.2 顺序级联：approvals、tool_audit、usage_events、`cron_runs.session_id` 置 NULL、session_bindings、gateway_bindings、gateway 终态 inbox/outbox、终态 subagent_jobs、messages（FTS 触发器）、sessions/conversations 最深优先；活跃 subagent job 或非终态 gateway 队列行整体拒绝，删除后 `verifySessionDeletion` 逐表验证零残留，失败回滚；`gateway_principals`/`gateway_events` 与 cron job/run 历史保留。`internal/app/session_admin.go` 负责锁/只读打开与提交后 `session.deleted` 审计（仅 ids 与计数，无正文）。测试：store 级联计数/顺序/拒绝/外键回滚/FTS/重复删除，app 锁冲突/只读 list-show/dry-run 零写入与审计脱敏，CLI 参数校验/JSON/退出码。文档新增 `docs/session-lifecycle.md` 并更新 README/ARCH/docs index/limitations/m2-session-search/CHANGELOG。验证：`make check`（fmt/vet/test/全量 `-race`/build）与 `make m6-gate` 通过；零迁移，schema 仍 v5；下一步 M7-03。 |
+| 2026-12-06 | M7 | M7-03 Prometheus 指标与可配置限制 | done | Local API 新增 Bearer 认证的 `GET /local/metrics`（`text/plain; version=0.0.4; charset=utf-8`，手写 exposition，5s 总超时，只读、不建 session、不写库）；`internal/app/metrics.go` 采集 build/uptime、session active/over_cap/evictions、turn 状态、预算计数、gateway inbox/outbox 状态与最老待处理、渠道健康、限流拒绝与 cron active/paused；控制面关闭省略全部 gateway 指标、cron 关闭省略 cron，单源失败只跳过该分组并递增 `shelton_metrics_collect_errors_total{source}`，仍返回 200；标签只含固定枚举/渠道名/build 信息，无 session/principal/正文。`internal/localapi` 增加 `MetricsProvider`、路由与 404/401/405 语义。新增 `gateway.control_plane.limits`（13 字段：限流速率/key、inbox/outbox 容量、backlog/oldest 阈值、inbox/outbox/event 保留期与 event 行数上限；默认等于 v1.2 硬编码值，`0` 取默认，越界被 `config validate` 拒绝，回滚 v1.2 需删除该块），`internal/app/limits.go` 装配 limiter、队列容量、`/healthz` 阈值与 `RetentionPolicy`。测试：config 默认/越界/YAML 加载，localapi 认证/格式/方法/缺 provider，app 冻结指标集与真实 store 计数、单源失败、关闭降级、并发 scrape、limits 映射与 limiter 接线。文档更新 configuration/gateways/m2-observability/limitations/README/ARCH/CHANGELOG。验证：`make check` 与 `make m6-gate` 通过；零迁移，schema 仍 v5；下一步 M7-04。 |
+| 2026-12-06 | M7 | M7-04 保留期与磁盘治理 | done | `context.artifact_ttl_days` 生效：`internal/app/retention.go` janitor 在 `serve`（gateway recovery 之后）与 standalone `chat` 启动后立即执行一次，之后 artifacts 每 6 小时、审计/cron 每 24 小时；`pruneArtifacts` 递归删除 mtime 超窗的普通文件，跳过符号链接/目录，0 关闭，失败 best-effort 并只记计数。新增 `logging.audit_retention_days`（默认 30）与 `cron.run_retention_days`（默认 90，0 取默认，0–3650 校验）。`observability.PruneAuditLogs` 只匹配 `<prefix>-YYYY-MM-DD.jsonl`，按 UTC 日历窗口删除，永不删除当天文件与目录中其他文件；`Store.PruneCronRuns` 仅删除终态且早于 cutoff 的 run，保留每个 job 最近一次终态结果与全部 `running`，1000 行批次和短事务。`doctor` 新增只读 `capacity`（DB+WAL、artifacts、审计、checkpoints、最大子目录，>2 GiB warn，200k 条目上限，从不删除）。清理结果写 `retention.prune` 审计（仅计数、无路径），不触碰 messages/usage/sessions/记忆/gateway 队列。测试覆盖 TTL/cutoff 边界、嵌套与符号链接跳过、0 关闭、janitor start/stop 首轮、审计当天文件与其他文件保护、cron 终态/最新结果/running 过滤与批量、doctor 报告/阈值/不删除，以及完整 runOnce 后消息/usage/MEMORY/USER 不变。文档更新 configuration/automation/limitations/m2-observability/tools/security/faq/m3-curator/docs index/README/ARCH/CHANGELOG。验证：`make check` 与 `make m6-gate` 通过；零迁移，schema 仍 v5；下一步 M7-05。 |
+| 2026-12-06 | M7 | M7-05 attach 命令对齐 | done | `internal/app/local_control_plane.go` 在既有命令面注册 `handleCompact`/`handleSkills`/`handleMemory`：`/compact` 仅 idle，经 `runtime.session` 调 `Actor.Compact`，成功后更新 `effect.sessionID`、清理旧段审批并跟随子段；`/skills`/`/memory` 只读。新增 `internal/app/command_format.go` 抽出 `skillsListText`/`memorySummaryText`/`compactSummaryText`，standalone chat 与 attach 共用同一输出。`CommandServiceOptions.HelpSuffix` 在 `/help` 追加 standalone-only 说明，不改注册表；attach 客户端仅为 `/compact` 使用 5 分钟超时，控制面关闭时客户端拒绝 `/compact`/`/skills`/`/memory`。测试：`TestLocalCommandPlaneReadOnlyAndCompactCommands`（输出、空压缩、两轮后压缩、actor/binding 新段、审批清理、provider 调用数）、`TestAttachControlPlaneCompactSkillsMemory`（TCP e2e：两轮 → `/skills`/`/memory` → 运行中拒绝 → 空闲压缩 → 新段）、`TestAttachDegradedRejectsControlPlaneCommands`（降级提示、零 provider 调用）、gateway help suffix 测试。文档更新 m2-serve-attach/limitations/README/CLAUDE/CHANGELOG。验证：`go vet`、`go test ./internal/app`、`go test -race ./internal/app ./internal/gateway`、`make check`、`make m6-gate` 与 Markdown 检查通过；零迁移，schema 仍 v5；下一步 M7-06。 |
+| 2026-12-06 | M7 | M7-06 v1.3 集成与门禁 | done | 新增 `cmd/shelton/m7_demo_test.go`：`TestM7GateDemo` 以真实 `serve` + fake provider + 回环 TCP 验证 `/local/metrics` 匿名/错误 token 401 与正确 token 的 200/内容类型/冻结分组/无密钥泄漏，80% `budget.warning`，预算越界 `budget.exceeded` 且工具文件未创建，子 Agent 与 cron 共享预算计数（子 Agent 通知带 `[budget reached]`、cron run success），SIGTERM 退出 0，serve 停止后 `session list --json`/`session search`/`delete --dry-run`（零写入）与真实级联删除（计数一致、FTS 归零、`session.deleted` 审计），审计含 budget/subagent/cron 事件且不含 prompt 正文，`doctor --json` 无 error 且 schema 5。`TestM7VersionInterop` 以 `SHELTON_M7_V12_BIN` 的 v1.2.2 二进制打开 v1.3 profile，验证 `doctor`/`session search`/`backup`，再由 v1.3 `restore` 并确认标记仍可检索。新增 `scripts/m7-gate.sh`（有 `v1.2.2` tag 时自动构建互开二进制，否则显式 skip）与 `make m7-gate`。验证：`make check` exit 0；`go test -race -count=1 ./...` 全包 exit 0（`cmd/shelton` 25.0s、`internal/app` 106.6s）；`make m7-gate`（demo 2.46s/互开 1.42s）；15s soak（60 turns/0 失败/WAL 0）；安全语料（`TestM1Security*` + `TestM5SecurityCorpus` 七类）；`make m6-gate`（demo 1.51s/互开 1.28s）；Markdown 64 文件检查。无 P0。文档新增 `docs/release-notes-v1.3.md`、`docs/v1.3-release-checklist.md`，更新 CHANGELOG/README/ARCH/docs index/limitations/security/faq/testing/PLAN/CLAUDE；明确预算边界、删除不可恢复、指标名称/标签与回滚需移除新配置键。零迁移，schema 仍 v5；剩余仅发布日 tag/GitHub Release/GHCR 与真实平台/72h soak 人工门禁。 |
 
 ---
 

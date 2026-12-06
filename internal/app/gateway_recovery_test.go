@@ -146,7 +146,7 @@ func TestGatewayRecoveryClosesDeliveredSubagentNotice(t *testing.T) {
 	unknown := enqueueUnknownInbox(t, store,
 		appTestSubagentInboxEnvelope("batch-recover", "local:cli:default", "test:batch-recover:crash"))
 
-	coordinator, err := newGatewayRecoveryCoordinator(store, discardTestLogger())
+	coordinator, err := newGatewayRecoveryCoordinator(store, gateway.DefaultRetentionPolicy(), discardTestLogger())
 	if err != nil {
 		t.Fatalf("newGatewayRecoveryCoordinator: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestGatewayRecoveryLeavesUndeliveredSubagentNoticeUnknown(t *testing.T) {
 	unknown := enqueueUnknownInbox(t, store,
 		appTestSubagentInboxEnvelope("batch-pending", "local:cli:default", "test:batch-pending:crash"))
 
-	coordinator, err := newGatewayRecoveryCoordinator(store, discardTestLogger())
+	coordinator, err := newGatewayRecoveryCoordinator(store, gateway.DefaultRetentionPolicy(), discardTestLogger())
 	if err != nil {
 		t.Fatalf("newGatewayRecoveryCoordinator: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestGatewayRecoveryReplaysUnknownMessageOnce(t *testing.T) {
 		t.Fatalf("claimed status = %s", claimed.Status)
 	}
 
-	coordinator, err := newGatewayRecoveryCoordinator(store, discardTestLogger())
+	coordinator, err := newGatewayRecoveryCoordinator(store, gateway.DefaultRetentionPolicy(), discardTestLogger())
 	if err != nil {
 		t.Fatalf("newGatewayRecoveryCoordinator: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestGatewayRecoveryLeavesNonMessageOutboxUnknown(t *testing.T) {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
 
-	coordinator, err := newGatewayRecoveryCoordinator(store, discardTestLogger())
+	coordinator, err := newGatewayRecoveryCoordinator(store, gateway.DefaultRetentionPolicy(), discardTestLogger())
 	if err != nil {
 		t.Fatalf("newGatewayRecoveryCoordinator: %v", err)
 	}

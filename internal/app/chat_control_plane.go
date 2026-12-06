@@ -8,6 +8,7 @@ import (
 
 	"shelton/internal/approval"
 	"shelton/internal/command"
+	"shelton/internal/config"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/session"
@@ -47,7 +48,7 @@ type chatCommandPlane struct {
 
 // newChatCommandPlane builds the embedded command service for interactive
 // chat. It is only constructed when gateway.control_plane.enabled is true.
-func newChatCommandPlane(chat *chatRuntime) (*chatCommandPlane, error) {
+func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*chatCommandPlane, error) {
 	channel, err := gateway.NewLocalChannel(gateway.LocalChannelOptions{})
 	if err != nil {
 		return nil, err
@@ -108,7 +109,8 @@ func newChatCommandPlane(chat *chatRuntime) (*chatCommandPlane, error) {
 			principalID: principalID,
 		}
 	}
-	limiter, err := gateway.NewInboundRateLimiter(gateway.InboundRateLimiterOptions{})
+	effective := controlPlaneLimitsFrom(limits)
+	limiter, err := gateway.NewInboundRateLimiter(effective.limiterOptions())
 	if err != nil {
 		return nil, err
 	}

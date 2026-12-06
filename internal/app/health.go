@@ -50,6 +50,31 @@ type healthReporter struct {
 	outbox           *outboxRuntime
 	recovery         *gatewayRecoveryRuntime
 	limiter          inboundLimiterStats
+	// Queue thresholds come from gateway.control_plane.limits. Zero values
+	// keep the v1.2 defaults, so a reporter built by tests is unchanged.
+	inboxQueue  queueThresholds
+	outboxQueue queueThresholds
+}
+
+// queueThresholds are the capacity and backlog thresholds evaluated by
+// /healthz for one durable queue.
+type queueThresholds struct {
+	Capacity   int
+	Warn       int
+	OldestWarn time.Duration
+}
+
+func (t queueThresholds) normalize() queueThresholds {
+	if t.Capacity <= 0 {
+		t.Capacity = healthQueueCapacity
+	}
+	if t.Warn <= 0 {
+		t.Warn = healthQueueWarn
+	}
+	if t.OldestWarn <= 0 {
+		t.OldestWarn = healthOldestWarn
+	}
+	return t
 }
 
 // Health implements localapi.HealthReporter.
@@ -169,7 +194,7 @@ func (h healthReporter) addInboxCheck(ctx context.Context,
 		add("gateway_inbox", localapi.HealthError, "queue stats unavailable")
 		return
 	}
-	status, notes := queueHealth(stats, time.Now().UTC(), false)
+	status, notes := queueHealth(stats, time.Now().UTC(), false, h.inboxQueue)
 	if h.recovery == nil || h.recovery.stopped() {
 		status = localapi.HealthError
 		notes = append(notes, "reaper=stopped")
@@ -195,7 +220,7 @@ func (h healthReporter) addOutboxCheck(ctx context.Context,
 		add("gateway_outbox", localapi.HealthError, "queue stats unavailable")
 		return
 	}
-	status, notes := queueHealth(stats, time.Now().UTC(), true)
+	status, notes := queueHealth(stats, time.Now().UTC(), true, h.outboxQueue)
 	if h.outbox == nil || h.outbox.stopped() {
 		status = localapi.HealthError
 		notes = append(notes, "worker=stopped")
@@ -207,10 +232,13 @@ func (h healthReporter) addOutboxCheck(ctx context.Context,
 
 // queueHealth evaluates one queue snapshot. Details contain counts and ages
 // only; no principal, session or message content is exposed.
-func queueHealth(stats model.GatewayQueueStats, now time.Time, includeDelivery bool) (string, []string) {
+func queueHealth(stats model.GatewayQueueStats, now time.Time, includeDelivery bool,
+	thresholds queueThresholds,
+) (string, []string) {
+	thresholds = thresholds.normalize()
 	status := localapi.HealthOK
-	notes := []string{fmt.Sprintf("depth=%d/%d", stats.Depth, healthQueueCapacity)}
-	if stats.Depth >= healthQueueWarn {
+	notes := []string{fmt.Sprintf("depth=%d/%d", stats.Depth, thresholds.Capacity)}
+	if stats.Depth >= int64(thresholds.Warn) {
 		status = localapi.HealthDegraded
 	}
 	if stats.OldestPending != nil {
@@ -219,7 +247,7 @@ func queueHealth(stats model.GatewayQueueStats, now time.Time, includeDelivery b
 			age = 0
 		}
 		notes = append(notes, "oldest="+age.Truncate(time.Second).String())
-		if age >= healthOldestWarn {
+		if age >= thresholds.OldestWarn {
 			status = localapi.HealthDegraded
 		}
 	} else {

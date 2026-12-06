@@ -1,9 +1,10 @@
 # 已知限制
 
-> 本页对应当前代码（v1.2.2 已发布；M6-01..M6-06、M7-07 与 M7-08 已完成）。
-> v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；v1.2.2
-> 加入 ACP per-session workspace 与 `session/load`。真实平台与长稳人工门禁
-> 仍未执行。
+> 本页对应当前代码（v1.2.2 已发布；M7-10 与 M7-01..M7-06 已完成，v1.3.0
+> 发布材料就绪，tag/发布待发布日执行）。v1.2.0 的 Windows 归档存在 SQLite
+> URI 启动缺陷，已由 v1.2.1 修复；v1.2.2 加入 ACP per-session workspace 与
+> `session/load`。v1.3 加入预算硬保护、会话生命周期 CLI、指标、保留治理与
+> attach 命令对齐；真实平台与长稳人工门禁仍未执行。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -43,10 +44,12 @@
   以原 id 重开。
 - 崩溃恢复只恢复已落盘历史，不重放崩溃前未完成的模型/工具调用；半完成序列由
   `model.Repair` 修复，可能丢失未落盘的 assistant 文本或工具结果。
-- `--resume` 只接受 session id；没有 `session list/show/delete`；`attach` 没有按
-  session id 的 `/resume`，只依赖固定 `--session` key 与 binding。
-- `attach` 与 gateway 只支持命令子集：`/compact`、`/model`、`/resume`、
-  `/skills`、`/memory` 仍需 standalone `shelton chat`。
+- `--resume` 只接受 session id（可用 `shelton session list/show` 查找）；
+  `attach` 没有按 session id 的 `/resume`，只依赖固定 `--session` key 与 binding。
+- `attach` 在控制面开启（默认）时支持 `/compact`（仅 idle）、只读 `/skills` 与
+  `/memory`；`/model`、`/resume`、`/skills reload` 仍需 standalone `shelton chat`。
+  控制面关闭时 attach 只支持 v1.0 命令子集。Telegram/webhook gateway 也不提供
+  `/compact`、`/model`、`/resume`、`/skills`、`/memory`。
 - 系统 prompt 在会话内冻结；修改 `SOUL.md`/项目上下文需 `/new`。`/skills reload`
   只刷新技能索引；独立的 `/reload` 未实现。
 - 项目上下文只加载最近的 `.git` 根（或 workspace）下的**一个**根级文件；子目录
@@ -56,9 +59,13 @@
 - 压缩在每次模型调用前同步执行，会额外调用一次摘要模型，增加首 token 延迟；
   gateway 轮次间 85% 后台压缩未接入。
 - 短会话或单个超长 turn 没有可压缩中间段时不会创建新 session。
-- `context.artifact_ttl_days` 未实现，artifacts 不会自动清理。
-- `agent.max_tokens_per_turn` 与 `agent.max_cost_per_session_usd` 只校验/展示，
-  **不会硬停止**。
+- artifacts 仅按 mtime 自动清理普通文件；没有手动清理 CLI，也不按总大小触发
+  清理。`context.artifact_ttl_days=0` 时完全不清理。
+- 成本预算是估算值：未配置 `model.pricing` 的模型成本记为 0，预算对它们不会
+  因成本触发（token 上限仍生效，且每次 turn 记一次 `budget.cost_unknown`）。
+  定价不可用时 `shelton doctor` 只告警，不阻止启动。
+- 预算检查以模型调用为边界，正在流式生成的单次回答不会被中途截断；该回答
+  越限时仍会完成，下一次模型调用前才终止。
 - `agent.interrupt_behavior` 只影响默认提交行为；`/queue <msg>` 始终显式排队。
 
 ### 2.1 ACP 编辑器桥
@@ -114,7 +121,6 @@
 - 辅助路由目前只有压缩真正接入；`auxiliary.title` 未接入 Runner，`curator`
   用于显式审查。
 - 成本依赖 `model.pricing`；未配置价格的模型记 0 成本；修改价格只影响后续调用。
-- 没有预算预警、Prometheus `/metrics` 或硬停止。
 - 真实 provider 的缓存命中率、限流行为和模型质量不在自动化测试范围内。
 
 ## 4. 工具与执行环境
@@ -189,7 +195,9 @@
   非消息、损坏 payload 和已重放行保持 `unknown`。cron 结果启动恢复窗口为最近
   24 小时、单次最多 500 条。
 - 单个 inbox worker 串行处理入站事件；高吞吐部署需要关注队列深度与单 worker
-  的模型调用延迟。队列容量固定 10,000。
+  的模型调用延迟。队列容量默认 10,000，可用
+  `gateway.control_plane.limits.inbox_capacity`/`outbox_capacity` 调整（上限
+  200,000）。
 - `gateway_events` 只是有界观测投影（默认保留 7 天、最多 100,000 行），事件
   游标 `evt_<seq>` 在历史被裁剪或数据库被替换后返回 `Reset`；它不能替代会话
   消息历史，且尚未通过 Local API/SSE 暴露。outbox 事件按设计命名为
@@ -197,13 +205,18 @@
   `gateway.approval.requested`/`gateway.approval.resolved`（只含 id/工具名/
   决定），Runtime 事件总线与审计 JSONL 仍是主要审批事实。
 - 入站限流是进程内 token bucket（重启后计数清零），默认每 principal 60 条/
-  分钟、每 channel 120 条/分钟，突发额度为 1/4；阈值和队列容量目前硬编码，
-  没有 YAML 配置项。Local API/attach/chat 与 Telegram/Webhook 控制面共用同一
-  限流器；回滚到旧 Router 时旧路径不受限流影响。
-- `/healthz` 的队列健康阈值固定为深度 8,000、最老待处理 5 分钟；只提供聚合
-  计数和时长，没有 Prometheus `/metrics`，也不输出 principal/session/正文。
-  重试压力以 `retry_wait` 计数呈现，当前不按时间窗口计算重试率。渠道健康来自
-  `PlatformChannel` 的运行状态，不做主动平台探测。
+  分钟、每 channel 120 条/分钟，突发额度为 1/4；可用
+  `gateway.control_plane.limits` 调整，`0` 保持默认。Local API/attach/chat 与
+  Telegram/Webhook 控制面共用同一限流器；回滚到旧 Router 时旧路径不受限流
+  影响。
+- `/healthz` 的队列健康阈值默认深度 8,000、最老待处理 5 分钟，可用
+  `gateway.control_plane.limits.backlog_warn` 与
+  `oldest_pending_warn_seconds` 调整；只提供聚合计数和时长，不输出
+  principal/session/正文。重试压力以 `retry_wait` 计数呈现，当前不按时间窗口
+  计算重试率。渠道健康来自 `PlatformChannel` 的运行状态，不做主动平台探测。
+- `GET /local/metrics` 是聚合快照，没有 histogram/summary、没有按 session/
+  model 的维度，且计数器重启后清零；它不能替代审计 JSONL 或 `shelton usage`
+  的明细查询。
 - 出站附件引用需要 Channel 配置 media root 才能解析；未配置时发送失败。控制面
   已为 Telegram/Webhook 装配 workspace/artifacts media root；解析后的宿主路径
   只存在于当次发送调用，不写回 outbox、事件或日志。
@@ -307,19 +320,25 @@
 
 - SQLite 明文保存消息、prompt 快照、usage、审批摘要；不是加密数据库。
 - WAL 正常退出会 checkpoint；`kill -9` 后 WAL 可能非空。
-- 审计 JSONL 每日文件，不自动轮转/清理；长期运行需外部 logrotate。
-- 审计写入 best-effort；磁盘满/数据库不可写时可能丢失。
+- 审计 JSONL 按 `logging.audit_retention_days`（默认 30）清理历史每日文件；
+  只认 `<prefix>-YYYY-MM-DD.jsonl`，当天文件与目录中其他文件永不删除。
+- 审计写入与清理都是 best-effort；磁盘满/数据库不可写时可能丢失或延后。
+- `shelton doctor` 的容量报告只读：数据库+WAL、artifacts、审计与 checkpoints
+  超过 2 GiB 只告警，不自动删除；usage/session/messages 从不参与自动清理。
 - `doctor` 磁盘检查在 Windows skip；未单独验证 gateway token 有效性。
 - Dashboard 数据 API 只有 cron pause/resume/run 可写；记忆/技能/配置/会话
   历史只读。Chat 面板通过 Local API 的会话端点产生对话 turn，这是原有的
   本地同步边界，不是 Dashboard 数据 API 的写扩展。
 - Dashboard 只读最新一份每日审计文件；没有多用户/RBAC、分页、全文搜索 UI。
 - Dashboard（含 Chat）需要回环 TCP；Unix socket 模式仅供 CLI/curl。
-- 没有 `/metrics`（Prometheus）、预算预警/硬停止。
-- 没有 `shelton session list/show/delete`；没有结果高亮/正则/布尔查询。
+- `shelton session list/show` 只输出元数据与血缘，不打印 transcript；检索结果
+  没有高亮/正则/布尔查询。
+- `shelton session delete` 一次只删除一个 conversation，没有批量/按时间清理；
+  删除不可恢复，执行前需自行 `shelton backup`。
 - FTS `content` 是消息 JSON；按 `<`/`>`/`&` 等被 JSON 转义的标点检索可能不
   匹配；短 CJK 词走 LIKE 扫描。
-- 会话检索每页最多 50 条；CLI 持有 profile 锁。
+- 会话检索每页最多 50 条，`session search`/`session delete` 持有 profile 锁；
+  `list`/`show` 使用只读连接，可在 serve 运行时执行。
 - `server.auto_start` 未实现。
 
 ## 11. 备份、发布与部署

@@ -55,6 +55,7 @@ func runServe(args []string, errOut io.Writer) int {
 		Profile:    *profile,
 		ConfigFile: *configFile,
 		Version:    version,
+		Commit:     commit,
 		Socket:     *socket,
 		Listen:     *listen,
 		TokenFile:  *tokenFile,

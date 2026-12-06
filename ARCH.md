@@ -17,7 +17,7 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 一个二进制 shelton
 ├─ CLI / REPL / attach
 ├─ 常驻 serve：Local API + Gateway + Cron
-├─ 离线命令：cron / pairing / session search / usage / doctor / backup / restore
+├─ 离线命令：cron / pairing / session / usage / doctor / backup / restore
 └─ 全部复用：Agent 核心 + 工具 + Provider + Store + 安全
 ```
 
@@ -51,7 +51,8 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
    进程边界始终生效。
 8. **有界资源**：工具并发、子 Agent、cron、输出、附件、上下文都有上限。
 9. **显式装配**：`internal/app` 是唯一 composition root，不使用 `init()` 副作用。
-10. **可观测性内建**：日志、审计、usage、healthz、doctor 是核心路径的一部分。
+10. **可观测性内建**：日志、审计、usage、healthz、Prometheus metrics、doctor
+    是核心路径的一部分。
 
 ## 3. 运行形态
 
@@ -61,8 +62,8 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 | 瘦客户端 | `shelton attach` | 无 DB、无模型调用 | 不持有 |
 | 编辑器桥 | `shelton acp` | 无 DB；JSON-RPC 2.0 stdio ↔ 运行中的 serve | 不持有 |
 | 独立会话 | `shelton chat` | 独立最小 Runtime、一个 CLI 会话 | 持有至退出 |
-| 离线管理 | `cron`/`session search`/`backup`/`restore` | 直接打开 profile | 持有 |
-| 只读聚合 | `usage`/`doctor` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
+| 离线管理 | `cron`/`session search`/`session delete`/`backup`/`restore` | 直接打开 profile | 持有 |
+| 只读聚合 | `usage`/`doctor`/`session list\|show` | 只读 DB/检查 | 不持有（doctor 尝试锁探测） |
 
 同一 profile 的第二个 `serve`/`chat` 会得到锁冲突，错误带 PID 并提示
 `shelton attach`。不同 profile 有独立 home/DB/锁。
@@ -210,14 +211,21 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
 Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标、
 session LRU、M6 集成门禁（含 v1.1 互开验证）、跨平台发布、安装与部署、
-Windows 配置 smoke。
+Windows 配置 smoke、预算硬保护（M7-01）、会话 `list/show/delete` 与级联删除
+（M7-02）、Prometheus `/local/metrics` 与可配置 gateway 限流/容量/保留阈值
+（M7-03）、artifact/审计/cron run 保留期清理与 `doctor` 只读容量报告（M7-04）、
+attach `/compact` 与只读 `/skills`/`/memory` 对齐（M7-05）、`make m7-gate`
+集成门禁与 v1.2.2 互开（M7-06），以及 `security.protected_paths` 传入
+local/docker 执行环境的安全前置补丁（M7-10）。v1.3.0 发布材料已就绪，
+tag/发布待发布日执行；零迁移，schema 仍为 v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
-- Web/browser 工具、向量数据库、远程 MCP、Prometheus `/metrics`；
+- Web/browser 工具、向量数据库、远程 MCP；`/local/metrics` 无 histogram、
+  无按 session/model 维度，计数器重启后清零；
 - Telegram/Webhook 之外的平台、语音发送、消息编辑；
 - 多级子 Agent、轮次间后台压缩；
-- 预算硬停止、artifact 自动清理、JSONL 自动轮转；
+- 按总大小触发的 artifact/审计清理（v1.3 只按窗口清理）；
 - Windows 原生服务、命名管道、进程树清理；
 - 真实 Docker/macOS/Windows/干净 VM/72h soak/Telegram 发布门禁。
 

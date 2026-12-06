@@ -36,6 +36,9 @@ const (
 	// cursor; maxGatewayEventLimit bounds one page (design.md §27.5).
 	defaultGatewayEventLimit = 100
 	maxGatewayEventLimit     = 1000
+	// metricsContentType is the Prometheus text exposition format (design.md
+	// §28.4.1).
+	metricsContentType = "text/plain; version=0.0.4; charset=utf-8"
 )
 
 // EventStream is one live event subscription owned by the runtime. The
@@ -165,6 +168,13 @@ type GatewayEventReader interface {
 	Read(ctx context.Context, cursor, sessionKey string, limit int) (GatewayEventPage, error)
 }
 
+// MetricsProvider renders one Prometheus text exposition scrape. The provider
+// owns collection bounds and degradation semantics; the transport only
+// authenticates and serves the bytes (design.md §28.4.1).
+type MetricsProvider interface {
+	Metrics(ctx context.Context) string
+}
+
 // PendingApproval is one approval waiting for a frontend decision.
 type PendingApproval struct {
 	ID       string `json:"id"`
@@ -279,6 +289,9 @@ type Options struct {
 	// is only wired while the gateway control plane is enabled; without it the
 	// route returns 404 so clients treat the cursor as unavailable.
 	GatewayEvents GatewayEventReader
+	// Metrics, when set, enables GET /local/metrics. It is always mounted by
+	// `shelton serve`; without a provider the route returns 404.
+	Metrics MetricsProvider
 	// Token enables bearer authentication when non-empty. Unix socket
 	// listeners rely on file permissions instead.
 	Token   string
@@ -303,6 +316,7 @@ type Server struct {
 	runtime       Runtime
 	commands      CommandRuntime
 	gatewayEvents GatewayEventReader
+	metrics       MetricsProvider
 	token         string
 	version       string
 	logger        *slog.Logger
@@ -324,6 +338,7 @@ func NewServer(options Options) (*Server, error) {
 		runtime:       options.Runtime,
 		commands:      options.Commands,
 		gatewayEvents: options.GatewayEvents,
+		metrics:       options.Metrics,
 		token:         strings.TrimSpace(options.Token),
 		version:       options.Version,
 		logger:        logger,
@@ -342,6 +357,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
+	mux.HandleFunc("GET /local/metrics", server.handleMetrics)
 	mux.HandleFunc("POST /local/approvals/{id}", server.handleApproval)
 	if options.Dashboard != nil {
 		mux.Handle("/local/dashboard/", http.StripPrefix("/local/dashboard", options.Dashboard.APIHandler()))
@@ -456,6 +472,21 @@ func (s *Server) handleGatewayEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// handleMetrics serves one Prometheus text scrape. Authentication is inherited
+// from the wrapping /local mux; a missing provider answers 404 like other
+// optional control-plane surfaces. The handler never writes to the runtime.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.metrics == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.metrics",
+			"metrics are not enabled"))
+		return
+	}
+	body := s.metrics.Metrics(r.Context())
+	w.Header().Set("Content-Type", metricsContentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, body)
 }
 
 // handleHealthz reports readiness. A database failure or another hard error

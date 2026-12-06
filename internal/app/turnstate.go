@@ -31,6 +31,9 @@ type turnStateSink struct {
 	next   eventEmitter
 	store  turnStateStore
 	logger *slog.Logger
+	// turns is optional; the resident Runtime uses it to count terminal turn
+	// states for /local/metrics.
+	turns *turnCounters
 }
 
 func (s *turnStateSink) Emit(ctx context.Context, event model.Event) {
@@ -43,6 +46,7 @@ func (s *turnStateSink) Emit(ctx context.Context, event model.Event) {
 		if event.TurnID != "" {
 			s.write(event, false)
 		}
+		s.turns.observe(event.Status)
 	}
 	if s.next != nil {
 		s.next.Emit(ctx, event)

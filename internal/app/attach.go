@@ -24,6 +24,9 @@ const (
 	attachHealthTimeout = 3 * time.Second
 	// attachRequestTimeout bounds one non-streaming local API call.
 	attachRequestTimeout = 15 * time.Second
+	// attachCompactionTimeout bounds /compact, which may call the summary
+	// model and can legitimately outlive a normal command request.
+	attachCompactionTimeout = 5 * time.Minute
 	// attachReconnectMaxDelay caps event-stream reconnect backoff.
 	attachReconnectMaxDelay = 5 * time.Second
 )
@@ -370,7 +373,12 @@ func isExitLine(line string) bool {
 // tells attach which local state to update and what to print; no command is
 // interpreted client-side.
 func (a *attachRuntime) command(ctx context.Context, line string) (attachAction, error) {
-	requestCtx, cancel := context.WithTimeout(ctx, attachRequestTimeout)
+	timeout := attachRequestTimeout
+	if invocation, err := command.Default().Parse(strings.TrimSpace(line)); err == nil &&
+		invocation.Name == command.NameCompact {
+		timeout = attachCompactionTimeout
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := a.client.Command(requestCtx, a.key, line, a.queueMode)
 	if err != nil {
@@ -639,7 +647,7 @@ func (a *attachRuntime) finishTurn(ctx context.Context, event model.Event) {
 			fmt.Fprintf(a.errOut, "error: %s\n", eventErrorMessage(event.Error))
 		}
 	case string(agent.TurnStatusBudgetExceeded):
-		fmt.Fprintln(a.errOut, "note: iteration limit reached before a final answer")
+		fmt.Fprintln(a.errOut, "note: budget reached before a final answer")
 		a.syncMessages(ctx, streamed)
 	default:
 		a.syncMessages(ctx, streamed)
@@ -731,5 +739,8 @@ func writeAttachHelp(w io.Writer) {
   /deny <id>                Deny a pending command
   /<skill> [args]           Invoke a skill
   /exit                     Disconnect
+
+/compact, /skills and /memory require the gateway control plane.
+/model and /resume are only available in standalone chat.
 `)
 }

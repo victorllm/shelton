@@ -67,7 +67,14 @@ cron/subagent/管道 chat 没有审批前端：
 3. 确认最终路径仍在允许根目录内；
 4. 拒绝受保护路径。
 
-默认受保护路径：
+内置受保护位置（任何配置下都不会被取消）：
+
+- 解析后的 profile home 与 base home（含 `.env`、`config.yaml`、`memories/`、
+  `state.db`、技能与备份）；
+- `~/.shelton` 与 `~/.ssh`；
+- Unix 上的 `/etc`。
+
+`security.protected_paths` 在以上基线上**追加**条目，不能移除内置保护：
 
 ```yaml
 security:
@@ -79,8 +86,10 @@ security:
     - "/etc"
 ```
 
-引用 `${VAR}` 的路径请用 YAML 单引号；Windows home 中的 `C:\Users\...` 在双引号
-标量里会触发 `\U` 非法转义。
+上面的列表是样例配置中的显式条目；即使删掉它们，profile home、`~/.ssh` 与
+`/etc` 仍然受保护。相对路径按 workspace 解析。引用 `${VAR}` 的路径请用 YAML
+单引号；Windows home 中的 `C:\Users\...` 在双引号标量里会触发 `\U` 非法转义。
+SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不会映射到远端。
 
 `read_file`/`patch` 还拒绝超过 2 MiB 的文件；文件工具整体拒绝二进制文件、
 符号链接逃逸和受保护目录内的写操作。
@@ -148,7 +157,12 @@ security:
 - 只接受 `127.0.0.1`/`::1`/`localhost`；
 - 不做远程认证，不应暴露到非回环地址；
 - Dashboard 静态外壳公开，数据 API 需要 bearer token；
-- Dashboard 写操作只有 cron pause/resume/run，且要求同源、确认头和 `confirm`。
+- Dashboard 写操作只有 cron pause/resume/run，且要求同源、确认头和 `confirm`；
+- `GET /local/metrics` 使用同一 bearer 认证，只读、5 秒超时；标签只含固定
+  枚举/渠道名/build 信息，不含 session key、principal、chat id 或正文；
+- `POST /local/sessions/{key}/commands` 与其余 `/local/*` 同样要求 bearer，
+  并经已验证的 local principal 与 command service；它不绕过审批或 hard
+  blacklist。
 
 ## 8. 执行环境
 
@@ -187,8 +201,14 @@ security:
 - 审计 JSONL 每日文件，0600；
 - 审计参数只存脱敏截断摘要；
 - 审计写入 best-effort，磁盘满时可能丢失；
-- JSONL 不自动轮转，长期运行需外部轮转；
-- 不要向消息中写入密钥；数据库不是加密存储。
+- 审计 JSONL 按天分文件，并按 `logging.audit_retention_days`（默认 30）清理
+  历史文件；窗口内不按大小轮转，需要时仍可配合外部轮转；当天文件永不自动
+  删除，`retention.prune`/`budget.*`/`session.deleted` 审计只含计数或元数据；
+- `shelton session delete` 在单个事务内级联删除消息/FTS、usage、审批与工具
+  审计、绑定、gateway 终态队列与子 Agent 记录；删除不可恢复，审计行不含
+  正文或 prompt，`cron_runs.session_id` 置 NULL 保留运行历史；
+- 不要向消息中写入密钥；数据库不是加密存储。需要保留历史时，删除前先运行
+  `shelton backup`。
 
 ## 10. 备份与恢复
 

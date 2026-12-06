@@ -66,7 +66,7 @@ func TestNewExecutionEnvironmentSSH(t *testing.T) {
 			Workspace: workspace,
 		},
 	}}
-	environment, containerBackend, err := newExecutionEnvironment(context.Background(), cfg, workspace)
+	environment, containerBackend, err := newExecutionEnvironment(context.Background(), cfg, config.Paths{}, workspace)
 	if err != nil {
 		t.Fatalf("newExecutionEnvironment() error = %v", err)
 	}
