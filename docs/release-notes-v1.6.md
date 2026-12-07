@@ -1,7 +1,8 @@
 # v1.6 发布说明：模型与上下文韧性
 
-> 状态：已实现并通过本机门禁（2026-12-07），待打 tag/GitHub Release/GHCR。
-> 零迁移，schema 仍为 v5。
+> 状态：已发布（2026-12-07；tag `v1.6.0` → `7c4cf69`，Release run
+> `47823294043`；GitHub Release 7 资产与 GHCR `v1.6.0`/`latest`）。零迁移，
+> schema 仍为 v5。
 
 ## 亮点
 
