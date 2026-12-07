@@ -111,6 +111,11 @@ model:
       output_per_million: 15
       cache_read_per_million: 0.30
       cache_write_per_million: 3.75
+  metadata:
+    local/qwen3-32b:
+      context_window: 131072
+      max_output_tokens: 16384
+      supports_tools: true
 ```
 
 | 字段 | 默认 | 说明 |
@@ -120,12 +125,14 @@ model:
 | `max_output_tokens` | 8192 | 单次模型调用输出上限 |
 | `temperature` | 0.7 | 传给 provider；范围由 provider 决定 |
 | `pricing` | 空 | 每百万 token 的 USD 价格，用于 usage 成本估算 |
+| `metadata` | 空 | 按 model spec/裸模型/alias 覆盖上下文窗口、输出与能力；优先于内置目录 |
 
 `pricing` 的键必须与 `default`/`fallbacks` 使用同一模型 spec。成本按
 micro-dollar 取舍；未配置价格的模型仍记录 token，但成本为 0。缓存 token 的
 计费方式是：输入总量减去 cache read/write，再分别按各自费率计费。
 
 fallback、熔断和 credential pool 的行为见 [providers.md](./providers.md)。
+模型目录、覆盖优先级、超时/重试与上下文诊断见 [models.md](./models.md)。
 
 ## 4. `providers`
 
@@ -140,6 +147,12 @@ providers:
     base_url: https://api.anthropic.com
     api_key_env: ANTHROPIC_API_KEY
     cache_ttl: 5m
+    timeout_seconds: 180
+    stream_idle_timeout_seconds: 60
+    retry:
+      max_attempts: 2
+      initial_backoff_ms: 500
+      max_backoff_ms: 5000
 ```
 
 | 字段 | 说明 |
@@ -150,6 +163,9 @@ providers:
 | `api_key` | 字面量密钥（不推荐，会触发警告） |
 | `keys` | 字面量密钥列表（不推荐） |
 | `cache_ttl` | 仅 `anthropic_messages`：`5m` 或 `1h` |
+| `timeout_seconds` | 一次完整请求上限；0 = 120s，范围 1–900 |
+| `stream_idle_timeout_seconds` | SSE 无事件空闲上限；0 = 120s，范围 1–600 |
+| `retry` | `max_attempts`（默认 1，0/1 不重试，最大 5）、`initial_backoff_ms`、`max_backoff_ms`；仅可见输出前重试 |
 
 `base_url` 不允许 userinfo、query、fragment；协议必须是 HTTP(S)。缺少
 `api_key_env` 指向的变量时启动报错并只显示变量名；完全不配置 key 时按无认证
@@ -245,7 +261,7 @@ context:
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `preflight_threshold` | 0.50 | 每次模型调用前，估算输入达到上下文窗口的该比例就压缩 |
-| `gateway_threshold` | 0.85 | 预留的轮次间后台压缩阈值 |
+| `gateway_threshold` | 0.85 | gateway 成功 turn 后后台压缩阈值；`0` 关闭 |
 | `protect_last_n` | 20 | 压缩时保留的最近消息数 |
 | `micro_compact_chars` | 50000 | 单个工具结果触发 artifact/微压缩的字符阈值 |
 | `artifact_ttl_days` | 30 | artifacts 清理窗口；`0` 关闭清理 |

@@ -64,6 +64,22 @@ type ModelConfig struct {
 	// Pricing maps a model spec ("provider/model", a bare model id, or an
 	// alias) to per-million-token prices. Unpriced models report zero cost.
 	Pricing map[string]ModelPricing `yaml:"pricing,omitempty"`
+	// Metadata overrides catalog metadata for a model spec. Zero numeric
+	// fields and nil capability pointers inherit the catalog/conservative
+	// values.
+	Metadata map[string]ModelMetadata `yaml:"metadata,omitempty"`
+}
+
+// ModelMetadata is a partial override for provider.ModelInfo. Numeric zero
+// values and nil pointers mean "inherit"; explicit false capability values
+// override a true catalog value.
+type ModelMetadata struct {
+	ContextWindow     int   `yaml:"context_window,omitempty"`
+	MaxOutputTokens   int   `yaml:"max_output_tokens,omitempty"`
+	SupportsTools     *bool `yaml:"supports_tools,omitempty"`
+	SupportsVision    *bool `yaml:"supports_vision,omitempty"`
+	SupportsReasoning *bool `yaml:"supports_reasoning,omitempty"`
+	SupportsStreaming *bool `yaml:"supports_streaming,omitempty"`
 }
 
 // ModelPricing is one model's per-million-token price table. Cache prices are
@@ -115,6 +131,21 @@ type ProviderConfig struct {
 	// CacheTTL selects the prompt-cache lifetime for anthropic_messages:
 	// "5m" (or empty) for the default lifetime, "1h" for the extended one.
 	CacheTTL string `yaml:"cache_ttl,omitempty"`
+	// TimeoutSeconds bounds one complete model request including streaming;
+	// zero selects the adapter default (120 seconds).
+	TimeoutSeconds int `yaml:"timeout_seconds,omitempty"`
+	// StreamIdleTimeoutSeconds bounds the gap between SSE events; zero
+	// selects the adapter default (120 seconds).
+	StreamIdleTimeoutSeconds int                 `yaml:"stream_idle_timeout_seconds,omitempty"`
+	Retry                    ProviderRetryConfig `yaml:"retry,omitempty"`
+}
+
+// ProviderRetryConfig controls bounded retries for one provider target.
+// MaxAttempts zero or one disables retries.
+type ProviderRetryConfig struct {
+	MaxAttempts      int `yaml:"max_attempts,omitempty"`
+	InitialBackoffMS int `yaml:"initial_backoff_ms,omitempty"`
+	MaxBackoffMS     int `yaml:"max_backoff_ms,omitempty"`
 }
 
 // AuxModelConfig selects a provider/model pair for an auxiliary task such as

@@ -1,13 +1,15 @@
 # Shelton 文档
 
-> 适用版本：M0–M9。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
+> 适用版本：M0–M10。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
 > Release run `47622668098`）；v1.4.0（M8）已发布（tag `v1.4.0` → `81da482`，
 > Release run `47654673255`；零迁移，schema 仍 v5）。v1.5.0（M9，联网与
 > 互操作）已发布（tag `v1.5.0` → `d05cc52`，Release run `47724063981`；
-> 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。
+> 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.6（M10，模型
+> 与上下文韧性）已实现，待发布：模型元数据覆盖、Provider 超时/重试、doctor
+> 模型诊断、上下文估算与 gateway 后台压缩。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -19,11 +21,13 @@
 | [getting-started.md](./getting-started.md) | 从零安装、配置 provider、chat/serve、验收步骤 |
 | [configuration.md](./configuration.md) | `config.yaml`/`.env`/profile 完整参考 |
 | [providers.md](./providers.md) | OpenAI-compatible、Anthropic、Responses、fallback、多 key |
+| [models.md](./models.md) | 模型目录、`model.metadata`、超时/重试、doctor 诊断、上下文估算与后台压缩 |
 | [troubleshooting.md](./troubleshooting.md) | 常见错误、日志、锁、数据库、provider、gateway、权限 |
 | [faq.md](./faq.md) | 常见问题与设计取舍 |
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6 模型与上下文韧性说明（待发布） |
 | [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
 | [release-notes-v1.4.md](./release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [release-notes-v1.3.md](./release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
@@ -34,6 +38,7 @@
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6 本机门禁、发布材料与发布日步骤（待发布） |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 

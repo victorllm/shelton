@@ -104,7 +104,18 @@ type SessionDetail struct {
 	Segments     []SessionSummary        `json:"segments"`
 	Bindings     []SessionBindingInfo    `json:"bindings"`
 	Usage        Usage                   `json:"usage"`
+	Context      *SessionContextInfo     `json:"context,omitempty"`
 	SubagentJobs []SessionSubagentInfo   `json:"subagent_jobs,omitempty"`
+}
+
+// SessionContextInfo is a read-only estimate of the active session's context
+// usage. It never changes prompt assembly, compaction or billing.
+type SessionContextInfo struct {
+	EstimatedTokens int     `json:"estimated_tokens"`
+	ContextWindow   int     `json:"context_window"`
+	MaxOutputTokens int     `json:"max_output_tokens"`
+	Percent         float64 `json:"percent"`
+	Source          string  `json:"source"`
 }
 
 // SessionDeleteTarget selects a conversation cascade for deletion. Exactly one

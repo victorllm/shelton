@@ -159,6 +159,13 @@ keys: ["sk-...", "sk-..."]
 - 不允许 query 或 fragment；
 - 末尾 `/` 会被去掉。
 
+## 3.4 模型目录、超时与重试
+
+内置目录之外的模型用 `model.metadata` 覆盖；Provider 可设置
+`timeout_seconds`、`stream_idle_timeout_seconds` 与 `retry.*`。重试只发生在
+可见文本/推理/工具调用之前，尊重 `Retry-After`，默认关闭（`max_attempts=1`）。
+详见 [models.md](./models.md)。
+
 ## 4. Fallback 链
 
 ```yaml
@@ -216,6 +223,12 @@ auxiliary:
 辅助任务有独立 fallback 链，不受 `model.fallbacks` 影响。`compression` 已接入
 上下文压缩，`title` 接入 v1.4 自动会话标题（未配置时使用确定性标题），
 `curator` 为可选审查。辅助任务不改变主会话模型。
+
+## 5.1 诊断与上下文
+
+`shelton doctor` 会报告默认模型的 provider/model、元数据来源、上下文窗口、
+最大输出与定价状态；`doctor --connectivity` 使用 256 token/30s 探测并接受
+thinking-only 响应。`session show` 输出当前活动段的只读上下文估算。
 
 ## 6. 定价与 usage
 

@@ -24,6 +24,7 @@ type Router struct {
 	unavailable     map[string]string
 	aliases         map[string]string
 	models          map[string]ModelInfo
+	overrides       map[string]ModelOverride
 	pricing         map[string]Pricing
 	defaultProvider string
 	fallbacks       []string
@@ -47,6 +48,7 @@ func NewRouter() *Router {
 		unavailable: make(map[string]string),
 		aliases:     make(map[string]string),
 		models:      BuiltinModels(),
+		overrides:   make(map[string]ModelOverride),
 		pricing:     make(map[string]Pricing),
 		breakers:    NewBreakerRegistry(0, 0),
 	}
@@ -155,6 +157,9 @@ func (r *Router) RegisterModel(info ModelInfo) error {
 		return err
 	}
 	info.Known = true
+	if strings.TrimSpace(info.Source) == "" {
+		info.Source = "config"
+	}
 	key := info.ID
 	if info.Provider != "" {
 		key = info.Provider + "/" + info.ID
@@ -163,6 +168,45 @@ func (r *Router) RegisterModel(info ModelInfo) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.models[key] = info
+	return nil
+}
+
+// SetModelOverride applies a partial metadata override to the concrete
+// provider/model target that spec resolves to. It must be called after the
+// provider and any alias are registered.
+func (r *Router) SetModelOverride(spec string, override ModelOverride) error {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return model.NewError(model.CodeInvalidInput, "router.metadata", "model spec is empty")
+	}
+	if override.Empty() {
+		return model.NewError(model.CodeInvalidInput, "router.metadata", "model metadata override is empty")
+	}
+	r.mu.RLock()
+	target, err := r.resolveLocked(spec)
+	r.mu.RUnlock()
+	if err != nil {
+		return model.WrapErrorf(model.CodeInvalidInput, "router.metadata", err,
+			"model spec %q", spec)
+	}
+	key := target.ProviderName + "/" + target.Model
+	// Validate against the base catalog/conservative info, not against a
+	// previous override that this call is replacing. Otherwise a partial
+	// replacement could inherit fields that are not actually stored.
+	r.mu.Lock()
+	previous, hadPrevious := r.overrides[key]
+	delete(r.overrides, key)
+	merged := override.Apply(r.modelInfo(target.ProviderName, target.Model))
+	if hadPrevious {
+		r.overrides[key] = previous
+	}
+	if err := merged.Validate(); err != nil {
+		r.mu.Unlock()
+		return model.WrapErrorf(model.CodeInvalidInput, "router.metadata", err,
+			"model metadata %q", spec)
+	}
+	r.overrides[key] = override
+	r.mu.Unlock()
 	return nil
 }
 
@@ -420,7 +464,8 @@ func (r *Router) target(providerName, modelID string) Target {
 // modelInfo prefers a provider-specific catalog entry, then a bare entry, then
 // conservative defaults. The caller must hold at least a read lock.
 func (r *Router) modelInfo(providerName, modelID string) ModelInfo {
-	info, ok := r.models[providerName+"/"+modelID]
+	key := providerName + "/" + modelID
+	info, ok := r.models[key]
 	if !ok {
 		if catalog, found := r.models[modelID]; found {
 			info = catalog
@@ -432,7 +477,17 @@ func (r *Router) modelInfo(providerName, modelID string) ModelInfo {
 		info = ConservativeModelInfo(modelID)
 		info.Provider = providerName
 	}
-	if pricing, priced := r.pricing[providerName+"/"+modelID]; priced {
+	if strings.TrimSpace(info.Source) == "" {
+		if info.Known {
+			info.Source = "builtin"
+		} else {
+			info.Source = "conservative"
+		}
+	}
+	if override, overridden := r.overrides[key]; overridden {
+		info = override.Apply(info)
+	}
+	if pricing, priced := r.pricing[key]; priced {
 		value := pricing
 		info.Pricing = &value
 	}

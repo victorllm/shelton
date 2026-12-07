@@ -115,9 +115,17 @@ type Runtime struct {
 	curatorCancel      context.CancelFunc
 	curatorMu          sync.Mutex
 	curatorSession     string
-	lock               *profileLock
-	logClose           io.Closer
-	version            string
+
+	// Background compaction is detached from an actor but must finish or be
+	// cancelled before the store closes.
+	backgroundMu     sync.Mutex
+	backgroundWG     sync.WaitGroup
+	backgroundClosed bool
+	backgroundCtx    context.Context
+	backgroundCancel context.CancelFunc
+	lock             *profileLock
+	logClose         io.Closer
+	version          string
 
 	approvals      *approval.Broker
 	approvalEvents *approvalEventRouter
@@ -370,8 +378,11 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, err
 	}
 
+	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
 	runtime := &Runtime{
 		cfg:                cfg,
+		backgroundCtx:      backgroundCtx,
+		backgroundCancel:   backgroundCancel,
 		paths:              res.Paths,
 		env:                res.Env,
 		logger:             logger,
@@ -446,6 +457,21 @@ func (r *Runtime) Close() error {
 
 		ctx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
 		defer cancel()
+		r.backgroundMu.Lock()
+		r.backgroundClosed = true
+		if r.backgroundCancel != nil {
+			r.backgroundCancel()
+		}
+		r.backgroundMu.Unlock()
+		backgroundDone := make(chan struct{})
+		go func() {
+			r.backgroundWG.Wait()
+			close(backgroundDone)
+		}()
+		select {
+		case <-backgroundDone:
+		case <-ctx.Done():
+		}
 		for _, managed := range sessions {
 			if err := managed.close(ctx); err != nil && closeErr == nil {
 				closeErr = err
@@ -1763,6 +1789,9 @@ type runtimeSession struct {
 	switching atomic.Bool
 	// lastUsed is the LRU timestamp. It is protected by Runtime.mu, not s.mu.
 	lastUsed time.Time
+	// backgroundCompacting prevents overlapping post-turn compaction attempts
+	// for the same session key.
+	backgroundCompacting atomic.Bool
 }
 
 // currentModel returns the model the session's runner is configured with.
@@ -1820,7 +1849,120 @@ func (s *runtimeSession) watch() {
 			}
 			s.runtime.titles.Schedule(s.conversationID, sessionID, outcome.Turn.TurnID, s.emitTitleEvent)
 		}
+		if outcome.Turn.Status == agent.TurnStatusCompleted {
+			s.runtime.scheduleBackgroundCompact(s)
+		}
 	}
+}
+
+const backgroundCompactionTimeout = 5 * time.Minute
+
+// scheduleBackgroundCompact starts at most one detached post-turn compaction
+// for a gateway session. It never blocks the actor outcome loop.
+func (r *Runtime) scheduleBackgroundCompact(managed *runtimeSession) {
+	if managed == nil || r.cfg == nil || r.cfg.Context.GatewayThreshold <= 0 ||
+		r.cfg.Context.GatewayThreshold >= 1 {
+		return
+	}
+	if !managed.backgroundCompacting.CompareAndSwap(false, true) {
+		return
+	}
+	r.backgroundMu.Lock()
+	if r.backgroundClosed || r.backgroundCtx == nil {
+		r.backgroundMu.Unlock()
+		managed.backgroundCompacting.Store(false)
+		return
+	}
+	r.backgroundWG.Add(1)
+	r.backgroundMu.Unlock()
+	go func() {
+		defer managed.backgroundCompacting.Store(false)
+		defer r.backgroundWG.Done()
+		ctx, cancel := context.WithTimeout(r.backgroundCtx, backgroundCompactionTimeout)
+		defer cancel()
+		r.backgroundCompact(ctx, managed)
+	}()
+}
+
+// backgroundCompact compacts a gateway session after a completed turn when
+// the estimate reaches context.gateway_threshold and the actor is still idle.
+// It is best-effort: a new turn wins, and failures are logged but not surfaced
+// to the conversation.
+func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession) {
+	if managed.isClosed() || r.lookupSession(managed.key) != managed {
+		return
+	}
+	sessionID := managed.currentSessionID()
+	if sessionID == "" {
+		return
+	}
+	stored, err := r.store.GetSession(ctx, sessionID)
+	if err != nil {
+		r.logger.Warn("background compaction session lookup failed",
+			observability.Component("app.runtime"),
+			observability.SessionID(sessionID),
+			observability.Err(err))
+		return
+	}
+	switch stored.Source {
+	case model.SourceGateway, model.SourceTelegram, model.SourceWebhook:
+	default:
+		return
+	}
+	if managed.switching.Load() {
+		return
+	}
+	managed.lifecycle.RLock()
+	defer managed.lifecycle.RUnlock()
+	if managed.isClosed() || r.lookupSession(managed.key) != managed {
+		return
+	}
+	// The actor publishes the turn outcome just before its run loop flips back
+	// to idle. Give that hand-off a short bounded window; a new turn keeps the
+	// actor busy and wins.
+	idleDeadline := time.Now().Add(time.Second)
+	for managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+		if time.Now().After(idleDeadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	should, estimate, err := managed.runner.ShouldCompactAt(ctx, sessionID, r.cfg.Context.GatewayThreshold)
+	if err != nil {
+		r.logger.Warn("background compaction estimate failed",
+			observability.Component("app.runtime"),
+			observability.SessionID(sessionID),
+			observability.Err(err))
+		return
+	}
+	if !should {
+		return
+	}
+	result, err := managed.actor.CompactWithReason(ctx, "background")
+	if err != nil {
+		if !model.IsCode(err, model.CodeConflict) && !model.IsCode(err, model.CodeCanceled) {
+			r.logger.Warn("background compaction failed",
+				observability.Component("app.runtime"),
+				observability.SessionID(sessionID),
+				observability.Err(err))
+		}
+		return
+	}
+	if result.PreviousSessionID != "" && result.PreviousSessionID != result.SessionID {
+		r.approvals.ClearSession(result.PreviousSessionID)
+	}
+	if result.Compressed && result.SessionID != "" {
+		managed.adopt(result.SessionID, true)
+	}
+	r.logger.Info("background compaction completed",
+		observability.Component("app.runtime"),
+		observability.SessionID(result.SessionID),
+		slog.Int("estimated_tokens", estimate.EstimatedTokens),
+		slog.Bool("compressed", result.Compressed))
 }
 
 // emitTitleEvent forwards title-generated budget events through the same

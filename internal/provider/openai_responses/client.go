@@ -42,22 +42,24 @@ const (
 // OpenAI API. Timeout zero selects 120 seconds; it covers one complete HTTP
 // request, including the full streamed response.
 type Options struct {
-	Name             string
-	BaseURL          string
-	APIKey           string
-	HTTPClient       *http.Client
-	Timeout          time.Duration
-	MaxResponseBytes int64
+	Name              string
+	BaseURL           string
+	APIKey            string
+	HTTPClient        *http.Client
+	Timeout           time.Duration
+	StreamIdleTimeout time.Duration
+	MaxResponseBytes  int64
 }
 
 // Client is an OpenAI Responses provider adapter.
 type Client struct {
-	name             string
-	endpoint         string
-	apiKey           string
-	httpClient       *http.Client
-	timeout          time.Duration
-	maxResponseBytes int64
+	name              string
+	endpoint          string
+	apiKey            string
+	httpClient        *http.Client
+	timeout           time.Duration
+	streamIdleTimeout time.Duration
+	maxResponseBytes  int64
 }
 
 // New validates options and creates a client. The API key is never included in
@@ -91,6 +93,13 @@ func New(options Options) (*Client, error) {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
+	if options.StreamIdleTimeout < 0 {
+		return nil, configErrorf("stream idle timeout must not be negative")
+	}
+	streamIdleTimeout := options.StreamIdleTimeout
+	if streamIdleTimeout == 0 {
+		streamIdleTimeout = provider.DefaultStreamIdleTimeout
+	}
 
 	maxBytes := options.MaxResponseBytes
 	if maxBytes < 0 {
@@ -106,12 +115,13 @@ func New(options Options) (*Client, error) {
 	}
 
 	return &Client{
-		name:             name,
-		endpoint:         responsesEndpoint(baseURL),
-		apiKey:           apiKey,
-		httpClient:       httpClient,
-		timeout:          timeout,
-		maxResponseBytes: maxBytes,
+		name:              name,
+		endpoint:          responsesEndpoint(baseURL),
+		apiKey:            apiKey,
+		httpClient:        httpClient,
+		timeout:           timeout,
+		streamIdleTimeout: streamIdleTimeout,
+		maxResponseBytes:  maxBytes,
 	}, nil
 }
 
@@ -165,13 +175,22 @@ func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan p
 	go func() {
 		defer close(events)
 		visible, streamErr := func() (bool, error) {
-			defer response.Body.Close()
+			body := provider.NewIdleReader(response.Body, c.streamIdleTimeout)
+			defer body.Close()
 			defer cancel()
-			body := &limitedBodyReader{reader: response.Body, remaining: c.maxResponseBytes}
-			return c.consumeSSE(requestCtx, body, events)
+			limited := &limitedBodyReader{reader: body, remaining: c.maxResponseBytes}
+			return c.consumeSSE(requestCtx, limited, events)
 		}()
 		if streamErr == nil {
 			return
+		}
+		if errors.Is(streamErr, provider.ErrStreamIdle) {
+			streamErr = &model.Error{
+				Code:      model.CodeTimeout,
+				Op:        "openai_responses.stream",
+				Message:   "provider stream idle timeout",
+				Retryable: true,
+			}
 		}
 		if ctx.Err() != nil {
 			streamErr = canceledStreamError(ctx.Err())

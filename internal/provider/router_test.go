@@ -216,6 +216,83 @@ func TestRouterModelMetadata(t *testing.T) {
 	}
 }
 
+func TestRouterModelMetadataOverrides(t *testing.T) {
+	router := newTestRouter(t, "alpha", "beta")
+	if err := router.SetModelOverride("gpt-4o", ModelOverride{
+		ContextWindow:   200000,
+		MaxOutputTokens: 64000,
+	}); err != nil {
+		t.Fatalf("set metadata: %v", err)
+	}
+	target, err := router.Resolve("gpt-4o")
+	if err != nil {
+		t.Fatalf("resolve metadata: %v", err)
+	}
+	if target.ProviderName != "alpha" || target.Info.ContextWindow != 200000 ||
+		target.Info.MaxOutputTokens != 64000 || !target.Info.Known || target.Info.Source != "config" {
+		t.Fatalf("metadata target = %#v", target)
+	}
+
+	other, err := router.Resolve("beta/gpt-4o")
+	if err != nil {
+		t.Fatalf("resolve other provider: %v", err)
+	}
+	if other.Info.ContextWindow != 128000 || other.Info.Source != "builtin" {
+		t.Fatalf("provider-specific metadata leaked: %#v", other.Info)
+	}
+
+	disabled := false
+	if err := router.SetModelOverride("never-heard-of-it", ModelOverride{
+		ContextWindow:   1000000,
+		MaxOutputTokens: 128000,
+		SupportsVision:  &disabled,
+	}); err != nil {
+		t.Fatalf("set unknown metadata: %v", err)
+	}
+	unknown, err := router.Resolve("never-heard-of-it")
+	if err != nil {
+		t.Fatalf("resolve unknown metadata: %v", err)
+	}
+	if !unknown.Info.Known || unknown.Info.Source != "config" ||
+		unknown.Info.ContextWindow != 1000000 || unknown.Info.SupportsVision {
+		t.Fatalf("unknown metadata = %#v", unknown.Info)
+	}
+
+	if err := router.RegisterAlias("fast", "gpt-4o"); err != nil {
+		t.Fatalf("register alias: %v", err)
+	}
+	alias, err := router.Resolve("fast")
+	if err != nil {
+		t.Fatalf("resolve alias: %v", err)
+	}
+	if alias.Info.ContextWindow != 200000 || alias.Info.Source != "config" {
+		t.Fatalf("alias metadata = %#v", alias.Info)
+	}
+
+	if err := router.SetModelOverride("", ModelOverride{ContextWindow: 1}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty spec override = %v, want invalid input", err)
+	}
+	if err := router.SetModelOverride("gpt-4o", ModelOverride{}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("empty override = %v, want invalid input", err)
+	}
+	if err := router.SetModelOverride("deepseek-chat", ModelOverride{MaxOutputTokens: 100000}); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Errorf("oversized output override = %v, want invalid input", err)
+	}
+
+	// Replacing an override validates against the base catalog, not the
+	// previous override. A partial replacement must not inherit old fields.
+	if err := router.SetModelOverride("gpt-4o", ModelOverride{MaxOutputTokens: 32000}); err != nil {
+		t.Fatalf("replace metadata: %v", err)
+	}
+	replaced, err := router.Resolve("gpt-4o")
+	if err != nil {
+		t.Fatalf("resolve replaced metadata: %v", err)
+	}
+	if replaced.Info.ContextWindow != 128000 || replaced.Info.MaxOutputTokens != 32000 {
+		t.Fatalf("replaced metadata = %#v, want base window and new output", replaced.Info)
+	}
+}
+
 func TestRouterRegisterValidation(t *testing.T) {
 	router := NewRouter()
 	if err := router.Register("alpha", &stubProvider{name: "alpha"}); err != nil {

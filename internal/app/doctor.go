@@ -23,10 +23,10 @@ import (
 
 const (
 	// doctorTimeout bounds one full diagnostic run.
-	doctorTimeout = 20 * time.Second
-	// doctorConnectivityTimeout bounds the optional provider probe. It is
-	// intentionally short: doctor reports reachability, not answer quality.
-	doctorConnectivityTimeout = 10 * time.Second
+	doctorTimeout = 45 * time.Second
+	// doctorConnectivityTimeout bounds the optional provider probe. Thinking
+	// models may spend most of a small probe budget on reasoning.
+	doctorConnectivityTimeout = 30 * time.Second
 	// doctorDiskErrorBytes is the free-space floor below which doctor fails.
 	doctorDiskErrorBytes = 100 << 20
 	// doctorDiskWarnBytes is the free-space level that produces a warning.
@@ -137,6 +137,9 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 	}
 	if configValid {
 		checkBudgetPricing(res.Config, add)
+		checkModelMetadata(res.Config, add)
+	} else {
+		add("model", DoctorSkip, "config unavailable")
 	}
 
 	checkSecretFile(paths, add)
@@ -164,6 +167,41 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		add("provider", DoctorSkip, "use --connectivity to probe the default model")
 	}
 	return report, nil
+}
+
+// checkModelMetadata reports the resolved default model's context/output
+// metadata, source and pricing status. Unknown metadata or missing pricing is
+// a warning, not a start blocker.
+func checkModelMetadata(cfg *config.Config, add func(string, string, string)) {
+	spec := strings.TrimSpace(cfg.Model.Default)
+	if spec == "" {
+		add("model", DoctorSkip, "model.default is not configured")
+		return
+	}
+	router, err := factory.MetadataRouter(cfg)
+	if err != nil {
+		add("model", DoctorError, "cannot resolve model metadata: "+err.Error())
+		return
+	}
+	target, err := router.Resolve(spec)
+	if err != nil {
+		add("model", DoctorError, "model.default does not resolve: "+err.Error())
+		return
+	}
+	info := target.Info
+	detail := fmt.Sprintf("%s/%s source=%s context=%d output=%d",
+		target.ProviderName, target.Model, info.Source, info.ContextWindow, info.MaxOutputTokens)
+	if !info.Known {
+		detail += "; using conservative metadata (configure model.metadata)"
+	}
+	if info.Pricing == nil {
+		detail += "; unpriced (cost cap cannot trigger)"
+	}
+	if !info.Known || info.Pricing == nil {
+		add("model", DoctorWarn, detail)
+		return
+	}
+	add("model", DoctorOK, detail)
 }
 
 // checkBudgetPricing warns when the cost budget is enabled but a configured
@@ -599,18 +637,54 @@ func checkProviderConnectivity(ctx context.Context, res *config.Result, add func
 		Model:       target.Model,
 		Messages:    []model.Message{model.UserMessage("Reply with the single word: ok")},
 		Temperature: &temperature,
-		MaxTokens:   8,
+		MaxTokens:   256,
 	})
 	if err != nil {
 		add("provider", DoctorError, "provider request failed: "+err.Error())
 		return
 	}
-	if _, err := provider.Collect(probeCtx, events); err != nil {
+	if err := probeProviderResponse(events); err != nil {
 		add("provider", DoctorError, "provider response failed: "+err.Error())
 		return
 	}
 	add("provider", DoctorOK,
 		fmt.Sprintf("%s/%s responded", target.ProviderName, target.Model))
+}
+
+// probeProviderResponse drains one probe stream. A completed response with
+// only reasoning (a thinking model that spent its small budget before writing
+// text) still proves connectivity; an empty completion does not.
+func probeProviderResponse(events <-chan provider.Event) error {
+	visible := false
+	for event := range events {
+		switch event.Type {
+		case provider.EventTextDelta, provider.EventReasoningDelta:
+			if event.Text != "" {
+				visible = true
+			}
+		case provider.EventToolCall:
+			if event.ToolCall != nil {
+				visible = true
+			}
+		case provider.EventError:
+			if event.Err == nil {
+				return model.NewError(model.CodeProvider, "doctor.probe", "provider error event has no error")
+			}
+			return event.Err
+		case provider.EventCompleted:
+			if event.Message == nil {
+				return model.NewError(model.CodeProvider, "doctor.probe", "provider completed without a message")
+			}
+			if event.Message.Role != model.RoleAssistant {
+				return model.NewError(model.CodeProvider, "doctor.probe", "provider completed with a non-assistant message")
+			}
+			if event.Message.Reasoning != nil || len(event.Message.Content) > 0 || len(event.Message.ToolCalls) > 0 || visible {
+				return nil
+			}
+			return model.NewError(model.CodeProvider, "doctor.probe", "provider returned an empty response")
+		}
+	}
+	return model.NewError(model.CodeProvider, "doctor.probe", "provider stream ended without a completed event")
 }
 
 // existingAncestor returns path when it exists, otherwise its closest existing

@@ -614,11 +614,79 @@ type CompactResult struct {
 	SummaryFallback    bool
 }
 
+// ContextEstimate is a read-only estimate of one session's current prompt and
+// history usage. Fraction is 0..N (estimated/window) and may exceed 1.
+type ContextEstimate struct {
+	EstimatedTokens int
+	ContextWindow   int
+	MaxOutputTokens int
+	Fraction        float64
+}
+
+// ContextEstimate estimates the active session's context usage using the same
+// frozen prompt snapshot and estimator as preflight compaction. It does not
+// change history or the prompt.
+func (r *Runner) ContextEstimate(ctx context.Context, sessionID string) (ContextEstimate, error) {
+	if ctx == nil {
+		return ContextEstimate{}, model.NewError(model.CodeInvalidInput, "agent.context_estimate", "context is nil")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ContextEstimate{}, model.NewError(model.CodeInvalidInput, "agent.context_estimate", "session id is empty")
+	}
+	snapshot, err := r.snapshotFor(ctx, sessionID)
+	if err != nil {
+		return ContextEstimate{}, err
+	}
+	messages, err := r.store.Messages(ctx, sessionID)
+	if err != nil {
+		return ContextEstimate{}, err
+	}
+	estimated := r.estimateRequest(snapshot, messages)
+	if r.calibrator != nil {
+		estimated = r.calibrator.Scale(estimated)
+	}
+	estimate := ContextEstimate{
+		EstimatedTokens: estimated,
+		ContextWindow:   r.promptModel.ContextWindow,
+		MaxOutputTokens: r.maxTokens,
+	}
+	if estimate.ContextWindow > 0 {
+		estimate.Fraction = float64(estimated) / float64(estimate.ContextWindow)
+	}
+	return estimate, nil
+}
+
+// ShouldCompactAt reports whether the session's estimate reaches threshold.
+// A threshold <= 0 or >= 1 disables the check.
+func (r *Runner) ShouldCompactAt(ctx context.Context, sessionID string, threshold float64) (bool, ContextEstimate, error) {
+	if threshold <= 0 || threshold >= 1 {
+		estimate, err := r.ContextEstimate(ctx, sessionID)
+		return false, estimate, err
+	}
+	estimate, err := r.ContextEstimate(ctx, sessionID)
+	if err != nil {
+		return false, ContextEstimate{}, err
+	}
+	should := ctxmgr.ShouldCompact(estimate.EstimatedTokens, estimate.ContextWindow,
+		estimate.MaxOutputTokens, threshold)
+	return should, estimate, nil
+}
+
 // Compact forces compaction of the session's current segment. It takes the
 // same per-session turn guard as RunTurn, so it cannot race an active turn.
 func (r *Runner) Compact(ctx context.Context, sessionID string) (CompactResult, error) {
+	return r.CompactWithReason(ctx, sessionID, compactionReasonManual)
+}
+
+// CompactWithReason is Compact with an explicit cache-invalidation reason.
+// Background compaction uses "background"; other callers should use Compact.
+func (r *Runner) CompactWithReason(ctx context.Context, sessionID, reason string) (CompactResult, error) {
 	if ctx == nil {
 		return CompactResult{}, model.NewError(model.CodeInvalidInput, "agent.compact", "context is nil")
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = compactionReasonManual
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -645,7 +713,7 @@ func (r *Runner) Compact(ctx context.Context, sessionID string) (CompactResult, 
 	if len(history) == 0 {
 		return CompactResult{SessionID: sessionID, PreviousSessionID: sessionID}, nil
 	}
-	outcome, err := r.compact(ctx, compactionReasonManual, session, turnID, history)
+	outcome, err := r.compact(ctx, reason, session, turnID, history)
 	if err != nil {
 		return CompactResult{}, err
 	}

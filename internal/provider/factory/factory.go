@@ -4,9 +4,11 @@
 package factory
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"shelton/internal/config"
 	"shelton/internal/model"
@@ -57,17 +59,19 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 			if err != nil {
 				return nil, wrapProviderError(name, err)
 			}
-			if err := router.Register(name, registered); err != nil {
+			if err := registerProvider(router, name, registered, providerConfig); err != nil {
 				return nil, err
 			}
 		case "anthropic_messages":
 			clients := make([]provider.Provider, 0, len(keys))
 			for _, apiKey := range keys {
 				client, err := anthropic.New(anthropic.Options{
-					Name:     name,
-					BaseURL:  providerConfig.BaseURL,
-					APIKey:   apiKey,
-					CacheTTL: providerConfig.CacheTTL,
+					Name:              name,
+					BaseURL:           providerConfig.BaseURL,
+					APIKey:            apiKey,
+					CacheTTL:          providerConfig.CacheTTL,
+					Timeout:           providerTimeout(providerConfig),
+					StreamIdleTimeout: providerStreamIdleTimeout(providerConfig),
 				})
 				if err != nil {
 					return nil, wrapProviderError(name, err)
@@ -78,16 +82,18 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 			if err != nil {
 				return nil, wrapProviderError(name, err)
 			}
-			if err := router.Register(name, registered); err != nil {
+			if err := registerProvider(router, name, registered, providerConfig); err != nil {
 				return nil, err
 			}
 		case "openai_responses":
 			clients := make([]provider.Provider, 0, len(keys))
 			for _, apiKey := range keys {
 				client, err := openairesponses.New(openairesponses.Options{
-					Name:    name,
-					BaseURL: providerConfig.BaseURL,
-					APIKey:  apiKey,
+					Name:              name,
+					BaseURL:           providerConfig.BaseURL,
+					APIKey:            apiKey,
+					Timeout:           providerTimeout(providerConfig),
+					StreamIdleTimeout: providerStreamIdleTimeout(providerConfig),
 				})
 				if err != nil {
 					return nil, wrapProviderError(name, err)
@@ -98,7 +104,7 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 			if err != nil {
 				return nil, wrapProviderError(name, err)
 			}
-			if err := router.Register(name, registered); err != nil {
+			if err := registerProvider(router, name, registered, providerConfig); err != nil {
 				return nil, err
 			}
 		default:
@@ -114,6 +120,9 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 	if err := applyDefaultModel(router, cfg.Model.Default); err != nil {
 		return nil, err
 	}
+	if err := applyModelMetadata(router, cfg.Model.Metadata); err != nil {
+		return nil, err
+	}
 	if err := applyPricing(router, cfg.Model.Pricing); err != nil {
 		return nil, err
 	}
@@ -124,6 +133,72 @@ func NewRouter(cfg *config.Config, lookupEnv func(string) string) (*provider.Rou
 		return nil, err
 	}
 	return router, nil
+}
+
+// MetadataRouter builds a router with inert providers so callers can resolve
+// model specs and metadata without credentials or network clients. It is for
+// diagnostics and does not implement streaming.
+func MetadataRouter(cfg *config.Config) (*provider.Router, error) {
+	if cfg == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "factory.metadata", "config is nil")
+	}
+	router := provider.NewRouter()
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := router.Register(name, metadataProvider{name: name}); err != nil {
+			return nil, err
+		}
+	}
+	if err := applyDefaultModel(router, cfg.Model.Default); err != nil {
+		return nil, err
+	}
+	if err := applyModelMetadata(router, cfg.Model.Metadata); err != nil {
+		return nil, err
+	}
+	if err := applyPricing(router, cfg.Model.Pricing); err != nil {
+		return nil, err
+	}
+	return router, nil
+}
+
+type metadataProvider struct{ name string }
+
+func (p metadataProvider) Name() string { return p.name }
+
+func (metadataProvider) Stream(context.Context, provider.Request) (<-chan provider.Event, error) {
+	return nil, model.NewError(model.CodeUnavailable, "factory.metadata",
+		"metadata-only provider does not stream")
+}
+
+// applyModelMetadata resolves each configured spec after providers, aliases
+// and the default provider are registered, then stores a partial override on
+// the concrete provider/model target.
+func applyModelMetadata(router *provider.Router, metadata map[string]config.ModelMetadata) error {
+	specs := make([]string, 0, len(metadata))
+	for spec := range metadata {
+		specs = append(specs, spec)
+	}
+	sort.Strings(specs)
+	for _, spec := range specs {
+		value := metadata[spec]
+		override := provider.ModelOverride{
+			ContextWindow:     value.ContextWindow,
+			MaxOutputTokens:   value.MaxOutputTokens,
+			SupportsTools:     value.SupportsTools,
+			SupportsVision:    value.SupportsVision,
+			SupportsReasoning: value.SupportsReasoning,
+			SupportsStreaming: value.SupportsStreaming,
+		}
+		if err := router.SetModelOverride(spec, override); err != nil {
+			return model.WrapErrorf(model.CodeInvalidInput, "factory.metadata", err,
+				"model.metadata[%s]", spec)
+		}
+	}
+	return nil
 }
 
 // applyPricing resolves each configured spec after providers and aliases are
@@ -151,10 +226,41 @@ func applyPricing(router *provider.Router, pricing map[string]config.ModelPricin
 
 func openaichatOptions(name string, cfg config.ProviderConfig, apiKey string) openaichat.Options {
 	return openaichat.Options{
-		Name:    name,
-		BaseURL: cfg.BaseURL,
-		APIKey:  apiKey,
+		Name:              name,
+		BaseURL:           cfg.BaseURL,
+		APIKey:            apiKey,
+		Timeout:           providerTimeout(cfg),
+		StreamIdleTimeout: providerStreamIdleTimeout(cfg),
 	}
+}
+
+func providerTimeout(cfg config.ProviderConfig) time.Duration {
+	if cfg.TimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.TimeoutSeconds) * time.Second
+}
+
+func providerStreamIdleTimeout(cfg config.ProviderConfig) time.Duration {
+	if cfg.StreamIdleTimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.StreamIdleTimeoutSeconds) * time.Second
+}
+
+func registerProvider(router *provider.Router, name string, inner provider.Provider, cfg config.ProviderConfig) error {
+	wrapped, err := provider.NewRetryProvider(inner, provider.RetryOptions{
+		MaxAttempts:    cfg.Retry.MaxAttempts,
+		InitialBackoff: time.Duration(cfg.Retry.InitialBackoffMS) * time.Millisecond,
+		MaxBackoff:     time.Duration(cfg.Retry.MaxBackoffMS) * time.Millisecond,
+	})
+	if err != nil {
+		return wrapProviderError(name, err)
+	}
+	if err := router.Register(name, wrapped); err != nil {
+		return err
+	}
+	return nil
 }
 
 // resolveAPIKeys collects every configured credential in order: environment

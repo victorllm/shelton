@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/ctxmgr"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/prompt"
 	"shelton/internal/session"
 	"shelton/internal/store/sqlite"
 )
@@ -49,6 +51,11 @@ func SessionShowCLI(ctx context.Context, options SessionCLIOptions, identifier s
 		if err != nil {
 			return err
 		}
+		if err := fillSessionContext(ctx, store, &shown); err != nil {
+			// Context usage is an optional diagnostic; never fail session show
+			// because an older snapshot is missing or malformed.
+			shown.Context = nil
+		}
 		detail = shown
 		return nil
 	})
@@ -56,6 +63,40 @@ func SessionShowCLI(ctx context.Context, options SessionCLIOptions, identifier s
 		return model.SessionDetail{}, err
 	}
 	return detail, nil
+}
+
+func fillSessionContext(ctx context.Context, store *sqlite.Store, detail *model.SessionDetail) error {
+	if detail == nil || strings.TrimSpace(detail.Session.ID) == "" {
+		return nil
+	}
+	session, err := store.GetSession(ctx, detail.Session.ID)
+	if err != nil {
+		return err
+	}
+	if len(session.PromptSnapshot) == 0 {
+		return nil
+	}
+	snapshot, err := prompt.DecodeSnapshot(session.PromptSnapshot)
+	if err != nil {
+		return err
+	}
+	messages, err := store.Messages(ctx, detail.Session.ID)
+	if err != nil {
+		return err
+	}
+	estimated := snapshot.EstimatedTokens + ctxmgr.EstimateMessages(messages)
+	percent := 0.0
+	if snapshot.ContextWindow > 0 {
+		percent = float64(estimated) / float64(snapshot.ContextWindow) * 100
+	}
+	detail.Context = &model.SessionContextInfo{
+		EstimatedTokens: estimated,
+		ContextWindow:   snapshot.ContextWindow,
+		MaxOutputTokens: snapshot.MaxOutputTokens,
+		Percent:         percent,
+		Source:          "prompt_snapshot+messages",
+	}
+	return nil
 }
 
 // SessionDeleteOptions configures the offline delete cascade.

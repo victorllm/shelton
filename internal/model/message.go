@@ -115,8 +115,9 @@ func (m Message) Validate() error {
 		if m.ToolCallID != "" || m.ToolName != "" {
 			return NewError(CodeInvalidMessage, "message.validate", "assistant message cannot have tool_call_id/tool_name")
 		}
-		if len(m.Content) == 0 && len(m.ToolCalls) == 0 {
-			return NewError(CodeInvalidMessage, "message.validate", "assistant message has no content or tool calls")
+		if len(m.Content) == 0 && len(m.ToolCalls) == 0 &&
+			(m.Reasoning == nil || strings.TrimSpace(m.Reasoning.Text) == "") {
+			return NewError(CodeInvalidMessage, "message.validate", "assistant message has no content, reasoning or tool calls")
 		}
 		seen := make(map[string]bool, len(m.ToolCalls))
 		for _, call := range m.ToolCalls {

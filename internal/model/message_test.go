@@ -115,6 +115,7 @@ func TestMessageValidate(t *testing.T) {
 		{"system with call", Message{Role: RoleSystem, Content: []ContentPart{TextPart("x")}, ToolCalls: []ToolCall{call}}, true},
 		{"user with tool id", Message{Role: RoleUser, Content: []ContentPart{TextPart("x")}, ToolCallID: "call-1"}, true},
 		{"assistant empty", Message{Role: RoleAssistant}, true},
+		{"assistant reasoning only", Message{Role: RoleAssistant, Reasoning: &Reasoning{Text: "thinking"}}, false},
 		{"assistant duplicate calls", Message{Role: RoleAssistant, ToolCalls: []ToolCall{call, call}}, true},
 		{"assistant invalid args", Message{Role: RoleAssistant, ToolCalls: []ToolCall{invalidCall}}, true},
 		{"tool missing id", Message{Role: RoleTool, ToolName: "terminal"}, true},

@@ -12,6 +12,8 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/prompt"
+	"shelton/internal/provider"
 	"shelton/internal/store/sqlite"
 )
 
@@ -119,6 +121,72 @@ func TestSessionListShowWorkUnderProfileLock(t *testing.T) {
 	}
 	if detail.Session.ID != "sess-admin" || detail.Usage.InputTokens != 12 {
 		t.Fatalf("detail = %+v", detail)
+	}
+}
+
+func TestSessionShowReportsContextEstimate(t *testing.T) {
+	home, paths := sessionAdminHome(t)
+	snapshot, err := prompt.NewBuilder().Build(prompt.BuildOptions{
+		Model: provider.ModelInfo{
+			ID:                "test-model",
+			ContextWindow:     100000,
+			MaxOutputTokens:   8000,
+			SupportsTools:     true,
+			SupportsStreaming: true,
+			Known:             true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("build prompt: %v", err)
+	}
+	encoded, err := snapshot.Encode()
+	if err != nil {
+		t.Fatalf("encode prompt: %v", err)
+	}
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, paths.StateDB())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-context", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	if err := store.CreateSession(ctx, model.Session{
+		ID: "sess-context", ConversationID: "conv-context", Source: model.SourceCLI,
+		Status: model.SessionActive, StartedAt: now, PromptSnapshot: encoded,
+	}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := store.AppendMessages(ctx, "sess-context", []model.Message{
+		model.UserMessage("hello"), model.AssistantMessage("hi"),
+	}); err != nil {
+		t.Fatalf("append messages: %v", err)
+	}
+	if err := store.BindSession(ctx, sqlite.Binding{
+		SessionKey: "cli:local:context", ConversationID: "conv-context",
+		ActiveSessionID: "sess-context", UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("bind session: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	detail, err := SessionShowCLI(context.Background(), SessionCLIOptions{Home: home}, "cli:local:context")
+	if err != nil {
+		t.Fatalf("SessionShowCLI: %v", err)
+	}
+	if detail.Context == nil {
+		t.Fatal("context estimate is missing")
+	}
+	if detail.Context.ContextWindow != 100000 || detail.Context.MaxOutputTokens != 8000 {
+		t.Fatalf("context = %+v", detail.Context)
+	}
+	if detail.Context.EstimatedTokens < snapshot.EstimatedTokens || detail.Context.Percent <= 0 {
+		t.Fatalf("context estimate = %+v", detail.Context)
 	}
 }
 

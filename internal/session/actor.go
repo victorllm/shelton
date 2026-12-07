@@ -40,6 +40,12 @@ type Compactor interface {
 	Compact(ctx context.Context, sessionID string) (agent.CompactResult, error)
 }
 
+// ReasonCompactor is implemented by runners that can label why a segment was
+// compacted. The actor falls back to Compactor when it is absent.
+type ReasonCompactor interface {
+	CompactWithReason(ctx context.Context, sessionID, reason string) (agent.CompactResult, error)
+}
+
 // Options configures an Actor. SessionID is required; Runner is required.
 type Options struct {
 	SessionID string
@@ -78,13 +84,15 @@ type Actor struct {
 	fwdDone  chan struct{}
 	outcomes chan Outcome
 
-	mu         sync.Mutex
-	sessionID  string
-	state      State
-	queue      []string
-	queueMode  bool
-	closed     bool
-	turnCancel context.CancelFunc
+	mu            sync.Mutex
+	sessionID     string
+	state         State
+	queue         []string
+	queueMode     bool
+	closed        bool
+	turnCancel    context.CancelFunc
+	compactReason string
+	compactCancel context.CancelFunc
 
 	outcomeMu      sync.Mutex
 	pendingOutcome []Outcome
@@ -202,11 +210,20 @@ func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) er
 	}
 
 	a.mu.Lock()
+	// A user turn wins over background compaction: cancel the detached
+	// compaction and queue this message. Manual compaction still rejects.
+	backgroundCompaction := a.state == StateCompressing &&
+		a.compactReason == "background" && a.compactCancel != nil
+	var cancelCompaction context.CancelFunc
+	if backgroundCompaction {
+		cancelCompaction = a.compactCancel
+		a.compactCancel = nil
+	}
 	switch {
 	case a.closed:
 		a.mu.Unlock()
 		return model.NewError(model.CodeConflict, "session.submit", "session is closing")
-	case a.state == StateCompressing:
+	case a.state == StateCompressing && !backgroundCompaction:
 		a.mu.Unlock()
 		return model.NewError(model.CodeConflict, "session.submit", "session is compacting")
 	case len(a.queue) >= a.mailboxSize:
@@ -220,6 +237,9 @@ func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) er
 	cancelTurn := a.turnCancel
 	a.mu.Unlock()
 
+	if cancelCompaction != nil {
+		cancelCompaction()
+	}
 	if interrupt {
 		cancelTurn()
 	}
@@ -267,8 +287,17 @@ func (a *Actor) SwapRunner(runner Runner) error {
 // Compact compacts the current segment. It is only allowed while idle and with
 // no queued messages, so it cannot race a user turn.
 func (a *Actor) Compact(ctx context.Context) (agent.CompactResult, error) {
+	return a.CompactWithReason(ctx, "manual")
+}
+
+// CompactWithReason is Compact with an explicit reason ("manual" or
+// "background") passed to runners that support it.
+func (a *Actor) CompactWithReason(ctx context.Context, reason string) (agent.CompactResult, error) {
 	if ctx == nil {
 		return agent.CompactResult{}, model.NewError(model.CodeInvalidInput, "session.compact", "context is nil")
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "manual"
 	}
 
 	a.mu.Lock()
@@ -288,13 +317,25 @@ func (a *Actor) Compact(ctx context.Context) (agent.CompactResult, error) {
 			"runner does not support compaction")
 	}
 	a.state = StateCompressing
+	compactCtx, compactCancel := context.WithCancel(ctx)
+	a.compactReason = reason
+	a.compactCancel = compactCancel
 	sessionID := a.sessionID
 	a.mu.Unlock()
 
-	result, err := compactor.Compact(ctx, sessionID)
+	var result agent.CompactResult
+	var err error
+	if reasoned, ok := a.runner.(ReasonCompactor); ok {
+		result, err = reasoned.CompactWithReason(compactCtx, sessionID, reason)
+	} else {
+		result, err = compactor.Compact(compactCtx, sessionID)
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	compactCancel()
+	a.compactReason = ""
+	a.compactCancel = nil
 	if a.state == StateCompressing {
 		a.state = StateIdle
 	}

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"shelton/internal/config"
+	"shelton/internal/model"
+	"shelton/internal/provider"
 	"shelton/internal/store/sqlite"
 )
 
@@ -67,6 +69,64 @@ func TestRunDoctorHealthyProfile(t *testing.T) {
 	}
 	if report.HasErrors() {
 		t.Errorf("healthy profile has errors: %+v", report.Checks)
+	}
+}
+
+func TestRunDoctorModelMetadata(t *testing.T) {
+	home, paths := doctorProfile(t)
+	configText := `config_version: 1
+model:
+  default: local/test-model
+  metadata:
+    local/test-model:
+      context_window: 200000
+      max_output_tokens: 64000
+  pricing:
+    local/test-model:
+      input_per_million: 1
+      output_per_million: 2
+providers:
+  local:
+    type: openai_chat
+    base_url: http://127.0.0.1:1/v1
+`
+	if err := os.WriteFile(paths.ConfigFile(), []byte(configText), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	report, err := RunDoctor(context.Background(), DoctorOptions{Home: home})
+	if err != nil {
+		t.Fatalf("RunDoctor() error = %v", err)
+	}
+	check := findDoctorCheck(t, report, "model")
+	if check.Status != DoctorOK {
+		t.Fatalf("model check = %+v", check)
+	}
+	for _, want := range []string{"source=config", "context=200000", "output=64000"} {
+		if !strings.Contains(check.Detail, want) {
+			t.Errorf("model detail = %q, want %q", check.Detail, want)
+		}
+	}
+	if report.HasErrors() {
+		t.Errorf("configured model has errors: %+v", report.Checks)
+	}
+}
+
+func TestProbeProviderResponseAcceptsReasoningOnly(t *testing.T) {
+	message := model.AssistantMessage("")
+	message.Reasoning = &model.Reasoning{Text: "thinking"}
+	events := make(chan provider.Event, 2)
+	events <- provider.Event{Type: provider.EventReasoningDelta, Text: "thinking"}
+	events <- provider.Event{Type: provider.EventCompleted, Message: &message}
+	close(events)
+	if err := probeProviderResponse(events); err != nil {
+		t.Fatalf("probeProviderResponse: %v", err)
+	}
+
+	empty := make(chan provider.Event, 1)
+	empty <- provider.Event{Type: provider.EventCompleted, Message: &model.Message{Role: model.RoleAssistant}}
+	close(empty)
+	if err := probeProviderResponse(empty); err == nil {
+		t.Fatal("empty completion should fail")
 	}
 }
 

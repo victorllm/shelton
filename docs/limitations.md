@@ -60,10 +60,12 @@
   只刷新技能索引；独立的 `/reload` 未实现。
 - 项目上下文只加载最近的 `.git` 根（或 workspace）下的**一个**根级文件；子目录
   上下文不进入 system prompt；不支持 `@path` 导入；上限 20k rune。
-- 内置模型目录未收录 Claude 模型；未收录模型使用保守的 32k 上下文/8k 输出元
-  数据。可能过早触发压缩或低估可用窗口。
+- 内置目录已收录 Claude 5 家族；仍未收录的模型使用保守的 32k 上下文/8k
+  输出元数据，可能过早触发压缩或低估可用窗口，需用 `model.metadata` 覆盖。
 - 压缩在每次模型调用前同步执行，会额外调用一次摘要模型，增加首 token 延迟；
-  gateway 轮次间 85% 后台压缩未接入。
+  gateway 轮次间后台压缩已接入（`context.gateway_threshold`，默认 0.85，
+  `0` 关闭），但仅覆盖 gateway/telegram/webhook，CLI/cron/subagent 仍走
+  preflight 或手动 `/compact`。
 - 短会话或单个超长 turn 没有可压缩中间段时不会创建新 session。
 - artifacts 仅按 mtime 自动清理普通文件；没有手动清理 CLI，也不按总大小触发
   清理。`context.artifact_ttl_days=0` 时完全不清理。
@@ -121,8 +123,10 @@
 - Anthropic adapter 不实现 server tools、citations、files API、message batches。
 - fallback 不改变会话默认模型；下一轮仍从主模型开始。熔断（3 次/60 秒）与 key
   冷却只在进程内，重启复位。
-- fallback 链本身不做指数退避重试；429 后立即尝试下一个目标。
-- 流式请求由单一 120s 超时覆盖整个响应；连接/首字节/流空闲的分层超时未实现。
+- 同目标重试默认关闭（`retry.max_attempts=1`），显式开启后只重试可见输出前的
+  可恢复错误；fallback 链本身仍立即尝试下一个目标，不做额外退避。
+- Provider 已有总超时与 SSE 空闲 watchdog（默认各 120s，可配置）；连接/首字节
+  的分层超时仍使用 HTTP client 的固定值，未单独暴露配置键。
 - 多 key pool 只在 401/403/429 轮换；5xx/超时不换 key。
 - 辅助路由已接入压缩与 v1.4 自动会话标题（`auxiliary.title`）；`curator`
   用于显式审查。
@@ -411,6 +415,11 @@
 - v1.5 零迁移（schema 仍 v5），但新增 `web.*` 与 `mcp.servers.<name>` 的
   `transport/url/headers` 键；v1.4 二进制使用严格 YAML 解码，回滚前必须
   删除这些键（或使用不含新键的配置）。v1.5 数据本身可被 v1.4 读取。
+- v1.6 零迁移（schema 仍 v5），但新增 `model.metadata`、Provider
+  `timeout_seconds/stream_idle_timeout_seconds/retry`，且
+  `context.gateway_threshold=0` 变为合法；v1.5 严格 YAML 回滚前必须删除/
+  恢复这些键。上下文估算不是精确 tokenizer，`session show` 的百分比只用于
+  趋势判断。
 - v1.2.0 的 windows/amd64 归档无法打开 SQLite（`invalid uri authority: C:`）；
   v1.2.1 已修复。Release workflow 现在以 `windows-latest` 的
   `TestReleaseSmoke` 作为 `publish` 与 `docker` 的前置门禁。

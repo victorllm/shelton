@@ -4536,6 +4536,235 @@ mcp:
 
 ---
 
+## 32. 架构变更提案：v1.6 模型与上下文韧性（M10）
+
+> 状态：2026-12-07 经用户确认设计并实现（M10-00..M10-06）。P0 为模型
+> 目录/元数据、Provider 超时与重试、模型诊断；P1 为上下文使用量可见与
+> 轮次间后台压缩。零迁移，schema 保持 v5；新增 `model.metadata` 与
+> Provider 超时/重试配置键。
+
+### 32.1 目标与边界
+
+**目标**：不改变 Agent 循环、工具集或存储模型，提升模型元数据、网络
+韧性与上下文使用的可解释性：
+
+- 让内置目录覆盖当前常用模型，并允许按 model spec 覆盖上下文窗口、输出
+  上限与能力标记。
+- 让流式请求有明确的总超时与流空闲超时；在可见输出前对可恢复错误做
+  有界重试，再进入 fallback。
+- 让 `doctor` 正确展示解析后的模型元数据，并能诊断 thinking 模型。
+- P1：展示当前会话的估算上下文占用；为 gateway turn 提供 idle 后台压缩。
+
+**边界**：
+
+- 不新增消息渠道、Provider、工具或 MCP 能力。
+- 不新增表、列、索引或迁移；不改变消息/prompt 持久化格式。
+- 不改变审批、硬黑名单、gateway 默认拒绝、路径约束与密钥处理。
+- 不实现自动模型发现、动态定价、模型自动路由或工具调用重试。
+
+### 32.2 版本约束与兼容
+
+- schema 保持 v5；v1.5 二进制可直接读取 v1.6 数据库。
+- 新增配置键：
+  - `model.metadata`；
+  - `providers.<name>.timeout_seconds`；
+  - `providers.<name>.stream_idle_timeout_seconds`；
+  - `providers.<name>.retry.{max_attempts,initial_backoff_ms,max_backoff_ms}`。
+- v1.5 使用严格 YAML 解码；回滚前必须删除上述新键。该限制写入
+  CHANGELOG、release notes 与 limitations。
+- 默认值保持 v1.5 行为：
+  - `timeout_seconds=120`（0 取默认，范围 1–900）；
+  - `stream_idle_timeout_seconds=120`（0 取默认，范围 1–600）；
+  - `retry.max_attempts=1`（1 表示不重试，范围 1–5）；
+  - `retry.initial_backoff_ms=500`（范围 1–60000）；
+  - `retry.max_backoff_ms=5000`（范围 1–300000，且不小于 initial）。
+- `context.gateway_threshold` 保持默认 0.85；`0` 表示关闭后台压缩
+  （P1）。该键从“不可达”改为有明确 post-turn 语义。
+
+### 32.3 模型目录与元数据覆盖
+
+#### 32.3.1 内置目录
+
+- 补充当前 Claude 5 家族（Opus/Sonnet/Haiku/Fable）到
+  `internal/provider/catalog.go`；现有 OpenAI/DeepSeek 条目保留。
+- 具体 context/output 值以 provider 官方当前值为准，并在 catalog 测试中
+  冻结；未确认的模型不得用猜测值冒充 `Known=true`。
+- `ModelInfo` 增加来源标记（`builtin`/`config`/`conservative`），
+  `Known` 对内置与配置覆盖为 true，保守回退为 false。
+- 未知模型仍使用 `ConservativeModelInfo`（32k/8k），doctor 继续告警。
+
+#### 32.3.2 配置覆盖
+
+```yaml
+model:
+  metadata:
+    anthropic/claude-sonnet-5-5:
+      context_window: 200000
+      max_output_tokens: 64000
+      supports_tools: true
+      supports_vision: true
+      supports_reasoning: true
+      supports_streaming: true
+```
+
+- 键为 model spec：`provider/model`、裸模型 id 或 alias；Router 解析目标后
+  按“目标 provider/model → 目标裸 model → alias/原始 spec”查找并合并。
+- `context_window`/`max_output_tokens` 为 0 表示继承；能力字段使用
+  `*bool`，省略继承、显式 false 覆盖。
+- 合并顺序：Conservative → 内置目录 → 配置覆盖。配置覆盖可把未知模型
+  变为 `Known=true`。
+- 校验：窗口/输出非零时必须为正；合并后输出不得超过窗口；spec 必须能
+  解析；非法条目在 `config validate` 拒绝。
+- 不改变 `model.pricing`；定价仍按 model spec 独立配置。
+
+### 32.4 Provider 超时与重试
+
+#### 32.4.1 配置
+
+```yaml
+providers:
+  anthropic:
+    timeout_seconds: 120
+    stream_idle_timeout_seconds: 120
+    retry:
+      max_attempts: 1
+      initial_backoff_ms: 500
+      max_backoff_ms: 5000
+```
+
+#### 32.4.2 超时
+
+- `timeout_seconds` 是单次模型请求（含流式）的总上限；默认 120s。
+- `stream_idle_timeout_seconds` 是 SSE 相邻事件/字节的空闲上限；每次收到
+  数据重置。超时取消请求并归类为可重试 `timeout`。
+- 非流式请求只受总超时约束；连接/TLS/首字节子超时沿用现有 transport。
+
+#### 32.4.3 重试
+
+- 仅当尚未产生可见文本、推理或工具调用时允许重试；已产生任何可见输出
+  后立即停止重试。
+- 可重试：超时、连接中断、429、408、5xx、`unavailable`。
+- 不可重试：取消、上下文溢出、鉴权/权限、非法/参数错误、不可恢复的
+  provider 错误。
+- 每次重试使用指数退避 + jitter，封顶 `max_backoff_ms`；429/503 的
+  `Retry-After` 优先，但不超过 `max_backoff_ms`。
+- `max_attempts` 按单个 Provider target 计算；耗尽后由 fallback 路由器
+  尝试下一个目标。重试只重放模型请求，不重放工具调用。
+- 适配器内部的“流失败后单次非流式回退”保留；执行顺序为：适配器回退 →
+  重试包装 → fallback 链。
+
+### 32.5 模型诊断
+
+- `doctor` 新增只读 `model` 检查，展示：
+  - 解析后的 provider/model 与来源（builtin/config/conservative）；
+  - `context_window`、`max_output_tokens`、是否 Known；
+  - 是否配置 `model.pricing`；未知元数据/未定价为 warn，不阻断。
+- `doctor --connectivity`：
+  - 探测请求 `MaxTokens=256`、总超时 30s；
+  - 接受有效完成响应中的文本或 reasoning；仅有 reasoning、没有文本时也
+    视为连通成功（thinking 模型不会因 8-token 探测误报）；
+  - 错误只报 provider/model 与脱敏错误，不含密钥、prompt 或响应正文。
+- 不改变 `doctor` 退出码语义：provider 失败仍为 error，未知元数据/未
+  定价仍为 warning。
+
+### 32.6 上下文使用量可见（P1）
+
+- `session show` 文本/JSON 增加只读 `context` 信息：
+  `estimated_tokens`、`context_window`、`max_output_tokens`、
+  `percent` 与 `estimate_source`。
+- `attach`/本地命令面的 `/status` 增加当前会话的估算上下文占用。
+- 估算来源：持久化 `PromptSnapshot.EstimatedTokens` + 当前段消息的
+  token 估算/记录值；为空会话或未知窗口时显示“unknown”，不写数据库。
+- 明确这是估算值，不改变 prompt、压缩阈值或计费。
+
+### 32.7 轮次间后台压缩（P1）
+
+- 仅对 `SourceGateway` 会话生效；CLI/ACP/Web 继续使用现有 preflight。
+- turn 成功结束后，若：
+  - 该 turn 未执行 preflight 压缩；
+  - 估算上下文达到 `context.gateway_threshold` × 上下文窗口；
+  - actor idle、无排队消息；
+  则在后台异步执行一次压缩。
+- 复用现有 `Actor.Compact`/`Runner.Compact` 与 `CompactSession`：创建子段、
+  刷新 binding、清理旧段审批、发 `context.compressed`（reason=`background`）。
+- 新 turn 到达时跳过/取消后台任务；失败 best-effort，不影响下一轮。
+- `context.gateway_threshold=0` 关闭；后台压缩不改变 preflight 阈值，
+  也不重复压缩同一 turn。
+
+### 32.8 数据、配置与 API 汇总
+
+| 项目 | v1.6 变化 |
+|---|---|
+| schema | 保持 v5 |
+| 表/列/索引 | 无新增 |
+| 配置 | 新增 `model.metadata`、provider 超时/重试字段；`gateway_threshold=0` 关闭后台压缩 |
+| Provider API | 新增重试包装与流空闲 watchdog；适配器契约不变 |
+| CLI | `doctor` 增加 model 检查；`session show`/`/status` 增加只读 context 信息 |
+| 存储 | 无迁移；上下文信息为即时估算 |
+
+### 32.9 安全模型
+
+- 模型元数据与定价是配置数据，不是密钥；不得把 `.env` 内容写入日志。
+- 重试只重放模型请求，且在可见输出前；不得重放工具调用或审批。
+- `Retry-After` 与退避有上界，避免无限等待或请求风暴。
+- `doctor`/日志/错误只输出模型标识、窗口/输出数值与非敏感状态；不输出
+  prompt、响应正文、API key 或 header。
+- 后台压缩只读现有历史并通过既有 Store 单事务写入；不改变审批、沙箱、
+  gateway 或路径安全边界。
+
+### 32.10 验收标准
+
+1. 内置目录包含 Claude 5 家族；已知元数据与 provider 官方值一致。
+2. `model.metadata` 按 spec 覆盖生效，alias/裸模型/`provider/model` 都能
+   命中；未知模型仍保守回退并告警；非法值被配置校验拒绝。
+3. `timeout_seconds`/`stream_idle_timeout_seconds` 生效；停流请求在空闲
+   超时后返回可重试 `timeout`。
+4. 可见输出前的 429/5xx/超时可重试，尊重 `Retry-After` 与退避上限；
+   已输出、取消、上下文溢出、鉴权错误不重试；耗尽后进入 fallback。
+5. `doctor` 正确显示模型来源/窗口/输出/定价状态；thinking-only 响应不再
+   误报，未知元数据/未定价为 warn。
+6. P1：`session show`/`/status` 显示估算上下文；gateway 后台压缩在阈值
+   达到且 idle 时执行，新 turn 到达时跳过。
+7. 零迁移：schema 仍 v5；v1.5 二进制删除新配置键后可读 v1.6 数据库；
+   `doctor` 无 error。
+8. 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不回归；
+   `make check`、未缓存全量 `-race`、`make m10-gate`、15s soak、安全语料
+   与 Markdown 检查通过；无已知 P0。
+9. 文档明确元数据覆盖、超时/重试、诊断、上下文可见性与回滚步骤，不
+   宣称未实现能力。
+
+### 32.11 非目标
+
+- 新 Provider/平台/工具、浏览器/多模态、子 Agent 深度、MCP resources/
+  prompts、OAuth、热刷新。
+- 自动模型发现/目录刷新、动态定价、模型自动路由或按任务选模型。
+- 工具调用重试、已输出流重试、跨进程共享熔断/冷却状态。
+- 新表/列/索引或迁移。
+- 向量检索、记忆重构、Dashboard 大改。
+- 后台压缩扩展到 CLI/ACP/Web；P1 只覆盖 gateway 会话。
+
+### 32.12 决策记录
+
+1. **配置覆盖优先**：内置目录只是默认值；用户可通过 `model.metadata`
+   修正未知或新模型，避免被 32k/8k 固定拖累。
+2. **未知模型不猜**：没有显式元数据时继续保守回退并告警；不把猜测值
+   标记为 Known。
+3. **重试默认关闭**：`max_attempts=1` 保持 v1.5 行为；用户显式提高后才
+   启用重试，避免静默增加成本与延迟。
+4. **重试在可见输出前**：只重放模型请求，不重放工具；已产生文本/推理/
+   工具调用后不再重试。
+5. **分层超时**：总超时与流空闲超时分离；空闲 watchdog 解决长流挂死，
+   total 仍防止无限请求。
+6. **诊断接受 thinking-only**：连通性探测关注 API 是否有效，不强制一定
+   有可见文本；只有有效响应才计入成功。
+7. **上下文可见是只读估算**：不写库、不改 prompt/压缩/计费；未知窗口
+   显示 unknown。
+8. **后台压缩 gateway-only、阈值 0 关闭**：不改变 CLI/ACP/Web 的
+   preflight 语义，不重复压缩已 preflight 的 turn。
+9. **零迁移**：所有能力复用现有表和配置加法；回滚需删除新键。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

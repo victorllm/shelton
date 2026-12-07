@@ -4,6 +4,36 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.6.0] - 2026-12-07
+
+v1.6 模型与上下文韧性（M10）：模型元数据覆盖、Provider 超时/重试、doctor
+诊断、上下文估算与 gateway 后台压缩。零迁移，schema 仍 v5；新增
+`model.metadata`、Provider 超时/重试配置；`context.gateway_threshold=0`
+现在表示关闭。
+
+### Added
+
+- 模型目录与 `model.metadata`（M10-01）：补充 Claude 5 目录；支持按
+  provider/model、裸模型或 alias 覆盖上下文窗口/最大输出/工具/视觉/推理/
+  流式能力，优先级为配置 > 内置目录 > 保守 32k/8k。
+- Provider 超时与重试（M10-02）：`timeout_seconds`、总请求上限；
+  `stream_idle_timeout_seconds` SSE 空闲 watchdog；`retry.max_attempts`
+  （默认 1，最大 5）与退避配置，只重试可见输出前的 429/5xx/超时/连接错误，
+  尊重 `Retry-After`。
+- 模型诊断（M10-03）：`doctor` 只读 `model` 检查；`--connectivity` 使用
+  256 token/30s 探测并接受 thinking-only 响应。
+- 上下文可见性（M10-04）：`session show` 输出只读 context 估算。
+- 轮次间后台压缩（M10-05）：gateway/telegram/webhook 在成功 turn 后达到
+  `context.gateway_threshold` 且 idle 时异步压缩，`0` 关闭。
+- v1.6 门禁（M10-06）：`cmd/shelton/m10_demo_test.go`、`scripts/m10-gate.sh`
+  与 `make m10-gate`，覆盖重试、元数据与 v1.5 互开。
+
+### Limitations
+
+- 上下文估算不是精确 tokenizer；后台压缩仅覆盖 gateway 来源。
+- 新增配置键使 v1.5 的严格 YAML 无法直接读取 v1.6 配置；回滚前需删除
+  `model.metadata`、Provider 超时/重试键。数据库 schema 仍为 v5，可互开。
+
 ## [1.5.0] - 2026-12-07
 
 v1.5 联网与互操作：默认关闭的 Web 工具、NetGuard SSRF 底线与

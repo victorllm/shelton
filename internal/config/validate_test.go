@@ -77,6 +77,83 @@ func TestValidateSSHBackend(t *testing.T) {
 	}
 }
 
+func TestValidateProviderTimeoutRetry(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Providers["local"] = ProviderConfig{
+		Type:                     "openai_chat",
+		BaseURL:                  "http://127.0.0.1:1/v1",
+		TimeoutSeconds:           30,
+		StreamIdleTimeoutSeconds: 15,
+		Retry:                    ProviderRetryConfig{MaxAttempts: 2, InitialBackoffMS: 10, MaxBackoffMS: 100},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*ProviderConfig)
+		want   string
+	}{
+		{"timeout", func(p *ProviderConfig) { p.TimeoutSeconds = 901 }, "timeout_seconds"},
+		{"idle", func(p *ProviderConfig) { p.StreamIdleTimeoutSeconds = 601 }, "stream_idle_timeout_seconds"},
+		{"attempts", func(p *ProviderConfig) { p.Retry.MaxAttempts = 6 }, "max_attempts"},
+		{"initial", func(p *ProviderConfig) { p.Retry.InitialBackoffMS = 60001 }, "initial_backoff_ms"},
+		{"max", func(p *ProviderConfig) { p.Retry.MaxBackoffMS = 300001 }, "max_backoff_ms"},
+		{"order", func(p *ProviderConfig) { p.Retry.InitialBackoffMS = 1000; p.Retry.MaxBackoffMS = 100 }, "must not be less"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			provider := ProviderConfig{Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"}
+			test.mutate(&provider)
+			cfg.Providers["local"] = provider
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateModelMetadata(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Model.Metadata = map[string]ModelMetadata{
+		"anthropic/claude-opus-5-5": {
+			ContextWindow:   1000000,
+			MaxOutputTokens: 128000,
+		},
+		"anthropic/unknown": {
+			ContextWindow: 200000,
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		spec  string
+		value ModelMetadata
+		want  string
+	}{
+		{"empty", "anthropic/unknown", ModelMetadata{}, "at least one field"},
+		{"negative", "anthropic/unknown", ModelMetadata{ContextWindow: -1}, "must be >= 0"},
+		{"output over context", "anthropic/unknown", ModelMetadata{ContextWindow: 1000, MaxOutputTokens: 2000}, "must not exceed"},
+		{"space key", " anthropic/unknown", ModelMetadata{ContextWindow: 1000}, "surrounding whitespace"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			cfg.Model.Metadata = map[string]ModelMetadata{test.spec: test.value}
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestValidateWebDefaults(t *testing.T) {
 	cfg := validConfig(t)
 	if cfg.Web.Enabled {
@@ -285,7 +362,7 @@ func TestValidationErrors(t *testing.T) {
 			c.Agent.WorkspaceRoots = []string{"relative/dir"}
 		}},
 		{"preflight", "context.preflight_threshold", func(c *Config) { c.Context.PreflightThreshold = 1 }},
-		{"gateway threshold", "context.gateway_threshold", func(c *Config) { c.Context.GatewayThreshold = 0 }},
+		{"gateway threshold", "context.gateway_threshold", func(c *Config) { c.Context.GatewayThreshold = 1.1 }},
 		{"protect last n", "context.protect_last_n", func(c *Config) { c.Context.ProtectLastN = 0 }},
 		{"micro compact", "context.micro_compact_chars", func(c *Config) { c.Context.MicroCompactChars = 0 }},
 		{"memory limit", "memory.memory_limit_chars", func(c *Config) { c.Memory.MemoryLimitChars = 0 }},

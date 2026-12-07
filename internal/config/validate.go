@@ -145,6 +145,24 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	for _, spec := range sortedKeys(c.Model.Metadata) {
+		if spec != strings.TrimSpace(spec) || spec == "" {
+			add("model.metadata keys must be non-empty model specs without surrounding whitespace")
+			continue
+		}
+		metadata := c.Model.Metadata[spec]
+		if metadata.ContextWindow == 0 && metadata.MaxOutputTokens == 0 &&
+			metadata.SupportsTools == nil && metadata.SupportsVision == nil &&
+			metadata.SupportsReasoning == nil && metadata.SupportsStreaming == nil {
+			add("model.metadata[%s] must set at least one field", spec)
+		}
+		if metadata.ContextWindow < 0 || metadata.MaxOutputTokens < 0 {
+			add("model.metadata[%s].context_window/max_output_tokens must be >= 0", spec)
+		}
+		if metadata.ContextWindow > 0 && metadata.MaxOutputTokens > metadata.ContextWindow {
+			add("model.metadata[%s].max_output_tokens must not exceed context_window", spec)
+		}
+	}
 
 	for _, name := range sortedKeys(c.Providers) {
 		p := c.Providers[name]
@@ -160,6 +178,26 @@ func (c *Config) Validate() error {
 			} else if p.CacheTTL != "5m" && p.CacheTTL != "1h" {
 				add("providers.%s.cache_ttl must be \"5m\" or \"1h\"", name)
 			}
+		}
+		if p.TimeoutSeconds != 0 && (p.TimeoutSeconds < 1 || p.TimeoutSeconds > 900) {
+			add("providers.%s.timeout_seconds must be 0 (default) or between 1 and 900", name)
+		}
+		if p.StreamIdleTimeoutSeconds != 0 &&
+			(p.StreamIdleTimeoutSeconds < 1 || p.StreamIdleTimeoutSeconds > 600) {
+			add("providers.%s.stream_idle_timeout_seconds must be 0 (default) or between 1 and 600", name)
+		}
+		if p.Retry.MaxAttempts < 0 || p.Retry.MaxAttempts > 5 {
+			add("providers.%s.retry.max_attempts must be between 0 and 5", name)
+		}
+		if p.Retry.InitialBackoffMS < 0 || p.Retry.InitialBackoffMS > 60000 {
+			add("providers.%s.retry.initial_backoff_ms must be between 0 and 60000", name)
+		}
+		if p.Retry.MaxBackoffMS < 0 || p.Retry.MaxBackoffMS > 300000 {
+			add("providers.%s.retry.max_backoff_ms must be between 0 and 300000", name)
+		}
+		if p.Retry.InitialBackoffMS > 0 && p.Retry.MaxBackoffMS > 0 &&
+			p.Retry.MaxBackoffMS < p.Retry.InitialBackoffMS {
+			add("providers.%s.retry.max_backoff_ms must not be less than initial_backoff_ms", name)
 		}
 		seenEnv := make(map[string]bool, len(p.APIKeyEnv))
 		for index, raw := range p.APIKeyEnv {
@@ -246,8 +284,8 @@ func (c *Config) Validate() error {
 	if c.Context.PreflightThreshold <= 0 || c.Context.PreflightThreshold >= 1 {
 		add("context.preflight_threshold must be > 0 and < 1")
 	}
-	if c.Context.GatewayThreshold <= 0 || c.Context.GatewayThreshold > 1 {
-		add("context.gateway_threshold must be > 0 and <= 1")
+	if c.Context.GatewayThreshold < 0 || c.Context.GatewayThreshold > 1 {
+		add("context.gateway_threshold must be between 0 and 1 (0 disables background compaction)")
 	}
 	if c.Context.ProtectLastN <= 0 {
 		add("context.protect_last_n must be > 0")

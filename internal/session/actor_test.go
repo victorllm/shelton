@@ -17,6 +17,7 @@ type fakeRunner struct {
 	calls   []agent.TurnInput
 
 	compact func(ctx context.Context, sessionID string) (agent.CompactResult, error)
+	reasons []string
 }
 
 func (r *fakeRunner) RunTurn(ctx context.Context, input agent.TurnInput) (agent.TurnResult, error) {
@@ -35,6 +36,17 @@ func (r *fakeRunner) RunTurn(ctx context.Context, input agent.TurnInput) (agent.
 }
 
 func (r *fakeRunner) Compact(ctx context.Context, sessionID string) (agent.CompactResult, error) {
+	return r.compactWithReason(ctx, sessionID)
+}
+
+func (r *fakeRunner) CompactWithReason(ctx context.Context, sessionID, reason string) (agent.CompactResult, error) {
+	r.mu.Lock()
+	r.reasons = append(r.reasons, reason)
+	r.mu.Unlock()
+	return r.compactWithReason(ctx, sessionID)
+}
+
+func (r *fakeRunner) compactWithReason(ctx context.Context, sessionID string) (agent.CompactResult, error) {
 	if r.compact == nil {
 		return agent.CompactResult{SessionID: sessionID}, nil
 	}
@@ -350,6 +362,49 @@ func TestActorCompactOnlyWhenIdle(t *testing.T) {
 		t.Fatalf("Compact(while running) error = %v, want conflict", err)
 	}
 	close(release)
+}
+
+func TestActorCompactWithReason(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.compact = func(ctx context.Context, sessionID string) (agent.CompactResult, error) {
+		return agent.CompactResult{SessionID: sessionID}, nil
+	}
+	actor := newActor(t, runner, nil)
+	if _, err := actor.CompactWithReason(context.Background(), "background"); err != nil {
+		t.Fatalf("CompactWithReason() error = %v", err)
+	}
+	runner.mu.Lock()
+	reasons := append([]string(nil), runner.reasons...)
+	runner.mu.Unlock()
+	if len(reasons) != 1 || reasons[0] != "background" {
+		t.Fatalf("reasons = %v, want background", reasons)
+	}
+}
+
+func TestActorSubmitCancelsBackgroundCompaction(t *testing.T) {
+	started := make(chan struct{})
+	runner := &fakeRunner{}
+	runner.compact = func(ctx context.Context, sessionID string) (agent.CompactResult, error) {
+		close(started)
+		<-ctx.Done()
+		return agent.CompactResult{}, ctx.Err()
+	}
+	actor := newActor(t, runner, nil)
+	go func() {
+		_, _ = actor.CompactWithReason(context.Background(), "background")
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background compaction did not start")
+	}
+	if err := actor.Submit(context.Background(), "new turn"); err != nil {
+		t.Fatalf("Submit during background compaction = %v, want queued", err)
+	}
+	outcome := receive(t, actor)
+	if outcome.Turn.Status != agent.TurnStatusCompleted {
+		t.Fatalf("outcome = %+v", outcome)
+	}
 }
 
 func TestActorCloseCancelsAndRejectsSubmit(t *testing.T) {

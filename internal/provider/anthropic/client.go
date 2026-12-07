@@ -51,24 +51,26 @@ const (
 // "5m" (or empty) for the default cache lifetime, or "1h" for the extended
 // lifetime.
 type Options struct {
-	Name             string
-	BaseURL          string
-	APIKey           string
-	HTTPClient       *http.Client
-	Timeout          time.Duration
-	MaxResponseBytes int64
-	CacheTTL         string
+	Name              string
+	BaseURL           string
+	APIKey            string
+	HTTPClient        *http.Client
+	Timeout           time.Duration
+	StreamIdleTimeout time.Duration
+	MaxResponseBytes  int64
+	CacheTTL          string
 }
 
 // Client is an Anthropic Messages provider adapter.
 type Client struct {
-	name             string
-	endpoint         string
-	apiKey           string
-	cacheTTL         string
-	httpClient       *http.Client
-	timeout          time.Duration
-	maxResponseBytes int64
+	name              string
+	endpoint          string
+	apiKey            string
+	cacheTTL          string
+	httpClient        *http.Client
+	timeout           time.Duration
+	streamIdleTimeout time.Duration
+	maxResponseBytes  int64
 }
 
 // New validates options and creates a client. The API key is never included in
@@ -107,6 +109,13 @@ func New(options Options) (*Client, error) {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
+	if options.StreamIdleTimeout < 0 {
+		return nil, configErrorf("stream idle timeout must not be negative")
+	}
+	streamIdleTimeout := options.StreamIdleTimeout
+	if streamIdleTimeout == 0 {
+		streamIdleTimeout = provider.DefaultStreamIdleTimeout
+	}
 
 	maxBytes := options.MaxResponseBytes
 	if maxBytes < 0 {
@@ -122,13 +131,14 @@ func New(options Options) (*Client, error) {
 	}
 
 	return &Client{
-		name:             name,
-		endpoint:         messagesEndpoint(baseURL),
-		apiKey:           apiKey,
-		cacheTTL:         cacheTTL,
-		httpClient:       httpClient,
-		timeout:          timeout,
-		maxResponseBytes: maxBytes,
+		name:              name,
+		endpoint:          messagesEndpoint(baseURL),
+		apiKey:            apiKey,
+		cacheTTL:          cacheTTL,
+		httpClient:        httpClient,
+		timeout:           timeout,
+		streamIdleTimeout: streamIdleTimeout,
+		maxResponseBytes:  maxBytes,
 	}, nil
 }
 
@@ -182,13 +192,22 @@ func (c *Client) Stream(ctx context.Context, request provider.Request) (<-chan p
 	go func() {
 		defer close(events)
 		visible, streamErr := func() (bool, error) {
-			defer response.Body.Close()
+			body := provider.NewIdleReader(response.Body, c.streamIdleTimeout)
+			defer body.Close()
 			defer cancel()
-			body := &limitedBodyReader{reader: response.Body, remaining: c.maxResponseBytes}
-			return c.consumeSSE(requestCtx, body, events)
+			limited := &limitedBodyReader{reader: body, remaining: c.maxResponseBytes}
+			return c.consumeSSE(requestCtx, limited, events)
 		}()
 		if streamErr == nil {
 			return
+		}
+		if errors.Is(streamErr, provider.ErrStreamIdle) {
+			streamErr = &model.Error{
+				Code:      model.CodeTimeout,
+				Op:        "anthropic.stream",
+				Message:   "provider stream idle timeout",
+				Retryable: true,
+			}
 		}
 		if ctx.Err() != nil {
 			streamErr = canceledStreamError(ctx.Err())

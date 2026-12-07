@@ -465,6 +465,11 @@ func printSessionDetail(out io.Writer, detail model.SessionDetail) {
 	fmt.Fprintf(out, "  usage: input=%d output=%d cache_read=%d cache_write=%d reasoning=%d total=%d cost=$%.6f\n",
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens,
 		usage.CacheWriteTokens, usage.ReasoningTokens, usage.Total(), usage.CostUSD)
+	if detail.Context != nil {
+		fmt.Fprintf(out, "  context: estimated=%d window=%d output=%d percent=%.1f%% source=%s\n",
+			detail.Context.EstimatedTokens, detail.Context.ContextWindow,
+			detail.Context.MaxOutputTokens, detail.Context.Percent, detail.Context.Source)
+	}
 	for _, binding := range detail.Bindings {
 		fmt.Fprintf(out, "  binding: %s", binding.SessionKey)
 		if binding.UserID != "" {

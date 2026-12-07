@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrorCode classifies errors crossing subsystem boundaries.
@@ -41,7 +42,10 @@ type Error struct {
 	Op        string    `json:"op,omitempty"`
 	Message   string    `json:"message,omitempty"`
 	Retryable bool      `json:"retryable,omitempty"`
-	Err       error     `json:"-"`
+	// RetryAfter is a server-provided delay hint (for example from a 429 or
+	// 503 Retry-After header). Zero means no hint.
+	RetryAfter time.Duration `json:"-"`
+	Err        error         `json:"-"`
 }
 
 func (e *Error) Error() string {

@@ -11,6 +11,7 @@ import (
 
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/provider"
 )
 
 const (
@@ -125,10 +126,11 @@ func (c *Client) httpError(response *http.Response) error {
 		message += ": " + detail
 	}
 	return &model.Error{
-		Code:      code,
-		Op:        "anthropic.http",
-		Message:   message,
-		Retryable: retryable,
+		Code:       code,
+		Op:         "anthropic.http",
+		Message:    message,
+		Retryable:  retryable,
+		RetryAfter: provider.RetryAfter(response.Header),
 	}
 }
 

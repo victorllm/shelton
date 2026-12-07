@@ -97,6 +97,30 @@ func newTestRunner(t *testing.T, store *sqlite.Store, p provider.Provider, optio
 	return runner
 }
 
+func TestRunnerContextEstimateAndThreshold(t *testing.T) {
+	store := newTestStore(t)
+	runner := newTestRunner(t, store, fake.New("fake"), agent.Options{})
+	estimate, err := runner.ContextEstimate(context.Background(), testSessionID)
+	if err != nil {
+		t.Fatalf("ContextEstimate() error = %v", err)
+	}
+	if estimate.ContextWindow != testModelInfo().ContextWindow ||
+		estimate.MaxOutputTokens != testModelInfo().MaxOutputTokens {
+		t.Fatalf("estimate = %+v", estimate)
+	}
+	if estimate.EstimatedTokens <= 0 || estimate.Fraction <= 0 {
+		t.Fatalf("estimate = %+v", estimate)
+	}
+	should, _, err := runner.ShouldCompactAt(context.Background(), testSessionID, 0.01)
+	if err != nil || !should {
+		t.Fatalf("ShouldCompactAt(0.01) = %v, %v", should, err)
+	}
+	should, _, err = runner.ShouldCompactAt(context.Background(), testSessionID, 0)
+	if err != nil || should {
+		t.Fatalf("ShouldCompactAt(0) = %v, %v (0 must disable)", should, err)
+	}
+}
+
 func TestRunnerFreezesAndPersistsPromptSnapshot(t *testing.T) {
 	workspace := t.TempDir()
 	home := t.TempDir()

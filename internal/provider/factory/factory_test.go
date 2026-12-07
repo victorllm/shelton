@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"shelton/internal/config"
@@ -324,6 +325,81 @@ func TestNewRouterFallbacksAndAuxiliary(t *testing.T) {
 	}
 	if target == nil || target.ProviderName != "backup" || target.Model != "gpt-test" {
 		t.Errorf("auxiliary target = %#v", target)
+	}
+}
+
+func TestNewRouterAppliesModelMetadata(t *testing.T) {
+	cfg := testConfig("local/claude-opus-5-5", map[string]config.ProviderConfig{
+		"local": {Type: "openai_chat", BaseURL: "http://127.0.0.1:1/v1"},
+	})
+	cfg.Model.Metadata = map[string]config.ModelMetadata{
+		"claude-opus-5-5": {ContextWindow: 250000, MaxOutputTokens: 32000},
+	}
+	router, err := NewRouter(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	target, err := router.Resolve("local/claude-opus-5-5")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if target.Info.ContextWindow != 250000 || target.Info.MaxOutputTokens != 32000 ||
+		target.Info.Source != "config" || !target.Info.Known {
+		t.Fatalf("metadata = %#v", target.Info)
+	}
+
+	cfg.Model.Metadata = map[string]config.ModelMetadata{
+		"local/claude-opus-5-5": {MaxOutputTokens: 2000000},
+	}
+	if _, err := NewRouter(cfg, nil); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("NewRouter(invalid metadata) = %v, want invalid input", err)
+	}
+}
+
+func TestNewRouterRetriesProviderRequests(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer server.Close()
+
+	cfg := testConfig("local/test-model", map[string]config.ProviderConfig{
+		"local": {
+			Type:    "openai_chat",
+			BaseURL: server.URL + "/v1",
+			Retry: config.ProviderRetryConfig{
+				MaxAttempts:      2,
+				InitialBackoffMS: 1,
+				MaxBackoffMS:     2,
+			},
+		},
+	})
+	router, err := NewRouter(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	target, err := router.Resolve("local/test-model")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	stream, err := target.Provider.Stream(context.Background(), provider.Request{
+		Model:     target.Model,
+		MaxTokens: 10,
+		Messages:  []model.Message{model.UserMessage("hi")},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	response, err := provider.Collect(context.Background(), stream)
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if response.Message.Text() != "ok" || calls.Load() != 2 {
+		t.Fatalf("response = %q calls = %d", response.Message.Text(), calls.Load())
 	}
 }
 

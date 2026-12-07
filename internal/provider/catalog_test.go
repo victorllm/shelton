@@ -123,6 +123,28 @@ func TestBuiltinModelsAreValidAndCopied(t *testing.T) {
 	}
 }
 
+func TestCatalogIncludesClaude5Models(t *testing.T) {
+	models := BuiltinModels()
+	for _, id := range []string{
+		"claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+		"claude-opus-5-5", "claude-opus-5",
+		"claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+	} {
+		info, ok := models[id]
+		if !ok {
+			t.Fatalf("catalog is missing %q", id)
+		}
+		if !info.Known || !info.SupportsTools || !info.SupportsVision ||
+			!info.SupportsReasoning || !info.SupportsStreaming {
+			t.Errorf("%q capabilities = %#v", id, info)
+		}
+		if info.ContextWindow != 1000000 || info.MaxOutputTokens != 128000 {
+			t.Errorf("%q window/output = %d/%d, want 1000000/128000",
+				id, info.ContextWindow, info.MaxOutputTokens)
+		}
+	}
+}
+
 func TestCatalogIncludesCurrentDeepSeekModels(t *testing.T) {
 	models := BuiltinModels()
 	for _, id := range []string{"deepseek-flash", "deepseek-v4-pro"} {

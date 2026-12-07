@@ -229,7 +229,7 @@ local/docker 执行环境的安全前置补丁（M7-10）、在线只读检索�
 自动会话标题（M8-05）与 `make m8-gate` 集成门禁（M8-06）、v1.5 联网与互操作
 （M9-00..M9-05：Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.3.0 已发布
 （tag `v1.3.0` → `da46091`；Release run `47622668098`）；v1.4.0 已发布
-（tag `v1.4.0` → `81da482`；Release run `47654673255`）；v1.5.0 已发布（tag `v1.5.0` → `d05cc52`；Release run `47724063981`）；零迁移，schema 仍为 v5。
+（tag `v1.4.0` → `81da482`；Release run `47654673255`）；v1.5.0 已发布（tag `v1.5.0` → `d05cc52`；Release run `47724063981`）；v1.6 模型与上下文韧性已实现（M10-00..M10-06：`model.metadata`、Provider 总/空闲超时与可见输出前重试、doctor 模型诊断、`session show` 上下文估算、gateway 后台压缩）；零迁移，schema 仍为 v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
