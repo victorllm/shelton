@@ -1,7 +1,8 @@
 # v1.9 发布说明：安全治理与数据主权
 
-> 状态：M13 P0 已实现并通过本机门禁（2026-12-08）；P1 部分待后续。待发布
-> tag/Release/GHCR。P0 零迁移，schema 仍为 v6。
+> 状态：M13 P0 + 部分 P1（session 授权持久化、session export）已实现并通过
+> 本机门禁（2026-12-08）；待发布 tag/Release/GHCR。P0 零迁移，schema 仍为
+> v6。
 
 ## 亮点
 

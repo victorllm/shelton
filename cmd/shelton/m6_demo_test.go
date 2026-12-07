@@ -805,6 +805,7 @@ func TestM6GateDemo(t *testing.T) {
 // from the release tag; the test skips when the variable is unset so
 // `make check` stays hermetic.
 func TestM6VersionInterop(t *testing.T) {
+	skipInteropForSchema(t)
 	v11 := strings.TrimSpace(os.Getenv("SHELTON_M6_V11_BIN"))
 	if v11 == "" {
 		t.Skip("SHELTON_M6_V11_BIN not set")

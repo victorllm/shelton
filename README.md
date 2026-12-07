@@ -27,7 +27,8 @@ GHCR `v1.7.0`/`latest`）：图片/文本/PDF 附件统一入口、内容寻址�
 `v1.8.0`/`latest`）：迁移 0006/schema v6、`session_queue` durable queue、
 queued 重启恢复/dispatched 不重放、queue list/clear API/CLI 与 Runtime
 CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预算树
-待后续。v1.9/M13 正在实现：审批策略、审计查询、age 加密备份与安全诊断。
+待后续。v1.9/M13 已实现（P0 + 部分 P1），待发布：审批策略、审计查询、
+age 加密备份、安全诊断、session 授权持久化与 session export。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；

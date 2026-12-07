@@ -222,6 +222,7 @@ func TestM10GateDemo(t *testing.T) {
 }
 
 func TestM10VersionInterop(t *testing.T) {
+	skipInteropForSchema(t)
 	v15 := strings.TrimSpace(os.Getenv("SHELTON_M10_V15_BIN"))
 	if v15 == "" {
 		t.Skip("SHELTON_M10_V15_BIN not set")

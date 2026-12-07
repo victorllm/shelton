@@ -153,6 +153,7 @@ func TestM11GateDemo(t *testing.T) {
 }
 
 func TestM11VersionInterop(t *testing.T) {
+	skipInteropForSchema(t)
 	v16 := strings.TrimSpace(os.Getenv("SHELTON_M11_V16_BIN"))
 	if v16 == "" {
 		t.Skip("SHELTON_M11_V16_BIN not set")

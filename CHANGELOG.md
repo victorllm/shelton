@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.9.0] - 2026-12-08
 
 v1.9 安全治理与数据主权（M13）：配置化审批策略、脱敏审计查询/JSONL 导出、
 age 加密备份与安全诊断。P0 零迁移，schema 仍为 v6；新增

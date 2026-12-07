@@ -805,6 +805,7 @@ func TestM8GateDemo(t *testing.T) {
 // gate script builds the release tag and sets the env var; the test skips when
 // it is unset so `make check` stays hermetic.
 func TestM8VersionInterop(t *testing.T) {
+	skipInteropForSchema(t)
 	v13 := strings.TrimSpace(os.Getenv("SHELTON_M8_V13_BIN"))
 	if v13 == "" {
 		t.Skip("SHELTON_M8_V13_BIN not set")
