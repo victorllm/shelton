@@ -157,6 +157,11 @@ attachments:
   max_file_bytes: 1048576
   max_total_bytes: 2147483648
   allowed_image_types: [image/png, image/jpeg, image/gif]
+  # 0 disables automatic orphan cleanup. Only unreferenced blobs older than
+  # this window are removed at serve/chat startup.
+  retention_days: 0
+  # Re-encode JPEG/PNG to remove EXIF/GPS/text metadata before storing.
+  strip_image_metadata: true
 
 memory:
   memory_limit_chars: 2200

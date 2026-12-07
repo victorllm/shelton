@@ -187,12 +187,14 @@ type ContextConfig struct {
 // AttachmentsConfig controls user-provided images and text files. Zero values
 // select defaults; enabled defaults to true.
 type AttachmentsConfig struct {
-	Enabled           bool     `yaml:"enabled"`
-	MaxPerMessage     int      `yaml:"max_per_message"`
-	MaxImageBytes     int64    `yaml:"max_image_bytes"`
-	MaxFileBytes      int64    `yaml:"max_file_bytes"`
-	MaxTotalBytes     int64    `yaml:"max_total_bytes"`
-	AllowedImageTypes []string `yaml:"allowed_image_types,omitempty"`
+	Enabled            bool     `yaml:"enabled"`
+	MaxPerMessage      int      `yaml:"max_per_message"`
+	MaxImageBytes      int64    `yaml:"max_image_bytes"`
+	MaxFileBytes       int64    `yaml:"max_file_bytes"`
+	MaxTotalBytes      int64    `yaml:"max_total_bytes"`
+	AllowedImageTypes  []string `yaml:"allowed_image_types,omitempty"`
+	RetentionDays      int      `yaml:"retention_days"`
+	StripImageMetadata bool     `yaml:"strip_image_metadata"`
 }
 
 // MemoryConfig controls the bounded MEMORY.md and USER.md files.

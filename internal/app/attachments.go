@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"shelton/internal/agent"
 	"shelton/internal/attachment"
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/session"
+	"shelton/internal/store/sqlite"
 )
 
 const defaultAttachmentMaxPerMessage = 4
@@ -18,10 +20,11 @@ func newAttachmentStore(cfg *config.Config, paths config.Paths) (*attachment.Sto
 	limits := attachment.Limits{}
 	if cfg != nil {
 		limits = attachment.Limits{
-			MaxImageBytes:     cfg.Attachments.MaxImageBytes,
-			MaxFileBytes:      cfg.Attachments.MaxFileBytes,
-			MaxTotalBytes:     cfg.Attachments.MaxTotalBytes,
-			AllowedImageTypes: append([]string(nil), cfg.Attachments.AllowedImageTypes...),
+			MaxImageBytes:      cfg.Attachments.MaxImageBytes,
+			MaxFileBytes:       cfg.Attachments.MaxFileBytes,
+			MaxTotalBytes:      cfg.Attachments.MaxTotalBytes,
+			AllowedImageTypes:  append([]string(nil), cfg.Attachments.AllowedImageTypes...),
+			StripImageMetadata: cfg.Attachments.StripImageMetadata,
 		}
 	}
 	return attachment.NewStore(paths.AttachmentsDir(), limits)
@@ -173,4 +176,18 @@ func (c *chatRuntime) commandAttach(ctx context.Context, line string) (commandRe
 	part := c.pending[len(c.pending)-1]
 	fmt.Fprintf(c.out, "attached %s (%s)\n", part.Name, part.MIMEType)
 	return commandResult{action: commandHandled}, nil
+}
+
+func pruneAttachmentRetention(ctx context.Context, cfg *config.Config, db *sqlite.Store,
+	store *attachment.Store,
+) (attachment.PruneResult, error) {
+	if cfg == nil || cfg.Attachments.RetentionDays <= 0 || db == nil || store == nil {
+		return attachment.PruneResult{}, nil
+	}
+	refs, err := db.AttachmentRefs(ctx)
+	if err != nil {
+		return attachment.PruneResult{}, err
+	}
+	before := time.Now().UTC().AddDate(0, 0, -cfg.Attachments.RetentionDays)
+	return store.PruneOlderThan(ctx, refs, before)
 }

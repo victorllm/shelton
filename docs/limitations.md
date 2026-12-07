@@ -422,9 +422,9 @@
   趋势判断。
 - v1.7 附件（M11）：附件库仍为文件目录、schema v5；支持 PNG/JPEG/GIF、
   UTF-8 文本与可选中文本层 PDF；OCR、图片型 PDF、音频/视频、远程 URL 不在
-  范围。含 image
-  `ref` 的消息在 v1.6 二进制严格消息校验下可能不可读；回滚前需导出历史。
-  附件不会自动删除，需 `shelton attachments prune`。
+  范围；自动 retention 与 EXIF/GPS 剥离已实现（JPEG/PNG 重编码，可能改变
+  压缩质量；retention 只清理未被消息引用的 blob）。含 image `ref` 的消息在
+  v1.6 二进制严格消息校验下可能不可读；回滚前需导出历史。
 - v1.2.0 的 windows/amd64 归档无法打开 SQLite（`invalid uri authority: C:`）；
   v1.2.1 已修复。Release workflow 现在以 `windows-latest` 的
   `TestReleaseSmoke` 作为 `publish` 与 `docker` 的前置门禁。

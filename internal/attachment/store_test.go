@@ -5,10 +5,12 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"shelton/internal/model"
 )
@@ -124,5 +126,66 @@ func TestStorePruneKeepsReferenced(t *testing.T) {
 	}
 	if _, err := store.Resolve(context.Background(), drop.Ref); err == nil {
 		t.Fatal("dropped attachment still resolves")
+	}
+}
+
+func TestStoreStripsImageMetadata(t *testing.T) {
+	store, err := NewStore(t.TempDir(), Limits{
+		MaxImageBytes: 1 << 20, MaxFileBytes: 1 << 20, StripImageMetadata: true,
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 200, A: 255})
+	var buffer bytes.Buffer
+	if err := jpeg.Encode(&buffer, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("jpeg encode: %v", err)
+	}
+	payload := append([]byte("Exif\x00\x00"), []byte("fake-gps-data")...)
+	segment := []byte{0xFF, 0xE1, byte((len(payload) + 2) >> 8), byte((len(payload) + 2) & 0xFF)}
+	raw := buffer.Bytes()
+	withEXIF := append([]byte{0xFF, 0xD8}, segment...)
+	withEXIF = append(withEXIF, payload...)
+	withEXIF = append(withEXIF, raw[2:]...)
+	part, err := store.ImportBytes(context.Background(), withEXIF, "shot.jpg", "image/jpeg", "cli")
+	if err != nil {
+		t.Fatalf("ImportBytes: %v", err)
+	}
+	resolved, err := store.Resolve(context.Background(), part.Ref)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if bytes.Contains(resolved.Data, []byte("Exif")) || bytes.Contains(resolved.Data, []byte("fake-gps-data")) {
+		t.Fatal("image metadata survived stripping")
+	}
+}
+
+func TestStorePruneOlderThan(t *testing.T) {
+	store, err := NewStore(t.TempDir(), Limits{MaxFileBytes: 1 << 20})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	keep, err := store.ImportBytes(context.Background(), []byte("keep"), "keep.txt", "text/plain", "cli")
+	if err != nil {
+		t.Fatalf("import keep: %v", err)
+	}
+	drop, err := store.ImportBytes(context.Background(), []byte("drop"), "drop.txt", "text/plain", "cli")
+	if err != nil {
+		t.Fatalf("import drop: %v", err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(store.Dir(), drop.Ref), old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	result, err := store.PruneOlderThan(context.Background(), map[string]struct{}{keep.Ref: {}}, time.Now().Add(-time.Hour))
+	if err != nil || result.Removed != 1 {
+		t.Fatalf("prune older = %+v err=%v", result, err)
+	}
+	if _, err := store.Resolve(context.Background(), keep.Ref); err != nil {
+		t.Fatalf("kept attachment missing: %v", err)
+	}
+	if _, err := store.Resolve(context.Background(), drop.Ref); err == nil {
+		t.Fatal("old attachment still resolves")
 	}
 }

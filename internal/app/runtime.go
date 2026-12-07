@@ -229,6 +229,17 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		}
 	}()
 
+	if pruned, pruneErr := pruneAttachmentRetention(ctx, cfg, store, attachmentStore); pruneErr != nil {
+		logger.Warn("attachment retention cleanup failed",
+			observability.Component("app.runtime"),
+			observability.Err(pruneErr))
+	} else if pruned.Removed > 0 {
+		logger.Info("attachment retention cleanup",
+			observability.Component("app.runtime"),
+			slog.Int("removed", pruned.Removed),
+			slog.Int64("bytes", pruned.Bytes))
+	}
+
 	recovery, err := store.Recover(ctx, time.Now().UTC())
 	if err != nil {
 		return nil, err

@@ -38,10 +38,11 @@ const (
 // Limits controls what one store accepts. Zero values disable the
 // corresponding limit; callers should pass config-derived values.
 type Limits struct {
-	MaxImageBytes     int64
-	MaxFileBytes      int64
-	MaxTotalBytes     int64
-	AllowedImageTypes []string
+	MaxImageBytes      int64
+	MaxFileBytes       int64
+	MaxTotalBytes      int64
+	AllowedImageTypes  []string
+	StripImageMetadata bool
 }
 
 // Store is a content-addressed attachment directory. It is safe for
@@ -135,6 +136,13 @@ func (s *Store) ImportBytes(ctx context.Context, data []byte, name, mimeType, so
 	limit := s.limits.MaxFileBytes
 	if kind == model.ContentImage {
 		limit = s.limits.MaxImageBytes
+	}
+	if kind == model.ContentImage && s.limits.StripImageMetadata {
+		stripped, stripErr := stripImageMetadata(data, mimeType)
+		if stripErr != nil {
+			return model.ContentPart{}, stripErr
+		}
+		data = stripped
 	}
 	if limit > 0 && int64(len(data)) > limit {
 		return model.ContentPart{}, model.NewError(model.CodeInvalidInput, "attachment.import",
@@ -276,9 +284,7 @@ func (s *Store) Stats() (Stats, error) {
 
 func (s *Store) classify(name, mimeType, detected string, data []byte) (model.ContentType, error) {
 	if strings.HasPrefix(detected, "image/") || strings.HasPrefix(mimeType, "image/") {
-		if !strings.HasPrefix(mimeType, "image/") {
-			mimeType = detected
-		}
+		mimeType = detected
 		if !s.imageAllowed(mimeType) {
 			return "", model.NewError(model.CodeInvalidInput, "attachment.import",
 				fmt.Sprintf("image type %q is not allowed", mimeType))
@@ -428,15 +434,21 @@ type PruneResult struct {
 // Prune removes blobs and sidecars not present in keep. It never removes a
 // referenced attachment and is a no-op for an empty keep set.
 func (s *Store) Prune(ctx context.Context, keep map[string]struct{}) (PruneResult, error) {
-	return s.prune(ctx, keep, false)
+	return s.prune(ctx, keep, false, time.Time{})
 }
 
 // PrunePreview reports what Prune would remove without deleting anything.
 func (s *Store) PrunePreview(ctx context.Context, keep map[string]struct{}) (PruneResult, error) {
-	return s.prune(ctx, keep, true)
+	return s.prune(ctx, keep, true, time.Time{})
 }
 
-func (s *Store) prune(ctx context.Context, keep map[string]struct{}, dryRun bool) (PruneResult, error) {
+// PruneOlderThan removes unreferenced blobs whose modification time is before
+// the cutoff. It is used by the optional retention policy.
+func (s *Store) PruneOlderThan(ctx context.Context, keep map[string]struct{}, before time.Time) (PruneResult, error) {
+	return s.prune(ctx, keep, false, before)
+}
+
+func (s *Store) prune(ctx context.Context, keep map[string]struct{}, dryRun bool, before time.Time) (PruneResult, error) {
 	if ctx == nil {
 		return PruneResult{}, model.NewError(model.CodeInvalidInput, "attachment.prune", "context is nil")
 	}
@@ -461,6 +473,9 @@ func (s *Store) prune(ctx context.Context, keep map[string]struct{}, dryRun bool
 		}
 		info, err := entry.Info()
 		if err == nil {
+			if !before.IsZero() && !info.ModTime().Before(before) {
+				continue
+			}
 			result.Bytes += info.Size()
 		}
 		if !dryRun {

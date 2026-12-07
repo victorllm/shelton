@@ -1,6 +1,6 @@
 # v1.7 发布说明：多模态输入与附件工作流
 
-> 状态：P0 + PDF 文本层已实现并通过本机门禁（2026-12-07），待发布
+> 状态：P0 + PDF 文本层 + retention/EXIF 已实现并通过本机门禁（2026-12-07），待发布
 > tag/Release/GHCR。
 > 零迁移，schema 仍为 v5；新增 `attachments.*` 配置与 `<home>/attachments/`。
 
@@ -43,8 +43,9 @@ attachments:
 
 - 图片支持 PNG/JPEG/GIF；文本支持 UTF-8；PDF 提取可选中文本层（P1），
   不接 OCR；音频/视频、SVG/HTML、远程 URL 未实现。
-- 自动 retention 与图片 EXIF/GPS 剥离待补；目前用
-  `shelton attachments stats/prune --dry-run|--yes` 手动清理未引用 blob。
+- 自动 retention 会删除超过 `attachments.retention_days` 的未引用 blob；
+  JPEG/PNG 入库前默认重编码以剥离 EXIF/GPS（可能改变压缩质量）。手动
+  `shelton attachments stats/prune` 仍可用。
 - 真实视觉 Provider、Telegram、ACP 编辑器与浏览器上传仍需发布前手工验收。
 
 ## 验证

@@ -267,6 +267,8 @@ attachments:
 | `max_file_bytes` | 1 MiB | 单个 UTF-8 文本文件上限 |
 | `max_total_bytes` | 2 GiB | 附件库容量上限；超出拒绝导入，不自动删除 |
 | `allowed_image_types` | png/jpeg/gif | 允许的图片 MIME |
+| `retention_days` | 0 | 启动时清理超过该天数的**未引用** blob；0 关闭 |
+| `strip_image_metadata` | true | JPEG/PNG 入库前重编码，剥离 EXIF/GPS/文本块 |
 
 附件只存 `<home>/attachments/`，内容寻址、去重、目录 0700/文件 0600；备份
 包含该目录。详细入口、安全限制与回滚见 [attachments.md](./attachments.md)。

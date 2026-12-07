@@ -19,7 +19,8 @@ Telegram、Web chat 与 ACP 进入统一 user message；内容寻址附件库、
   Runner 解析引用；非视觉模型拒绝新图片、历史图片降级占位、摘要剥离图片。
 - CLI `--image/--file` 与交互 `/attach`；Telegram 入站导入；Web chat 上传；
   ACP image content block。
-- `shelton attachments stats|prune` 附件库统计与未引用清理。
+- `shelton attachments stats|prune` 附件库统计与未引用清理；
+  `attachments.retention_days` 启动清理与 JPEG/PNG EXIF/GPS 剥离。
 
 ### Limitations
 

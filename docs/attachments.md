@@ -82,8 +82,10 @@ block（base64）发送图片。`session/load` 只重放文本，不重放图片
 - `doctor` 的 `capacity` 报告包含附件占用；不会自动删除历史附件。
 - 手动清理：`shelton attachments stats` 与
   `shelton attachments prune --dry-run`/`--yes`；只删除未被持久化 messages
-  引用的 blob。prune 需要停止 `shelton serve` 以取得 profile 锁；自动
-  retention 与 EXIF 剥离尚未实现（M11-08 剩余项）。
+  引用的 blob。prune 需要停止 `shelton serve` 以取得 profile 锁。
+  `attachments.retention_days` 在 serve/chat 启动时对超过窗口的未引用 blob
+  做同样的清理；0 关闭。JPEG/PNG 默认在入库前重编码以剥离 EXIF/GPS/文本块
+  （`strip_image_metadata`）。
 
 ## 6. 安全
 

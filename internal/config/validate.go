@@ -302,6 +302,9 @@ func (c *Config) Validate() error {
 	if c.Attachments.MaxTotalBytes < 0 {
 		add("attachments.max_total_bytes must not be negative")
 	}
+	if c.Attachments.RetentionDays < 0 || c.Attachments.RetentionDays > 3650 {
+		add("attachments.retention_days must be between 0 and 3650")
+	}
 	allowedImages := map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true}
 	for _, mimeType := range c.Attachments.AllowedImageTypes {
 		if !allowedImages[strings.ToLower(strings.TrimSpace(mimeType))] {

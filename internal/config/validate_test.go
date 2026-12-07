@@ -96,6 +96,7 @@ func TestValidateAttachments(t *testing.T) {
 		{"image", func(c *AttachmentsConfig) { c.MaxImageBytes = 65 << 20 }, "max_image_bytes"},
 		{"file", func(c *AttachmentsConfig) { c.MaxFileBytes = 9 << 20 }, "max_file_bytes"},
 		{"type", func(c *AttachmentsConfig) { c.AllowedImageTypes = []string{"image/svg+xml"} }, "allowed_image_types"},
+		{"retention", func(c *AttachmentsConfig) { c.RetentionDays = 3651 }, "retention_days"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
