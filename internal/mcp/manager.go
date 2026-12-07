@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -27,13 +28,16 @@ const (
 
 // ServerConfig is one configured MCP server.
 type ServerConfig struct {
-	Name    string
-	Command string
-	Args    []string
-	Env     map[string]string
-	Timeout time.Duration
-	Include []string
-	Exclude []string
+	Name      string
+	Transport string
+	URL       string
+	Headers   http.Header
+	Command   string
+	Args      []string
+	Env       map[string]string
+	Timeout   time.Duration
+	Include   []string
+	Exclude   []string
 }
 
 // ManagerOptions configures the process-wide MCP tool manager.
@@ -76,11 +80,18 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if options.LookupEnv == nil {
-		return nil, fmt.Errorf("mcp: environment lookup is nil")
-	}
 	if len(options.Servers) > 64 {
 		return nil, fmt.Errorf("mcp: too many servers")
+	}
+	requiresEnv := false
+	for _, server := range options.Servers {
+		if strings.ToLower(strings.TrimSpace(server.Transport)) != "http" {
+			requiresEnv = true
+			break
+		}
+	}
+	if requiresEnv && options.LookupEnv == nil {
+		return nil, fmt.Errorf("mcp: environment lookup is nil")
 	}
 	manager := &Manager{
 		options: options,
@@ -94,6 +105,9 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		}
 		client, err := NewClient(ClientOptions{
 			Name:      name,
+			Transport: server.Transport,
+			URL:       server.URL,
+			Headers:   server.Headers,
 			Command:   server.Command,
 			Args:      server.Args,
 			Env:       server.Env,

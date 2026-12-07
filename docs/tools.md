@@ -21,6 +21,8 @@
 | `session_search` | `memory` | 跨会话全文检索 |
 | `cronjob` | `agent` | 管理定时任务（父 Agent） |
 | `delegate_task` | `agent` | 委派子 Agent |
+| `web_extract` | `web` | 抓取公开网页并返回可读文本（默认关闭） |
+| `web_search` | `web` | 通过 SearXNG/Brave 搜索网页（默认关闭） |
 | `mcp__<server>__<tool>` | `mcp:<server>` | 外部 MCP server 工具 |
 
 ### 1.1 `terminal`
@@ -216,16 +218,33 @@ Docker 宿主只支持 Linux/macOS；Windows 宿主路径不能直接作为 Linu
 
 配置见 [configuration.md](./configuration.md) 的 `mcp` 节。行为：
 
-- 懒启动、stdio JSON-RPC 2.0；
+- `transport: stdio`（默认）懒启动 JSON-RPC 2.0 子进程；
+- `transport: http` 使用 Streamable HTTP（单端点、JSON 或 SSE 响应、
+  `Mcp-Session-Id`、无重定向、非 loopback 必须 HTTPS）；
 - 工具名 `mcp__<server>__<tool>`；
 - 结果包装为 `untrusted: true` JSON envelope；
 - 文本 100k / 结构化 32k rune 上限；
 - image/audio/resource blob 只返回 MIME 与长度；
 - 所有调用经过审批 Broker；
 - headless 默认拒绝，`allow_safe` 仅放行 readOnly 注解工具；
-- server 崩溃/启动失败以 250ms→30s 指数退避按需重启。
+- stdio server 崩溃/启动失败以 250ms→30s 指数退避按需重启；HTTP 的
+  `tools/call` 不自动重试会话失效。
 
 MCP server 是任意可执行程序，环境隔离不是沙箱。详见 [m2-mcp.md](./m2-mcp.md)。
+
+### 6.1 Web 工具
+
+Web 工具默认关闭；`web.enabled=true` 且 `security.ssrf_protection=true` 时
+才注册：
+
+| 工具 | 行为 |
+|---|---|
+| `web_extract` | 抓取公开 http(s) URL，返回正文、标题、charset 与截断标记；不执行 JS、不带 Cookie、不下载文件 |
+| `web_search` | 调用 SearXNG 或 Brave，返回 title/url/snippet；未配置 provider 时不注册 |
+
+所有模型可控 URL 都经过 NetGuard（私网/metadata/DNS rebinding/重定向/
+大小/超时）。Web 内容标记 `untrusted`；审计只记录 host+path、状态与字符数，
+不记录 query/正文。详见 [web.md](./web.md)。
 
 ## 7. 与工具相关的配置
 
@@ -239,7 +258,9 @@ MCP server 是任意可执行程序，环境隔离不是沙箱。详见 [m2-mcp.
 | `approvals.*` | 审批模式、超时、headless 策略 |
 | `checkpoint.*` | 写前快照与回滚 |
 | `context.micro_compact_chars` | 工具结果微压缩阈值 |
-| `mcp.servers` | 外部工具 |
+| `mcp.servers` | 外部工具（stdio 或 Streamable HTTP） |
+| `web.*` | Web 工具开关、抓取限制、搜索 provider 与域名策略 |
+| `security.ssrf_protection` | Web 工具启用时必须为 true |
 | `security.protected_paths` | 文件工具拒绝路径 |
 
 ## 8. 排查

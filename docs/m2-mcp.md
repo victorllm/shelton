@@ -1,6 +1,10 @@
-# M2-07 MCP Client（stdio）使用与验收
+# MCP Client（stdio 与 Streamable HTTP）使用与验收
 
-M2-07 实现 `design.md` §16.2 的 stdio MCP Client：Shelton 启动显式配置的 MCP server 子进程，完成 `initialize` 与 `tools/list`，把发现的工具注册为 `mcp__<server>__<tool>`（toolset `mcp:<server>`），调用时执行 `tools/call`。MCP 结果按不可信数据处理，所有调用经过审批 Broker。
+M2-07 实现 `design.md` §16.2 的 stdio MCP Client；v1.5/M9 增加 Streamable
+HTTP transport。Shelton 连接显式配置的 MCP server，完成 `initialize` 与
+`tools/list`，把发现的工具注册为 `mcp__<server>__<tool>`
+（toolset `mcp:<server>`），调用时执行 `tools/call`。MCP 结果按不可信数据
+处理，所有调用经过审批 Broker。
 
 ## 1. 配置
 
@@ -9,6 +13,7 @@ mcp:
   servers:
     filesystem:
       enabled: true
+      transport: stdio      # 默认
       command: npx
       args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
       env:
@@ -17,18 +22,39 @@ mcp:
       tools:
         include: []      # 空表示全部暴露
         exclude: []      # 优先于 include
+    remote:
+      enabled: true
+      transport: http
+      url: https://mcp.example.com/mcp
+      headers:
+        Authorization: 'Bearer ${MCP_TOKEN}'
+      timeout_seconds: 60
+      tools:
+        include: []
+        exclude: []
 ```
 
 - server 名称必须匹配 `^[a-z0-9][a-z0-9_-]{0,23}$`，避免与内置工具名冲突并保证限定名不超过注册表的 64 字节上限。
 - `enabled: false` 的 server 不会启动；没有启用的 server 时 MCP manager 为 nil。
-- `command` 在 `agent.workspace` 下执行；`args` 最多 128 个，command/args 不允许 NUL。
-- `${VAR}` 在 YAML 解析前由配置加载器插值；未定义的变量为空字符串。密钥应只放在 `.env` 或进程环境，再通过 `env` 显式传入。
+- `transport` 默认 `stdio`。stdio 使用 `command/args/env`；`http` 使用
+  `url/headers`，且不能同时配置 command/args/env。
+- stdio `command` 在 `agent.workspace` 下执行；`args` 最多 128 个，
+  command/args 不允许 NUL。
+- HTTP `url` 必须 `https`，仅 loopback（`127.0.0.1`/`::1`/`localhost`）允许
+  `http`；拒绝 userinfo 与 fragment，不跟随重定向。
+- `headers` 最多 16 个，值 ≤4 KiB；`Host`/`Content-Length`/`Content-Type`/
+  `Accept`/`Connection`/`Mcp-Session-Id` 等由客户端管理，不能配置。
+- `${VAR}` 在 YAML 解析前由配置加载器插值；未定义的变量为空字符串。密钥应只放在 `.env` 或进程环境，再通过 `env`/`headers` 显式传入。
 - 单个 server 启动失败（命令不存在、initialize 超时、协议错误）只记录 warning 并跳过；其他 server 与 Agent 不受影响。
 - 工具列表在启动时发现一次，运行期间不自动刷新；修改配置需重启 `serve`/`chat`。
 
 ## 2. 发现、命名与过滤
 
-- 生命周期：懒启动子进程 → `initialize`（协议版本 `2024-11-05`）→ `notifications/initialized` → 分页 `tools/list` → 注册工具；`tools/call` 按需复用同一进程。
+- 生命周期：stdio 懒启动子进程 → `initialize`（协议 `2024-11-05`）→
+  `notifications/initialized` → 分页 `tools/list` → 注册工具；
+  `tools/call` 按需复用同一进程。HTTP 使用 Streamable HTTP 单端点
+  （协议 `2025-06-18`），POST JSON-RPC，响应可为 JSON 或 SSE；服务端返回
+  的协议版本被接受并记录。
 - 命名：`mcp__<server>__<tool>`；toolset：`mcp:<server>`。远程工具名只允许字母、数字、`_`、`-`，且首字符为字母或数字；超长或非法名称的工具被跳过，不做重命名。
 - 分页最多 50 页、每 server 最多 256 个工具；空名或重复名被跳过，重复 cursor 视为协议错误。
 - `include` 非空时只暴露列出的远程工具名；`exclude` 始终优先；匹配为精确匹配（忽略首尾空白）。
@@ -63,7 +89,12 @@ MCP `annotations.readOnlyHint`/`destructiveHint` 仅作参考，server 可以撒
 - 子进程退出/崩溃时，所有在途请求以 `MCP_UNAVAILABLE` 失败；下一次调用按需重启。
 - 启动失败或崩溃后使用指数退避：250ms 起，逐次翻倍，上限 30 秒。下一次调用在退避窗口内等待（受调用 context 约束）后重启；成功后失败计数清零。
 - 启动串行化，多个并发调用不会创建重复 server 进程；同一进程内按 JSON-RPC id 多路复用请求。
-- 协议违规（非法 JSON、错误 `jsonrpc`、重复 cursor、超大帧）会终止进程并返回 `MCP_PROTOCOL`；stdout 单帧上限 8 MiB。server stderr 仅保留末尾 4 KiB 用于计数/调试，不返回给模型。
+- 协议违规（非法 JSON、错误 `jsonrpc`、重复 cursor、超大帧）会终止进程并返回 `MCP_PROTOCOL`；stdio stdout 单帧与 HTTP 响应上限均为 8 MiB。server stderr 仅保留末尾 4 KiB 用于计数/调试，不返回给模型。
+- HTTP 使用 `Mcp-Session-Id`；会话失效（404/400）时仅对 initialize/list
+  重新初始化一次。`tools/call` 不会自动重试，避免重复副作用；模型可自行
+  重试。401/403 返回 `MCP_UNAVAILABLE`，429/5xx 标记可重试。
+- HTTP 初始化后发送 `notifications/initialized`（接受 200/202/204）。不发起
+  GET SSE、不接收服务端主动通知，也不实现 `tools/list_changed` 热刷新。
 
 ## 6. 结果处理
 
@@ -117,12 +148,21 @@ go test -race ./internal/mcp ./internal/approval ./internal/app -count=1
 - `TestManagerDiscoversAndFiltersTools`、`TestPaginationDiscoversEveryTool`、`TestTrickyToolsAreSkipped`：include/exclude、分页、非法名称/schema/注入描述过滤。
 - `TestManualApprovalAllowsAndDenies`、`TestHeadlessApprovalPolicy`、`TestNilBrokerFailsClosed`：审批路径与 fail-closed。
 - `TestResultFormattingOmitsBinary`、`TestBigResultIsBounded`：不可信包装、二进制省略、大小上限。
+- `TestHTTPClientListsAndCallsTools`、`TestHTTPClientAcceptSSE`、
+  `TestHTTPClientReinitializesExpiredSession`：HTTP 初始化、JSON/SSE、
+  会话失效与不自动重试 `tools/call`。
+- `TestHTTPClientConfigValidation`、`TestHTTPClientErrorDoesNotLeakHeader`：
+  transport/header 校验与错误脱敏。
 
 ## 9. 已知限制
 
-- 只实现 stdio；Streamable HTTP/SSE 属于 P1，尚未实现。
+- 传输支持 stdio 与 Streamable HTTP；不实现 2024-11-05 的旧 HTTP+SSE
+  双端点 transport、GET SSE 或服务端主动通知。
 - 只使用 `tools` 能力；不实现 prompts、resources、sampling、roots、elicitation。server 发起的请求统一回复 method-not-found，通知被忽略。
-- 协议版本只支持 `2024-11-05`；server 返回其他版本时记录日志后继续使用，未做版本相关分支。
+- stdio 协议版本为 `2024-11-05`，HTTP 为 `2025-06-18`；server 返回其他版本
+  时记录日志后继续使用，未做版本相关分支。
+- HTTP 不支持 OAuth；认证只能通过配置 header（建议来自 `.env`）。HTTP
+  `tools/call` 不会自动重试会话失效，需模型或用户重试。
 - `tools/list_changed` 不触发重新发现；新增/删除工具需重启进程。
 - 服务器连续失败没有永久 `unavailable` 状态：每次调用仍会按 30 秒上限的退避窗口重试。
 - Windows 只杀 server 直接进程，不保证杀死其子进程树；Unix 使用进程组。

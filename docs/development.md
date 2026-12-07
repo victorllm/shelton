@@ -47,9 +47,11 @@ internal/gateway/         # 平台无关 gateway、pairing、delivery、platform
 internal/localapi/        # Unix socket/回环 TCP HTTP + SSE
 internal/cron/            # 解析、调度、执行
 internal/subagent/        # worker pool、生命周期
-internal/mcp/             # stdio MCP client
+internal/mcp/             # stdio 与 Streamable HTTP MCP client
+internal/web/             # HTML/文本提取
+internal/websearch/       # SearXNG/Brave provider
 internal/approval/        # 审批、硬黑名单、Broker
-internal/security/        # 路径、注入扫描、脱敏
+internal/security/        # 路径、注入扫描、脱敏、NetGuard SSRF
 internal/observability/   # slog、audit、usage、doctor
 internal/tui/             # REPL（M0 纯 REPL；Bubble Tea 未接入）
 skills/                   # 内嵌官方技能

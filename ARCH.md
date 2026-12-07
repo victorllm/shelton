@@ -134,6 +134,8 @@ user message
 | Webhook | `internal/gateway/platform/webhook` | HMAC、幂等、签名回调 |
 | Cron | `internal/cron` | 调度、抢占、无头执行、投递 |
 | Subagent | `internal/subagent` | 固定 worker pool、隔离会话、结果通知 |
+| Web 工具 | `internal/security/netguard.go`、`internal/web`、`internal/websearch`、`internal/tool/builtin/web` | 默认关闭；SSRF/DNS 固定/重定向/大小/超时、HTML 文本提取、SearXNG/Brave |
+| MCP | `internal/mcp` | stdio 与 Streamable HTTP；审批、过滤、结果包装 |
 
 所有 gateway 平台复用同一套授权顺序、命令路由、SessionActor、审批 Broker、
 工具冻结和投递重试。
@@ -212,7 +214,8 @@ Docker 每个 runtime/cron run/subagent 一个容器；SSH 远端 workspace 必�
 ## 12. 当前边界
 
 已实现：三 provider adapter、fallback/多 key、Docker/SSH、Telegram/Webhook、
-cron、子 Agent、stdio MCP、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
+cron、子 Agent、stdio 与 Streamable HTTP MCP、默认关闭的 Web 抓取/搜索
+（NetGuard SSRF 底线）、会话检索、usage/审计/doctor、Dashboard、Skills Hub、
 Curator、Checkpoint、ACP v1 编辑器桥、Web chat shell、gateway 事件游标与 SSE
 跟随、
 session LRU、M6 集成门禁（含 v1.1 互开验证）、跨平台发布、安装与部署、
@@ -223,15 +226,17 @@ attach `/compact` 与只读 `/skills`/`/memory` 对齐（M7-05）、`make m7-gat
 集成门禁与 v1.2.2 互开（M7-06），以及 `security.protected_paths` 传入
 local/docker 执行环境的安全前置补丁（M7-10）、在线只读检索与统一命令面
 （M8-01/M8-02）、在线安全删除（M8-03）、gateway 事件 SSE 跟随（M8-04）、
-自动会话标题（M8-05）与 `make m8-gate` 集成门禁（M8-06）。v1.3.0 已发布
+自动会话标题（M8-05）与 `make m8-gate` 集成门禁（M8-06）、v1.5 联网与互操作
+（M9-00..M9-05：Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.3.0 已发布
 （tag `v1.3.0` → `da46091`；Release run `47622668098`）；v1.4.0 已发布
-（tag `v1.4.0` → `81da482`；Release run `47654673255`）；零迁移，schema
-仍为 v5。
+（tag `v1.4.0` → `81da482`；Release run `47654673255`）；v1.5/M9 开发完成，
+待发布；零迁移，schema 仍为 v5。
 
 未实现或有限制（详见 [docs/limitations.md](./docs/limitations.md)）：
 
-- Web/browser 工具、向量数据库、远程 MCP；`/local/metrics` 无 histogram、
-  无按 session/model 维度，计数器重启后清零；
+- 浏览器自动化/JS、登录态、文件下载、向量数据库；MCP 旧 HTTP+SSE、OAuth、
+  resources/prompts 与热刷新；`/local/metrics` 无 histogram、无按
+  session/model 维度，计数器重启后清零；
 - Telegram/Webhook 之外的平台、语音发送、消息编辑；
 - 多级子 Agent、轮次间后台压缩；
 - 按总大小触发的 artifact/审计清理（v1.3 只按窗口清理）；

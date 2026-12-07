@@ -389,6 +389,41 @@ func (s *Set) find(name string) *frozenTool {
 	return nil
 }
 
+// AuditArguments returns a tool-specific safe argument preview, or an empty
+// string when the tool has no sanitizer. Callers should fall back to the
+// generic redacted preview in that case.
+func (s *Set) AuditArguments(name string, raw json.RawMessage) string {
+	if s == nil {
+		return ""
+	}
+	item := s.find(name)
+	if item == nil {
+		return ""
+	}
+	sanitizer, ok := item.tool.(AuditSanitizer)
+	if !ok {
+		return ""
+	}
+	return sanitizer.AuditArguments(raw)
+}
+
+// AuditResultSummary returns a tool-specific safe result summary, or an empty
+// string when the tool has no sanitizer.
+func (s *Set) AuditResultSummary(name string, result Result) string {
+	if s == nil {
+		return ""
+	}
+	item := s.find(name)
+	if item == nil {
+		return ""
+	}
+	sanitizer, ok := item.tool.(AuditResultSummarizer)
+	if !ok {
+		return ""
+	}
+	return sanitizer.AuditResultSummary(result)
+}
+
 // Execute runs a call against any registered tool. Agent code should normally
 // use a frozen Set instead.
 func (r *Registry) Execute(ctx context.Context, call Call) (Result, error) {

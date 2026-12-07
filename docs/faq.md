@@ -20,8 +20,9 @@
 ### 需要联网吗？
 
 二进制本身不需要联网启动。对话需要可达的模型端点；如果使用本地
-OpenAI-compatible 服务（Ollama、LM Studio、vLLM 等），可以完全离线。Telegram/
-Webhook 和 Skills Hub 需要网络。
+OpenAI-compatible 服务（Ollama、LM Studio、vLLM 等），可以完全离线。Web
+工具默认关闭；显式启用 `web.enabled` 后才需要公网/SearXNG/Brave。Telegram/
+Webhook、MCP HTTP 和 Skills Hub 需要网络。
 
 ### 支持哪些模型？
 

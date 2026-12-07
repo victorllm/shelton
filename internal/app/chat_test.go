@@ -28,9 +28,10 @@ type wireMessage struct {
 
 type fakeChatServer struct {
 	*httptest.Server
-	mu       sync.Mutex
-	requests [][]wireMessage
-	models   []string
+	mu        sync.Mutex
+	requests  [][]wireMessage
+	models    []string
+	toolNames [][]string
 }
 
 func newFakeChatServer(t *testing.T) *fakeChatServer {
@@ -45,15 +46,25 @@ func newFakeChatServer(t *testing.T) *fakeChatServer {
 		var wire struct {
 			Model    string        `json:"model"`
 			Messages []wireMessage `json:"messages"`
+			Tools    []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		if err := json.Unmarshal(body, &wire); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
 		}
+		names := make([]string, 0, len(wire.Tools))
+		for _, item := range wire.Tools {
+			names = append(names, item.Function.Name)
+		}
 
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, wire.Messages)
 		fake.models = append(fake.models, wire.Model)
+		fake.toolNames = append(fake.toolNames, names)
 		index := len(fake.requests)
 		fake.mu.Unlock()
 
@@ -74,6 +85,16 @@ func (f *fakeChatServer) captured() [][]wireMessage {
 	defer f.mu.Unlock()
 	out := make([][]wireMessage, len(f.requests))
 	copy(out, f.requests)
+	return out
+}
+
+func (f *fakeChatServer) capturedToolNames() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]string, len(f.toolNames))
+	for index := range f.toolNames {
+		out[index] = append([]string(nil), f.toolNames[index]...)
+	}
 	return out
 }
 
@@ -105,6 +126,26 @@ providers:
     type: openai_chat
     base_url: %q
 `, baseURL)
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+func writeChatConfigWithWeb(t *testing.T, home, baseURL string, enabled bool) {
+	t.Helper()
+	content := fmt.Sprintf(`config_version: 1
+model:
+  default: local/test-model
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+web:
+  enabled: %t
+  search:
+    provider: searxng
+    base_url: http://127.0.0.1:1
+`, baseURL, enabled)
 	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -198,6 +239,38 @@ func TestChatOneShotPersistsTurnAndUsage(t *testing.T) {
 	}
 	if len(messages) != 2 || messages[0].Text() != "hello there" || messages[1].Text() != "reply-1" {
 		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestChatWebToolsFollowConfig(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			home := t.TempDir()
+			server := newFakeChatServer(t)
+			writeChatConfigWithWeb(t, home, server.URL, enabled)
+			var out, errOut bytes.Buffer
+			if _, err := Chat(context.Background(), ChatOptions{
+				Home: home, OneShot: true, Version: "test",
+				In: strings.NewReader("hello"), Out: &out, Err: &errOut,
+			}); err != nil {
+				t.Fatalf("Chat: %v", err)
+			}
+			captured := server.capturedToolNames()
+			if len(captured) != 1 {
+				t.Fatalf("tool snapshots = %d, want 1", len(captured))
+			}
+			names := make(map[string]bool, len(captured[0]))
+			for _, name := range captured[0] {
+				names[name] = true
+			}
+			if enabled {
+				if !names["web_extract"] || !names["web_search"] {
+					t.Fatalf("enabled web tools missing: %v", captured[0])
+				}
+			} else if names["web_extract"] || names["web_search"] {
+				t.Fatalf("disabled web tools were registered: %v", captured[0])
+			}
+		})
 	}
 }
 

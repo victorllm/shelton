@@ -37,6 +37,19 @@ type ApprovalPolicy interface {
 	RequiresApproval(ctx context.Context, call Call) bool
 }
 
+// AuditSanitizer is implemented by tools whose arguments contain data that
+// must not appear in events or audit logs (for example URL query strings).
+// The returned string must already be safe to persist.
+type AuditSanitizer interface {
+	AuditArguments(args json.RawMessage) string
+}
+
+// AuditResultSummarizer is implemented by tools whose result contains data
+// that must not be copied into audit logs (for example fetched page text).
+type AuditResultSummarizer interface {
+	AuditResultSummary(result Result) string
+}
+
 // InteractiveTool is implemented by tools that need exclusive interaction with
 // the user, such as clarify. When a batch contains one interactive call, the
 // whole batch runs serially so prompts cannot interleave.

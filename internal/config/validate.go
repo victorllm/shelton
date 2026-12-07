@@ -3,17 +3,21 @@ package config
 import (
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"shelton/internal/security"
 )
 
 var (
 	mcpServerName     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}$`)
 	mcpEnvName        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	mcpHTTPHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+\\-.^_`|~]+$")
 	dockerImage       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,511}$`)
 	dockerNetworkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	sshHostName       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._:%-]{0,252}$`)
@@ -39,6 +43,20 @@ var (
 	interruptBehaviors = map[string]bool{
 		"interrupt": true,
 		"queue":     true,
+	}
+	mcpForbiddenHTTPHeaders = map[string]bool{
+		"host":              true,
+		"content-length":    true,
+		"content-type":      true,
+		"accept":            true,
+		"connection":        true,
+		"transfer-encoding": true,
+		"keep-alive":        true,
+		"proxy-connection":  true,
+		"te":                true,
+		"trailer":           true,
+		"upgrade":           true,
+		"mcp-session-id":    true,
 	}
 	logLevels = map[string]bool{
 		"debug": true,
@@ -403,8 +421,29 @@ func (c *Config) Validate() error {
 		if !mcpServerName.MatchString(name) {
 			add("mcp.servers.%s: server name must match %s", name, mcpServerName.String())
 		}
-		if server.Enabled && strings.TrimSpace(server.Command) == "" {
-			add("mcp.servers.%s.command must not be empty when enabled", name)
+		transport := strings.ToLower(strings.TrimSpace(server.Transport))
+		if transport == "" {
+			transport = "stdio"
+		}
+		switch transport {
+		case "stdio":
+			if server.Enabled && strings.TrimSpace(server.Command) == "" {
+				add("mcp.servers.%s.command must not be empty when enabled", name)
+			}
+			if strings.TrimSpace(server.URL) != "" || len(server.Headers) > 0 {
+				add("mcp.servers.%s.url/headers are only valid with transport=http", name)
+			}
+		case "http":
+			if strings.TrimSpace(server.Command) != "" || len(server.Args) > 0 || len(server.Env) > 0 {
+				add("mcp.servers.%s http transport does not accept command/args/env", name)
+			}
+			if server.Enabled && strings.TrimSpace(server.URL) == "" {
+				add("mcp.servers.%s.url must not be empty when transport=http", name)
+			}
+			validateMCPHTTPURL(name, server.URL, add)
+			validateMCPHTTPHeaders(name, server.Headers, add)
+		default:
+			add("mcp.servers.%s.transport must be stdio or http", name)
 		}
 		if strings.ContainsRune(server.Command, '\x00') {
 			add("mcp.servers.%s.command must not contain NUL", name)
@@ -427,6 +466,8 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+
+	validateWeb(c, add)
 
 	if !logLevels[c.Logging.Level] {
 		add("logging.level must be one of debug, info, warn, error")
@@ -610,6 +651,122 @@ func validRouteText(value string, limit int) bool {
 
 // validateControlPlaneLimits enforces the §28.5 ranges. Zero keeps meaning
 // "use the documented default", so only explicit values are range-checked.
+func validateMCPHTTPURL(name, raw string, add func(string, ...any)) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		add("mcp.servers.%s.url must be an absolute HTTP(S) URL without userinfo or fragment", name)
+		return
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		add("mcp.servers.%s.url must use http or https", name)
+		return
+	}
+	if scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
+		add("mcp.servers.%s.url must use https unless the host is loopback", name)
+	}
+}
+
+func validateMCPHTTPHeaders(name string, headers map[string]string, add func(string, ...any)) {
+	if len(headers) > 16 {
+		add("mcp.servers.%s.headers must contain at most 16 entries", name)
+	}
+	for headerName, value := range headers {
+		trimmed := strings.TrimSpace(headerName)
+		if !mcpHTTPHeaderName.MatchString(trimmed) {
+			add("mcp.servers.%s.headers contains invalid header name %q", name, headerName)
+			continue
+		}
+		if trimmed != headerName {
+			add("mcp.servers.%s.headers.%s must not have surrounding whitespace", name, trimmed)
+		}
+		if mcpForbiddenHTTPHeaders[strings.ToLower(trimmed)] {
+			add("mcp.servers.%s.headers.%s is managed by the client", name, trimmed)
+		}
+		if len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+			add("mcp.servers.%s.headers.%s has an invalid value", name, trimmed)
+		}
+	}
+}
+
+func validateWeb(c *Config, add func(string, ...any)) {
+	if c.Web.Enabled && !c.Security.SSRFProtection {
+		add("web.enabled=true requires security.ssrf_protection=true; the SSRF baseline cannot be disabled")
+	}
+	if c.Web.TimeoutSeconds < 1 || c.Web.TimeoutSeconds > 120 {
+		add("web.timeout_seconds must be between 1 and 120")
+	}
+	if c.Web.MaxBytes < 64<<10 || c.Web.MaxBytes > 8<<20 {
+		add("web.max_bytes must be between 65536 and 8388608")
+	}
+	if c.Web.MaxChars < 1000 || c.Web.MaxChars > 100000 {
+		add("web.max_chars must be between 1000 and 100000")
+	}
+	validateDomainList := func(field string, values []string) {
+		for index, entry := range values {
+			if err := security.ValidateDomainEntry(entry); err != nil {
+				add("%s[%d]: %v", field, index, err)
+			}
+		}
+	}
+	validateDomainList("web.allowed_domains", c.Web.AllowedDomains)
+	validateDomainList("web.denied_domains", c.Web.DeniedDomains)
+
+	provider := strings.ToLower(strings.TrimSpace(c.Web.Search.Provider))
+	if provider != "" && provider != "searxng" && provider != "brave" {
+		add("web.search.provider must be empty, searxng, or brave")
+	}
+	if c.Web.Search.TimeoutSeconds < 1 || c.Web.Search.TimeoutSeconds > 60 {
+		add("web.search.timeout_seconds must be between 1 and 60")
+	}
+	if c.Web.Search.MaxResults < 1 || c.Web.Search.MaxResults > 10 {
+		add("web.search.max_results must be between 1 and 10")
+	}
+	baseURL := strings.TrimSpace(c.Web.Search.BaseURL)
+	if provider == "searxng" && baseURL == "" {
+		add("web.search.base_url is required when provider is searxng")
+	}
+	if provider == "brave" && strings.TrimSpace(c.Web.Search.APIKeyEnv) == "" {
+		add("web.search.api_key_env is required when provider is brave")
+	}
+	if envName := strings.TrimSpace(c.Web.Search.APIKeyEnv); envName != "" && !mcpEnvName.MatchString(envName) {
+		add("web.search.api_key_env must be a valid environment variable name")
+	}
+	if baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+			add("web.search.base_url must be an absolute HTTP(S) URL without userinfo or fragment")
+		} else {
+			scheme := strings.ToLower(parsed.Scheme)
+			if scheme != "http" && scheme != "https" {
+				add("web.search.base_url must use http or https")
+			}
+			if scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
+				add("web.search.base_url must use https unless the host is loopback")
+			}
+		}
+	}
+	if provider == "brave" && baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err == nil && strings.ToLower(parsed.Scheme) != "https" {
+			add("web.search.base_url must use https for brave")
+		}
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(strings.ToLower(host))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func validateControlPlaneLimits(limits ControlPlaneLimits, add func(string, ...any)) {
 	check := func(name string, value, min, max int) {
 		if value == 0 {

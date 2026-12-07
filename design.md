@@ -4202,6 +4202,340 @@ Accept: text/event-stream
 
 ---
 
+## 31. 架构变更提案：v1.5 联网与互操作（M9）
+
+> 状态：2026-12-07 经用户确认设计并实现（M9-00..M9-05）。P0 为 Web
+> 读取/检索与 SSRF 底线，P1 为 MCP Streamable HTTP/SSE。Web 默认关闭；
+> 零迁移，schema 保持 v5；新增 `web` 配置与 MCP transport 字段；不引入
+> 新的第三方依赖。
+
+### 31.1 目标与边界
+
+**目标**：让 Agent 能在受控 egress 下读取公开网页、执行 Web 搜索，并能
+接入远程 MCP server，同时不改变现有 Agent 循环、审批与审计边界。
+
+- 默认关闭：只有显式 `web.enabled=true` 才注册 Web 工具并允许 egress。
+- 统一网络底线：所有模型可控 URL 都经过同一 NetGuard（SSRF、DNS
+  rebinding、重定向、大小与超时）。
+- 工具面只增不改：新增 `web_extract`、`web_search`；现有工具、工具集与
+  预设语义不变。
+- MCP 保持 stdio 兼容，新增 Streamable HTTP；工具命名、审批、过滤与
+  结果处理不变。
+
+**边界**：
+
+- 不增加消息渠道、模型 Provider 或数据库表/列/索引。
+- 不实现浏览器自动化、JS 执行、登录态、Cookie、文件下载、PDF/OCR、
+  图像/音频处理。
+- 不实现 MCP resources/prompts/sampling、MCP 热刷新、MCP OAuth 或 MCP
+  server 模式。
+- 不改变审批、硬黑名单、gateway 默认拒绝、路径约束与密钥处理。
+
+### 31.2 版本约束与兼容
+
+- schema 保持 v5；v1.4 数据库直接互开；无迁移。
+- 新增配置键集中在 `web.*` 与 `mcp.servers.<name>.transport/url/headers`。
+- v1.4 使用严格 YAML 解码；回滚前必须删除上述新键，否则启动失败。
+  该限制写入 CHANGELOG、release notes 与 limitations。
+- `web.enabled=false` 时不在注册表注册 Web 工具、不读取搜索密钥、不发
+  任何网络请求；配置中的其他 `web.*` 值仍参与校验。
+- `security.ssrf_protection=false` 与 `web.enabled=true` 不能同时出现，
+  `config validate` 报错；NetGuard 基线不提供关闭开关。
+
+### 31.3 网络访问安全底座（NetGuard）
+
+新增 `internal/security/netguard.go`，供 `web_extract` 与搜索 provider
+共用；它是 Web 工具的唯一 HTTP 出口。
+
+#### 31.3.1 URL 与 DNS
+
+- 仅允许 `http`/`https`；拒绝缺失 host、userinfo、片段以外的异常形式；
+  URL 总长度上限 2048 字节；host 只接受 ASCII/ punycode，拒绝非 ASCII
+  原始域名。
+- 解析 A/AAAA；拒绝零地址、loopback、RFC1918/ULA 私网、link-local、
+  multicast、unspecified、IPv4-mapped/compatible IPv6，以及
+  `169.254.169.254` 等 metadata 地址。解析结果中只要有一个非公网地址即
+  整体拒绝。
+- 每次请求/hop 解析一次，最多固定 8 个 IP；自定义 `DialContext` 只拨该
+  次解析得到的 IP，避免 DNS rebinding 与“校验后再解析”。
+- 禁用环境代理（`Proxy=nil`）；TLS 使用系统根证书并校验主机名，不允许
+  `InsecureSkipVerify`。
+- 允许任意合法端口；需要收紧时使用域名 allowlist。
+
+#### 31.3.2 重定向与响应限制
+
+- 仅 GET；不发送 Cookie、Authorization 或自定义凭据头。
+- 手动跟随重定向，最多 5 跳；每跳重新校验 URL、DNS 与域名策略；拒绝
+  非 http/https、userinfo 与跨协议跳转。
+- 单次请求总超时来自 `web.timeout_seconds`（默认 20s，1–120）；连接、
+  TLS、响应头各有有界子超时。
+- 响应 body 最多 `web.max_bytes`（默认 2 MiB，64 KiB–8 MiB）；有
+  `Content-Length` 时提前拒绝，未知时读取到上限 +1 字节后返回
+  `RESPONSE_TOO_LARGE`。gzip 由 `http.Transport` 自动处理。
+- 响应不写入 artifacts 或日志；只交给工具做有界文本提取。
+
+#### 31.3.3 域名策略
+
+- `web.allowed_domains` 为空表示允许任意公网 host；非空时 host 必须
+  精确匹配条目或是其后缀（`example.com` 匹配 `example.com` 与
+  `*.example.com`）。
+- `web.denied_domains` 优先于 allow；两者都只作用于 `web_extract` 的
+  模型可控 URL，不作用于用户配置的搜索 provider 端点。
+- 条目为小写 host/后缀，不含 scheme、端口、路径或通配符；非法条目在
+  `config validate` 拒绝。
+- 重定向后的 host 必须重新满足策略。
+
+#### 31.3.4 错误
+
+NetGuard 使用类型化错误区分：非法 URL、被 SSRF/域名策略拒绝、DNS/
+连接失败、超时、超大响应、过多重定向。Web 工具再把它们映射为稳定的
+工具错误码；错误消息不含响应 body、查询参数或 DNS 结果明细。
+
+### 31.4 Web 工具
+
+#### 31.4.1 配置
+
+```yaml
+web:
+  enabled: false
+  timeout_seconds: 20       # 1–120
+  max_bytes: 2097152        # 64 KiB–8 MiB
+  max_chars: 20000          # 1000–100000，web_extract 默认截断
+  allowed_domains: []       # 空 = 任意公网 host
+  denied_domains: []        # 优先于 allowed
+  search:
+    provider: ""            # "" | searxng | brave
+    base_url: ""            # SearXNG 实例根地址
+    api_key_env: ""         # Brave（以及需要鉴权的 SearXNG）
+    timeout_seconds: 10     # 1–60
+    max_results: 5          # 1–10
+```
+
+校验规则：
+
+- `web.enabled=true` 要求 `security.ssrf_protection=true`。
+- `timeout_seconds`、`max_bytes`、`max_chars` 与 `max_results` 越界拒绝。
+- `provider` 为空时不注册 `web_search`；`searxng` 要求 `base_url`；
+  `brave` 要求 `api_key_env`，`base_url` 为空时使用
+  `https://api.search.brave.com/res/v1/web/search`。
+- `searxng` 的 `base_url` 允许 loopback `http`，其他 host 必须 `https`；
+  `brave` 必须 `https`。密钥只从 profile `.env`/进程环境读取，错误只报
+  环境变量名。
+
+#### 31.4.2 `web_extract`
+
+工具 schema：`{"url": string(1..2048), "max_chars": integer(1000..100000)?}`，
+`additionalProperties=false`；toolset `web`。
+
+行为：
+
+- 经 NetGuard GET；只接受 `text/html`、`application/xhtml+xml`、
+  `text/plain`、`application/json`、`application/xml` 与 `text/*`；其他
+  content-type 返回 `UNSUPPORTED_CONTENT`。
+- charset 依次取 BOM、Content-Type、HTML `<meta charset>`；支持 UTF-8/
+  ASCII/ISO-8859-1；其他 charset 以 UTF-8 替换解码并标记
+  `charset_unsupported=true`。
+- HTML 提取使用标准库实现的有界提取器：移除注释、`script`/`style`/
+  `noscript`/`template`/`svg` 等不可见内容，保留 `<title>`，块级标签转换
+  为换行，解码实体并折叠空白；不做可读性评分或 DOM 重排。不引入
+  `golang.org/x/net/html`。
+- 结果 JSON 包含 `untrusted:true`、`url`、`final_url`、`status`、`title`、
+  `content_type`、`charset`、`charset_unsupported`、`truncated`、
+  `injection_warnings`（仅命中类别）与 `content`；内容超过
+  `max_chars` 时截断并标记。
+- 大结果沿用 registry 的 artifact/头尾预览机制；`web_extract` 自身不写
+  文件。
+- 不发送 Cookie/Authorization，不执行 JS，不下载非文本 body。
+
+错误码：`INVALID_URL`、`URL_REJECTED`、`FETCH_FAILED`、`HTTP_ERROR`、
+`UNSUPPORTED_CONTENT`、`RESPONSE_TOO_LARGE`、`TIMEOUT`。
+
+#### 31.4.3 `web_search`
+
+工具 schema：`{"query": string(1..500), "count": integer(1..10)?}`，
+`additionalProperties=false`；toolset `web`。
+
+- provider 抽象只实现 SearXNG 与 Brave；返回统一
+  `{title, url, snippet, source}`，仅保留 http/https URL，按 URL 去重，
+  数量截断到 `count`（默认 `web.search.max_results`）。
+- 查询经 URL 编码；SearXNG 使用实例根地址 + `/search`，Brave 使用
+  `X-Subscription-Token` 头。响应上限 2 MiB、无重定向、单请求超时来自
+  `web.search.timeout_seconds`。
+- provider 错误映射为 `SEARCH_UNAVAILABLE`、`SEARCH_RATE_LIMITED`、
+  `SEARCH_AUTH`、`SEARCH_INVALID_RESPONSE`；密钥、查询与响应原文不写
+  日志或错误。
+- 返回 `{untrusted:true, provider, query, results, truncated}`；未配置
+  provider 时工具不注册。
+
+#### 31.4.4 工具集与入口
+
+- 新工具 toolset 为 `web`；`readonly` 预设包含 Web 工具；`subagent` 与
+  `cron` 预设默认继承（不额外排除），`telegram`/`cli` 与 attach/ACP/
+  Web chat 共享同一 Runtime 工具快照。
+- `web.enabled=false` 时 Registry 中不存在这两个工具，prompt/tool schema
+  与 v1.4 字节一致。
+- Web 工具为只读网络工具，不触发审批；SSRF/域名策略、默认关闭与
+  `untrusted` 包装是控制边界。cron/subagent 继承时同样适用。
+
+#### 31.4.5 审计与隐私
+
+- `web_extract` 的工具事件 `args_preview` 与审计 `ArgsRedacted` 只记录
+  规范化 host + path，去掉 query/fragment；结果摘要只记录状态码、内容
+  长度与是否截断，不写正文。
+- `web_search` 的审计只记录 provider、结果数与状态，不写 query 或
+  snippet。
+- 日志不记录完整 URL 查询、响应 body、搜索密钥或 MCP HTTP header 值。
+- Web 内容按不可信数据处理：做注入扫描并只返回命中类别，不拼入 system
+  prompt，不自动写入记忆/技能。
+
+### 31.5 MCP Streamable HTTP（P1）
+
+#### 31.5.1 配置
+
+```yaml
+mcp:
+  servers:
+    docs:
+      enabled: true
+      transport: http          # 空/stdio | http
+      url: https://mcp.example.com/mcp
+      headers:
+        Authorization: 'Bearer ${MCP_TOKEN}'
+      timeout_seconds: 60
+      tools:
+        include: []
+        exclude: []
+```
+
+- `transport` 为空或 `stdio` 时保持现有 `command/args/env` 语义；
+  `http` 时 `url` 必填，禁止 `command/args/env`。未知 transport 拒绝。
+- `url` 必须 `https`；仅 loopback（`127.0.0.1`/`::1`/`localhost`）允许
+  `http`。拒绝 userinfo 与 fragment；不跟随 HTTP 重定向。
+- `headers` 最多 16 个，名称合法、值 ≤4 KiB；值中的 `${VAR}` 在配置加载
+  时解析；禁止 `Host`、`Content-Length`、`Connection`、
+  `Transfer-Encoding` 与 `Mcp-Session-Id`（由客户端管理）。header 值
+  永不写日志。
+- 既有 `timeout_seconds`（默认 60s）继续约束单次请求。
+
+#### 31.5.2 传输与生命周期
+
+- HTTP transport 使用 Streamable HTTP：POST JSON-RPC 到单端点，
+  `Content-Type: application/json`，`Accept: application/json,
+  text/event-stream`；响应可以是 JSON 或 SSE（逐 `data:` 解析，忽略
+  `event:` 与通知）。
+- 初始化协议版本为 `2025-06-18`（Streamable HTTP）；服务端返回的版本
+  被接受并记录；stdio 继续使用 `2024-11-05`。不实现 2024-11-05 的旧
+  HTTP+SSE 双端点 transport。
+- 首次 `initialize` 后发送 `notifications/initialized`；随后
+  `tools/list`（支持 cursor 分页）与 `tools/call`。服务端返回
+  `Mcp-Session-Id` 时后续请求携带；会话失效（404/400）时仅对
+  initialize/list 重新初始化一次，`tools/call` 返回错误由模型决定是否
+  重试，避免自动重放副作用。
+- 网络错误、5xx、429 按 250ms→30s 指数退避重连；单次工具调用不自动
+  重试。响应大小上限 8 MiB，与 stdio 帧上限一致。
+- 不发起 GET SSE，不接收服务端主动通知，不实现 `tools/list_changed` 热
+  刷新、resources/prompts/sampling/roots。
+
+#### 31.5.3 安全与兼容
+
+- HTTP MCP 服务器由用户显式配置，不是模型可控 URL；仍要求 TLS、禁用
+  重定向、限定 header，避免凭据被转发。
+- 现有审批、工具 include/exclude、结果截断、`mcp__<server>__<tool>`
+  命名与 toolset `mcp:<server>` 不变。
+- stdio 行为、进程环境白名单、崩溃重启与测试保持不变；HTTP 与 stdio
+  共享 Manager 生命周期与工具包装。
+
+### 31.6 数据、配置与 API 汇总
+
+| 项目 | v1.5 变化 |
+|---|---|
+| schema | 保持 v5 |
+| 表/列/索引 | 无新增 |
+| 配置 | 新增 `web.*`；`mcp.servers.<name>` 增加 `transport/url/headers` |
+| 工具 | 新增 `web_extract`（`web`）、`web_search`（`web`） |
+| Toolset/预设 | 新增 `web`；`readonly` 包含 Web 工具 |
+| Local API | 无变化 |
+| CLI | 无新增命令；`config check` 校验新键 |
+| 审计 | Web 工具 URL/query 与 MCP header 脱敏规则扩展 |
+
+### 31.7 安全模型
+
+- Web 默认关闭；启用是显式 egress 授权。默认无搜索 provider 时
+  `web_search` 不存在。
+- NetGuard 基线始终执行；`security.ssrf_protection=false` 不能与
+  `web.enabled=true` 共存。域名 allow/deny、DNS 固定、逐跳重定向校验、
+  响应大小/超时构成主要边界。
+- Web 工具不携带用户凭据；搜索密钥只从 `.env`/进程环境读取。网页内容
+  视为不可信数据，注入扫描结果只作为提示，不改变 system prompt。
+- 残余风险：模型可把数据放入公开 URL 的 query/path 造成外带；用户应
+  使用 `web.allowed_domains` 收紧，审计只记录 host/path。该风险写入
+  limitations。
+- MCP HTTP header 值可能是凭据；只从 `.env`/配置引用解析，不写日志、
+  不随重定向转发；非 loopback 必须 TLS。
+- cron/subagent 继承 Web 工具时不进入审批前端；其边界与交互入口相同，
+  仅受配置与 NetGuard 约束。
+
+### 31.8 验收标准
+
+1. `web.enabled=false` 时 Registry 无 `web_extract`/`web_search`，不读取
+   搜索密钥，不产生网络请求；tool schema/prompt 与 v1.4 一致。
+2. NetGuard 拒绝 loopback/私网/link-local/multicast/unspecified/
+   metadata/IPv4-mapped IPv6/十进制 IP，拒绝 DNS rebinding、userinfo、
+   非 http(s)、超长 URL、超过 5 跳重定向与超大/超时响应。
+3. `web_extract` 正确处理 HTML、纯文本、JSON/XML、gzip、UTF-8/ASCII/
+   Latin-1、标题、正文、实体、脚本样式剔除、截断、artifact 与
+   `untrusted`；不支持 content-type 返回结构化错误。
+4. `web_search` 在 SearXNG/Brave fake 下返回归一化结果；未配置 provider
+   时工具不可用；429/5xx/畸形响应/超时映射为稳定错误；密钥不泄漏。
+5. `web.allowed_domains`/`denied_domains` 与重定向后的 host 策略生效；
+   deny 优先。
+6. MCP HTTP 可完成 initialize/list/call；`Mcp-Session-Id`、JSON/SSE
+   响应、会话失效重初始化、断线退避与 header 脱敏符合 §31.5；stdio
+   回归通过。
+7. Web 工具审计只含 host/path、状态与计数，不含 query、正文或 snippet；
+   日志/错误无密钥。
+8. 零迁移：schema 仍 v5；v1.4 二进制对 v1.5 profile 的 `doctor`/
+   `session search`/`backup` 通过；回滚前删除新配置键后可启动 v1.4。
+9. 回归：CLI/attach/Telegram/Webhook/cron/subagent/ACP/Web chat 不回归；
+   `make check`、未缓存全量 `-race`、`make m9-gate`、15s soak、安全语料
+   与 Markdown 检查通过；无已知 P0。
+10. 文档明确默认关闭、egress/隐私边界、SSRF 限制、搜索 provider 配置、
+    MCP HTTP 配置与回滚步骤，不宣称未实现能力。
+
+### 31.9 非目标
+
+- 浏览器自动化、JS 渲染、Cookie/登录态、文件下载、PDF/OCR、图像/音频
+  处理、网页截图。
+- Google/DuckDuckGo 等 HTML 抓取式搜索；仅 SearXNG/Brave provider。
+- 向量数据库、embedding 检索、网页缓存或站点爬虫。
+- MCP 2024-11-05 旧 HTTP+SSE transport、MCP resources/prompts/
+  sampling/roots、`tools/list_changed` 热刷新、MCP OAuth、MCP server 模式。
+- 新消息平台、新模型 Provider、多模态输入输出。
+- 新数据库表/列/索引或迁移。
+- `security.ssrf_protection` 的关闭开关；Web 工具必须经过 NetGuard。
+
+### 31.10 决策记录
+
+1. **默认关闭**：Web 是显式 egress 授权；未启用时零网络、零工具、零
+   密钥读取。
+2. **NetGuard 不可关闭**：基线写在代码中；`ssrf_protection=false` 与
+   `web.enabled=true` 组合被拒绝。
+3. **不引入 HTML 依赖**：使用标准库有界提取器，接受无 readability 评分
+   的取舍，避免新增第三方依赖。
+4. **搜索 provider 先做两个**：SearXNG 保持自托管/本地优先，Brave 提供
+   托管搜索；其余 provider 后续追加。
+5. **Web 工具不审批**：只读网络工具不打断每次调用；以默认关闭、域名
+   策略、NetGuard 与审计控制，残余外带风险写入 limitations。
+6. **MCP HTTP 协议分离**：stdio 继续 `2024-11-05`，Streamable HTTP 使用
+   `2025-06-18`；接受服务端返回版本，不实现旧 HTTP+SSE。
+7. **HTTP MCP 只允许 TLS**：loopback 例外；header 从环境解析且不写
+   日志，不跟随重定向。
+8. **工具调用不自动重试**：仅连接/初始化退避重连；`tools/call` 失败交
+   由模型决定，避免副作用重放。
+9. **零迁移**：不新增表/列；配置键为加法，回滚需删除新键并写入文档。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

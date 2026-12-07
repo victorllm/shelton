@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
@@ -21,8 +22,10 @@ import (
 )
 
 const (
-	// ProtocolVersion is the MCP revision this client implements.
+	// ProtocolVersion is the MCP revision used by stdio transport.
 	ProtocolVersion = "2024-11-05"
+	// HTTPProtocolVersion is the Streamable HTTP MCP revision.
+	HTTPProtocolVersion = "2025-06-18"
 
 	defaultTimeout      = 60 * time.Second
 	defaultMaxFrame     = 8 << 20
@@ -34,9 +37,16 @@ const (
 	shutdownWait        = 2 * time.Second
 )
 
-// ClientOptions configures one stdio MCP server connection.
+// ClientOptions configures one MCP server connection.
 type ClientOptions struct {
-	Name    string
+	Name string
+	// Transport is "stdio" (default) or "http".
+	Transport string
+	// URL is the Streamable HTTP endpoint when Transport is "http".
+	URL string
+	// Headers are sent on every HTTP request. Values may come from resolved
+	// environment references and are never logged.
+	Headers http.Header
 	Command string
 	Args    []string
 	// Env is the explicit environment allowlist. The child never inherits
@@ -115,7 +125,9 @@ type ToolCallResult struct {
 // multiplexed by JSON-RPC id; a crashed process is restarted on the next call
 // after an exponential backoff.
 type Client struct {
-	options ClientOptions
+	options   ClientOptions
+	transport string
+	http      *httpState
 
 	startMu   sync.Mutex
 	mu        sync.Mutex
@@ -135,24 +147,42 @@ func NewClient(options ClientOptions) (*Client, error) {
 	if !serverNamePattern.MatchString(options.Name) {
 		return nil, fmt.Errorf("mcp: server name %q must match %s", options.Name, serverNamePattern.String())
 	}
-	if options.Command == "" {
-		return nil, fmt.Errorf("mcp: server %q command is empty", options.Name)
+	transport := strings.ToLower(strings.TrimSpace(options.Transport))
+	if transport == "" {
+		transport = "stdio"
 	}
-	if strings.ContainsRune(options.Command, '\x00') {
-		return nil, fmt.Errorf("mcp: server %q command contains NUL", options.Name)
-	}
-	if options.LookupEnv == nil {
-		return nil, fmt.Errorf("mcp: server %q has no environment lookup", options.Name)
-	}
-	if len(options.Args) > 128 {
-		return nil, fmt.Errorf("mcp: server %q has too many arguments", options.Name)
-	}
-	for _, arg := range options.Args {
-		if strings.ContainsRune(arg, '\x00') {
-			return nil, fmt.Errorf("mcp: server %q argument contains NUL", options.Name)
+	switch transport {
+	case "stdio":
+		if options.Command == "" {
+			return nil, fmt.Errorf("mcp: server %q command is empty", options.Name)
 		}
+		if strings.ContainsRune(options.Command, '\x00') {
+			return nil, fmt.Errorf("mcp: server %q command contains NUL", options.Name)
+		}
+		if options.LookupEnv == nil {
+			return nil, fmt.Errorf("mcp: server %q has no environment lookup", options.Name)
+		}
+		if len(options.Args) > 128 {
+			return nil, fmt.Errorf("mcp: server %q has too many arguments", options.Name)
+		}
+		for _, arg := range options.Args {
+			if strings.ContainsRune(arg, '\x00') {
+				return nil, fmt.Errorf("mcp: server %q argument contains NUL", options.Name)
+			}
+		}
+		return &Client{options: options, transport: "stdio"}, nil
+	case "http":
+		if options.Command != "" || len(options.Args) > 0 || len(options.Env) > 0 {
+			return nil, fmt.Errorf("mcp: server %q http transport does not accept command/args/env", options.Name)
+		}
+		state, err := newHTTPState(options)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: server %q: %w", options.Name, err)
+		}
+		return &Client{options: options, transport: "http", http: state}, nil
+	default:
+		return nil, fmt.Errorf("mcp: server %q has unsupported transport %q", options.Name, options.Transport)
 	}
-	return &Client{options: options}, nil
 }
 
 // Name returns the configured server name.
@@ -263,12 +293,18 @@ func (c *Client) Close() error {
 	if p != nil {
 		p.shutdown(unavailableError("MCP client closed", nil))
 	}
+	if c.http != nil {
+		c.http.close()
+	}
 	return nil
 }
 
 func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("mcp: context is nil")
+	}
+	if c.transport == "http" {
+		return c.requestHTTP(ctx, method, params)
 	}
 	p, err := c.ensureProcess(ctx)
 	if err != nil {

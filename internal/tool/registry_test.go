@@ -410,6 +410,35 @@ func TestSubagentExcludedToolsIsACopy(t *testing.T) {
 	}
 }
 
+type auditFakeTool struct {
+	*fakeTool
+}
+
+func (*auditFakeTool) AuditArguments(json.RawMessage) string { return `{"safe":"args"}` }
+
+func (*auditFakeTool) AuditResultSummary(tool.Result) string { return `{"safe":"result"}` }
+
+func TestSetAuditSanitizers(t *testing.T) {
+	registry := newRegistry(tool.Options{})
+	registerAll(t, registry, &auditFakeTool{fakeTool: newFakeTool("audited", "test")})
+	set, err := registry.Freeze(context.Background(), "cli")
+	if err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
+	if got := set.AuditArguments("audited", json.RawMessage(`{"secret":"value"}`)); got != `{"safe":"args"}` {
+		t.Fatalf("AuditArguments = %q", got)
+	}
+	if got := set.AuditResultSummary("audited", tool.Result{Content: "secret"}); got != `{"safe":"result"}` {
+		t.Fatalf("AuditResultSummary = %q", got)
+	}
+	if got := set.AuditArguments("missing", nil); got != "" {
+		t.Fatalf("missing AuditArguments = %q, want empty", got)
+	}
+	if got := (&tool.Set{}).AuditArguments("audited", nil); got != "" {
+		t.Fatalf("zero Set AuditArguments = %q, want empty", got)
+	}
+}
+
 func assertErrorCode(t *testing.T, result tool.Result, want tool.ErrorCode) {
 	t.Helper()
 	var body struct {

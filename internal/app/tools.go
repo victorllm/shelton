@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/security"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/tool"
 	cronjobtools "shelton/internal/tool/builtin/cronjob"
@@ -23,6 +25,8 @@ import (
 	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
 	skilltools "shelton/internal/tool/builtin/skills"
 	terminaltools "shelton/internal/tool/builtin/terminal"
+	webtools "shelton/internal/tool/builtin/web"
+	"shelton/internal/websearch"
 )
 
 // chatTools owns the tool registry and the host resources it needs. The
@@ -35,6 +39,7 @@ type chatTools struct {
 	environment  env.Environment
 	mcp          *mcpclient.Manager
 	ownsMCP      bool
+	netGuard     *security.NetGuard
 	logger       *slog.Logger
 	availability skillstore.Availability
 }
@@ -80,6 +85,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	}
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var mcpManager *mcpclient.Manager
+	var netGuard *security.NetGuard
 	ownsMCP := !toolsConfig.sharedMCP
 	ok := false
 	defer func() {
@@ -88,6 +94,9 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		}
 		if mcpManager != nil && ownsMCP {
 			mcpManager.Close()
+		}
+		if netGuard != nil {
+			netGuard.Close()
 		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -146,6 +155,57 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 			return nil, model.WrapError(model.CodeInternal, "app.tools.mcp", err)
 		}
 	}
+	if cfg.Web.Enabled {
+		userAgent := "Shelton/1.5"
+		if trimmed := strings.TrimSpace(version); trimmed != "" {
+			userAgent = "Shelton/" + trimmed
+		}
+		netGuard, err = security.NewNetGuard(security.NetGuardConfig{
+			Timeout:        time.Duration(cfg.Web.TimeoutSeconds) * time.Second,
+			MaxBytes:       cfg.Web.MaxBytes,
+			AllowedDomains: cfg.Web.AllowedDomains,
+			DeniedDomains:  cfg.Web.DeniedDomains,
+			UserAgent:      userAgent,
+		})
+		if err != nil {
+			return nil, model.WrapError(model.CodeInvalidInput, "app.tools.web", err)
+		}
+		if err := webtools.Register(registry, webtools.Options{
+			Fetcher:  netGuard,
+			MaxChars: cfg.Web.MaxChars,
+		}); err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.tools.web", err)
+		}
+		provider := strings.TrimSpace(cfg.Web.Search.Provider)
+		if provider != "" {
+			apiKey := ""
+			envName := strings.TrimSpace(cfg.Web.Search.APIKeyEnv)
+			if envName != "" {
+				apiKey = strings.TrimSpace(profileEnv[envName])
+			}
+			if strings.EqualFold(provider, string(websearch.ProviderBrave)) && apiKey == "" {
+				return nil, model.NewError(model.CodeInvalidInput, "app.tools.web",
+					fmt.Sprintf("web.search.api_key_env %s is not set", envName))
+			}
+			searcher, searchErr := websearch.New(websearch.Options{
+				Provider:   provider,
+				BaseURL:    cfg.Web.Search.BaseURL,
+				APIKey:     apiKey,
+				Timeout:    time.Duration(cfg.Web.Search.TimeoutSeconds) * time.Second,
+				MaxResults: cfg.Web.Search.MaxResults,
+				UserAgent:  userAgent,
+			})
+			if searchErr != nil {
+				return nil, model.WrapError(model.CodeInvalidInput, "app.tools.web.search", searchErr)
+			}
+			if err := webtools.RegisterSearch(registry, webtools.SearchOptions{
+				Searcher:   searcher,
+				MaxResults: cfg.Web.Search.MaxResults,
+			}); err != nil {
+				return nil, model.WrapError(model.CodeInternal, "app.tools.web.search", err)
+			}
+		}
+	}
 
 	probe, err := registry.Freeze(ctx, "cli")
 	if err != nil {
@@ -175,6 +235,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		environment:  environment,
 		mcp:          mcpManager,
 		ownsMCP:      ownsMCP,
+		netGuard:     netGuard,
 		logger:       logger,
 		availability: availability,
 	}, nil
@@ -223,6 +284,9 @@ func (c *chatTools) Close() {
 	}
 	if c.mcp != nil && c.ownsMCP {
 		c.mcp.Close()
+	}
+	if c.netGuard != nil {
+		c.netGuard.Close()
 	}
 	if c.processes != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

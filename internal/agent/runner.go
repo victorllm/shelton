@@ -1448,7 +1448,7 @@ func (r *Runner) executeToolCalls(ctx context.Context, session model.Session, tu
 func (r *Runner) executeToolCall(ctx context.Context, session model.Session, turnID string, call model.ToolCall) model.ToolResult {
 	startedAt := time.Now()
 	r.emitToolEvent(ctx, model.EventToolStarted, session, turnID, call, "", "", map[string]string{
-		"args_preview": toolArgumentsPreview(call.Arguments),
+		"args_preview": r.toolArgumentsPreview(call),
 	})
 
 	var result model.ToolResult
@@ -1562,8 +1562,8 @@ func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, tur
 		TurnID:        turnID,
 		ToolCallID:    call.ID,
 		ToolName:      call.Name,
-		ArgsRedacted:  toolArgumentsPreview(call.Arguments),
-		ResultSummary: toolResultAuditSummary(result),
+		ArgsRedacted:  r.toolArgumentsPreview(call),
+		ResultSummary: r.toolResultAuditSummary(result),
 		Status:        status,
 		DurationMS:    time.Since(startedAt).Milliseconds(),
 		CreatedAt:     startedAt.UTC(),
@@ -1581,6 +1581,15 @@ func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, tur
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolAuditTimeout)
 	defer cancel()
 	r.toolAudit.RecordTool(auditCtx, record)
+}
+
+func (r *Runner) toolResultAuditSummary(result model.ToolResult) string {
+	if r.tools != nil {
+		if sanitized := strings.TrimSpace(r.tools.AuditResultSummary(result.Name, result)); sanitized != "" {
+			return boundToolArgumentsPreview(sanitized)
+		}
+	}
+	return toolResultAuditSummary(result)
 }
 
 func toolResultAuditSummary(result model.ToolResult) string {
@@ -1614,8 +1623,21 @@ func (r *Runner) emitToolEvent(ctx context.Context, eventType model.EventType, s
 	r.emitEvent(ctx, event)
 }
 
+func (r *Runner) toolArgumentsPreview(call model.ToolCall) string {
+	if r.tools != nil {
+		if sanitized := strings.TrimSpace(r.tools.AuditArguments(call.Name, call.Arguments)); sanitized != "" {
+			return boundToolArgumentsPreview(sanitized)
+		}
+	}
+	return toolArgumentsPreview(call.Arguments)
+}
+
 func toolArgumentsPreview(raw json.RawMessage) string {
-	preview := strings.TrimSpace(observability.RedactString(string(raw)))
+	return boundToolArgumentsPreview(string(raw))
+}
+
+func boundToolArgumentsPreview(value string) string {
+	preview := strings.TrimSpace(observability.RedactString(value))
 	if utf8.RuneCountInString(preview) <= toolArgsPreviewRunes {
 		return preview
 	}

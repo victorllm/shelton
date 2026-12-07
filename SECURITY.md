@@ -42,6 +42,8 @@
 - 密钥进入日志、审计、prompt、记忆、Dashboard 或错误信息；
 - SQLite/备份/恢复路径穿越、归档成员校验绕过；
 - Skills Hub/MCP 导入的路径逃逸、凭据泄漏或未授权执行；
+- Web 抓取/搜索的 SSRF、DNS rebinding、重定向绕过、域名策略绕过或审计泄漏；
+- MCP Streamable HTTP 的 TLS/重定向/header 泄漏或会话处理缺陷；
 - Docker/SSH 后端的隔离或 host key 校验缺陷；
 - 发布归档、`install.sh` 校验和或签名验证绕过。
 
@@ -58,6 +60,9 @@
 - `approvals.mode: manual`；无审批前端时危险命令 fail-closed；硬黑名单不可
   关闭。
 - gateway 默认拒绝未知用户与未知群组；webhook 只应监听回环地址。
+- Web 工具默认关闭；启用后所有模型可控 URL 经过 SSRF/DNS rebinding/
+  重定向/大小/超时底线，且不能通过配置关闭基线。
+- MCP HTTP 非 loopback 必须 HTTPS、不跟随重定向，header 值不写日志。
 - 文件工具限制在 workspace，解析符号链接并拒绝受保护路径。
 - Docker 默认 `--network=none`、只读根、`cap-drop=ALL`、
   `no-new-privileges`。

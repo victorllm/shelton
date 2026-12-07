@@ -2,12 +2,13 @@
 
 > 本页对应当前代码（M8-00..M8-06 已完成，v1.4.0 已发布，tag `v1.4.0` →
 > `81da482`，Release run `47654673255`；v1.3.0 已发布，tag `v1.3.0` →
-> `da46091`，Release run `47622668098`）。v1.2.0 的 Windows
-> 归档存在 SQLite URI 启动缺陷，已由 v1.2.1 修复；v1.2.2 加入 ACP
-> per-session workspace 与 `session/load`。v1.3 加入预算硬保护、会话
-> 生命周期 CLI、指标、保留治理与 attach 命令对齐；v1.4 加入只读在线检索、
-> 统一命令面、在线安全删除、gateway 事件 SSE 与自动会话标题；真实平台与
-> 长稳人工门禁仍未执行。
+> `da46091`，Release run `47622668098`）。v1.5/M9 已完成：新增默认关闭的
+> `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
+> v1.5.0 开发完成，待发布；真实公网/平台与 72h soak 待人工验收。v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由
+> v1.2.1 修复；v1.2.2 加入 ACP per-session workspace 与 `session/load`。
+> v1.3 加入预算硬保护、会话生命周期 CLI、指标、保留治理与 attach 命令对齐；
+> v1.4 加入只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与
+> 自动会话标题；真实平台与长稳人工门禁仍未执行。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 
@@ -176,6 +177,40 @@
 - 保留宿主审批与硬黑名单；SSH 不是一次性沙箱。
 - 本机无 sshd 时真实集成测试未执行。
 
+### 4.3 Web 工具（v1.5）
+
+- 默认 `web.enabled=false`；启用是显式 egress 授权。关闭时不注册工具、不读
+  搜索密钥、不发起网络请求。
+- 不执行 JavaScript、不登录、不带 Cookie、不下载文件、不处理 PDF/OCR/
+  图片/音频；动态页面可能只得到很少正文。
+- `web_extract` 只接受 text-like 响应；其他 content-type 返回
+  `UNSUPPORTED_CONTENT`。
+- 搜索 provider 只支持 SearXNG 与 Brave；不抓取 Google/DuckDuckGo HTML。
+  Brave 需要 `search.api_key_env`，缺失时启动失败。
+- NetGuard 拒绝私网/metadata/DNS rebinding 等；但模型仍可能把数据放进公开
+  URL 的 query/path 造成外带，敏感环境应配置 `allowed_domains`。
+- Web 工具不触发审批；默认关闭、域名策略、NetGuard 与 `untrusted` 包装
+  是控制边界。
+- 审计只记录 host+path、状态与字符数，不记录 query/正文/snippet；错误与
+  日志不含密钥。
+- 自动化测试使用 loopback fake 搜索/MCP 服务并验证 SSRF 拒绝；真实公网抓取
+  属于发布前手工验收。
+
+### 4.4 MCP Streamable HTTP（v1.5）
+
+- `transport: http` 使用 Streamable HTTP；不实现 2024-11-05 的旧 HTTP+SSE
+  双端点 transport、GET SSE 或服务端主动通知。
+- 非 loopback 必须 HTTPS；loopback 允许 HTTP。拒绝 userinfo/fragment，
+  不跟随重定向。
+- 不支持 OAuth；认证只能通过配置 header（建议来自 `.env`），header 值不写
+  日志/错误。
+- `Mcp-Session-Id` 由客户端管理；会话失效只对 initialize/list 重试一次，
+  `tools/call` 不自动重放。
+- 协议版本 HTTP 为 `2025-06-18`，stdio 为 `2024-11-05`；server 返回其他
+  版本时记录日志后继续，未做版本相关分支。
+- 不实现 prompts/resources/sampling/roots、`tools/list_changed` 热刷新；
+  新增/删除工具需重启。
+
 ## 5. Gateway
 
 - 仅支持 Telegram 与 Webhook；没有 Slack/Discord/Matrix/邮件等 adapter。
@@ -273,10 +308,13 @@
 
 ## 7. MCP
 
-- 只支持 stdio；Streamable HTTP/SSE、resources、prompts、sampling、roots、
-  `tools/list_changed` 热刷新未实现。
+- 支持 stdio 与 Streamable HTTP；旧 HTTP+SSE、GET SSE、resources、prompts、
+  sampling、roots、`tools/list_changed` 热刷新未实现。
 - 只导入 tools 能力。
-- 协议版本固定 `2024-11-05`；server 返回其他版本只记日志。
+- stdio 协议版本固定 `2024-11-05`；HTTP 使用 `2025-06-18`；server 返回其他
+  版本只记日志。
+- HTTP 不支持 OAuth；认证只能通过配置 header。`tools/call` 不自动重试会话
+  失效。
 - 新增/删除工具需重启。
 - 环境隔离只传安全基线 + 显式 `env` + `PWD`，不是沙箱。
 - MCP server 是任意可执行程序，必须保证来源可信。
@@ -370,6 +408,9 @@
 - v1.2 零迁移（schema 仍 v5），`TestM6VersionInterop` 已验证 v1.1 二进制可读
   v1.2 profile；但 v1.1 使用严格 YAML 解码，应用回滚前必须移除 v1.2 专属键
   `server.session_cache_size` / `server.session_idle_timeout_seconds`。
+- v1.5 零迁移（schema 仍 v5），但新增 `web.*` 与 `mcp.servers.<name>` 的
+  `transport/url/headers` 键；v1.4 二进制使用严格 YAML 解码，回滚前必须
+  删除这些键（或使用不含新键的配置）。v1.5 数据本身可被 v1.4 读取。
 - v1.2.0 的 windows/amd64 归档无法打开 SQLite（`invalid uri authority: C:`）；
   v1.2.1 已修复。Release workflow 现在以 `windows-latest` 的
   `TestReleaseSmoke` 作为 `publish` 与 `docker` 的前置门禁。

@@ -92,6 +92,9 @@ make m7-gate
 # M8/v1.4 集成门禁：在线检索/命令面/在线删除/SSE/标题 + v1.3 互开
 make m8-gate
 
+# M9/v1.5 集成门禁：Web 搜索/SSRF/MCP HTTP/审计 + v1.4 互开
+make m9-gate
+
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 
@@ -347,6 +350,24 @@ Gateway 事件 SSE 验证匿名 401、回放、REST 游标续接、实时跟随�
 复核消息可见；无 tag 时明确 SKIPPED。详见
 [v1.4-release-checklist.md](./v1.4-release-checklist.md)。
 
+### 3.15 M9 集成门禁与零迁移
+
+```bash
+make m9-gate
+# 只跑 demo：
+go test ./cmd/shelton -run '^TestM9GateDemo$' -count=1 -v -timeout 10m
+```
+
+`TestM9GateDemo` 用真实二进制、脚本化 provider、loopback SearXNG 兼容端点
+与 Streamable HTTP MCP server 跑完一个 `chat -q` turn：provider 依次请求
+`web_search`、`mcp__remote__ping`、`web_extract`（metadata URL）与最终回答；
+断言工具定义包含三者、搜索结果与 MCP 结果进入下一轮、`web_extract` 返回
+`URL_REJECTED`、JSONL 审计含 `tool.call` 但不含搜索 query、URL token、页面
+标题或 MCP header 密钥，`doctor` 报告 schema 5。`TestM9VersionInterop` 用
+`v1.4.0` 二进制在删除 `web`/MCP transport 键的配置下执行 `doctor`、
+`session search` 与 `backup`，再由 v1.5 `restore`。无 `v1.4.0` tag 时
+`make m9-gate` 明确 SKIPPED；真实公网抓取不在自动化范围内。
+
 ## 4. 真实依赖验收
 
 以下测试默认 skip，需要显式环境变量或外部服务：
@@ -361,6 +382,7 @@ Gateway 事件 SSE 验证匿名 401、回放、REST 游标续接、实时跟随�
 | M6/v1.2 集成门禁 | `make m6-gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
 | M7/v1.3 集成门禁 | `make m7-gate`；v1.2.2 互开子项需要本地 `v1.2.2` tag，否则 SKIPPED |
 | M8/v1.4 集成门禁 | `make m8-gate`；v1.3 互开子项需要本地 `v1.3.0` tag，否则 SKIPPED |
+| M9/v1.5 集成门禁 | `make m9-gate`；v1.4 互开子项需要本地 `v1.4.0` tag，否则 SKIPPED；真实公网抓取仍需手工 |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |

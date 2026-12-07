@@ -35,6 +35,7 @@ type Config struct {
 	Cron       CronConfig       `yaml:"cron"`
 	Delegation DelegationConfig `yaml:"delegation"`
 	MCP        MCPConfig        `yaml:"mcp"`
+	Web        WebConfig        `yaml:"web"`
 	Security   SecurityConfig   `yaml:"security"`
 	Logging    LoggingConfig    `yaml:"logging"`
 }
@@ -334,9 +335,16 @@ type MCPConfig struct {
 
 // MCPServerConfig describes one MCP server.
 type MCPServerConfig struct {
-	Enabled bool     `yaml:"enabled"`
-	Command string   `yaml:"command"`
-	Args    []string `yaml:"args,omitempty"`
+	Enabled bool `yaml:"enabled"`
+	// Transport is "stdio" (default) or "http" (Streamable HTTP).
+	Transport string `yaml:"transport,omitempty"`
+	// URL is the Streamable HTTP endpoint for transport=http.
+	URL string `yaml:"url,omitempty"`
+	// Headers are sent on every HTTP request. Values may reference ${VAR};
+	// config loading resolves those references before YAML.
+	Headers map[string]string `yaml:"headers,omitempty"`
+	Command string            `yaml:"command"`
+	Args    []string          `yaml:"args,omitempty"`
 	// Env is an explicit allowlist of variables passed to the server. The
 	// process does not inherit the rest of Shelton's environment. Values may
 	// reference ${VAR}; config loading resolves those references before YAML.
@@ -350,6 +358,32 @@ type MCPServerConfig struct {
 type MCPToolFilter struct {
 	Include []string `yaml:"include,omitempty"`
 	Exclude []string `yaml:"exclude,omitempty"`
+}
+
+// WebConfig controls the optional Web tools. Web is disabled by default; when
+// enabled, every model-controlled URL still passes through the SSRF baseline.
+type WebConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// TimeoutSeconds bounds one web request including redirects and reads.
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+	// MaxBytes bounds the response body size.
+	MaxBytes int64 `yaml:"max_bytes"`
+	// MaxChars is the default web_extract truncation limit.
+	MaxChars int `yaml:"max_chars"`
+	// AllowedDomains, when non-empty, restricts web_extract targets to exact
+	// hosts or their subdomains. DeniedDomains always wins.
+	AllowedDomains []string        `yaml:"allowed_domains,omitempty"`
+	DeniedDomains  []string        `yaml:"denied_domains,omitempty"`
+	Search         WebSearchConfig `yaml:"search"`
+}
+
+// WebSearchConfig configures the web_search provider.
+type WebSearchConfig struct {
+	Provider       string `yaml:"provider"`
+	BaseURL        string `yaml:"base_url,omitempty"`
+	APIKeyEnv      string `yaml:"api_key_env,omitempty"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	MaxResults     int    `yaml:"max_results"`
 }
 
 // SecurityConfig controls content, network and secret protections.
@@ -475,6 +509,15 @@ func Defaults(paths Paths) Config {
 			MaxSpawnDepth:         1,
 		},
 		MCP: MCPConfig{Servers: map[string]MCPServerConfig{}},
+		Web: WebConfig{
+			TimeoutSeconds: 20,
+			MaxBytes:       2 << 20,
+			MaxChars:       20000,
+			Search: WebSearchConfig{
+				TimeoutSeconds: 10,
+				MaxResults:     5,
+			},
+		},
 		Security: SecurityConfig{
 			ScanContextFiles: true,
 			ScanSkills:       true,

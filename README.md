@@ -10,9 +10,11 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M8 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
+当前状态：**M0–M9 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
 （2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
-`da46091`，Release run `47622668098`）。
+`da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
+`web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
+v1.5.0 开发完成，待发布（真实公网/平台与 72h soak 留发布日验收）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -50,7 +52,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | 能力 | 说明 |
 |---|---|
 | 对话 | `shelton chat` 流式输出、SQLite 持久化、`--resume`、上下文压缩、v1.4 自动会话标题 |
-| 工具 | `terminal`、`process`、文件读写/补丁/搜索、`memory`、技能、`session_search`、`cronjob`、`delegate_task` |
+| 工具 | `terminal`、`process`、文件读写/补丁/搜索、`memory`、技能、`session_search`、`cronjob`、`delegate_task`；v1.5 可选 `web_extract`/`web_search`（默认关闭） |
 | 记忆 | `MEMORY.md`/`USER.md`，按 rune 限额、`§` 条目、注入/凭据扫描、会话冻结 |
 | 技能 | `SKILL.md` 发现/索引/正文加载、Hub 导入、bundles、只读外部目录 |
 | 常驻 | `shelton serve` + `attach`，本地 HTTP API + SSE，单 profile 锁 |
@@ -58,7 +60,7 @@ Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门
 | Dashboard | 只读会话/记忆/技能/cron/配置/日志/用量/健康；cron 操作需确认；Chat 面板经 Local API 对话 |
 | Gateway | Telegram 长轮询、Webhook HMAC；配对、allowlist、默认拒绝；v1.1 持久 inbox/outbox 控制面 |
 | 自动化 | cron（五段/`every`/`at`）、脚本任务、子 Agent worker pool |
-| MCP | stdio server tools，`mcp__<server>__<tool>`，env 白名单与审批 |
+| MCP | stdio 与 Streamable HTTP server tools，`mcp__<server>__<tool>`，env/header 白名单与审批 |
 | 执行环境 | local / Docker（只读根、cap-drop、无网络）/ SSH（严格 host key） |
 | 观测 | usage/成本、每日 JSONL 审计、`/healthz`、Prometheus `/local/metrics`、`doctor`（含容量报告）、gateway 事件游标与 SSE 跟随、soak |
 | 数据保护 | artifact/审计/cron run 保留期清理、Checkpoint/rollback、`backup`/`restore`、发布归档 + SHA256 |
@@ -360,6 +362,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/configuration.md](./docs/configuration.md) | 全部配置节、默认值、环境变量、常见错误 |
 | [docs/providers.md](./docs/providers.md) | 模型解析、端点、密钥池、fallback、定价 |
 | [docs/tools.md](./docs/tools.md) | 工具参数、工具集/预设、审批、执行环境、MCP |
+| [docs/web.md](./docs/web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
 | [docs/memory.md](./docs/memory.md) | 记忆格式、工具、冻结、容量、Curator |
 | [docs/skills.md](./docs/skills.md) | 技能格式、发现、调用、Hub、bundles |
 | [docs/automation.md](./docs/automation.md) | cron 与子 Agent |
@@ -385,7 +388,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m3-checkpoint.md](./docs/m3-checkpoint.md) | 快照、回滚、配额、排除 |
 | [docs/m3-curator.md](./docs/m3-curator.md) | 记忆/技能建议与回滚 |
 | [docs/m2-session-search.md](./docs/m2-session-search.md) | 检索语法、过滤、游标 |
-| [docs/m2-mcp.md](./docs/m2-mcp.md) | MCP 配置、env、审批、限制 |
+| [docs/m2-mcp.md](./docs/m2-mcp.md) | MCP 配置（stdio/Streamable HTTP）、env/header、审批、限制 |
 | [docs/m3-docker-backend.md](./docs/m3-docker-backend.md) | Docker 加固与限制 |
 | [docs/m3-ssh-backend.md](./docs/m3-ssh-backend.md) | SSH 配置与错误分类 |
 | [docs/m3-anthropic-adapter.md](./docs/m3-anthropic-adapter.md) | Anthropic 重放、缓存断点 |
@@ -397,6 +400,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.5.md](./docs/release-notes-v1.5.md) | v1.5.0 草案：Web 工具、NetGuard、MCP Streamable HTTP（未发布） |
 | [docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
@@ -406,6 +410,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤（未发布） |
 | [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
@@ -499,8 +504,11 @@ Telegram/SSH/用户目录。更多见 [docs/testing.md](./docs/testing.md) 与
   目录须在白名单内），cron/subagent/standalone chat 仍用默认 workspace；
   `session/load` 历史重放有界（最近 100 条、每条 ≤4 KiB），无 ACP MCP 与
   client 文件/终端能力；Web chat 仅纯文本、单 session key。
-- 没有 Web/browser 工具、向量数据库、远程 MCP；`/local/metrics` 是聚合
-  快照，无 histogram、无按 session/model 维度，计数器重启后清零。
+- Web 工具默认关闭；启用后只做静态文本抓取/搜索，不执行 JS、不登录、不带
+  Cookie、不下载文件，搜索 provider 仅 SearXNG/Brave。MCP 支持 stdio 与
+  Streamable HTTP，但不支持旧 HTTP+SSE、OAuth、resources/prompts 或热刷新。
+  没有向量数据库；`/local/metrics` 是聚合快照，无 histogram、无按
+  session/model 维度，计数器重启后清零。
 - Telegram/Webhook 之外的平台、语音发送、消息编辑、轮次间后台压缩未实现。
 - 预算按模型调用边界硬停止；正在生成的单次回答会完成，未配置 `model.pricing`
   的模型成本无法累计（token 上限仍生效）。

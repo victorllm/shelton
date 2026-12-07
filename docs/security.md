@@ -159,6 +159,37 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
   内容自报的类型；本地、ACP、Web chat 与外部私聊允许这些命令。
 - legacy Router 路径不受 v1.4 策略影响；控制面关闭时回到旧行为。
 
+### 6.5 Web 与 MCP HTTP
+
+**Web 工具（v1.5）**
+
+- `web.enabled` 默认 `false`；关闭时不注册工具、不读取搜索密钥、不发起
+  网络请求。
+- 所有模型可控 URL 经过 NetGuard：仅 http/https，拒绝 userinfo、非 ASCII
+  host、loopback/private/link-local/multicast/unspecified/metadata/
+  IPv4-mapped/CGNAT/6to4/NAT64/文档网段；DNS 解析后固定公网 IP 拨号，
+  防止 rebinding；重定向逐跳重校验（≤5）；响应大小与总/连接/头超时有界；
+  禁用环境代理。
+- `allowed_domains`/`denied_domains` 可追加域名策略；deny 优先。Web 工具
+  不发送 Cookie/Authorization，不执行 JS，不下载文件。
+- `web.enabled=true` 与 `security.ssrf_protection=false` 不能共存，配置
+  校验直接拒绝；NetGuard 基线没有关闭开关。
+- 搜索密钥只从 `.env`/进程环境读取，错误只报环境变量名；Web 审计只记录
+  host+path、状态与字符数，不写 query、正文或 snippet。
+- 残余风险：模型仍可能把数据放入公开 URL 的 query/path 造成外带；敏感
+  环境应使用 `allowed_domains`。Web 内容按不可信数据处理并做注入扫描。
+
+**MCP Streamable HTTP（v1.5）**
+
+- HTTP 端点必须 `https`；仅 loopback 允许 `http`。拒绝 userinfo、fragment，
+  不跟随重定向。
+- 配置 header 最多 16 个、值 ≤4 KiB；`Host`/`Content-Length`/`Content-Type`/
+  `Accept`/`Connection`/`Mcp-Session-Id` 等由客户端管理。header 值不写日志
+  或错误。
+- `Mcp-Session-Id` 由客户端管理；会话失效只对 initialize/list 重试一次，
+  `tools/call` 不自动重放，避免副作用。
+- 所有 MCP 调用仍经过审批 Broker，结果按不可信数据包装。
+
 ## 7. 本地 API
 
 - Unix socket：目录 0700、socket 0600；

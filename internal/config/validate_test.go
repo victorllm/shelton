@@ -77,6 +77,131 @@ func TestValidateSSHBackend(t *testing.T) {
 	}
 }
 
+func TestValidateWebDefaults(t *testing.T) {
+	cfg := validConfig(t)
+	if cfg.Web.Enabled {
+		t.Fatal("web.enabled should default to false")
+	}
+	if cfg.Web.TimeoutSeconds != 20 || cfg.Web.MaxBytes != 2<<20 || cfg.Web.MaxChars != 20000 {
+		t.Fatalf("web defaults = %+v", cfg.Web)
+	}
+	if cfg.Web.Search.TimeoutSeconds != 10 || cfg.Web.Search.MaxResults != 5 {
+		t.Fatalf("web search defaults = %+v", cfg.Web.Search)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidateWebEnabledRequiresSSRFProtection(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Web.Enabled = true
+	cfg.Security.SSRFProtection = false
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "web.enabled=true requires security.ssrf_protection=true") {
+		t.Fatalf("Validate error = %v, want SSRF requirement", err)
+	}
+}
+
+func TestValidateWebValues(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{"timeout", func(c *Config) { c.Web.TimeoutSeconds = 0 }, "web.timeout_seconds"},
+		{"max bytes", func(c *Config) { c.Web.MaxBytes = 1024 }, "web.max_bytes"},
+		{"max chars", func(c *Config) { c.Web.MaxChars = 10 }, "web.max_chars"},
+		{"allowed domain", func(c *Config) { c.Web.AllowedDomains = []string{"https://example.com"} }, "web.allowed_domains"},
+		{"denied domain", func(c *Config) { c.Web.DeniedDomains = []string{"*.example.com"} }, "web.denied_domains"},
+		{"provider", func(c *Config) { c.Web.Search.Provider = "google" }, "web.search.provider"},
+		{"search timeout", func(c *Config) { c.Web.Search.TimeoutSeconds = 0 }, "web.search.timeout_seconds"},
+		{"max results", func(c *Config) { c.Web.Search.MaxResults = 0 }, "web.search.max_results"},
+		{"searxng url", func(c *Config) { c.Web.Search.Provider = "searxng" }, "web.search.base_url"},
+		{"brave key", func(c *Config) { c.Web.Search.Provider = "brave" }, "web.search.api_key_env"},
+		{"bad env", func(c *Config) {
+			c.Web.Search.Provider = "brave"
+			c.Web.Search.APIKeyEnv = "bad-name"
+		}, "web.search.api_key_env"},
+		{"http remote", func(c *Config) {
+			c.Web.Search.Provider = "searxng"
+			c.Web.Search.BaseURL = "http://search.example.com"
+		}, "web.search.base_url"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			test.mutate(cfg)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateWebValidSearchProviders(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Web.Enabled = true
+	cfg.Web.Search.Provider = "searxng"
+	cfg.Web.Search.BaseURL = "http://127.0.0.1:8888"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("searxng loopback: %v", err)
+	}
+	cfg.Web.Search.Provider = "brave"
+	cfg.Web.Search.BaseURL = "https://api.search.brave.com/res/v1/web/search"
+	cfg.Web.Search.APIKeyEnv = "BRAVE_API_KEY"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("brave: %v", err)
+	}
+	cfg.Web.Search.BaseURL = "http://api.search.brave.com"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("brave over http should fail")
+	}
+}
+
+func TestValidateMCPHTTPTransport(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.MCP.Servers["remote"] = MCPServerConfig{
+		Enabled:   true,
+		Transport: "http",
+		URL:       "http://127.0.0.1:1234/mcp",
+		Headers:   map[string]string{"Authorization": "Bearer token"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidateMCPTransportErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		server MCPServerConfig
+		want   string
+	}{
+		{"http url", MCPServerConfig{Enabled: true, Transport: "http"}, "url must not be empty"},
+		{"http command", MCPServerConfig{Enabled: true, Transport: "http", URL: "http://127.0.0.1:1/mcp", Command: "npx"}, "does not accept command"},
+		{"stdio url", MCPServerConfig{Enabled: true, Command: "npx", URL: "https://example.com/mcp"}, "only valid with transport=http"},
+		{"unknown", MCPServerConfig{Enabled: true, Transport: "tcp"}, "must be stdio or http"},
+		{"remote http", MCPServerConfig{Enabled: true, Transport: "http", URL: "http://example.com/mcp"}, "must use https"},
+		{"userinfo", MCPServerConfig{Enabled: true, Transport: "http", URL: "https://user:pass@example.com/mcp"}, "without userinfo"},
+		{"fragment", MCPServerConfig{Enabled: true, Transport: "http", URL: "https://example.com/mcp#x"}, "without userinfo"},
+		{"forbidden header", MCPServerConfig{Enabled: true, Transport: "http", URL: "http://127.0.0.1:1/mcp", Headers: map[string]string{"Mcp-Session-Id": "x"}}, "managed by the client"},
+		{"bad header name", MCPServerConfig{Enabled: true, Transport: "http", URL: "http://127.0.0.1:1/mcp", Headers: map[string]string{"Bad Header": "x"}}, "invalid header name"},
+		{"header newline", MCPServerConfig{Enabled: true, Transport: "http", URL: "http://127.0.0.1:1/mcp", Headers: map[string]string{"Authorization": "x\r\ny"}}, "invalid value"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			cfg.MCP.Servers["remote"] = test.server
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestValidateControlPlaneLimits(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Gateway.ControlPlane.Limits = ControlPlaneLimits{

@@ -1,11 +1,12 @@
 # Shelton 文档
 
-> 适用版本：M0–M8，v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
+> 适用版本：M0–M9。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
 > Release run `47622668098`）；v1.4.0（M8）已发布（tag `v1.4.0` → `81da482`，
-> Release run `47654673255`；零迁移，schema 仍 v5）。
+> Release run `47654673255`；零迁移，schema 仍 v5）。v1.5/M9（联网与互操作）
+> 已完成、待发布：默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -22,6 +23,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 草案：Web 工具、NetGuard、MCP Streamable HTTP（未发布） |
 | [release-notes-v1.4.md](./release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [release-notes-v1.3.md](./release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [release-notes-v1.2.2.md](./release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
@@ -30,6 +32,7 @@
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤（未发布） |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 
@@ -38,6 +41,7 @@
 | 文档 | 内容 |
 |---|---|
 | [tools.md](./tools.md) | 内置工具、工具集、审批、执行后端、artifacts |
+| [web.md](./web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
 | [memory.md](./memory.md) | `MEMORY.md`/`USER.md`、格式、上限、冻结与 Curator |
 | [skills.md](./skills.md) | `SKILL.md`、发现、调用、管理、Hub、bundles |
 | [automation.md](./automation.md) | cron 定时任务与子 Agent 委派 |
@@ -51,7 +55,7 @@
 | [m3-checkpoint.md](./m3-checkpoint.md) | workspace 快照与回滚 |
 | [m3-curator.md](./m3-curator.md) | 记忆/技能使用审查与建议 |
 | [m2-observability.md](./m2-observability.md) | usage、成本、审计与保留期、doctor（含容量报告）、`/healthz`、`/local/metrics` |
-| [m2-mcp.md](./m2-mcp.md) | stdio MCP server 配置、隔离与审批 |
+| [m2-mcp.md](./m2-mcp.md) | MCP server 配置（stdio/Streamable HTTP）、隔离与审批 |
 
 ## 3. 安全与运维
 

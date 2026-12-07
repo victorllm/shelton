@@ -4,6 +4,46 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.5.0] - 2026-12-07
+
+v1.5 联网与互操作：默认关闭的 Web 工具、NetGuard SSRF 底线与
+MCP Streamable HTTP。零迁移，schema 仍 v5；新增 `web.*` 与 MCP
+`transport/url/headers` 配置键。
+
+### Added
+
+- Web 工具（M9-02/M9-03）：`web_extract` 抓取公开 http(s) URL 并返回有界
+  可读文本；`web_search` 通过 SearXNG/Brave 检索。`web.enabled` 默认 false；
+  启用后工具注册到 `web` toolset，`readonly` 预设包含，cron/subagent 继承。
+  输出标记 `untrusted` 并做注入扫描。
+- NetGuard（M9-01）：`internal/security/netguard.go` 对模型可控 URL 执行
+  SSRF 底线——仅 http/https、拒绝 userinfo/非 ASCII host、DNS 解析后拒绝
+  loopback/private/link-local/multicast/unspecified/metadata/CGNAT/6to4/
+  NAT64/文档网段，固定解析 IP 防 DNS rebinding，重定向逐跳校验≤5，响应
+  大小/连接/TLS/首字节/总超时，禁用环境代理。
+- MCP Streamable HTTP（M9-04，P1）：`transport: http` 单端点 POST JSON-RPC，
+  支持 JSON/SSE 响应、`Mcp-Session-Id`、协议 `2025-06-18`、会话失效仅对
+  initialize/list 重试、8 MiB 上限、无重定向、HTTPS（loopback 例外）与
+  header 白名单；stdio 保持 `2024-11-05`。
+- v1.5 集成门禁（M9-05）：新增 `cmd/shelton/m9_demo_test.go`
+  （`TestM9GateDemo`/`TestM9VersionInterop`）、`scripts/m9-gate.sh` 与
+  `make m9-gate`。
+
+### Security
+
+- `web.enabled=true` 要求 `security.ssrf_protection=true`；NetGuard 基线
+  没有关闭开关。Web 工具不携带 Cookie/Authorization、不执行 JS、不下载文件。
+- Web 审计只记录 host+path、状态与计数，不记录 query/正文/snippet；搜索
+  密钥与 MCP HTTP header 值不写日志或错误。
+
+### Limitations
+
+- Web 默认关闭；不支持 JS/登录/Cookie/文件下载/PDF/OCR；搜索 provider 仅
+  SearXNG/Brave。MCP HTTP 不支持旧 HTTP+SSE、OAuth、resources/prompts 或
+  热刷新。
+- 新增配置键使 v1.4 的严格 YAML 无法直接读取 v1.5 配置；回滚前需删除
+  `web` 与 MCP transport 键。数据库 schema 仍为 v5，可互开。
+
 ## [1.4.0] - 2026-12-06
 
 v1.4 会话连续性与统一入口：只读在线检索、统一命令面与 attach 恢复、外部

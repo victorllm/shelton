@@ -562,6 +562,7 @@ mcp:
   servers:
     filesystem:
       enabled: false
+      transport: stdio          # stdio（默认）或 http
       command: npx
       args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
       env:
@@ -570,20 +571,69 @@ mcp:
       tools:
         include: []
         exclude: []
+    remote:
+      enabled: false
+      transport: http
+      url: https://mcp.example.com/mcp
+      headers:
+        Authorization: 'Bearer ${MCP_TOKEN}'
+      timeout_seconds: 60
+      tools:
+        include: []
+        exclude: []
 ```
 
 | 字段 | 说明 |
 |---|---|
-| `servers.<name>.command` | 可执行文件；必须是可信来源 |
-| `args` | 参数列表 |
-| `env` | 额外环境变量；只传基线环境 + 此 map |
+| `servers.<name>.transport` | `stdio`（默认）或 `http`（Streamable HTTP） |
+| `servers.<name>.command` | stdio 可执行文件；必须是可信来源 |
+| `args` | stdio 参数列表 |
+| `env` | stdio 额外环境变量；只传基线环境 + 此 map |
+| `servers.<name>.url` | HTTP 端点；非 loopback 必须 HTTPS |
+| `servers.<name>.headers` | HTTP 请求头；值可引用 `.env`，不会写日志 |
 | `timeout_seconds` | 单请求超时，0 使用 60s，最大 3600 |
 | `tools.include` / `tools.exclude` | 工具名精确过滤；exclude 优先 |
 
 工具注册为 `mcp__<server>__<tool>`，toolset 为 `mcp:<server>`。所有调用都需要
-审批；headless 默认拒绝。MCP server 不是沙箱。详见 [m2-mcp.md](./m2-mcp.md)。
+审批；headless 默认拒绝。MCP server 不是沙箱。HTTP 端点不会跟随重定向；
+`Mcp-Session-Id` 由客户端管理，不能配置。详见 [m2-mcp.md](./m2-mcp.md)。
 
-## 17. `security`
+## 17. `web`
+
+```yaml
+web:
+  enabled: false
+  timeout_seconds: 20
+  max_bytes: 2097152
+  max_chars: 20000
+  allowed_domains: []
+  denied_domains: []
+  search:
+    provider: ""             # "" | searxng | brave
+    base_url: ""
+    api_key_env: ""
+    timeout_seconds: 10
+    max_results: 5
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | false | 显式启用 `web_extract`/`web_search`；关闭时不注册工具、不读密钥、不发起网络请求 |
+| `timeout_seconds` | 20 | 单次抓取总超时（含重定向与 body），1–120 |
+| `max_bytes` | 2 MiB | 响应 body 上限，64 KiB–8 MiB |
+| `max_chars` | 20000 | `web_extract` 默认截断，1000–100000 |
+| `allowed_domains` | `[]` | 空表示任意公网 host；条目匹配 host 及其子域 |
+| `denied_domains` | `[]` | 优先于 allow |
+| `search.provider` | `""` | `searxng` 或 `brave`；空表示不注册 `web_search` |
+| `search.base_url` | `""` | SearXNG 实例根地址；Brave 为空时使用官方端点 |
+| `search.api_key_env` | `""` | Brave 必填；密钥只从 `.env`/进程环境读取 |
+| `search.timeout_seconds` | 10 | 单次搜索超时，1–60 |
+| `search.max_results` | 5 | 默认结果数，1–10 |
+
+`web.enabled=true` 要求 `security.ssrf_protection=true`。SearXNG 允许 loopback
+`http`，其他 host 与 Brave 必须 `https`。完整说明见 [web.md](./web.md)。
+
+## 18. `security`
 
 ```yaml
 security:
@@ -606,13 +656,13 @@ security:
 | `scan_skills` | true | 扫描技能正文/支持文件 |
 | `scan_memory` | true | 扫描记忆 |
 | `redact_secrets` | true | 日志/审计脱敏 |
-| `ssrf_protection` | true | 预留；当前没有通用网络抓取工具 |
+| `ssrf_protection` | true | Web 工具要求为 true；`web.enabled=true` 时设为 false 会被配置校验拒绝 |
 | `protected_paths` | 上述列表 | 追加到内置基线（profile/base home、`~/.shelton`、`~/.ssh`、`/etc`）的受保护路径；内置保护不能被移除以关闭文件工具检查 |
 
 扫描目前始终开启；这些开关保留为配置/告警项，关闭不会禁用安全检查。详见
 [security.md](./security.md)。
 
-## 18. `logging`
+## 19. `logging`
 
 ```yaml
 logging:
@@ -636,7 +686,7 @@ logging:
 各执行一次，只删除匹配 `<prefix>-YYYY-MM-DD.jsonl` 且早于窗口的历史文件；
 当天的文件与目录中的其他文件永远不会被删除。
 
-## 19. 环境变量
+## 20. 环境变量
 
 | 变量 | 作用 |
 |---|---|
@@ -650,7 +700,7 @@ logging:
 应用不会把密钥写进日志、数据库、记忆或 prompt。`.env` 权限过宽会在
 `config check` 中警告。
 
-## 20. 常见配置错误
+## 21. 常见配置错误
 
 | 现象 | 原因 |
 |---|---|
@@ -660,5 +710,11 @@ logging:
 | `terminal.ssh.workspace must be ...` | SSH 后端要求存在的绝对远端目录 |
 | `checkpoint.enabled is not supported with the ssh terminal backend` | SSH 后端不能启用 checkpoint |
 | `gateway.webhook.listen must not be empty` | webhook 启用但监听地址为空 |
+| `web.enabled=true requires security.ssrf_protection=true` | Web 工具不能关闭 SSRF 基线 |
+| `web.search.base_url is required when provider is searxng` | 选择 SearXNG 但未配置实例地址 |
+| `web.search.api_key_env is required when provider is brave` | 选择 Brave 但未配置密钥环境变量 |
+| `mcp.servers.<name>.url must use https unless the host is loopback` | HTTP MCP 端点不是 HTTPS 且非 loopback |
+| `mcp.servers.<name>.headers.<header> is managed by the client` | 配置了 `Mcp-Session-Id` 等保留 header |
+| v1.4 启动报 `field web not found` | 回滚前未删除 v1.5 新增的 `web`/MCP transport 键 |
 
 更多运行期错误见 [troubleshooting.md](./troubleshooting.md)。

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -50,14 +51,21 @@ func setupMCP(ctx context.Context, cfg *config.Config,
 		if server.TimeoutSeconds > 0 {
 			timeout = time.Duration(server.TimeoutSeconds) * time.Second
 		}
+		headers := make(http.Header, len(server.Headers))
+		for headerName, value := range server.Headers {
+			headers.Set(strings.TrimSpace(headerName), value)
+		}
 		servers = append(servers, mcpclient.ServerConfig{
-			Name:    name,
-			Command: server.Command,
-			Args:    append([]string(nil), server.Args...),
-			Env:     cloneStringMap(server.Env),
-			Timeout: timeout,
-			Include: append([]string(nil), server.Tools.Include...),
-			Exclude: append([]string(nil), server.Tools.Exclude...),
+			Name:      name,
+			Transport: server.Transport,
+			URL:       server.URL,
+			Headers:   headers,
+			Command:   server.Command,
+			Args:      append([]string(nil), server.Args...),
+			Env:       cloneStringMap(server.Env),
+			Timeout:   timeout,
+			Include:   append([]string(nil), server.Tools.Include...),
+			Exclude:   append([]string(nil), server.Tools.Exclude...),
 		})
 	}
 	manager, err := mcpclient.NewManager(mcpclient.ManagerOptions{
