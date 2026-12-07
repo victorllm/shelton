@@ -30,6 +30,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.8.md](./release-notes-v1.8.md) | v1.8 durable queue/恢复（待发布） |
 | [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
 | [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
@@ -42,6 +43,7 @@
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [v1.8-release-checklist.md](./v1.8-release-checklist.md) | v1.8 本机门禁、迁移与发布日步骤（待发布） |
 | [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
@@ -53,6 +55,7 @@
 |---|---|
 | [tools.md](./tools.md) | 内置工具、工具集、审批、执行后端、artifacts |
 | [attachments.md](./attachments.md) | 图片/文本附件、CLI/Telegram/Web/ACP 入口、存储、限额与回滚 |
+| [durable-automation.md](./durable-automation.md) | durable queue、重启恢复、at-most-once、队列 CLI/API 与 schema v6 |
 | [web.md](./web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
 | [memory.md](./memory.md) | `MEMORY.md`/`USER.md`、格式、上限、冻结与 Curator |
 | [skills.md](./skills.md) | `SKILL.md`、发现、调用、管理、Hub、bundles |

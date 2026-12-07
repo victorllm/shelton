@@ -84,7 +84,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 		"conversations", "sessions", "session_bindings", "messages",
 		"messages_fts", "messages_fts_trigram", "state_meta", "schema_version",
 		"cron_jobs", "cron_runs", "subagent_jobs", "usage_events", "approvals",
-		"tool_audit",
+		"tool_audit", "session_queue",
 	} {
 		var count int
 		err := store.db.QueryRowContext(ctx,

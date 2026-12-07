@@ -123,6 +123,9 @@ agent:
   # the token cap; `shelton doctor` warns about them.
   max_cost_per_session_usd: 5
   interrupt_behavior: interrupt
+  # Terminal queue rows older than this many days are pruned at startup;
+  # queued/dispatched rows are never pruned by this setting. 0 uses 30 days.
+  queue_retention_days: 30
   # Workspace root for file tools and project context discovery
   # (.shelton.md, AGENTS.md, CLAUDE.md, ...). Relative paths resolve against
   # the process working directory.

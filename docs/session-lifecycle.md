@@ -174,3 +174,11 @@ go test -race ./internal/store/sqlite ./internal/app ./cmd/shelton -count=1
 cron run 保留、审计不含正文、在线 dry-run/真实删除、id→key 解析、
 serve 不可达提示、运行中 turn/排队/订阅者/审批/子 Agent/gateway 队列/
 并发删除/共享 conversation 的拒绝矩阵与参数校验。
+
+## durable queue
+
+从 v1.8 起，Runtime CLI/attach、Web chat 与 ACP 的本地排队消息保存于
+`session_queue`（schema v6）；`session delete` 按 conversation 级联删除这些
+行，`/new` 取消旧 key 的 queued 行。队列正文不写日志/审计，`dispatched`
+行在崩溃重启后标记 `interrupted`，不重放。详见
+[durable-automation.md](./durable-automation.md)。

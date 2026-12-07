@@ -13,6 +13,14 @@ import (
 )
 
 func TestRuntimeBackgroundCompactsGatewaySession(t *testing.T) {
+	testRuntimeBackgroundCompacts(t, model.ConversationGateway, model.SourceGateway, "gw:webhook:private:background")
+}
+
+func TestRuntimeBackgroundCompactsCLISession(t *testing.T) {
+	testRuntimeBackgroundCompacts(t, model.ConversationCLI, model.SourceCLI, "cli:local:background")
+}
+
+func testRuntimeBackgroundCompacts(t *testing.T, kind model.ConversationKind, source model.Source, key string) {
 	home := t.TempDir()
 	fake := newFakeChatServer(t)
 	content := fmt.Sprintf(`config_version: 1
@@ -43,15 +51,14 @@ providers:
 	const (
 		conversationID = "conv-background"
 		sessionID      = "sess-background"
-		key            = "gw:webhook:private:background"
 	)
 	if err := store.CreateConversation(ctx, model.Conversation{
-		ID: conversationID, Kind: model.ConversationGateway, CreatedAt: now, UpdatedAt: now,
+		ID: conversationID, Kind: kind, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
 	if err := store.CreateSession(ctx, model.Session{
-		ID: sessionID, ConversationID: conversationID, Source: model.SourceGateway,
+		ID: sessionID, ConversationID: conversationID, Source: source,
 		Status: model.SessionActive, StartedAt: now,
 	}); err != nil {
 		t.Fatalf("create session: %v", err)

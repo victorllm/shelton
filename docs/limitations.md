@@ -42,7 +42,10 @@
   淘汰后再次访问会从 SQLite 恢复同一 conversation/session 与历史。M4 实测的
   每 key 约 3 个 goroutine、100 key 约 +9 MiB 仍可作为容量规划参考。详见
   [m4-perf-report.md](./m4-perf-report.md)。
-- 排队消息只在进程内存中；退出/重启后不恢复。
+- v1.8 起 Runtime CLI/attach、Web chat、ACP 的本地 actor 排队消息写入
+  `session_queue`；正常关闭保留 `queued`，崩溃后恢复。`dispatched` 不重放，
+  标记 `interrupted`。standalone `shelton chat` 的 actorless 顺序模式、cron
+  与 subagent 仍只在内存/各自机制中排队。
 - 退出或 `/new` 不写 session 结束标记；只有压缩把旧段标记为 `ended`
   （`end_reason=compressed`）；异常退出时运行中的段标记 `interrupted`，下次访问
   以原 id 重开。
@@ -63,9 +66,9 @@
 - 内置目录已收录 Claude 5 家族；仍未收录的模型使用保守的 32k 上下文/8k
   输出元数据，可能过早触发压缩或低估可用窗口，需用 `model.metadata` 覆盖。
 - 压缩在每次模型调用前同步执行，会额外调用一次摘要模型，增加首 token 延迟；
-  gateway 轮次间后台压缩已接入（`context.gateway_threshold`，默认 0.85，
-  `0` 关闭），但仅覆盖 gateway/telegram/webhook，CLI/cron/subagent 仍走
-  preflight 或手动 `/compact`。
+  v1.8 起 Runtime CLI/ACP/Web 也使用 `context.gateway_threshold` 后台压缩
+  （默认 0.85，`0` 关闭）；standalone chat、cron/subagent 仍走 preflight 或
+  手动 `/compact`。
 - 短会话或单个超长 turn 没有可压缩中间段时不会创建新 session。
 - artifacts 仅按 mtime 自动清理普通文件；没有手动清理 CLI，也不按总大小触发
   清理。`context.artifact_ttl_days=0` 时完全不清理。
@@ -420,6 +423,10 @@
   `context.gateway_threshold=0` 变为合法；v1.5 严格 YAML 回滚前必须删除/
   恢复这些键。上下文估算不是精确 tokenizer，`session show` 的百分比只用于
   趋势判断。
+- v1.8 首次引入迁移 0006，schema 升至 v6；v1.7 二进制不能直接读取 v1.8
+  数据库（回滚需 v1.7 备份）。durable queue 的 `queued` 可恢复，`dispatched`
+  不重放；重启时未决审批标记 interrupted，不自动批准。standalone chat、
+  cron/subagent 未接入 durable queue，子 Agent 预算树仍未实现。
 - v1.7 附件（M11）：附件库仍为文件目录、schema v5；支持 PNG/JPEG/GIF、
   UTF-8 文本与可选中文本层 PDF；OCR、图片型 PDF、音频/视频、远程 URL 不在
   范围；自动 retention 与 EXIF/GPS 剥离已实现（JPEG/PNG 重编码，可能改变

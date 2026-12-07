@@ -167,6 +167,7 @@ type AgentConfig struct {
 	MaxTokensPerTurn     int     `yaml:"max_tokens_per_turn"`
 	MaxCostPerSessionUSD float64 `yaml:"max_cost_per_session_usd"`
 	InterruptBehavior    string  `yaml:"interrupt_behavior"`
+	QueueRetentionDays   int     `yaml:"queue_retention_days"`
 	Workspace            string  `yaml:"workspace"`
 	// WorkspaceRoots lists additional absolute directories that editor (ACP)
 	// sessions may bind as their working directory. The agent workspace is
@@ -488,6 +489,7 @@ func Defaults(paths Paths) Config {
 			MaxTokensPerTurn:     120000,
 			MaxCostPerSessionUSD: 5,
 			InterruptBehavior:    "interrupt",
+			QueueRetentionDays:   30,
 			Workspace:            ".",
 		},
 		Context: ContextConfig{

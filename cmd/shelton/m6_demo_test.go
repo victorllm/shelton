@@ -725,8 +725,8 @@ func TestM6GateDemo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestSchemaVersion() error = %v", err)
 	}
-	if latest != 5 {
-		t.Fatalf("latest schema = %d, want 5 (v1.2 must not add migrations)", latest)
+	if latest < 5 {
+		t.Fatalf("latest schema = %d, want at least 5", latest)
 	}
 
 	doctorRun := runE2EBinary(t, binary, home, "", "doctor", "--home", home, "--json")
@@ -742,7 +742,7 @@ func TestM6GateDemo(t *testing.T) {
 	}
 	schemaCurrent := false
 	for _, check := range doctorReport.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 5 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 6 is current") {
 			schemaCurrent = true
 		}
 	}
@@ -759,8 +759,8 @@ func TestM6GateDemo(t *testing.T) {
 	if err := json.Unmarshal([]byte(backupRun.stdout), &backupResult); err != nil {
 		t.Fatalf("decode backup result: %v\n%s", err, backupRun.stdout)
 	}
-	if backupResult.SchemaVersion != 5 {
-		t.Fatalf("backup schema = %d, want 5", backupResult.SchemaVersion)
+	if backupResult.SchemaVersion != 6 {
+		t.Fatalf("backup schema = %d, want 6", backupResult.SchemaVersion)
 	}
 
 	restoreRun := runE2EBinary(t, binary, home, "", "restore", "--home", home, "--from", archive, "--yes", "--json")
@@ -771,8 +771,8 @@ func TestM6GateDemo(t *testing.T) {
 	if err := json.Unmarshal([]byte(restoreRun.stdout), &restoreResult); err != nil {
 		t.Fatalf("decode restore result: %v\n%s", err, restoreRun.stdout)
 	}
-	if restoreResult.SchemaVersion != 5 {
-		t.Fatalf("restored schema = %d, want 5", restoreResult.SchemaVersion)
+	if restoreResult.SchemaVersion != 6 {
+		t.Fatalf("restored schema = %d, want 6", restoreResult.SchemaVersion)
 	}
 
 	searchRun := runE2EBinary(t, binary, home, "", "session", "search", m6ACPPrompt1, "--home", home, "--json")
@@ -853,7 +853,7 @@ logging:
 	}
 	schemaCurrent := false
 	for _, check := range report.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 5 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 6 is current") {
 			schemaCurrent = true
 		}
 	}

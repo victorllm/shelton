@@ -24,6 +24,8 @@ const (
 	maxRequestBody = 1 << 20
 	// maxAttachmentUploadBody bounds one base64 attachment upload.
 	maxAttachmentUploadBody = 16 << 20
+	// maxSessionQueueLimit caps the non-content queue view.
+	maxSessionQueueLimit = 1000
 	// defaultMessageLimit is the default history page size.
 	defaultMessageLimit = 20
 	// maxMessageLimit caps one history page.
@@ -122,6 +124,30 @@ const FeatureControlPlane = "control_plane"
 // FeatureAttachments advertises the attachment upload and content submission
 // endpoints. Clients that do not see it must stay text-only.
 const FeatureAttachments = "attachments"
+
+// FeatureQueue advertises the read-only durable queue endpoint.
+const FeatureQueue = "queue"
+
+// QueueRuntime is the optional durable queue inspection surface.
+type QueueRuntime interface {
+	SessionQueue(ctx context.Context, key string, limit int) (QueueStatus, error)
+}
+
+// QueueItem is a non-content queue summary.
+type QueueItem struct {
+	ID              string    `json:"id"`
+	Source          string    `json:"source"`
+	CreatedAt       time.Time `json:"created_at"`
+	AttachmentCount int       `json:"attachment_count"`
+	TextBytes       int       `json:"text_bytes"`
+}
+
+// QueueStatus is the read-only durable queue view for one session key.
+type QueueStatus struct {
+	Key    string      `json:"key"`
+	Queued int         `json:"queued"`
+	Items  []QueueItem `json:"items,omitempty"`
+}
 
 // ContentRuntime is the optional attachment-aware submit surface. It is
 // implemented by app.Runtime; older/fake runtimes keep the text-only Runtime.
@@ -410,6 +436,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("GET /local/events", server.handleEvents)
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
 	mux.HandleFunc("POST /local/sessions/{key}/attachments", server.handleAttachmentUpload)
+	mux.HandleFunc("GET /local/sessions/{key}/queue", server.handleSessionQueue)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
 	mux.HandleFunc("GET /local/sessions/resolve", server.handleResolveSession)
@@ -472,6 +499,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	if _, ok := s.runtime.(ContentRuntime); ok {
 		health.Features = append(health.Features, FeatureAttachments)
+	}
+	if _, ok := s.runtime.(QueueRuntime); ok {
+		health.Features = append(health.Features, FeatureQueue)
 	}
 	writeJSON(w, http.StatusOK, health)
 }
@@ -774,6 +804,31 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, submitted)
+}
+
+func (s *Server) handleSessionQueue(w http.ResponseWriter, r *http.Request) {
+	queueRuntime, ok := s.runtime.(QueueRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.queue",
+			"this runtime does not expose a durable queue"))
+		return
+	}
+	limit := defaultMessageLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > maxSessionQueueLimit {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.queue",
+				fmt.Sprintf("limit must be between 1 and %d", maxSessionQueueLimit)))
+			return
+		}
+		limit = value
+	}
+	status, err := queueRuntime.SessionQueue(r.Context(), r.PathValue("key"), limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) {

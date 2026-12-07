@@ -22,6 +22,8 @@ const sessionUsage = `Usage:
   shelton session show <session-id|session-key> [flags]
   shelton session delete (<session-id|key> | --session <id|key> | --conversation <id>) [--yes] [--dry-run] [flags]
   shelton session delete <session-id|key> --online [--dry-run] [--yes] [flags]
+  shelton session queue list <session-key> [flags]
+  shelton session queue clear <session-key> --yes [flags]
 
 Search raw messages in the current profile's conversation history. Results are
 newest-first and include the matched message plus surrounding context. Search,
@@ -66,6 +68,10 @@ Other flags:
   --home DIR       Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME   Named profile (default: default)
   --config FILE    Explicit config.yaml path
+
+Queue commands:
+  list <key>       Read-only queued message summaries; works while serve runs
+  clear <key>      Cancel queued rows offline; requires --yes and stopped serve
 `
 
 const sessionContextRunes = 2000
@@ -93,6 +99,8 @@ func runSession(args []string, out, errOut io.Writer) int {
 		return runSessionShow(args[1:], out, errOut)
 	case "delete":
 		return runSessionDelete(args[1:], out, errOut)
+	case "queue":
+		return runSessionQueue(args[1:], out, errOut)
 	default:
 		fmt.Fprintf(errOut, "unknown session command %q\n\n", args[0])
 		fmt.Fprint(errOut, sessionUsage)
@@ -507,8 +515,8 @@ func printSessionDelete(out io.Writer, plan model.SessionDeletePlan, dryRun bool
 		fmt.Fprintf(out, "deleted conversation %s\n", plan.TargetConversationID)
 	}
 	counts := plan.Counts
-	fmt.Fprintf(out, "  conversations=%d sessions=%d messages=%d usage_events=%d\n",
-		counts.Conversations, counts.Sessions, counts.Messages, counts.UsageEvents)
+	fmt.Fprintf(out, "  conversations=%d sessions=%d messages=%d usage_events=%d session_queue=%d\n",
+		counts.Conversations, counts.Sessions, counts.Messages, counts.UsageEvents, counts.SessionQueue)
 	fmt.Fprintf(out, "  session_bindings=%d gateway_bindings=%d approvals=%d tool_audit=%d\n",
 		counts.SessionBindings, counts.GatewayBindings, counts.Approvals, counts.ToolAudit)
 	fmt.Fprintf(out, "  subagent_jobs=%d cron_runs_cleared=%d gateway_inbox=%d gateway_outbox=%d\n",
@@ -520,6 +528,89 @@ func dashSessionValue(value string) string {
 		return "-"
 	}
 	return value
+}
+
+func runSessionQueue(args []string, out, errOut io.Writer) int {
+	if len(args) == 0 || args[0] == "help" {
+		fmt.Fprintln(out, "usage: shelton session queue list|clear <session-key> [flags]")
+		return 0
+	}
+	switch args[0] {
+	case "list":
+		return runSessionQueueList(args[1:], out, errOut)
+	case "clear":
+		return runSessionQueueClear(args[1:], out, errOut)
+	default:
+		fmt.Fprintf(errOut, "unknown session queue command %q\n", args[0])
+		return 2
+	}
+}
+
+func runSessionQueueList(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session queue list", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	limit := fs.Int("limit", 100, "queued rows to show")
+	asJSON := fs.Bool("json", false, "print JSON")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		return 2
+	}
+	if len(operands) != 1 {
+		fmt.Fprintln(errOut, "usage: shelton session queue list <session-key> [flags]")
+		return 2
+	}
+	status, err := app.SessionQueueCLI(context.Background(), app.SessionCLIOptions{
+		Home: *home, Profile: *profile, ConfigFile: *configFile, Version: version,
+	}, operands[0], *limit)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		_ = json.NewEncoder(out).Encode(status)
+		return 0
+	}
+	fmt.Fprintf(out, "queue %s: %d\n", status.Key, status.Queued)
+	for _, item := range status.Items {
+		fmt.Fprintf(out, "  %s  source=%s  created=%s  attachments=%d  text_bytes=%d\n",
+			item.ID, item.Source, item.CreatedAt.UTC().Format(time.RFC3339),
+			item.AttachmentCount, item.TextBytes)
+	}
+	return 0
+}
+
+func runSessionQueueClear(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session queue clear", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	yes := fs.Bool("yes", false, "confirm cancellation")
+	asJSON := fs.Bool("json", false, "print JSON")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		return 2
+	}
+	if len(operands) != 1 {
+		fmt.Fprintln(errOut, "usage: shelton session queue clear <session-key> --yes")
+		return 2
+	}
+	count, err := app.CancelSessionQueueCLI(context.Background(), app.SessionCLIOptions{
+		Home: *home, Profile: *profile, ConfigFile: *configFile, Version: version,
+	}, operands[0], *yes)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		_ = json.NewEncoder(out).Encode(map[string]any{"key": operands[0], "canceled": count})
+		return 0
+	}
+	fmt.Fprintf(out, "canceled %d queued message(s) for %s\n", count, operands[0])
+	return 0
 }
 
 func splitSessionArgs(args []string) (flags, operands []string) {

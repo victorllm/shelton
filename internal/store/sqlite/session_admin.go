@@ -416,6 +416,9 @@ func buildSessionDeletionSelection(ctx context.Context, q sessionQueryer, target
 	if counts.ToolAudit, err = countRows(ctx, q, "tool_audit", "session_id", orderedSessionIDs); err != nil {
 		return sessionDeletionSelection{}, err
 	}
+	if counts.SessionQueue, err = countRows(ctx, q, "session_queue", "conversation_id", conversationIDs); err != nil {
+		return sessionDeletionSelection{}, err
+	}
 	if counts.CronRunsCleared, err = countRows(ctx, q, "cron_runs", "session_id", orderedSessionIDs); err != nil {
 		return sessionDeletionSelection{}, err
 	}
@@ -466,6 +469,10 @@ func executeSessionDeletion(ctx context.Context, tx *sql.Tx, selection sessionDe
 	}
 	if len(plan.ConversationIDs) > 0 {
 		in := placeholders(len(plan.ConversationIDs))
+		if err := exec(`DELETE FROM session_queue WHERE conversation_id IN (`+in+`)`,
+			stringsToAny(plan.ConversationIDs)...); err != nil {
+			return err
+		}
 		if err := exec(`DELETE FROM session_bindings WHERE conversation_id IN (`+in+`)`,
 			stringsToAny(plan.ConversationIDs)...); err != nil {
 			return err
@@ -527,6 +534,7 @@ func verifySessionDeletion(ctx context.Context, tx *sql.Tx, selection sessionDel
 		{"usage_events", "session_id", plan.SessionIDs},
 		{"approvals", "session_id", plan.SessionIDs},
 		{"tool_audit", "session_id", plan.SessionIDs},
+		{"session_queue", "conversation_id", plan.ConversationIDs},
 		{"cron_runs", "session_id", plan.SessionIDs},
 		{"session_bindings", "conversation_id", plan.ConversationIDs},
 		{"gateway_bindings", "session_key", plan.SessionKeys},
@@ -802,7 +810,7 @@ func countRows(ctx context.Context, q sessionQueryer, table, column string, ids 
 		if column != "id" {
 			return 0, model.NewError(model.CodeInternal, "store.delete_session", "invalid column")
 		}
-	case "session_bindings":
+	case "session_bindings", "session_queue":
 		if column != "conversation_id" {
 			return 0, model.NewError(model.CodeInternal, "store.delete_session", "invalid column")
 		}

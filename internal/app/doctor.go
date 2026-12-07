@@ -156,6 +156,7 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		auditFile = res.Config.Logging.AuditFile
 	}
 	checkCapacity(ctx, paths, auditFile, add, options.capacityWarnBytes)
+	checkSessionQueue(ctx, paths, add)
 
 	if options.Connectivity {
 		if !loadDone || loadErr != nil || res == nil || res.Config == nil {
@@ -167,6 +168,27 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		add("provider", DoctorSkip, "use --connectivity to probe the default model")
 	}
 	return report, nil
+}
+
+func checkSessionQueue(ctx context.Context, paths config.Paths, add func(string, string, string)) {
+	store, err := sqlite.OpenReadOnly(ctx, paths.StateDB())
+	if err != nil {
+		add("session_queue", DoctorSkip, "database unavailable")
+		return
+	}
+	stats, err := store.SessionQueueStats(ctx)
+	_ = store.Close()
+	if err != nil {
+		add("session_queue", DoctorWarn, err.Error())
+		return
+	}
+	detail := fmt.Sprintf("queued=%d dispatched=%d interrupted=%d terminal=%d",
+		stats.Queued, stats.Dispatched, stats.Interrupted, stats.Terminal)
+	status := DoctorOK
+	if stats.Dispatched > 0 || stats.Interrupted > 0 {
+		status = DoctorWarn
+	}
+	add("session_queue", status, detail)
 }
 
 // checkModelMetadata reports the resolved default model's context/output

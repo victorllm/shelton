@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"shelton/internal/agent"
 	"shelton/internal/model"
@@ -60,6 +61,8 @@ type Options struct {
 	// MailboxSize bounds queued messages. Zero means DefaultMailboxSize.
 	MailboxSize int
 	Logger      *slog.Logger
+	// QueueStore optionally persists queued submissions across restarts.
+	QueueStore QueueStore
 }
 
 // Outcome is one finished turn. Err is the error returned by the runner.
@@ -73,12 +76,14 @@ type Outcome struct {
 // submission is one queued user message. Attachments are opaque content
 // parts; the Runner resolves them after the actor hands the turn over.
 type submission struct {
+	ID          string
 	Text        string
 	Attachments []model.ContentPart
 }
 
 type Actor struct {
 	runner      Runner
+	queueStore  QueueStore
 	key         string
 	logger      *slog.Logger
 	mailboxSize int
@@ -135,6 +140,7 @@ func New(options Options) (*Actor, error) {
 		key:          key,
 		logger:       logger,
 		mailboxSize:  mailboxSize,
+		queueStore:   options.QueueStore,
 		ctx:          ctx,
 		cancel:       cancel,
 		sessionID:    sessionID,
@@ -234,6 +240,15 @@ func (a *Actor) submit(ctx context.Context, text string, attachments []model.Con
 		}
 	}
 
+	var queueID string
+	if a.queueStore != nil {
+		id, err := a.queueStore.Enqueue(ctx, text, attachments)
+		if err != nil {
+			return err
+		}
+		queueID = id
+	}
+
 	a.mu.Lock()
 	// A user turn wins over background compaction: cancel the detached
 	// compaction and queue this message. Manual compaction still rejects.
@@ -247,17 +262,20 @@ func (a *Actor) submit(ctx context.Context, text string, attachments []model.Con
 	switch {
 	case a.closed:
 		a.mu.Unlock()
+		a.cancelQueued(queueID)
 		return model.NewError(model.CodeConflict, "session.submit", "session is closing")
 	case a.state == StateCompressing && !backgroundCompaction:
 		a.mu.Unlock()
+		a.cancelQueued(queueID)
 		return model.NewError(model.CodeConflict, "session.submit", "session is compacting")
 	case len(a.queue) >= a.mailboxSize:
 		a.mu.Unlock()
+		a.cancelQueued(queueID)
 		return model.NewError(model.CodeConflict, "session.submit",
 			fmt.Sprintf("session mailbox is full (%d messages)", a.mailboxSize))
 	}
 	a.queue = append(a.queue, submission{
-		Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
+		ID: queueID, Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
 	})
 	running := a.state == StateRunning
 	interrupt := honorInterrupt && running && !a.queueMode && a.turnCancel != nil
@@ -433,11 +451,18 @@ func (a *Actor) run() {
 			sessionID := a.sessionID
 			runner := a.runner
 			a.mu.Unlock()
+			if next.ID != "" && a.queueStore != nil {
+				if claimErr := a.queueStore.Claim(turnCtx, next.ID); claimErr != nil {
+					cancel()
+					continue
+				}
+			}
 
 			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{
 				SessionID: sessionID, Text: next.Text, Attachments: next.Attachments,
 			})
 			cancel()
+			a.finishQueued(next, result, err)
 
 			a.mu.Lock()
 			a.turnCancel = nil
@@ -499,4 +524,66 @@ func (a *Actor) forwardOutcomes() {
 			}
 		}
 	}
+}
+
+func (a *Actor) cancelQueued(id string) {
+	if id == "" || a.queueStore == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = a.queueStore.Finish(ctx, id, model.SessionQueueCanceled, "submit_rejected", "")
+}
+
+func (a *Actor) finishQueued(next submission, result agent.TurnResult, err error) {
+	if next.ID == "" || a.queueStore == nil {
+		return
+	}
+	state := model.SessionQueueCompleted
+	code := ""
+	summary := ""
+	switch {
+	case err != nil && model.IsCode(err, model.CodeCanceled):
+		state = model.SessionQueueCanceled
+		code = "canceled"
+		summary = err.Error()
+	case err != nil:
+		state = model.SessionQueueFailed
+		code = string(model.CodeOf(err))
+		summary = err.Error()
+	}
+	_ = result
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = a.queueStore.Finish(ctx, next.ID, state, code, summary)
+}
+
+// RestoreQueued appends durable queued messages without writing new rows. The
+// runtime calls it before the actor starts its first turn.
+func (a *Actor) RestoreQueued(messages []QueuedSubmission) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return model.NewError(model.CodeConflict, "session.queue", "session is closing")
+	}
+	if len(a.queue)+len(messages) > a.mailboxSize {
+		return model.NewError(model.CodeConflict, "session.queue", "session mailbox is full")
+	}
+	for _, message := range messages {
+		if strings.TrimSpace(message.Text) == "" && len(message.Attachments) == 0 {
+			return model.NewError(model.CodeInvalidInput, "session.queue", "queued message is empty")
+		}
+		a.queue = append(a.queue, submission{
+			ID: message.ID, Text: message.Text,
+			Attachments: append([]model.ContentPart(nil), message.Attachments...),
+		})
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+	return nil
 }

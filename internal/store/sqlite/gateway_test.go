@@ -121,8 +121,8 @@ func TestGatewayMigrationUpgradesExistingDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("latest schema version: %v", err)
 	}
-	if version != latest || version != 5 {
-		t.Errorf("schema version = %d, want %d (latest %d)", version, 5, latest)
+	if version != latest {
+		t.Errorf("schema version = %d, want latest %d", version, latest)
 	}
 	backups, err := filepath.Glob(filepath.Join(dir, "state.db.bak-v4-*"))
 	if err != nil {

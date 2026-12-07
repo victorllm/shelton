@@ -4922,6 +4922,102 @@ attachments:
 
 ---
 
+## 34. 架构变更提案：v1.8 持久自动化与恢复（M12）
+
+> 状态：2026-12-07 经用户确认范围，M12 规划中。首次引入迁移 0006；schema
+> 升至 v6。目标是让本地排队消息跨重启恢复、后台压缩覆盖交互式入口，并
+> 明确中断 turn 的 at-most-once 语义。
+
+### 34.1 目标与边界
+
+- 本地 actor 的排队 user 消息持久化；正常关闭保留 `queued`，崩溃后恢复。
+- `dispatched`/运行中消息不重放，标记 `interrupted`，避免重复模型/工具副作用。
+- 后台压缩从 gateway-only 扩展到 Runtime CLI/ACP/Web 交互式会话；standalone
+  chat 作为 P1 目标，cron/subagent 保持现有 preflight/手动语义。
+- 不改变 gateway inbox/outbox 的既有边界：本地同步请求/响应仍直接返回；
+  新增的 `session_queue` 只承载 actor 排队消息。
+
+### 34.2 数据模型（迁移 0006）
+
+```sql
+CREATE TABLE session_queue (
+  id TEXT PRIMARY KEY,
+  session_key TEXT NOT NULL,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  text TEXT NOT NULL DEFAULT '',
+  attachments TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT 'local',
+  state TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 50,
+  created_at INTEGER NOT NULL,
+  dispatched_at INTEGER,
+  completed_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT NOT NULL DEFAULT '',
+  error_summary TEXT NOT NULL DEFAULT ''
+);
+```
+
+状态：`queued → dispatched → completed|canceled|interrupted|failed`。
+
+- `queued`：等待 actor 执行；重启时重新装载。
+- `dispatched`：已出队/开始 turn；崩溃后转 `interrupted`，不重放。
+- 终态按 `agent.queue_retention_days`（默认 30，0 取默认）清理。
+- 容量与 actor mailbox 上限一致；入队在同一 Store 写路径内检查。
+
+### 34.3 Actor 与 Runtime 接线
+
+- `session.Actor` 增加可选 `QueueStore`：Enqueue、Claim、Finish；nil 时保持
+  现有内存 mailbox 行为（测试/独立使用）。
+- `Runtime` 为每个 resident session 构造带 session key/conversation 的队列
+  store；`SubmitContent` 落盘后才计入 actor queue；出队 claim，turn 完成/取消/
+  失败写终态。
+- `newRuntimeSession` 启动时读取该 key 的 `queued` 行并恢复；`dispatched` 行由
+  Store 启动恢复统一转 `interrupted`。
+- `/new`、session delete 与 retention 不留下可执行孤儿：`/new` 取消旧 key 的
+  queued 行；delete 级联 `session_queue`。
+- 附件 `Ref` 计入 retention 扫描，避免清理 queued 行的附件。
+
+### 34.4 后台压缩
+
+- `context.gateway_threshold` 保留键名，语义扩展为“交互式会话后台压缩阈值”。
+- Runtime session（CLI/ACP/Web）在成功 turn 后、actor idle 时异步压缩；
+  `queued` 新消息或新 turn 优先，取消后台压缩。
+- 仍复用 `Actor.CompactWithReason("background")` 与既有段切换/binding/审批清理。
+- standalone chat 的 actorless 顺序模式列为 P1（需要 runner 级安全取消）。
+
+### 34.5 配置与 API
+
+- 新增 `agent.queue_retention_days`（默认 30，范围 0–3650；0 取默认）。
+- `GET /local/sessions/{key}/queue` 只读返回 queued 条目数量/摘要（不含正文或
+  仅返回长度）；`shelton session queue list|clear` 通过 Local API/离线只读路径。
+- `Submitted` 可选增加 `queue_id`，向后兼容。
+
+### 34.6 安全与恢复语义
+
+- 队列正文/附件引用不写日志；审计只记录 id/source/state/附件数/错误码。
+- 重启恢复不做模型/工具重放；`interrupted` 需要用户重新提交。
+- 审批仍不可绕过；队列恢复不改变审批、硬黑名单、gateway 默认拒绝与路径约束。
+- 回滚 v1.7 需要 v1.7 备份；v1.8 数据库 schema v6 不被旧二进制接受。
+
+### 34.7 验收标准
+
+1. 运行中提交的排队消息在 SIGKILL 后重启恢复并执行一次；`dispatched` 不重放。
+2. 并发 submit/claim/finish 幂等；queue 满、关闭、`/new`、delete 行为稳定。
+3. 附件 ref 不被 retention/prune 误删；备份恢复包含队列。
+4. Runtime CLI/ACP/Web 后台压缩达到阈值生效，新 turn 取消；cron/subagent 不变。
+5. `make check`、全量 `-race`、`make m12-gate`、迁移 0006、doctor schema 6、
+   15s soak、Markdown 与安全语料通过；无已知 P0。
+
+### 34.8 非目标
+
+- 不重放中断中的模型调用/工具副作用；
+- 不实现进程/PTY 跨重启恢复、远程 Local API/TLS、多设备、审批策略引擎、
+  加密备份；
+- 不改变本地同步请求/响应边界或 gateway 持久队列语义。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

@@ -4,6 +4,27 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.0] - 2026-12-07
+
+v1.8 持久自动化与恢复（M12）：本地 actor 排队消息落盘、崩溃重启恢复、
+`dispatched` 不重放、Runtime CLI/ACP/Web 后台压缩。首次引入迁移 0006，
+schema 升至 v6；新增 `agent.queue_retention_days`。
+
+### Added
+
+- `session_queue` 表与迁移 0006：queued/dispatched/completed/canceled/
+  interrupted/failed 状态、幂等 claim/finish、启动恢复、retention prune。
+- Actor/Runtime durable queue：提交先落盘、出队 claim、成功/取消/失败落终态；
+  `/new` 取消旧队列；附件 ref 纳入 retention；session delete 级联。
+- `session queue list|clear` 与 `GET /local/sessions/{key}/queue`（无正文）。
+- Runtime CLI/ACP/Web 后台压缩扩展（standalone chat/cron/subagent 保持原语义）。
+- 重启时未决审批标记 `interrupted`，不自动恢复或伪造审批。
+
+### Limitations
+
+- standalone chat、cron/subagent 未接入 durable queue；子 Agent 预算树仍未实现。
+- v1.7 二进制不能直接读取 schema v6 数据库；回滚需 v1.7 备份。
+
 ## [1.7.0] - 2026-12-07
 
 v1.7 多模态输入与附件工作流（M11）：图片与 UTF-8 文本文件可从 CLI、

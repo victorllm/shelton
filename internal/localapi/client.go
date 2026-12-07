@@ -140,6 +140,17 @@ func (c *Client) UploadAttachment(ctx context.Context, key, name, mimeType strin
 	return part, err
 }
 
+// SessionQueue returns the read-only durable queue view for one key.
+func (c *Client) SessionQueue(ctx context.Context, key string, limit int) (QueueStatus, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var status QueueStatus
+	path := sessionPath(key, "/queue") + "?limit=" + strconv.Itoa(limit)
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &status)
+	return status, err
+}
+
 // Command classifies and executes one input line through the runtime's unified
 // gateway command service. Servers without the control_plane feature return a
 // structured not-found error.

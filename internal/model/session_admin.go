@@ -150,6 +150,7 @@ type SessionDeleteCounts struct {
 	GatewayBindings int `json:"gateway_bindings"`
 	Approvals       int `json:"approvals"`
 	ToolAudit       int `json:"tool_audit"`
+	SessionQueue    int `json:"session_queue"`
 	SubagentJobs    int `json:"subagent_jobs"`
 	CronRunsCleared int `json:"cron_runs_cleared"`
 	GatewayInbox    int `json:"gateway_inbox"`

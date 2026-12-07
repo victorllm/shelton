@@ -319,11 +319,80 @@ func writeSessionDeletedAudit(auditFile string, plan model.SessionDeletePlan) {
 		Detail: fmt.Sprintf(
 			"conversations=%d sessions=%d messages=%d usage_events=%d session_bindings=%d "+
 				"gateway_bindings=%d approvals=%d tool_audit=%d subagent_jobs=%d "+
-				"cron_runs_cleared=%d gateway_inbox=%d gateway_outbox=%d",
+				"cron_runs_cleared=%d gateway_inbox=%d gateway_outbox=%d session_queue=%d",
 			counts.Conversations, counts.Sessions, counts.Messages, counts.UsageEvents,
 			counts.SessionBindings, counts.GatewayBindings, counts.Approvals,
 			counts.ToolAudit, counts.SubagentJobs, counts.CronRunsCleared,
-			counts.GatewayInbox, counts.GatewayOutbox,
+			counts.GatewayInbox, counts.GatewayOutbox, counts.SessionQueue,
 		),
 	})
+}
+
+// SessionQueueCLI reads durable queue summaries over a read-only connection.
+// It works while serve is running and never returns message text.
+func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, limit int) (localapi.QueueStatus, error) {
+	if strings.TrimSpace(key) == "" {
+		return localapi.QueueStatus{}, model.NewError(model.CodeInvalidInput, "app.session.queue", "session key is empty")
+	}
+	if err := session.ValidateKey(key); err != nil {
+		return localapi.QueueStatus{}, model.WrapError(model.CodeInvalidInput, "app.session.queue", err)
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	var status localapi.QueueStatus
+	err := withReadOnlySessionStore(ctx, options, func(ctx context.Context, store *sqlite.Store) error {
+		messages, err := store.ListQueuedSessionMessages(ctx, key, limit)
+		if err != nil {
+			return err
+		}
+		depth, err := store.SessionQueueDepth(ctx, key)
+		if err != nil {
+			return err
+		}
+		status = localapi.QueueStatus{Key: key, Queued: depth}
+		for _, message := range messages {
+			status.Items = append(status.Items, localapi.QueueItem{
+				ID: message.ID, Source: message.Source, CreatedAt: message.CreatedAt,
+				AttachmentCount: len(message.Attachments), TextBytes: len(message.Text),
+			})
+		}
+		return nil
+	})
+	return status, err
+}
+
+// CancelSessionQueueCLI cancels queued messages offline under the exclusive
+// profile lock. It does not cancel a running turn (which requires stopping
+// serve or an online control-plane action).
+func CancelSessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, confirm bool) (int, error) {
+	if !confirm {
+		return 0, model.NewError(model.CodeInvalidInput, "app.session.queue", "confirm is required")
+	}
+	if err := session.ValidateKey(key); err != nil {
+		return 0, model.WrapError(model.CodeInvalidInput, "app.session.queue", err)
+	}
+	res, err := config.LoadAndValidate(config.Options{
+		Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := res.Paths.EnsureDirs(); err != nil {
+		return 0, model.WrapError(model.CodeInternal, "app.session.queue", err)
+	}
+	lock, err := acquireProfileLock(res.Paths, options.Version)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = lock.Close() }()
+	store, err := sqlite.Open(ctx, res.Paths.StateDB())
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = store.Close() }()
+	return store.CancelQueuedSessionMessages(ctx, key, "manual_clear")
 }

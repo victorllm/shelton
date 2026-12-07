@@ -244,6 +244,14 @@ func (s *Store) Recover(ctx context.Context, now time.Time) (Recovery, error) {
 			interrupted = append(interrupted, active...)
 		}
 
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE approvals
+			SET decision = ?, resolved_at = ?
+			WHERE decision = '' OR decision = 'pending'`,
+			"interrupted", now.UTC().Unix()); err != nil {
+			return classifyError("store.recover", err)
+		}
+
 		for _, key := range keys {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM state_meta WHERE key = ?`, key); err != nil {
 				return classifyError("store.recover", err)

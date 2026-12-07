@@ -445,6 +445,9 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	})
 	runtime.startCuratorReviewer()
 	runtime.startSessionReaper()
+	if err := runtime.recoverSessionQueue(ctx); err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
+	}
 	ok = true
 	return runtime, nil
 }
@@ -1254,6 +1257,11 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	old := r.sessions[key]
 	delete(r.sessions, key)
 	r.mu.Unlock()
+	if _, err := r.store.CancelQueuedSessionMessages(ctx, key, "session_new"); err != nil {
+		r.logger.Warn("cancel queued messages for /new failed",
+			observability.Component("app.runtime"),
+			observability.Err(err))
+	}
 	if old != nil {
 		old.beginClose()
 		if r.subagents != nil {
@@ -1661,17 +1669,45 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		return nil, err
 	}
 	managed.runner = runner
+	var queueStore session.QueueStore
+	var durableQueue *runtimeQueueStore
+	if !strings.HasPrefix(key, "gw:") {
+		durableQueue = newRuntimeQueueStore(r.store, key, conversationID)
+		queueStore = durableQueue
+	}
 	actor, err := session.New(session.Options{
 		SessionID:        sessionID,
 		Key:              key,
 		Runner:           runner,
 		QueueWhenRunning: r.cfg.Agent.InterruptBehavior == "queue",
 		Logger:           r.logger,
+		QueueStore:       queueStore,
 	})
 	if err != nil {
 		events.Close()
 		r.releaseWorkspaceStack(stack)
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.actor", err)
+	}
+	if durableQueue != nil {
+		queued, listErr := r.store.ListQueuedSessionMessages(ctx, key, 16)
+		if listErr != nil {
+			_ = actor.Close(context.Background())
+			events.Close()
+			r.releaseWorkspaceStack(stack)
+			return nil, listErr
+		}
+		restored := make([]session.QueuedSubmission, 0, len(queued))
+		for _, message := range queued {
+			restored = append(restored, session.QueuedSubmission{
+				ID: message.ID, Text: message.Text, Attachments: message.Attachments,
+			})
+		}
+		if err := actor.RestoreQueued(restored); err != nil {
+			_ = actor.Close(context.Background())
+			events.Close()
+			r.releaseWorkspaceStack(stack)
+			return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
+		}
 	}
 	managed.actor = actor
 	r.approvalEvents.register(sessionID, events)
@@ -1944,19 +1980,6 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	}
 	sessionID := managed.currentSessionID()
 	if sessionID == "" {
-		return
-	}
-	stored, err := r.store.GetSession(ctx, sessionID)
-	if err != nil {
-		r.logger.Warn("background compaction session lookup failed",
-			observability.Component("app.runtime"),
-			observability.SessionID(sessionID),
-			observability.Err(err))
-		return
-	}
-	switch stored.Source {
-	case model.SourceGateway, model.SourceTelegram, model.SourceWebhook:
-	default:
 		return
 	}
 	if managed.switching.Load() {
