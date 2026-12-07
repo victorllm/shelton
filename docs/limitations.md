@@ -4,7 +4,7 @@
 > `81da482`，Release run `47654673255`；v1.3.0 已发布，tag `v1.3.0` →
 > `da46091`，Release run `47622668098`）。v1.5/M9 已完成：新增默认关闭的
 > `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
-> v1.5.0 开发完成，待发布；真实公网/平台与 72h soak 待人工验收。v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由
+> v1.5.0 已发布（tag `v1.5.0` → `d05cc52`，Release run `47724063981`）；真实公网/平台与 72h soak 待发布后人工验收。v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由
 > v1.2.1 修复；v1.2.2 加入 ACP per-session workspace 与 `session/load`。
 > v1.3 加入预算硬保护、会话生命周期 CLI、指标、保留治理与 attach 命令对齐；
 > v1.4 加入只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与

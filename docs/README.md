@@ -5,8 +5,9 @@
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
 > Release run `47622668098`）；v1.4.0（M8）已发布（tag `v1.4.0` → `81da482`，
-> Release run `47654673255`；零迁移，schema 仍 v5）。v1.5/M9（联网与互操作）
-> 已完成、待发布：默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP。
+> Release run `47654673255`；零迁移，schema 仍 v5）。v1.5.0（M9，联网与
+> 互操作）已发布（tag `v1.5.0` → `d05cc52`，Release run `47724063981`；
+> 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -23,7 +24,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
-| [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 草案：Web 工具、NetGuard、MCP Streamable HTTP（未发布） |
+| [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
 | [release-notes-v1.4.md](./release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [release-notes-v1.3.md](./release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [release-notes-v1.2.2.md](./release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
@@ -32,7 +33,7 @@
 | [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
-| [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤（未发布） |
+| [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 

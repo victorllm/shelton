@@ -1,8 +1,11 @@
 # Shelton v1.5.0 发布说明
 
-> 状态：开发完成，待发布（2026-12-07；M9-00..M9-05 已完成，本地门禁见
-> [v1.5-release-checklist.md](./v1.5-release-checklist.md)；tag、GitHub
-> Release、GHCR 镜像与真实公网/平台/72h soak 留发布日）。
+> 状态：**已发布**（2026-12-07；tag `v1.5.0` → `d05cc52`，Release run
+> `47724063981` 的 verify/verify-windows/publish/docker 全部 success；
+> GitHub Release 7 个资产与 GHCR `ghcr.io/victorllm/shelton:v1.5.0`/
+> `latest` 已发布）。本机发布日门禁与结果见
+> [v1.5-release-checklist.md](./v1.5-release-checklist.md)；真实公网/平台
+> 与 72h soak 留发布后人工验收。
 > v1.5 是“联网与互操作”版本：默认关闭的 Web 抓取/搜索、统一 SSRF 底线与
 > MCP Streamable HTTP。零迁移，schema 仍为 v5；新增 `web.*` 与 MCP
 > `transport/url/headers` 配置键。

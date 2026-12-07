@@ -14,7 +14,8 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
 （2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
 `da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
 `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
-v1.5.0 开发完成，待发布（真实公网/平台与 72h soak 留发布日验收）。
+v1.5.0 已发布（tag `d05cc52`，Release run `47724063981`；真实公网/平台
+与 72h soak 留发布后验收）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -400,7 +401,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
-| [docs/release-notes-v1.5.md](./docs/release-notes-v1.5.md) | v1.5.0 草案：Web 工具、NetGuard、MCP Streamable HTTP（未发布） |
+| [docs/release-notes-v1.5.md](./docs/release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
 | [docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
 | [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
 | [docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
@@ -410,7 +411,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
-| [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤（未发布） |
+| [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
