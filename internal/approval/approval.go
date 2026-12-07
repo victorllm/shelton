@@ -219,6 +219,22 @@ type EventSink interface {
 	Emit(ctx context.Context, event model.Event)
 }
 
+// SessionGrant is one persisted session-scoped grant. GrantHash is an opaque
+// hash; raw commands and paths never enter the grant store.
+type SessionGrant struct {
+	SessionID string `json:"session_id"`
+	GrantHash string `json:"grant_hash"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// SessionGrantStore persists session-scoped approvals across process restarts.
+// Implementations must be safe for concurrent use and must never store the raw
+// command/path.
+type SessionGrantStore interface {
+	Load(ctx context.Context) ([]SessionGrant, error)
+	Add(ctx context.Context, grant SessionGrant) error
+}
+
 // AllowlistStore persists an "always" decision, normally into the config
 // allowlist. A nil store keeps the approval in memory for this process only.
 // Implementations must write atomically and must not log the command.

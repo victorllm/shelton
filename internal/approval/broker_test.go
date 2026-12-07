@@ -865,3 +865,48 @@ func TestRequestToolValidatesName(t *testing.T) {
 		t.Fatalf("long name error = %v, want ErrInvalidRequest", err)
 	}
 }
+
+type memoryGrantStore struct {
+	mu     sync.Mutex
+	grants []SessionGrant
+}
+
+func (s *memoryGrantStore) Load(context.Context) ([]SessionGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]SessionGrant(nil), s.grants...), nil
+}
+
+func (s *memoryGrantStore) Add(_ context.Context, grant SessionGrant) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grants = append(s.grants, grant)
+	return nil
+}
+
+func TestSessionGrantPersistsAcrossBrokers(t *testing.T) {
+	store := &memoryGrantStore{}
+	first := testBroker(t, Options{SessionGrantStore: store})
+	results := startRequest(first, context.Background(), Request{
+		ID: "persist-1", SessionID: "sess-persist", ToolName: "terminal", Command: "rm -rf build",
+	})
+	waitPending(t, first, "persist-1")
+	if err := first.Resolve("persist-1", DecisionSession); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if result := <-results; result.err != nil || !result.outcome.Allowed {
+		t.Fatalf("first outcome = %+v err=%v", result.outcome, result.err)
+	}
+	second := testBroker(t, Options{SessionGrantStore: store})
+	results = startRequest(second, context.Background(), Request{
+		SessionID: "sess-persist", ToolName: "terminal", Command: "rm -rf build",
+	})
+	select {
+	case result := <-results:
+		if result.err != nil || !result.outcome.Allowed {
+			t.Fatalf("second outcome = %+v err=%v", result.outcome, result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("persisted session grant did not auto-allow")
+	}
+}

@@ -216,7 +216,8 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	janitor.start()
 	defer janitor.stop()
 	approvalSink := &auditEventSink{next: events, audit: audit}
-	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit, logger, interactive && !opts.OneShot)
+	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit,
+		newFileSessionGrantStore(res.Paths.RunDir()), logger, interactive && !opts.OneShot)
 	if err != nil {
 		return result, err
 	}

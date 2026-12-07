@@ -24,6 +24,7 @@ const sessionUsage = `Usage:
   shelton session delete <session-id|key> --online [--dry-run] [--yes] [flags]
   shelton session queue list <session-key> [flags]
   shelton session queue clear <session-key> --yes [flags]
+  shelton session export <session-id|key> --out DIR [--force] [flags]
 
 Search raw messages in the current profile's conversation history. Results are
 newest-first and include the matched message plus surrounding context. Search,
@@ -528,6 +529,42 @@ func dashSessionValue(value string) string {
 		return "-"
 	}
 	return value
+}
+
+func runSessionExport(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("session export", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	outDir := fs.String("out", "", "Output directory")
+	force := fs.Bool("force", false, "Replace an existing output directory")
+	asJSON := fs.Bool("json", false, "JSON output")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		return 2
+	}
+	if len(operands) != 1 || strings.TrimSpace(*outDir) == "" {
+		fmt.Fprintln(errOut, "usage: shelton session export <session-id|key> --out DIR [--force]")
+		return 2
+	}
+	result, err := app.SessionExportCLI(context.Background(), app.SessionExportOptions{
+		SessionCLIOptions: app.SessionCLIOptions{
+			Home: *home, Profile: *profile, ConfigFile: *configFile, Version: version,
+		},
+		Out: *outDir, Force: *force,
+	}, operands[0])
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		_ = json.NewEncoder(out).Encode(result)
+		return 0
+	}
+	fmt.Fprintf(out, "exported %s: messages=%d attachments=%d -> %s\n",
+		result.SessionID, result.Messages, result.Attachments, result.Path)
+	return 0
 }
 
 func runSessionQueue(args []string, out, errOut io.Writer) int {

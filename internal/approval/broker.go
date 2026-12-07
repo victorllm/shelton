@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -95,9 +96,11 @@ type Options struct {
 	// AllowlistStore persists "always" decisions. Nil keeps them for the
 	// lifetime of this Broker only.
 	AllowlistStore AllowlistStore
-	Logger         *slog.Logger
-	Now            func() time.Time
-	NewID          func() (string, error)
+	// SessionGrantStore persists session-scoped grants by hashed key.
+	SessionGrantStore SessionGrantStore
+	Logger            *slog.Logger
+	Now               func() time.Time
+	NewID             func() (string, error)
 }
 
 // Broker serializes approval state and correlates requests with decisions.
@@ -110,15 +113,17 @@ type Broker struct {
 	eventSink      EventSink
 	audit          AuditSink
 	allowlistStore AllowlistStore
+	sessionGrants  SessionGrantStore
 	policy         []PolicyRule
 	logger         *slog.Logger
 	now            func() time.Time
 	newID          func() (string, error)
 
-	mu        sync.Mutex
-	allowlist map[string]struct{}
-	sessions  map[string]map[string]struct{}
-	pending   map[string]*pendingRequest
+	mu            sync.Mutex
+	allowlist     map[string]struct{}
+	sessions      map[string]map[string]struct{}
+	sessionHashes map[string]map[string]struct{}
+	pending       map[string]*pendingRequest
 }
 
 // New validates options and creates a Broker.
@@ -161,6 +166,24 @@ func New(options Options) (*Broker, error) {
 			allowlist[command] = struct{}{}
 		}
 	}
+	sessionHashes := make(map[string]map[string]struct{})
+	if options.SessionGrantStore != nil {
+		grants, loadErr := options.SessionGrantStore.Load(context.Background())
+		if loadErr != nil {
+			logger.Warn("could not load persistent approval grants; starting without them",
+				observability.Component("approval"),
+				observability.Err(loadErr))
+		}
+		for _, grant := range grants {
+			if strings.TrimSpace(grant.SessionID) == "" || strings.TrimSpace(grant.GrantHash) == "" {
+				continue
+			}
+			if sessionHashes[grant.SessionID] == nil {
+				sessionHashes[grant.SessionID] = make(map[string]struct{})
+			}
+			sessionHashes[grant.SessionID][grant.GrantHash] = struct{}{}
+		}
+	}
 	if mode == ModeSmart {
 		logger.Warn("approval mode smart is not implemented; falling back to manual prompts",
 			observability.Component("approval"))
@@ -172,12 +195,14 @@ func New(options Options) (*Broker, error) {
 		eventSink:      options.EventSink,
 		audit:          options.Audit,
 		allowlistStore: options.AllowlistStore,
+		sessionGrants:  options.SessionGrantStore,
 		policy:         append([]PolicyRule(nil), options.Policy...),
 		logger:         logger,
 		now:            now,
 		newID:          newID,
 		allowlist:      allowlist,
 		sessions:       make(map[string]map[string]struct{}),
+		sessionHashes:  sessionHashes,
 		pending:        make(map[string]*pendingRequest),
 	}, nil
 }
@@ -448,6 +473,7 @@ func (b *Broker) Resolve(id string, decision Decision) error {
 		return fmt.Errorf("%w: %s", ErrConfirmationPending, id)
 	}
 
+	var persistGrant *SessionGrant
 	switch decision {
 	case DecisionAlways:
 		pending.alwaysRequested = true
@@ -464,12 +490,25 @@ func (b *Broker) Resolve(id string, decision Decision) error {
 			b.sessions[pending.request.SessionID] = grants
 		}
 		grants[pending.grant] = struct{}{}
+		if b.sessionGrants != nil {
+			persistGrant = &SessionGrant{
+				SessionID: pending.request.SessionID, GrantHash: hashGrant(pending.grant),
+				CreatedAt: b.now().UTC().Format(time.RFC3339),
+			}
+		}
 	case DecisionOnce, DecisionDeny, DecisionTimeout:
 	}
 	pending.resolved = true
 	resolve := pending.resolve
 	b.mu.Unlock()
-
+	if persistGrant != nil {
+		if err := b.sessionGrants.Add(context.Background(), *persistGrant); err != nil {
+			b.logger.Warn("persist session approval grant failed",
+				observability.Component("approval"),
+				observability.SessionID(persistGrant.SessionID),
+				observability.Err(err))
+		}
+	}
 	resolve <- resolution{decision: decision}
 	return nil
 }
@@ -586,7 +625,11 @@ func (b *Broker) automaticAllow(request Request) (string, bool) {
 		return decisionAllowlist, true
 	}
 	if request.SessionID != "" {
-		if _, ok := b.sessions[request.SessionID][grantKey(request)]; ok {
+		grant := grantKey(request)
+		if _, ok := b.sessions[request.SessionID][grant]; ok {
+			return decisionSessionGrant, true
+		}
+		if _, ok := b.sessionHashes[request.SessionID][hashGrant(grant)]; ok {
 			return decisionSessionGrant, true
 		}
 	}
@@ -603,6 +646,9 @@ func (b *Broker) toolGranted(grant, sessionID string) (string, bool) {
 		if _, ok := b.sessions[sessionID][grant]; ok {
 			return decisionSessionGrant, true
 		}
+		if _, ok := b.sessionHashes[sessionID][hashGrant(grant)]; ok {
+			return decisionSessionGrant, true
+		}
 	}
 	return "", false
 }
@@ -616,6 +662,11 @@ func automaticReason(decision string) string {
 	default:
 		return "command is automatically approved"
 	}
+}
+
+func hashGrant(grant string) string {
+	sum := sha256.Sum256([]byte(grant))
+	return hex.EncodeToString(sum[:])
 }
 
 func grantKey(request Request) string {

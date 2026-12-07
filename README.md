@@ -337,6 +337,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | `shelton session list\|show` | 只读会话元数据/血缘；可在 serve 运行时执行 |
 | `shelton session delete` | 按 conversation 级联删除；离线需停止 serve，`--online` 走运行中的 serve；`--yes`、`--dry-run` |
 | `shelton session queue` | durable queue 只读列表（serve 运行中可用）或离线取消 queued 行 |
+| `shelton session export` | 导出单个会话的 metadata、消息与引用附件 |
 | `shelton audit query` | 查询脱敏工具/审批审计；支持过滤、`--json` 与 JSONL 导出 |
 | `shelton backup keygen` / `--encrypt-to` | 生成 age identity，或加密 profile 备份 |
 | `shelton restore --identity` | 恢复 age 加密备份 |

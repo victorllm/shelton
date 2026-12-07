@@ -365,3 +365,22 @@ func TestSessionDeleteRequiresExclusiveLock(t *testing.T) {
 		t.Fatalf("conversation changed after refused delete: %v", showErr)
 	}
 }
+
+func TestSessionExportWritesConversation(t *testing.T) {
+	home, paths := sessionAdminHome(t)
+	seedSessionAdminProfile(t, paths, "export-marker")
+	out := filepath.Join(t.TempDir(), "export")
+	result, err := SessionExportCLI(context.Background(), SessionExportOptions{
+		SessionCLIOptions: SessionCLIOptions{Home: home}, Out: out,
+	}, "cli:local:admin")
+	if err != nil {
+		t.Fatalf("SessionExportCLI: %v", err)
+	}
+	if result.Messages != 2 || result.SessionID == "" {
+		t.Fatalf("result = %+v", result)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "session.json"))
+	if err != nil || !strings.Contains(string(data), "export-marker") {
+		t.Fatalf("session.json = %q err=%v", data, err)
+	}
+}

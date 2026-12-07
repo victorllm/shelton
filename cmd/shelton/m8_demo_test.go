@@ -668,10 +668,23 @@ func TestM8GateDemo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus(%s) error = %v", m8DeleteKey, err)
 	}
-	dry, err := client.DeleteSession(context.Background(), m8DeleteKey,
-		localapi.SessionDeleteRequest{DryRun: true})
-	if err != nil {
-		t.Fatalf("DeleteSession(dry-run) error = %v", err)
+	var dry localapi.SessionDeleteResult
+	var dryErr error
+	dryDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(dryDeadline) {
+		dry, dryErr = client.DeleteSession(context.Background(), m8DeleteKey,
+			localapi.SessionDeleteRequest{DryRun: true})
+		if dryErr == nil {
+			break
+		}
+		var apiErr *localapi.APIError
+		if !errors.As(dryErr, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if dryErr != nil {
+		t.Fatalf("DeleteSession(dry-run) error = %v", dryErr)
 	}
 	if !dry.DryRun || dry.Deleted || dry.Counts.Messages == 0 {
 		t.Fatalf("dry-run result = %+v", dry)

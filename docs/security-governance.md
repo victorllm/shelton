@@ -62,7 +62,9 @@ shelton restore --from profile.tar.gz.age --identity ~/.shelton/backup-identity.
 
 ## 5. P1 状态
 
-- 持久 session/always 授权与审批恢复：待后续；当前重启未决审批标记
-  interrupted，不自动批准。
-- 数据导出/擦除：待后续；当前使用 backup/restore 与 session delete。
-- 文本/PDF 附件敏感内容扫描：待后续。
+- **session 级授权**：已持久化到 `<home>/run/approval-session-grants.json`
+  （只存 session id 与 grant hash，0600；不进入备份）。`always` 命令授权和
+  tool 授权仍只在进程内；重启未决审批标记 interrupted，不自动批准。
+- **数据导出**：`shelton session export <id|key> --out DIR` 导出
+  `session.json`、消息与引用的附件；profile 擦除尚未实现。
+- **附件敏感内容扫描**：文本/PDF 提取文本的敏感 finding 扫描待后续。

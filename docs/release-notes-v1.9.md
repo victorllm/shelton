@@ -13,6 +13,8 @@
   `restore --identity`；整个 tar.gz 加密，identity 文件 0600。
 - **安全诊断**：`doctor security` 显示审批模式、policy 数量、cron 模式与审计
   保留期，不输出密钥或正文。
+- **P1**：session 级授权以哈希文件持久化；`shelton session export` 导出会话
+  metadata、消息与引用附件（profile 擦除与附件敏感内容扫描待后续）。
 
 ## 配置
 
@@ -41,7 +43,8 @@ approvals:
 
 - age 只加密备份，不加密本地 SQLite/附件。
 - 策略只使用 tool/command/cwd 可见信息；文件路径仍由 PathGuard 负责。
-- P1 持久授权/审批恢复、数据导出/擦除、附件敏感内容扫描尚未实现。
+- session 级授权已持久化（哈希，run/ 文件）；always/tool 授权仍为进程内。
+- `session export` 已实现；profile 擦除与附件敏感内容扫描尚未实现。
 - 真实 age 密钥轮换、云存储与 72h soak 需发布前手工验收。
 
 ## 验证

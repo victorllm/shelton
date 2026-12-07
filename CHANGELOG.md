@@ -19,6 +19,8 @@ age 加密备份与安全诊断。P0 零迁移，schema 仍为 v6；新增
 - `shelton backup keygen`、`backup --encrypt-to`、`restore --identity`：
   age X25519 加密整个归档；identity 0600；明文备份仍兼容。
 - `doctor security`：审批模式/policy 数量/cron/audit retention；不输出密钥。
+- P1：session 级授权以哈希文件持久化到 `run/approval-session-grants.json`；
+  `shelton session export` 导出会话 metadata、消息与引用附件。
 
 ### Limitations
 
