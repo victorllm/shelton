@@ -417,6 +417,18 @@ approvals:
   timeout_seconds: 300
   cron_mode: deny
   command_allowlist: []
+  policy:
+    - name: allow-git-status
+      tool: terminal
+      command_prefix: "git status"
+      action: allow
+    - name: deny-shelton-cwd
+      tool: terminal
+      cwd_prefix: "/home/me/.shelton"
+      action: deny
+    - name: require-mcp-write
+      tool: "mcp__*"
+      action: require
 ```
 
 | 字段 | 默认 | 说明 |
@@ -425,6 +437,7 @@ approvals:
 | `timeout_seconds` | 300 | 审批等待上限；超时拒绝 |
 | `cron_mode` | `deny` | 无头 cron/subagent：`deny` 拒绝所有需审批命令；`allow_safe` 额外放行 allowlist |
 | `command_allowlist` | 空 | 允许在 headless `allow_safe` 下执行的命令模式 |
+| `policy` | 空 | 确定性规则：`tool`（精确/glob）、`command_prefix`/`command_glob`、`cwd_prefix`、`action`（allow/deny/require） |
 
 硬黑名单永远不能绕过；`off` 只是不弹审批，不是关闭安全检查。审批是纵深防御，
 不是强沙箱。详见 [security.md](./security.md)。

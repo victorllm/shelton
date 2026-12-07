@@ -322,3 +322,5 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
 如果发现路径逃逸、审批绕过、密钥泄漏或 gateway 未授权访问，请先停止服务并保留
 日志/数据库副本，不要在公开 issue 中粘贴密钥或完整利用代码。仓库当前没有
 LICENSE 文件；安全联系渠道以仓库维护者配置为准。
+
+审批策略、审计查询与 age 加密备份见 [security-governance.md](./security-governance.md)。

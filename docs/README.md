@@ -30,6 +30,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.9.md](./release-notes-v1.9.md) | v1.9 安全治理（待发布） |
 | [release-notes-v1.8.md](./release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
@@ -43,6 +44,7 @@
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [v1.9-release-checklist.md](./v1.9-release-checklist.md) | v1.9 安全治理门禁与发布步骤（待发布） |
 | [v1.8-release-checklist.md](./v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
@@ -77,6 +79,7 @@
 | 文档 | 内容 |
 |---|---|
 | [security.md](./security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
+| [security-governance.md](./security-governance.md) | 审批策略、审计查询、age 加密备份与安全诊断 |
 | [../SECURITY.md](../SECURITY.md) | 漏洞报告、支持版本与安全范围 |
 | [limitations.md](./limitations.md) | 当前已知限制与发布门禁 |
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |

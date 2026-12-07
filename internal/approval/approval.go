@@ -61,6 +61,8 @@ const (
 	// ReasonToolApproval marks a non-shell tool call, such as an MCP tool,
 	// that always needs an explicit policy decision.
 	ReasonToolApproval ReasonCode = "tool_approval"
+	// ReasonPolicy marks a configured allow/deny/require rule.
+	ReasonPolicy ReasonCode = "policy_rule"
 )
 
 // Reason is one human-readable explanation for a risk assessment.

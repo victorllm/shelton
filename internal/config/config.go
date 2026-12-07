@@ -264,8 +264,20 @@ type ApprovalsConfig struct {
 	// that would require a prompt; allow_safe permits commands the classifier
 	// considers safe and commands on command_allowlist. The hard blacklist is
 	// always enforced.
-	CronMode         string   `yaml:"cron_mode"`
-	CommandAllowlist []string `yaml:"command_allowlist,omitempty"`
+	CronMode         string               `yaml:"cron_mode"`
+	CommandAllowlist []string             `yaml:"command_allowlist,omitempty"`
+	Policy           []ApprovalPolicyRule `yaml:"policy,omitempty"`
+}
+
+// ApprovalPolicyRule is one deterministic approval rule. Hard blacklist and
+// explicit deny rules always win over allow rules.
+type ApprovalPolicyRule struct {
+	Name          string `yaml:"name,omitempty"`
+	Tool          string `yaml:"tool"`
+	CommandPrefix string `yaml:"command_prefix,omitempty"`
+	CommandGlob   string `yaml:"command_glob,omitempty"`
+	CwdPrefix     string `yaml:"cwd_prefix,omitempty"`
+	Action        string `yaml:"action"`
 }
 
 // GatewayConfig controls messaging platform adapters.

@@ -4,6 +4,28 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+v1.9 安全治理与数据主权（M13）：配置化审批策略、脱敏审计查询/JSONL 导出、
+age 加密备份与安全诊断。P0 零迁移，schema 仍为 v6；新增
+`approvals.policy` 与 age 依赖。
+
+### Added
+
+- `approvals.policy`：tool/command prefix/glob/cwd 的 allow/deny/require；
+  硬黑名单优先，deny > require > allow；headless/off 下 require fail-closed。
+- `shelton audit query` 与 `GET /local/audit`：过滤 session/tool/status/
+  decision/time，`--json`/JSONL 导出；只返回脱敏字段。
+- `shelton backup keygen`、`backup --encrypt-to`、`restore --identity`：
+  age X25519 加密整个归档；identity 0600；明文备份仍兼容。
+- `doctor security`：审批模式/policy 数量/cron/audit retention；不输出密钥。
+
+### Limitations
+
+- P1 持久授权/审批恢复、数据导出/擦除、附件敏感内容扫描尚未实现。
+- age 加密只保护备份，不加密本地 SQLite/附件。
+- 策略只使用可见 tool/command/cwd；文件路径仍由 PathGuard 负责。
+
 ## [1.8.0] - 2026-12-07
 
 v1.8 持久自动化与恢复（M12）：本地 actor 排队消息落盘、崩溃重启恢复、

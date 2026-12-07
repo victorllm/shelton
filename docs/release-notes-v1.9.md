@@ -1,0 +1,51 @@
+# v1.9 发布说明：安全治理与数据主权
+
+> 状态：M13 P0 已实现并通过本机门禁（2026-12-08）；P1 部分待后续。待发布
+> tag/Release/GHCR。P0 零迁移，schema 仍为 v6。
+
+## 亮点
+
+- **审批策略**：配置化 tool、command prefix/glob、cwd allow/deny/require；
+  硬黑名单优先，deny > require > allow；headless/off 下 require fail-closed。
+- **审计查询**：`shelton audit query`、`GET /local/audit`，按 session/tool/
+  status/decision/time 过滤，支持 JSON/JSONL 导出；只返回脱敏字段。
+- **加密备份**：age X25519，`backup keygen`、`backup --encrypt-to`、
+  `restore --identity`；整个 tar.gz 加密，identity 文件 0600。
+- **安全诊断**：`doctor security` 显示审批模式、policy 数量、cron 模式与审计
+  保留期，不输出密钥或正文。
+
+## 配置
+
+```yaml
+approvals:
+  policy:
+    - name: allow-git-status
+      tool: terminal
+      command_prefix: "git status"
+      action: allow
+    - name: require-mcp-write
+      tool: "mcp__*"
+      action: require
+```
+
+详见 [security-governance.md](./security-governance.md)。
+
+## 升级与回滚
+
+- P0 不改变 schema（仍 v6）；v1.8 profile 可直接升级。
+- 加密备份是可选功能；未加密备份与现有 restore 保持兼容。
+- 策略规则新增于 v1.9；回滚 v1.8 前删除 `approvals.policy`。age 加密归档
+  必须用支持 age 的 v1.9+ 恢复；identity 丢失不可恢复。
+
+## 已知限制
+
+- age 只加密备份，不加密本地 SQLite/附件。
+- 策略只使用 tool/command/cwd 可见信息；文件路径仍由 PathGuard 负责。
+- P1 持久授权/审批恢复、数据导出/擦除、附件敏感内容扫描尚未实现。
+- 真实 age 密钥轮换、云存储与 72h soak 需发布前手工验收。
+
+## 验证
+
+- `make check`（fmt/vet/test/全量 `-race`/build）。
+- `make m13-gate`：策略矩阵、审计查询、age 加密备份/恢复、doctor security。
+- 15s soak、Markdown 链接/围栏检查。

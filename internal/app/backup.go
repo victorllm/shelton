@@ -73,6 +73,9 @@ type BackupOptions struct {
 	Version    string
 	Out        string
 	Force      bool
+	// EncryptRecipient is an age X25519 recipient ("age1...") or a recipient
+	// file. Empty keeps the archive unencrypted.
+	EncryptRecipient string
 }
 
 // BackupResult summarizes a completed backup.
@@ -81,15 +84,17 @@ type BackupResult struct {
 	SizeBytes     int64     `json:"size_bytes"`
 	SchemaVersion int       `json:"schema_version"`
 	CreatedAt     time.Time `json:"created_at"`
+	Encrypted     bool      `json:"encrypted,omitempty"`
 }
 
 // RestoreOptions configures restoring a profile archive.
 type RestoreOptions struct {
-	Home    string
-	Profile string
-	From    string
-	Version string
-	Yes     bool
+	Home     string
+	Profile  string
+	From     string
+	Version  string
+	Yes      bool
+	Identity string
 }
 
 // RestoreResult summarizes a completed restore.
@@ -138,8 +143,12 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 	created := time.Now().UTC()
 	out := strings.TrimSpace(options.Out)
 	if out == "" {
+		suffix := ".tar.gz"
+		if strings.TrimSpace(options.EncryptRecipient) != "" {
+			suffix += ".age"
+		}
 		out = filepath.Join(paths.HomeDir, "backups",
-			"shelton-backup-"+created.Format("20060102T150405Z")+".tar.gz")
+			"shelton-backup-"+created.Format("20060102T150405Z")+suffix)
 	}
 	out, err = filepath.Abs(out)
 	if err != nil {
@@ -200,8 +209,7 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 	if err := writeBackupArchive(ctx, archivePath, manifestJSON, snapshotPath, snapshotInfo.Size(), paths); err != nil {
 		return BackupResult{}, err
 	}
-	archiveInfo, err := os.Stat(archivePath)
-	if err != nil {
+	if _, err := os.Stat(archivePath); err != nil {
 		return BackupResult{}, model.WrapErrorf(model.CodeStore, "app.backup", err,
 			"stat backup archive")
 	}
@@ -211,7 +219,11 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 				"replace existing backup")
 		}
 	}
-	if err := os.Rename(archivePath, out); err != nil {
+	if strings.TrimSpace(options.EncryptRecipient) != "" {
+		if err := encryptAgeFile(archivePath, out, options.EncryptRecipient); err != nil {
+			return BackupResult{}, err
+		}
+	} else if err := os.Rename(archivePath, out); err != nil {
 		return BackupResult{}, model.WrapErrorf(model.CodeStore, "app.backup", err,
 			"install backup archive")
 	}
@@ -219,11 +231,17 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 		return BackupResult{}, model.WrapErrorf(model.CodeStore, "app.backup", err,
 			"set backup permissions")
 	}
+	installed, err := os.Stat(out)
+	if err != nil {
+		return BackupResult{}, model.WrapErrorf(model.CodeStore, "app.backup", err,
+			"stat installed backup")
+	}
 	return BackupResult{
 		Path:          out,
-		SizeBytes:     archiveInfo.Size(),
+		SizeBytes:     installed.Size(),
 		SchemaVersion: schemaVersion,
 		CreatedAt:     created,
+		Encrypted:     strings.TrimSpace(options.EncryptRecipient) != "",
 	}, nil
 }
 
@@ -283,9 +301,38 @@ func RestoreCLI(ctx context.Context, options RestoreOptions) (RestoreResult, err
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 
-	manifest, err := extractBackupArchive(ctx, from, staging)
+	var manifest BackupManifest
+	encrypted, err := isAgeEncrypted(from)
 	if err != nil {
-		return RestoreResult{}, err
+		return RestoreResult{}, model.WrapError(model.CodeStore, "app.restore", err)
+	}
+	if encrypted {
+		if strings.TrimSpace(options.Identity) == "" {
+			return RestoreResult{}, model.NewError(model.CodeInvalidInput, "app.restore",
+				"--identity is required for an age-encrypted backup")
+		}
+		decrypted, err := os.CreateTemp("", "shelton-restore-*.tar.gz")
+		if err != nil {
+			return RestoreResult{}, model.WrapError(model.CodeStore, "app.restore", err)
+		}
+		decryptedPath := decrypted.Name()
+		_ = decrypted.Close()
+		defer func() { _ = os.Remove(decryptedPath) }()
+		if err := decryptAgeFile(from, decryptedPath, options.Identity); err != nil {
+			return RestoreResult{}, err
+		}
+		manifest, err = extractBackupArchive(ctx, decryptedPath, staging)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+	} else if strings.TrimSpace(options.Identity) != "" {
+		return RestoreResult{}, model.NewError(model.CodeInvalidInput, "app.restore",
+			"--identity is only valid for an age-encrypted backup")
+	} else {
+		manifest, err = extractBackupArchive(ctx, from, staging)
+		if err != nil {
+			return RestoreResult{}, err
+		}
 	}
 	if manifest.FormatVersion != backupFormatVersion {
 		return RestoreResult{}, model.NewError(model.CodeInvalidInput, "app.restore",

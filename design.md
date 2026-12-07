@@ -5018,6 +5018,82 @@ CREATE TABLE session_queue (
 
 ---
 
+## 35. 架构变更提案：v1.9 安全治理与数据主权（M13）
+
+> 状态：2026-12-07 经用户确认范围，M13 规划中。P0 不新增表/列；P1 持久
+> 授权若需迁移将单独评审。
+
+### 35.1 目标与边界
+
+- 审批策略可配置：tool、command prefix/glob、cwd prefix 的
+  `allow/deny/require` 规则；硬黑名单仍最先执行且不可绕过。
+- 审计可查询/导出：复用已脱敏的 `tool_audit`/`approvals`，不输出正文。
+- 备份可加密：使用 age（X25519）加密整个归档，密钥文件 0600；恢复校验。
+- 数据治理：doctor 报告安全态势；导出/擦除默认非破坏，P1 完成。
+- 不改变 gateway 默认拒绝、路径/SSRF、审批超时与硬黑名单。
+
+### 35.2 审批策略
+
+配置：
+
+```yaml
+approvals:
+  mode: manual
+  policy:
+    - name: allow-git-status
+      tool: terminal
+      command_prefix: "git status"
+      action: allow
+    - name: deny-shelton-cwd
+      tool: terminal
+      cwd_prefix: "/home/me/.shelton"
+      action: deny
+    - name: require-mcp-write
+      tool: "mcp__*"
+      action: require
+```
+
+- `tool` 必填，支持精确名或 `path.Match` glob；`command_prefix` 与
+  `command_glob` 二选一可省略；`cwd_prefix` 必须是绝对路径。
+- 匹配顺序：硬黑名单 → 任一 `deny` → 任一 `require` → 任一 `allow` →
+  既有 mode/allowlist/headless 逻辑。
+- `allow` 只能放行未被硬黑名单命中的命令；`deny` 对安全命令也生效；
+  `require` 强制走审批，headless/`off` 下无法提示时 fail-closed。
+- policy 只对 shell 命令与 tool 名称可见信息生效；文件工具的具体路径策略
+  由 PathGuard 继续负责，不能以此绕过路径限制。
+
+### 35.3 审计查询与导出
+
+- 只读 Store 查询 `tool_audit`/`approvals`，过滤 session/tool/status/time；
+- CLI `shelton audit query`：表格/`--json`/`--export`，导出 JSONL；
+- 不返回 prompt/回复/参数原文；审计日志仍为事实源，DB 为索引视图。
+
+### 35.4 加密备份
+
+- 引入 `filippo.io/age`（BSD-3，纯 Go）。
+- `shelton backup --encrypt-to <age-recipient>` 输出 `<archive>.age`；
+  `shelton restore --identity <age-identity>` 解密后按现有校验恢复。
+- 可选 `shelton backup keygen --out <identity>` 生成 X25519 identity；
+  recipient 从 identity 派生或单独指定。
+- identity/recipient 文件 0600，不打印、不写日志；错误只报类别。
+- 未加密备份继续可用；`doctor` 提示明文备份/附件风险。
+
+### 35.5 P1
+
+- 持久 session/always 授权与安全恢复；若 approvals 表信息不足，不伪造审批，
+  再评审迁移 0007。
+- 数据导出/擦除：session/profile 导出、dry-run、擦除前备份与二次确认。
+- 文本/PDF 附件敏感内容扫描，记录 finding 类型而非正文。
+
+### 35.6 验收与非目标
+
+`make check`、`make m13-gate`、策略矩阵、审计脱敏、age 备份/篡改/错误
+identity、doctor 无密钥输出、v1.8 互开通过；无安全默认放宽。
+非目标：多租户/RBAC、远程 API/TLS、TUI/Web 大改、SQLite 全库加密、子
+Agent 预算树。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

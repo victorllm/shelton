@@ -438,6 +438,38 @@ func (c *Config) Validate() error {
 	if !cronApprovalModes[c.Approvals.CronMode] {
 		add("approvals.cron_mode must be deny or allow_safe")
 	}
+	policyNames := make(map[string]bool)
+	for index, rule := range c.Approvals.Policy {
+		prefix := fmt.Sprintf("approvals.policy[%d]", index)
+		tool := strings.TrimSpace(rule.Tool)
+		if tool == "" {
+			add("%s.tool must not be empty", prefix)
+		} else if _, err := path.Match(tool, "probe"); err != nil {
+			add("%s.tool has an invalid glob", prefix)
+		}
+		action := strings.ToLower(strings.TrimSpace(rule.Action))
+		if action != "allow" && action != "deny" && action != "require" {
+			add("%s.action must be allow, deny or require", prefix)
+		}
+		if rule.CommandPrefix != "" && rule.CommandGlob != "" {
+			add("%s must not set both command_prefix and command_glob", prefix)
+		}
+		if rule.CommandGlob != "" {
+			if _, err := path.Match(strings.TrimSpace(rule.CommandGlob), "probe"); err != nil {
+				add("%s.command_glob has an invalid glob", prefix)
+			}
+		}
+		if rule.CwdPrefix != "" && !filepath.IsAbs(rule.CwdPrefix) {
+			add("%s.cwd_prefix must be absolute", prefix)
+		}
+		name := strings.TrimSpace(rule.Name)
+		if name != "" {
+			if policyNames[name] {
+				add("%s.name %q is duplicated", prefix, name)
+			}
+			policyNames[name] = true
+		}
+	}
 	if c.Gateway.Enabled && c.Gateway.Telegram.Enabled && strings.TrimSpace(c.Gateway.Telegram.TokenEnv) == "" {
 		add("gateway.telegram.token_env must not be empty when Telegram is enabled")
 	}

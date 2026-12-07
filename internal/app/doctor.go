@@ -138,6 +138,7 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 	if configValid {
 		checkBudgetPricing(res.Config, add)
 		checkModelMetadata(res.Config, add)
+		checkSecurity(res.Config, add)
 	} else {
 		add("model", DoctorSkip, "config unavailable")
 	}
@@ -168,6 +169,19 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		add("provider", DoctorSkip, "use --connectivity to probe the default model")
 	}
 	return report, nil
+}
+
+func checkSecurity(cfg *config.Config, add func(string, string, string)) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode))
+	detail := fmt.Sprintf("approvals=%s policy_rules=%d cron=%s audit_retention_days=%d",
+		mode, len(cfg.Approvals.Policy), cfg.Approvals.CronMode,
+		cfg.Logging.AuditRetentionDays)
+	status := DoctorOK
+	if mode == "off" {
+		status = DoctorWarn
+		detail += "; approval mode off relies on the hard blacklist only"
+	}
+	add("security", status, detail)
 }
 
 func checkSessionQueue(ctx context.Context, paths config.Paths, add func(string, string, string)) {

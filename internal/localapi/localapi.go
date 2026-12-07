@@ -128,6 +128,14 @@ const FeatureAttachments = "attachments"
 // FeatureQueue advertises the read-only durable queue endpoint.
 const FeatureQueue = "queue"
 
+// FeatureAudit advertises the read-only redacted audit endpoint.
+const FeatureAudit = "audit"
+
+// AuditRuntime is the optional audit query surface.
+type AuditRuntime interface {
+	AuditQuery(ctx context.Context, query model.AuditQuery) (model.AuditResult, error)
+}
+
 // QueueRuntime is the optional durable queue inspection surface.
 type QueueRuntime interface {
 	SessionQueue(ctx context.Context, key string, limit int) (QueueStatus, error)
@@ -437,6 +445,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
 	mux.HandleFunc("POST /local/sessions/{key}/attachments", server.handleAttachmentUpload)
 	mux.HandleFunc("GET /local/sessions/{key}/queue", server.handleSessionQueue)
+	mux.HandleFunc("GET /local/audit", server.handleAudit)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
 	mux.HandleFunc("GET /local/sessions/resolve", server.handleResolveSession)
@@ -502,6 +511,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	if _, ok := s.runtime.(QueueRuntime); ok {
 		health.Features = append(health.Features, FeatureQueue)
+	}
+	if _, ok := s.runtime.(AuditRuntime); ok {
+		health.Features = append(health.Features, FeatureAudit)
 	}
 	writeJSON(w, http.StatusOK, health)
 }
@@ -804,6 +816,63 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, submitted)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	auditRuntime, ok := s.runtime.(AuditRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit",
+			"this runtime does not expose audit queries"))
+		return
+	}
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 1000 {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit",
+				"limit must be between 1 and 1000"))
+			return
+		}
+		limit = value
+	}
+	parseTime := func(value string) (time.Time, error) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return time.Time{}, nil
+		}
+		if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+			return parsed.UTC(), nil
+		}
+		if parsed, err := time.Parse("2006-01-02", value); err == nil {
+			return parsed.UTC(), nil
+		}
+		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return time.Unix(seconds, 0).UTC(), nil
+		}
+		return time.Time{}, fmt.Errorf("invalid time %q", value)
+	}
+	since, err := parseTime(r.URL.Query().Get("since"))
+	if err != nil {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit", err.Error()))
+		return
+	}
+	until, err := parseTime(r.URL.Query().Get("until"))
+	if err != nil {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit", err.Error()))
+		return
+	}
+	result, err := auditRuntime.AuditQuery(r.Context(), model.AuditQuery{
+		SessionID: strings.TrimSpace(r.URL.Query().Get("session")),
+		ToolName:  strings.TrimSpace(r.URL.Query().Get("tool")),
+		Status:    strings.TrimSpace(r.URL.Query().Get("status")),
+		Decision:  strings.TrimSpace(r.URL.Query().Get("decision")),
+		Since:     since, Until: until, Limit: limit,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleSessionQueue(w http.ResponseWriter, r *http.Request) {

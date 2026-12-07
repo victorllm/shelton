@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"shelton/internal/model"
 )
@@ -159,6 +160,40 @@ func (c *Client) Command(ctx context.Context, key, text string, queue bool) (Com
 	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/commands"),
 		commandRequest{Text: text, Queue: queue}, &response)
 	return response, err
+}
+
+// Audit returns redacted tool/approval audit records. Servers without the
+// audit feature return a structured not-found error.
+func (c *Client) Audit(ctx context.Context, query model.AuditQuery) (model.AuditResult, error) {
+	values := url.Values{}
+	if query.SessionID != "" {
+		values.Set("session", query.SessionID)
+	}
+	if query.ToolName != "" {
+		values.Set("tool", query.ToolName)
+	}
+	if query.Status != "" {
+		values.Set("status", query.Status)
+	}
+	if query.Decision != "" {
+		values.Set("decision", query.Decision)
+	}
+	if !query.Since.IsZero() {
+		values.Set("since", query.Since.UTC().Format(time.RFC3339))
+	}
+	if !query.Until.IsZero() {
+		values.Set("until", query.Until.UTC().Format(time.RFC3339))
+	}
+	if query.Limit > 0 {
+		values.Set("limit", strconv.Itoa(query.Limit))
+	}
+	var result model.AuditResult
+	path := "/local/audit"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &result)
+	return result, err
 }
 
 // GatewayEvents returns one bounded page of the gateway observation projection

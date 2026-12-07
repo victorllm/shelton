@@ -32,6 +32,8 @@ const (
 	decisionCanceled      = "canceled"
 	decisionHeadlessDeny  = "headless_deny"
 	decisionHeadlessAllow = "headless_allow"
+	decisionPolicyAllow   = "policy_allow"
+	decisionPolicyDeny    = "policy_deny"
 )
 
 // HeadlessMode controls approval for callers without a frontend, such as cron.
@@ -84,6 +86,7 @@ type Options struct {
 	Mode      Mode
 	Timeout   time.Duration
 	Allowlist []string
+	Policy    []PolicyRule
 	// Headless applies a no-frontend policy after the hard blacklist and safe
 	// commands. Empty keeps normal interactive behavior.
 	Headless  HeadlessMode
@@ -107,6 +110,7 @@ type Broker struct {
 	eventSink      EventSink
 	audit          AuditSink
 	allowlistStore AllowlistStore
+	policy         []PolicyRule
 	logger         *slog.Logger
 	now            func() time.Time
 	newID          func() (string, error)
@@ -146,6 +150,11 @@ func New(options Options) (*Broker, error) {
 	if newID == nil {
 		newID = randomID
 	}
+	for _, rule := range options.Policy {
+		if err := rule.Validate(); err != nil {
+			return nil, fmt.Errorf("approval: %w", err)
+		}
+	}
 	allowlist := make(map[string]struct{}, len(options.Allowlist))
 	for _, command := range options.Allowlist {
 		if command = strings.TrimSpace(command); command != "" {
@@ -163,6 +172,7 @@ func New(options Options) (*Broker, error) {
 		eventSink:      options.EventSink,
 		audit:          options.Audit,
 		allowlistStore: options.AllowlistStore,
+		policy:         append([]PolicyRule(nil), options.Policy...),
 		logger:         logger,
 		now:            now,
 		newID:          newID,
@@ -196,7 +206,15 @@ func (b *Broker) Request(ctx context.Context, request Request) (Outcome, error) 
 	case RiskBlocked:
 		b.auditDecision(ctx, request, assessment, decisionBlocked, now, now)
 		return Outcome{}, &BlockedError{Assessment: assessment}
-	case RiskSafe:
+	}
+	toolName := strings.TrimSpace(request.ToolName)
+	if toolName == "" {
+		toolName = "terminal"
+	}
+	if decision := EvaluatePolicy(b.policy, toolName, request.Command, request.Cwd); decision.Matched {
+		return b.applyPolicy(ctx, request, assessment, decision, false, now)
+	}
+	if assessment.Risk == RiskSafe {
 		return Outcome{Allowed: true, Reason: "command does not require approval"}, nil
 	}
 
@@ -268,6 +286,9 @@ func (b *Broker) RequestTool(ctx context.Context, request ToolRequest) (Outcome,
 		Command:    request.ToolName,
 	}
 	grant := toolGrantKey(request.ToolName)
+	if decision := EvaluatePolicy(b.policy, request.ToolName, "", ""); decision.Matched {
+		return b.applyPolicy(ctx, display, assessment, decision, true, now)
+	}
 
 	if b.headless != "" {
 		if b.headless == HeadlessAllowSafe && request.ReadOnly {
@@ -290,6 +311,35 @@ func (b *Broker) RequestTool(ctx context.Context, request ToolRequest) (Outcome,
 		return Outcome{Allowed: true, Decision: Decision(decision), Reason: automaticReason(decision)}, nil
 	}
 	return b.await(ctx, display, assessment, now, grant, true)
+}
+
+func (b *Broker) applyPolicy(ctx context.Context, request Request, assessment Assessment,
+	decision PolicyDecision, isTool bool, now time.Time,
+) (Outcome, error) {
+	reason := Reason{Code: ReasonPolicy, Description: "policy rule " + decision.Rule}
+	switch decision.Action {
+	case PolicyDeny:
+		assessment.Reasons = append(assessment.Reasons, reason)
+		b.auditDecision(ctx, request, assessment, decisionPolicyDeny, now, now)
+		return Outcome{Allowed: false, Decision: DecisionDeny, Reason: "approval policy denied the request"}, nil
+	case PolicyAllow:
+		assessment.Reasons = append(assessment.Reasons, reason)
+		b.auditDecision(ctx, request, assessment, decisionPolicyAllow, now, now)
+		return Outcome{Allowed: true, Decision: Decision(decisionPolicyAllow), Reason: "approval policy allowed the request"}, nil
+	case PolicyRequire:
+		assessment.Reasons = append(assessment.Reasons, reason)
+		if b.headless != "" || b.mode == ModeOff {
+			b.auditDecision(ctx, request, assessment, decisionPolicyDeny, now, now)
+			return Outcome{Allowed: false, Decision: DecisionDeny, Reason: "approval policy requires an interactive approval"}, nil
+		}
+		grant := grantKey(request)
+		if isTool {
+			grant = toolGrantKey(request.ToolName)
+		}
+		return b.await(ctx, request, assessment, now, grant, isTool)
+	default:
+		return Outcome{}, fmt.Errorf("%w: unknown policy action", ErrInvalidRequest)
+	}
 }
 
 // await registers one pending request, emits approval.requested and blocks

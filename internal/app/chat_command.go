@@ -52,6 +52,7 @@ func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit ap
 		Mode:      mode,
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
+		Policy:    approvalPolicyRules(cfg),
 		EventSink: sink,
 		Audit:     audit,
 		Logger:    logger,

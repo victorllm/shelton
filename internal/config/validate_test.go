@@ -77,6 +77,37 @@ func TestValidateSSHBackend(t *testing.T) {
 	}
 }
 
+func TestValidateApprovalPolicy(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Approvals.Policy = []ApprovalPolicyRule{{
+		Name: "allow-git", Tool: "terminal", CommandPrefix: "git status", Action: "allow",
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	tests := []struct {
+		name string
+		rule ApprovalPolicyRule
+		want string
+	}{
+		{"tool", ApprovalPolicyRule{Tool: "", Action: "allow"}, "tool"},
+		{"glob", ApprovalPolicyRule{Tool: "[", Action: "allow"}, "glob"},
+		{"action", ApprovalPolicyRule{Tool: "terminal", Action: "yolo"}, "action"},
+		{"both", ApprovalPolicyRule{Tool: "terminal", CommandPrefix: "x", CommandGlob: "x*", Action: "allow"}, "both"},
+		{"cwd", ApprovalPolicyRule{Tool: "terminal", CwdPrefix: "relative", Action: "deny"}, "absolute"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			local := validConfig(t)
+			local.Approvals.Policy = []ApprovalPolicyRule{test.rule}
+			err := local.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestValidateAttachments(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Attachments = AttachmentsConfig{

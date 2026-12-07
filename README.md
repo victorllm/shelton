@@ -27,7 +27,7 @@ GHCR `v1.7.0`/`latest`）：图片/文本/PDF 附件统一入口、内容寻址�
 `v1.8.0`/`latest`）：迁移 0006/schema v6、`session_queue` durable queue、
 queued 重启恢复/dispatched 不重放、queue list/clear API/CLI 与 Runtime
 CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预算树
-待后续。
+待后续。v1.9/M13 正在实现：审批策略、审计查询、age 加密备份与安全诊断。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -337,6 +337,9 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | `shelton session list\|show` | 只读会话元数据/血缘；可在 serve 运行时执行 |
 | `shelton session delete` | 按 conversation 级联删除；离线需停止 serve，`--online` 走运行中的 serve；`--yes`、`--dry-run` |
 | `shelton session queue` | durable queue 只读列表（serve 运行中可用）或离线取消 queued 行 |
+| `shelton audit query` | 查询脱敏工具/审批审计；支持过滤、`--json` 与 JSONL 导出 |
+| `shelton backup keygen` / `--encrypt-to` | 生成 age identity，或加密 profile 备份 |
+| `shelton restore --identity` | 恢复 age 加密备份 |
 | `shelton pairing list\|approve\|revoke` | 管理 DM 配对 |
 | `shelton cron list\|show\|add\|pause\|resume\|run\|runs\|delete` | 管理 cron；需停止 serve |
 | `shelton skills list\|install\|lock\|verify` | 技能与 Hub |
@@ -378,6 +381,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/models.md](./docs/models.md) | 模型目录/元数据、超时/重试、doctor 诊断、上下文估算与后台压缩 |
 | [docs/attachments.md](./docs/attachments.md) | 图片/文本附件、CLI/Telegram/Web/ACP 入口、限额、存储与回滚 |
 | [docs/durable-automation.md](./docs/durable-automation.md) | durable queue、重启恢复、at-most-once 与 schema v6 |
+| [docs/security-governance.md](./docs/security-governance.md) | 审批策略、审计查询、age 加密备份与安全诊断 |
 | [docs/tools.md](./docs/tools.md) | 工具参数、工具集/预设、审批、执行环境、MCP |
 | [docs/web.md](./docs/web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
 | [docs/memory.md](./docs/memory.md) | 记忆格式、工具、冻结、容量、Curator |
@@ -417,6 +421,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.9.md](./docs/release-notes-v1.9.md) | v1.9 安全治理发布说明（待发布） |
 | [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [docs/release-notes-v1.7.md](./docs/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [docs/release-notes-v1.6.md](./docs/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
@@ -431,6 +436,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [docs/v1.9-release-checklist.md](./docs/v1.9-release-checklist.md) | v1.9 安全治理门禁与发布步骤（待发布） |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |

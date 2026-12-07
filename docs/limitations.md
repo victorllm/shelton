@@ -148,6 +148,13 @@
 - `search_files` 使用 Go 遍历/正则回退，未接 ripgrep。
 - `read_file`/`patch` 拒绝超过 2 MiB 的文件，不支持只读大文件片段。
 - 大输出落 artifacts + 头尾预览；artifact 不自动清理。
+- v1.9 审批策略只匹配可见的 tool 名称、command prefix/glob 与 cwd；
+  文件工具的具体路径仍由 PathGuard 决定。`allow` 不能绕过硬黑名单，`require`
+  在无交互前端（headless/off）时 fail-closed。
+- 审计查询只覆盖已脱敏的 `tool_audit`/`approvals`，不返回 prompt/回复/参数原文。
+- age 加密只保护备份归档；本地 SQLite、附件与运行中内存仍是明文。身份文件
+  必须 0600，丢失 identity 将无法恢复该备份。
+- P1 持久 session/always 授权、数据导出/擦除与附件敏感内容扫描仍未实现。
 - 审批是纵深防御，不是安全边界；静态匹配可被编码、别名、脚本绕过。
 - `smart` 模式当前等同 `manual`；`always` 只保留在 Broker 内存，不写回
   `config.yaml`。

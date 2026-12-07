@@ -278,6 +278,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		Mode:      mode,
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
+		Policy:    approvalPolicyRules(cfg),
 		EventSink: &auditEventSink{next: approvalRouter, audit: audit},
 		Audit:     audit,
 		Logger:    logger,

@@ -244,6 +244,23 @@ approvals:
   # cron run, so this must not be loosened casually.
   cron_mode: deny
   command_allowlist: []
+  # Deterministic approval policy. Hard blacklist always wins; explicit deny
+  # wins over require, and require wins over allow. Tool supports path.Match
+  # globs; command_prefix/command_glob are mutually exclusive; cwd_prefix must
+  # be absolute. require is fail-closed under headless/off modes.
+  policy: []
+  # policy:
+  #   - name: allow-git-status
+  #     tool: terminal
+  #     command_prefix: "git status"
+  #     action: allow
+  #   - name: deny-secret-read
+  #     tool: read_file
+  #     cwd_prefix: "/home/me/.shelton"
+  #     action: deny
+  #   - name: require-mcp-write
+  #     tool: "mcp__*"
+  #     action: require
 
 gateway:
   enabled: false

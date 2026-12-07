@@ -471,3 +471,56 @@ func writeBackupArchiveForTest(t *testing.T, archivePath string, entries map[str
 		t.Fatalf("close archive: %v", err)
 	}
 }
+
+func TestEncryptedBackupAndRestore(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	seedBackupProfile(t, home)
+	identity := filepath.Join(t.TempDir(), "age-identity.txt")
+	recipient, err := GenerateAgeIdentity(identity)
+	if err != nil {
+		t.Fatalf("GenerateAgeIdentity: %v", err)
+	}
+	archive := filepath.Join(t.TempDir(), "profile.tar.gz.age")
+	result, err := BackupCLI(ctx, BackupOptions{
+		Home: home, Version: "test-version", Out: archive, EncryptRecipient: recipient,
+	})
+	if err != nil {
+		t.Fatalf("BackupCLI encrypted: %v", err)
+	}
+	if !result.Encrypted {
+		t.Fatal("backup result did not report encryption")
+	}
+	encrypted, err := isAgeEncrypted(archive)
+	if err != nil || !encrypted {
+		t.Fatalf("archive is not age encrypted: %v", err)
+	}
+	target := t.TempDir()
+	if _, err := RestoreCLI(ctx, RestoreOptions{
+		Home: target, From: archive, Yes: true, Identity: identity,
+	}); err != nil {
+		t.Fatalf("RestoreCLI encrypted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "memories", "MEMORY.md")); err != nil {
+		t.Fatalf("restored memory missing: %v", err)
+	}
+	if _, err := RestoreCLI(ctx, RestoreOptions{
+		Home: t.TempDir(), From: archive, Yes: true,
+	}); err == nil {
+		t.Fatal("restore without identity succeeded")
+	}
+	tampered := filepath.Join(t.TempDir(), "tampered.tar.gz.age")
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatalf("read archive: %v", err)
+	}
+	raw[len(raw)-1] ^= 0xff
+	if err := os.WriteFile(tampered, raw, 0o600); err != nil {
+		t.Fatalf("write tampered archive: %v", err)
+	}
+	if _, err := RestoreCLI(ctx, RestoreOptions{
+		Home: t.TempDir(), From: tampered, Yes: true, Identity: identity,
+	}); err == nil {
+		t.Fatal("tampered encrypted backup restored")
+	}
+}

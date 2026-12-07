@@ -60,6 +60,7 @@ func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approv
 		Mode:      approval.ModeManual,
 		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist: cfg.Approvals.CommandAllowlist,
+		Policy:    approvalPolicyRules(cfg),
 		Headless:  mode,
 		Audit:     audit,
 		Logger:    logger,
