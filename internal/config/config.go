@@ -24,20 +24,21 @@ type Config struct {
 	Providers map[string]ProviderConfig `yaml:"providers,omitempty"`
 	Auxiliary map[string]AuxModelConfig `yaml:"auxiliary,omitempty"`
 
-	Agent      AgentConfig      `yaml:"agent"`
-	Context    ContextConfig    `yaml:"context"`
-	Memory     MemoryConfig     `yaml:"memory"`
-	Skills     SkillsConfig     `yaml:"skills"`
-	Checkpoint CheckpointConfig `yaml:"checkpoint"`
-	Terminal   TerminalConfig   `yaml:"terminal"`
-	Approvals  ApprovalsConfig  `yaml:"approvals"`
-	Gateway    GatewayConfig    `yaml:"gateway"`
-	Cron       CronConfig       `yaml:"cron"`
-	Delegation DelegationConfig `yaml:"delegation"`
-	MCP        MCPConfig        `yaml:"mcp"`
-	Web        WebConfig        `yaml:"web"`
-	Security   SecurityConfig   `yaml:"security"`
-	Logging    LoggingConfig    `yaml:"logging"`
+	Agent       AgentConfig       `yaml:"agent"`
+	Context     ContextConfig     `yaml:"context"`
+	Attachments AttachmentsConfig `yaml:"attachments"`
+	Memory      MemoryConfig      `yaml:"memory"`
+	Skills      SkillsConfig      `yaml:"skills"`
+	Checkpoint  CheckpointConfig  `yaml:"checkpoint"`
+	Terminal    TerminalConfig    `yaml:"terminal"`
+	Approvals   ApprovalsConfig   `yaml:"approvals"`
+	Gateway     GatewayConfig     `yaml:"gateway"`
+	Cron        CronConfig        `yaml:"cron"`
+	Delegation  DelegationConfig  `yaml:"delegation"`
+	MCP         MCPConfig         `yaml:"mcp"`
+	Web         WebConfig         `yaml:"web"`
+	Security    SecurityConfig    `yaml:"security"`
+	Logging     LoggingConfig     `yaml:"logging"`
 }
 
 // ServerConfig controls the local runtime endpoint and its in-memory session
@@ -181,6 +182,17 @@ type ContextConfig struct {
 	ProtectLastN       int     `yaml:"protect_last_n"`
 	MicroCompactChars  int     `yaml:"micro_compact_chars"`
 	ArtifactTTLDays    int     `yaml:"artifact_ttl_days"`
+}
+
+// AttachmentsConfig controls user-provided images and text files. Zero values
+// select defaults; enabled defaults to true.
+type AttachmentsConfig struct {
+	Enabled           bool     `yaml:"enabled"`
+	MaxPerMessage     int      `yaml:"max_per_message"`
+	MaxImageBytes     int64    `yaml:"max_image_bytes"`
+	MaxFileBytes      int64    `yaml:"max_file_bytes"`
+	MaxTotalBytes     int64    `yaml:"max_total_bytes"`
+	AllowedImageTypes []string `yaml:"allowed_image_types,omitempty"`
 }
 
 // MemoryConfig controls the bounded MEMORY.md and USER.md files.
@@ -482,6 +494,14 @@ func Defaults(paths Paths) Config {
 			ProtectLastN:       20,
 			MicroCompactChars:  50000,
 			ArtifactTTLDays:    30,
+		},
+		Attachments: AttachmentsConfig{
+			Enabled:           true,
+			MaxPerMessage:     4,
+			MaxImageBytes:     10 << 20,
+			MaxFileBytes:      1 << 20,
+			MaxTotalBytes:     2 << 30,
+			AllowedImageTypes: []string{"image/png", "image/jpeg", "image/gif"},
 		},
 		Memory: MemoryConfig{
 			MemoryLimitChars: 2200,

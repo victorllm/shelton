@@ -4765,6 +4765,163 @@ providers:
 
 ---
 
+## 33. 架构变更提案：v1.7 多模态输入与附件工作流（M11）
+
+> 状态：2026-12-07 经用户确认范围并开始实现（M11-00..M11-08）。P0 为统一
+> 附件存储、TurnInput/Provider 能力、CLI/Telegram/Web chat/ACP 入口与门禁；
+> P1 为 PDF 文本提取、附件保留/清理与图片元数据剥离。零迁移，schema 保持
+> v5；新增 `attachments.*` 配置与 profile `attachments/` 目录。
+
+### 33.1 目标与边界
+
+目标：用户可以把图片和文本文件作为一条 user message 的一部分交给 Agent，
+模型按自身能力接收；附件只存本机 profile，可备份、可审计、可拒绝。
+
+P0 只支持：
+
+- 图片：PNG、JPEG、GIF；单条消息最多附件数默认 4；单图默认 10 MiB；
+- UTF-8 文本文件：默认 1 MiB，包装为不可信文本；
+- CLI、Telegram、Web chat、ACP 四个入口。
+
+不在 v1.7 P0：PDF/OCR、音频/视频、SVG/HTML、远程 URL 附件、图片生成、
+图片编辑、附件向量化、新消息平台/Provider/工具。
+
+### 33.2 附件契约
+
+复用 `model.ContentPart`，新增可选字段：
+
+```go
+type ContentPart struct {
+    Type     ContentType
+    Text     string
+    URL      string
+    Data     string
+    Path     string
+    Ref      string // 内部附件引用：att_<sha256>
+    MIMEType string
+    Name     string
+}
+```
+
+持久化的 user message 只存 `Ref` 与文本/名称/MIME，不把图片 base64 写入
+SQLite。Provider 调用前由 Runner 通过 `AttachmentResolver` 把 `Ref` 解析为
+`Data`（base64），adapter 仍拒绝直接读取本地 `Path`。
+
+`TurnInput` 增加 `Attachments []model.ContentPart`；文本可以为空当且仅当有
+附件。纯文本调用保持原语义。
+
+### 33.3 附件库
+
+`<home>/attachments/` 是内容寻址库：
+
+- 文件名 `att_<sha256>`，原始字节；目录 `0700`、文件 `0600`；
+- 导入使用临时文件 + 原子 rename；同 hash 去重；
+- 侧车元数据 `att_<sha256>.json` 记录 MIME、原始名、大小、创建时间、来源
+  类别（cli/web/telegram/acp），不含内容；
+- 导入前校验 MIME/扩展/大小/图片尺寸（`image.DecodeConfig` 上限 8192×8192）；
+- `<home>/attachments` 纳入 `EnsureDirs`、备份 managed paths、`doctor capacity`；
+- P0 不自动删除附件；P1 按消息引用清理孤儿 blob 与可配置保留期。
+
+### 33.4 配置
+
+```yaml
+attachments:
+  enabled: true
+  max_per_message: 4
+  max_image_bytes: 10485760
+  max_file_bytes: 1048576
+  max_total_bytes: 2147483648
+  allowed_image_types: [image/png, image/jpeg, image/gif]
+```
+
+零值取默认；`enabled=false` 时所有入口拒绝新附件，历史消息仍可读取。
+`max_total_bytes` 是导入时的库容量上限，超出返回结构化错误，不隐式删除。
+
+### 33.5 能力与历史降级
+
+- 目标模型 `supports_vision=false`：新图片在调用模型前返回
+  `UNSUPPORTED_CONTENT`；文本附件仍可用。
+- 历史含图片但当前目标不支持视觉：Runner 把图片 part 替换为
+  `[image omitted: model does not support vision]`，保留消息序列合法；
+  不删除持久化数据。
+- 压缩摘要默认剥离图片（即使摘要模型支持视觉也不发送），避免额外成本与
+  摘要模型能力差异。
+- 未知窗口/未知视觉能力按 `supports_vision=false` 处理；显式配置可覆盖。
+
+### 33.6 入口
+
+- **CLI**：`shelton chat --image <path>` / `--file <path>` 可重复；交互式
+  `chat` 支持 `/attach <path>`，下一条消息带上附件。`attach` 继续使用
+  Local API；附件上传接口在控制面开启时可用。
+- **Telegram**：沿用 `PrepareInboundAttachments` 的下载/限额/脱敏，但把
+  成功下载的图片导入附件库并返回 image part；文本文件转为有界文本 part。
+  控制面与 legacy Router 共享同一导入实现。
+- **Web chat**：`POST /local/sessions/{key}/attachments`（bearer）接收
+  base64 JSON 上传，返回附件引用；Web 端增加文件选择/预览/移除，提交时带
+  `attachments` 字段。
+- **ACP**：`promptCapabilities.image=true`；接受 ACP image content block
+  （base64 或 data URI），导入附件库；`session/load` 不重放图片。
+
+### 33.7 Local API
+
+`POST /local/sessions/{key}/messages` 增加可选：
+
+```json
+{"text":"describe this","queue":false,"attachments":["att_..."]}
+```
+
+附件引用必须由本 profile 的附件库解析；未知/已删除引用返回 400。
+上传接口返回 `{ref,name,mime_type,size}`，不返回绝对路径。
+
+### 33.8 安全
+
+- 只接受本机路径/上传字节，不接受远程 URL 作为附件来源；CLI/Web/Telegram
+  的错误信息只含附件名（脱敏）与大小/类型，不含内容。
+- 图片不解码像素，只用 `DecodeConfig` 校验尺寸/格式；拒绝 SVG/HTML/PDF
+  （P0）与超限文件。
+- 文本附件以明确的 untrusted 块进入 user message，不进入 system prompt；
+  仍经过注入/凭据扫描，扫描失败只记录计数，不把内容写入日志。
+- 审计记 `attachment.imported` / `attachment.rejected`，只含 hash、MIME、
+  大小、来源类别、错误码；不记文件名原文/内容/路径。
+- 备份包含 `attachments/`；恢复前按现有 archive 校验规则验证，不跟随
+  符号链接。
+
+### 33.9 验收标准
+
+1. CLI/Telegram/Web/ACP 的图片能进入同一 user message，fake vision
+   provider 收到 image part；非视觉模型得到结构化拒绝。
+2. 文本附件以不可信文本进入历史；超限/类型不符/SVG/路径逃逸全部拒绝。
+3. 历史图片在切换到非视觉模型时降级为占位符，不破坏序列；压缩摘要不
+   携带图片。
+4. 附件库去重、原子写、0600/0700；`doctor capacity` 统计；备份恢复后
+   图片仍可解析。
+5. 无新表/列/索引，schema 仍 v5；v1.6 二进制可读取 v1.7 数据库（附件目录
+   可忽略）；回滚需删除 `attachments.*` 配置。
+6. `make check`、未缓存全量 `-race`、`make m11-gate`、v1.6 互开、15s soak、
+   安全语料与 Markdown 检查通过；无已知 P0。
+
+### 33.10 非目标
+
+- PDF/OCR、音频/视频、远程附件、图片生成/编辑、附件向量化；
+- 新 Provider/平台/工具、MCP resources/prompts、审批策略重构；
+- 把附件写入 system prompt、改变 prompt 冻结或压缩保护尾部语义；
+- 自动删除用户附件（P1 才有显式保留策略）。
+
+### 33.11 决策记录
+
+1. **内容寻址而非数据库 BLOB**：保持 schema v5、SQLite 轻量，附件可备份与
+   去重；代价是引用完整性由 Runner/Store 边界保证。
+2. **provider 前解析引用**：adapter 不读本地文件，路径安全仍集中在 app/
+   security 层。
+3. **能力 fail-closed**：不支持视觉的模型不静默丢图；历史降级为占位符。
+4. **摘要剥离图片**：摘要模型能力不确定，避免重复发送大图与额外计费。
+5. **P0 不自动清理**：先保证历史可重放；P1 再做显式引用扫描/保留期，避免
+   误删仍在消息中的附件。
+6. **零迁移**：消息 JSON、现有备份格式与文件目录足以承载；回滚需删除新
+   配置键。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

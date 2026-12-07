@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,10 +115,29 @@ func (c *Client) HealthReport(ctx context.Context) (HealthReport, error) {
 // Submit sends one user message. It returns once the runtime has queued the
 // message; assistant output arrives on the event stream.
 func (c *Client) Submit(ctx context.Context, key, text string, queue bool) (Submitted, error) {
+	return c.SubmitContent(ctx, key, text, nil, queue)
+}
+
+// SubmitContent sends one user message with opaque attachment references.
+func (c *Client) SubmitContent(ctx context.Context, key, text string,
+	attachments []model.ContentPart, queue bool,
+) (Submitted, error) {
 	var submitted Submitted
 	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/messages"),
-		submitRequest{Text: text, Queue: queue}, &submitted)
+		submitRequest{Text: text, Queue: queue, Attachments: attachments}, &submitted)
 	return submitted, err
+}
+
+// UploadAttachment sends one base64 attachment to the runtime and returns its
+// stored reference and metadata.
+func (c *Client) UploadAttachment(ctx context.Context, key, name, mimeType string, data []byte) (model.ContentPart, error) {
+	var part model.ContentPart
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/attachments"),
+		attachmentUploadRequest{
+			Name: name, MIMEType: mimeType,
+			Data: base64.StdEncoding.EncodeToString(data),
+		}, &part)
+	return part, err
 }
 
 // Command classifies and executes one input line through the runtime's unified

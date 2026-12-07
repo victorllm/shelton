@@ -99,6 +99,11 @@ type Runtime interface {
 }
 
 // RouterOptions configures the platform-neutral router.
+// ContentRuntime is the optional attachment-aware runtime surface.
+type ContentRuntime interface {
+	SubmitContent(ctx context.Context, key, text string, attachments []model.ContentPart, queue bool) (Submitted, error)
+}
+
 type RouterOptions struct {
 	Platform   Platform
 	Adapter    PlatformAdapter
@@ -109,6 +114,9 @@ type RouterOptions struct {
 	// InboxDir receives downloaded inbound attachments. Empty disables
 	// downloads; annotations still describe the attachment.
 	InboxDir string
+	// Importer copies downloaded attachments into the profile attachment store.
+	// Nil keeps the legacy text-annotation path.
+	Importer AttachmentImporter
 	// MediaRoots bounds which local files may be sent as outbound media.
 	MediaRoots []*security.PathGuard
 	// MaxInboundRunes, MaxAttachments and the byte limits default to the
@@ -143,6 +151,7 @@ type Router struct {
 	audit      AuditSink
 
 	inboxDir        string
+	importer        AttachmentImporter
 	fetcher         AttachmentFetcher
 	mediaRoots      []*security.PathGuard
 	maxInboundRunes int
@@ -197,6 +206,7 @@ func NewRouter(options RouterOptions) (*Router, error) {
 		dedupe:          options.Dedupe,
 		audit:           options.Audit,
 		inboxDir:        strings.TrimSpace(options.InboxDir),
+		importer:        options.Importer,
 		mediaRoots:      append([]*security.PathGuard(nil), options.MediaRoots...),
 		maxInboundRunes: options.MaxInboundRunes,
 		maxAttachments:  options.MaxAttachments,
@@ -412,18 +422,30 @@ func (r *Router) route(ctx context.Context, event MessageEvent, item *bridge) er
 }
 
 func (r *Router) submitMessage(ctx context.Context, event MessageEvent, item *bridge, text string, queue bool, includeAttachments bool) error {
+	var parts []model.ContentPart
 	if includeAttachments {
 		var err error
-		text, err = r.prepareInbound(ctx, event, text)
+		text, parts, err = r.prepareInboundContent(ctx, event, text)
 		if err != nil {
 			return err
 		}
 	}
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" && len(parts) == 0 {
 		r.reply(ctx, event, "Send a message or attach a file.", false)
 		return nil
 	}
-	submitted, err := r.runtime.Submit(ctx, item.key, text, queue)
+	var submitted Submitted
+	var err error
+	if len(parts) > 0 {
+		contentRuntime, ok := r.runtime.(ContentRuntime)
+		if !ok {
+			r.reply(ctx, event, "This runtime does not support attachments; update `shelton serve`.", false)
+			return nil
+		}
+		submitted, err = contentRuntime.SubmitContent(ctx, item.key, text, parts, queue)
+	} else {
+		submitted, err = r.runtime.Submit(ctx, item.key, text, queue)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -704,6 +726,18 @@ func (r *Router) isClosed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.closed
+}
+
+func (r *Router) prepareInboundContent(ctx context.Context, event MessageEvent, text string) (string, []model.ContentPart, error) {
+	return PrepareInboundContent(ctx, event, text, InboundAttachmentOptions{
+		Fetcher:         r.fetcher,
+		InboxDir:        r.inboxDir,
+		Importer:        r.importer,
+		ImageBytes:      r.imageBytes,
+		DocumentBytes:   r.documentBytes,
+		DownloadTimeout: r.downloadTimeout,
+		Logger:          r.logger,
+	})
 }
 
 func sessionKey(event MessageEvent) (string, error) {

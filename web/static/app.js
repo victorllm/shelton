@@ -28,6 +28,8 @@
     turn: null,
     activeSessionID: "",
     approvals: new Map(),
+    attachmentsFeature: false,
+    pendingAttachments: [],
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -1274,6 +1276,8 @@
       const health = await api("/local/health");
       if (generation !== chatState.generation) return;
       chatState.feature = Array.isArray(health.features) && health.features.includes("control_plane");
+      chatState.attachmentsFeature = Array.isArray(health.features) && health.features.includes("attachments");
+      $("#chat-files").disabled = !chatState.attachmentsFeature;
       chatState.workspace = health.workspace || "";
       $("#chat-workspace").textContent = chatState.workspace ? "workspace " + chatState.workspace : "";
       chatSetMode(chatState.feature ? "control plane" : "legacy", chatState.feature ? "good" : "warn");
@@ -1318,6 +1322,65 @@
     await chatConnect(key);
   }
 
+  function chatRenderAttachments() {
+    const box = $("#chat-attachments");
+    box.replaceChildren();
+    chatState.pendingAttachments.forEach((part, index) => {
+      const label = part.name || part.mime_type || ("attachment " + (index + 1));
+      box.append(el("span", { class: "badge" },
+        el("span", { text: label }),
+        el("button", {
+          type: "button", class: "button ghost", text: "Remove",
+          onclick: () => {
+            chatState.pendingAttachments.splice(index, 1);
+            chatRenderAttachments();
+          },
+        })));
+    });
+  }
+
+  function chatReadFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error || new Error("could not read file"));
+      reader.onload = () => {
+        const value = String(reader.result || "");
+        const comma = value.indexOf(",");
+        if (comma < 0) {
+          reject(new Error("could not encode file"));
+          return;
+        }
+        resolve(value.slice(comma + 1));
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function chatAttachFiles(files) {
+    if (!chatState.attachmentsFeature) {
+      chatShowError("This runtime does not support attachments.");
+      return;
+    }
+    for (const file of Array.from(files || [])) {
+      if (chatState.pendingAttachments.length >= 4) {
+        chatShowError("At most 4 attachments per message.");
+        return;
+      }
+      try {
+        const data = await chatReadFile(file);
+        const part = await api("/local/sessions/" + encodeURIComponent(chatState.key) + "/attachments", {
+          method: "POST",
+          body: JSON.stringify({ name: file.name, mime_type: file.type, data }),
+        });
+        chatState.pendingAttachments.push(part);
+        chatRenderAttachments();
+      } catch (error) {
+        if (error.unauthorized) return;
+        chatShowError(error.message);
+      }
+    }
+  }
+
   async function chatSend(event) {
     event.preventDefault();
     chatClearError();
@@ -1331,8 +1394,13 @@
     }
     const input = $("#chat-input");
     const text = input.value;
-    if (!text.trim()) {
+    const attachments = chatState.pendingAttachments.slice();
+    if (!text.trim() && attachments.length === 0) {
       chatShowError("Message is empty.");
+      return;
+    }
+    if (attachments.length > 0 && text.trimStart().startsWith("/")) {
+      chatShowError("Slash commands cannot carry attachments; remove them or send plain text.");
       return;
     }
     if (chatTextBytes(text) > CHAT_MAX_PROMPT_BYTES) {
@@ -1348,7 +1416,18 @@
     const key = chatState.key;
     const generation = chatState.generation;
     try {
-      if (chatState.feature) {
+      if (attachments.length > 0) {
+        await api("/local/sessions/" + encodeURIComponent(key) + "/messages", {
+          method: "POST",
+          body: JSON.stringify({ text, queue, attachments }),
+        });
+        if (generation !== chatState.generation) return;
+        chatState.streaming = true;
+        chatState.pendingAttachments = [];
+        chatRenderAttachments();
+        chatAppendMessage("user", text || "[attachments]");
+        chatSetStatus(queue ? "Queued." : "Running…");
+      } else if (chatState.feature) {
         const response = await api("/local/sessions/" + encodeURIComponent(key) + "/commands", {
           method: "POST",
           body: JSON.stringify({ text, queue }),
@@ -1528,6 +1607,9 @@
       chatSend(event).catch((error) => {
         if (!error.unauthorized) chatShowError(error.message);
       });
+    });
+    $("#chat-files").addEventListener("change", (event) => {
+      chatAttachFiles(event.target.files).finally(() => { event.target.value = ""; });
     });
     $("#chat-new").addEventListener("click", () => {
       chatNew().catch((error) => {

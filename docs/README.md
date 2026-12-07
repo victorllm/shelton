@@ -1,6 +1,6 @@
 # Shelton 文档
 
-> 适用版本：M0–M10。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
+> 适用版本：M0–M11。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
@@ -10,7 +10,8 @@
 > 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.6.0（M10，模型
 > 与上下文韧性）已发布（tag `v1.6.0` → `7c4cf69`，Release run `47823294043`）：
 > 模型元数据覆盖、Provider 超时/重试、doctor 模型诊断、上下文估算与 gateway
-> 后台压缩。
+> 后台压缩。v1.7（M11，多模态与附件）正在实现：图片/文本附件统一入口、
+> `attachments.*` 配置、内容寻址存储与 `make m11-gate`。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -28,6 +29,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
+| [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7 多模态与附件（P0 已实现，待发布） |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
 | [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
 | [release-notes-v1.4.md](./release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
@@ -39,6 +41,7 @@
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7 本机门禁、发布材料与发布日步骤（待发布） |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
@@ -48,6 +51,7 @@
 | 文档 | 内容 |
 |---|---|
 | [tools.md](./tools.md) | 内置工具、工具集、审批、执行后端、artifacts |
+| [attachments.md](./attachments.md) | 图片/文本附件、CLI/Telegram/Web/ACP 入口、存储、限额与回滚 |
 | [web.md](./web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
 | [memory.md](./memory.md) | `MEMORY.md`/`USER.md`、格式、上限、冻结与 Curator |
 | [skills.md](./skills.md) | `SKILL.md`、发现、调用、管理、Hub、bundles |

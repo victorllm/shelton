@@ -33,6 +33,13 @@ func UserMessage(text string) Message {
 	return textMessage(RoleUser, text)
 }
 
+// UserContentMessage creates a user message from explicit content parts. It is
+// used for multimodal input while UserMessage stays byte-for-byte compatible
+// for text-only callers.
+func UserContentMessage(parts []ContentPart) Message {
+	return Message{Role: RoleUser, Content: append([]ContentPart(nil), parts...)}
+}
+
 // AssistantMessage creates an assistant message.
 func AssistantMessage(text string) Message {
 	return textMessage(RoleAssistant, text)

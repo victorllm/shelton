@@ -607,21 +607,22 @@ func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *extern
 			gateway.KindMessage, "Send a message or attach a file.", nil,
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
-	prepared, err := gateway.PrepareInboundAttachments(ctx, event, text, gateway.InboundAttachmentOptions{
+	prepared, parts, err := gateway.PrepareInboundContent(ctx, event, text, gateway.InboundAttachmentOptions{
 		Fetcher:  spec.fetcher,
 		InboxDir: spec.inboxDir,
+		Importer: gatewayAttachmentImporter{runtime: cp.runtime},
 		Logger:   spec.logger,
 	})
 	if err != nil {
 		return cp.replyFailure(ctx, spec, envelope, binding,
 			"The agent could not process that message. Try again.", err)
 	}
-	if strings.TrimSpace(prepared) == "" {
+	if strings.TrimSpace(prepared) == "" && len(parts) == 0 {
 		return cp.enqueueReply(ctx, spec, envelope, principal, binding,
 			gateway.KindMessage, "Send a message or attach a file.", nil,
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
-	if _, err := cp.runtime.Submit(ctx, binding.SessionKey, prepared, false); err != nil {
+	if _, err := cp.runtime.SubmitContent(ctx, binding.SessionKey, prepared, parts, false); err != nil {
 		message := "The agent could not accept this message: " + shortGatewayError(err)
 		return cp.replyFailure(ctx, spec, envelope, binding, message, err)
 	}

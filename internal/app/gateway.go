@@ -37,6 +37,13 @@ func (g gatewayRuntime) Submit(ctx context.Context, key, text string, queue bool
 	return gateway.Submitted{SessionID: submitted.SessionID, Queued: submitted.Queued}, err
 }
 
+func (g gatewayRuntime) SubmitContent(ctx context.Context, key, text string,
+	attachments []model.ContentPart, queue bool,
+) (gateway.Submitted, error) {
+	submitted, err := g.runtime.SubmitContent(ctx, key, text, attachments, queue)
+	return gateway.Submitted{SessionID: submitted.SessionID, Queued: submitted.Queued}, err
+}
+
 func (g gatewayRuntime) Subscribe(ctx context.Context, key string) (gateway.EventStream, error) {
 	return g.runtime.Subscribe(ctx, key)
 }
@@ -250,6 +257,7 @@ func startLegacyRouter(ctx context.Context, runtime *Runtime,
 		Delivery:   spec.delivery,
 		Logger:     spec.logger,
 		InboxDir:   spec.inboxDir,
+		Importer:   gatewayAttachmentImporter{runtime: runtime},
 		MediaRoots: spec.mediaRoots,
 		Audit:      runtime.audit,
 	})

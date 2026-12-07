@@ -49,6 +49,7 @@ var backupManagedPaths = []string{
 	"config.yaml",
 	"SOUL.md",
 	"memories",
+	"attachments",
 	"skills",
 	"skill-bundles",
 }
@@ -446,6 +447,7 @@ func writeBackupArchive(ctx context.Context, archivePath string, manifest []byte
 		name string
 	}{
 		{paths.MemoriesDir(), "memories"},
+		{paths.AttachmentsDir(), "attachments"},
 		{paths.SkillsDir(), "skills"},
 		{paths.SkillBundlesDir(), "skill-bundles"},
 	} {
@@ -756,10 +758,10 @@ func cleanBackupEntryName(name string) (string, bool) {
 func allowedBackupEntry(name string) bool {
 	switch name {
 	case backupManifestName, backupDatabaseName, "config.yaml", "SOUL.md",
-		"memories", "skills", "skill-bundles":
+		"memories", "attachments", "skills", "skill-bundles":
 		return true
 	}
-	for _, prefix := range []string{"memories/", "skills/", "skill-bundles/"} {
+	for _, prefix := range []string{"memories/", "attachments/", "skills/", "skill-bundles/"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

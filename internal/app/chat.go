@@ -16,6 +16,7 @@ import (
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/approval"
+	"shelton/internal/attachment"
 	"shelton/internal/command"
 	"shelton/internal/config"
 	"shelton/internal/curator"
@@ -47,6 +48,9 @@ type ChatOptions struct {
 	Resume string
 	// OneShot reads all input as one user turn and exits.
 	OneShot bool
+	// Images and Files are attachment paths imported before the first turn.
+	Images []string
+	Files  []string
 	// Version is recorded in the runtime lock for diagnostics.
 	Version string
 	// In, Out and Err default to the process standard streams.
@@ -129,6 +133,10 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	}
 
 	if err := res.Paths.EnsureDirs(); err != nil {
+		return result, model.WrapError(model.CodeInternal, "app.chat", err)
+	}
+	attachmentStore, err := newAttachmentStore(cfg, res.Paths)
+	if err != nil {
 		return result, model.WrapError(model.CodeInternal, "app.chat", err)
 	}
 	lock, err := acquireProfileLock(res.Paths, opts.Version)
@@ -299,6 +307,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			Memory:        memories,
 			Skills:        skills,
 			Notices:       subagents,
+			Attachments:   attachmentResolver{store: attachmentStore},
 
 			ProtectLastN:           cfg.Context.ProtectLastN,
 			PreflightThreshold:     cfg.Context.PreflightThreshold,
@@ -343,26 +352,29 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	})
 	defer titles.Close()
 	runtime := &chatRuntime{
-		runner:         runner,
-		store:          store,
-		events:         events,
-		audit:          audit,
-		skills:         skills,
-		memories:       memories,
-		subagents:      subagents,
-		broker:         approvals,
-		commands:       command.Default(),
-		newRunner:      buildRunner,
-		logger:         logger,
-		sessionID:      sessionID,
-		conversationID: conversationID,
-		titles:         titles,
-		modelSpec:      cfg.Model.Default,
-		in:             in,
-		out:            out,
-		errOut:         errOut,
-		forceTTY:       opts.forceTTY,
-		queueMode:      cfg.Agent.InterruptBehavior == "queue",
+		runner:          runner,
+		attachmentStore: attachmentStore,
+		attachmentMax:   effectiveAttachmentMaxPerMessage(cfg),
+		attachmentsOn:   cfg.Attachments.Enabled,
+		store:           store,
+		events:          events,
+		audit:           audit,
+		skills:          skills,
+		memories:        memories,
+		subagents:       subagents,
+		broker:          approvals,
+		commands:        command.Default(),
+		newRunner:       buildRunner,
+		logger:          logger,
+		sessionID:       sessionID,
+		conversationID:  conversationID,
+		titles:          titles,
+		modelSpec:       cfg.Model.Default,
+		in:              in,
+		out:             out,
+		errOut:          errOut,
+		forceTTY:        opts.forceTTY,
+		queueMode:       cfg.Agent.InterruptBehavior == "queue",
 	}
 	if cfg.Gateway.ControlPlane.Enabled {
 		plane, err := newChatCommandPlane(runtime, cfg.Gateway.ControlPlane.Limits)
@@ -372,6 +384,9 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		runtime.controlPlane = plane
 	}
 
+	if err := runtime.importAttachmentPaths(ctx, opts.Images, opts.Files); err != nil {
+		return result, err
+	}
 	if opts.OneShot {
 		return runtime.runOneShot(ctx)
 	}
@@ -381,18 +396,22 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 }
 
 type chatRuntime struct {
-	runner    *agent.Runner
-	store     chatStore
-	events    *agentevent.Bus
-	audit     *auditSink
-	skills    *skillstore.Manager
-	memories  *memorystore.Manager
-	subagents *subagent.Manager
-	broker    *approval.Broker
-	commands  *command.Registry
-	newRunner func(modelSpec string) (*agent.Runner, error)
-	logger    *slog.Logger
-	sessionID string
+	runner          *agent.Runner
+	attachmentStore *attachment.Store
+	attachmentMax   int
+	attachmentsOn   bool
+	pending         []model.ContentPart
+	store           chatStore
+	events          *agentevent.Bus
+	audit           *auditSink
+	skills          *skillstore.Manager
+	memories        *memorystore.Manager
+	subagents       *subagent.Manager
+	broker          *approval.Broker
+	commands        *command.Registry
+	newRunner       func(modelSpec string) (*agent.Runner, error)
+	logger          *slog.Logger
+	sessionID       string
 	// conversationID and titles drive automatic session titles for the
 	// standalone chat session.
 	conversationID string
@@ -415,7 +434,7 @@ func (c *chatRuntime) runOneShot(ctx context.Context) (ChatResult, error) {
 		return result, err
 	}
 	text := strings.TrimSpace(string(data))
-	if text == "" {
+	if text == "" && len(c.pending) == 0 {
 		return result, model.NewError(model.CodeInvalidInput, "app.chat.input",
 			"no input on stdin; pipe a prompt or omit -q for interactive mode")
 	}

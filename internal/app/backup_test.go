@@ -49,6 +49,7 @@ func TestBackupAndRestoreProfile(t *testing.T) {
 		"memories/", "memories/MEMORY.md",
 		"skills/", "skills/demo/SKILL.md",
 		"skill-bundles/", "skill-bundles/demo.yaml",
+		"attachments/", "attachments/att_test",
 	} {
 		if _, ok := entries[want]; !ok {
 			t.Errorf("backup missing %q; entries = %v", want, entryNames(entries))
@@ -100,7 +101,7 @@ func TestBackupAndRestoreProfile(t *testing.T) {
 	if string(env) != "TARGET_SECRET=keep\n" {
 		t.Errorf("target .env = %q, want it preserved", env)
 	}
-	for _, file := range []string{"config.yaml", "SOUL.md", "memories/MEMORY.md", "skills/demo/SKILL.md", "skill-bundles/demo.yaml"} {
+	for _, file := range []string{"config.yaml", "SOUL.md", "memories/MEMORY.md", "skills/demo/SKILL.md", "skill-bundles/demo.yaml", "attachments/att_test"} {
 		if _, err := os.Stat(filepath.Join(target, file)); err != nil {
 			t.Errorf("restored %s: %v", file, err)
 		}
@@ -351,6 +352,7 @@ func seedBackupProfile(t *testing.T, home string) {
 		"memories/MEMORY.md":      "profile memory\n",
 		"skills/demo/SKILL.md":    "---\nname: demo\ndescription: demo skill\n---\nbody\n",
 		"skill-bundles/demo.yaml": "aliases:\n  demo: [demo]\n",
+		"attachments/att_test":    "attachment bytes",
 	}
 	for name, body := range files {
 		path := filepath.Join(home, filepath.FromSlash(name))

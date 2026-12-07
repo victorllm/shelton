@@ -247,7 +247,31 @@ agent:
 成本上限需要模型定价（`model.pricing`）；`shelton doctor` 会在成本上限启用但
 存在未定价模型时给出警告。
 
-## 7. `context`
+## 7. `attachments`
+
+```yaml
+attachments:
+  enabled: true
+  max_per_message: 4
+  max_image_bytes: 10485760
+  max_file_bytes: 1048576
+  max_total_bytes: 2147483648
+  allowed_image_types: [image/png, image/jpeg, image/gif]
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | true | 拒绝新附件时设为 false；历史消息仍可读 |
+| `max_per_message` | 4 | 单条 user message 最多附件数 |
+| `max_image_bytes` | 10 MiB | 单张图片字节上限 |
+| `max_file_bytes` | 1 MiB | 单个 UTF-8 文本文件上限 |
+| `max_total_bytes` | 2 GiB | 附件库容量上限；超出拒绝导入，不自动删除 |
+| `allowed_image_types` | png/jpeg/gif | 允许的图片 MIME |
+
+附件只存 `<home>/attachments/`，内容寻址、去重、目录 0700/文件 0600；备份
+包含该目录。详细入口、安全限制与回滚见 [attachments.md](./attachments.md)。
+
+## 8. `context`
 
 ```yaml
 context:
@@ -274,7 +298,7 @@ context:
 压缩会创建新的 session segment，不删除历史；原消息仍可用 `session_search`
 检索。`auxiliary.compression` 可把摘要调用路由到独立模型。
 
-## 8. `memory`
+## 9. `memory`
 
 ```yaml
 memory:
@@ -293,7 +317,7 @@ memory:
 人工 `shelton curator apply`。详见 [memory.md](./memory.md) 与
 [m3-curator.md](./m3-curator.md)。
 
-## 9. `skills`
+## 10. `skills`
 
 ```yaml
 skills:
@@ -311,7 +335,7 @@ skills:
 本地 `skills/` 优先于外部目录；同名技能先到先得。索引在会话开始时冻结，
 `/skills reload` 或新会话才更新。详见 [skills.md](./skills.md)。
 
-## 10. `terminal`
+## 11. `terminal`
 
 ```yaml
 terminal:
@@ -359,7 +383,7 @@ SSH：
 Docker/SSH 的完整行为与限制见 [m3-docker-backend.md](./m3-docker-backend.md)、
 [m3-ssh-backend.md](./m3-ssh-backend.md) 和 [tools.md](./tools.md)。
 
-## 11. `checkpoint`
+## 12. `checkpoint`
 
 ```yaml
 checkpoint:
@@ -381,7 +405,7 @@ checkpoint:
 Checkpoint 使用独立的 bare shadow git，不触碰项目自己的 `.git`。SSH 后端不能
 启用。详见 [m3-checkpoint.md](./m3-checkpoint.md)。
 
-## 12. `approvals`
+## 13. `approvals`
 
 ```yaml
 approvals:
@@ -401,7 +425,7 @@ approvals:
 硬黑名单永远不能绕过；`off` 只是不弹审批，不是关闭安全检查。审批是纵深防御，
 不是强沙箱。详见 [security.md](./security.md)。
 
-## 13. `gateway`
+## 14. `gateway`
 
 ```yaml
 gateway:
@@ -523,7 +547,7 @@ Webhook：
 
 授权顺序、配对和投递细节见 [gateways.md](./gateways.md)。
 
-## 14. `cron`
+## 15. `cron`
 
 ```yaml
 cron:
@@ -549,7 +573,7 @@ cron:
 调度表达式、脚本模式、投递和恢复语义见 [automation.md](./automation.md) 与
 [m2-cron.md](./m2-cron.md)。
 
-## 15. `delegation`
+## 16. `delegation`
 
 ```yaml
 delegation:
@@ -571,7 +595,7 @@ delegation:
 子 Agent 不共享父对话历史，不写共享记忆，不创建技能；完成通知在父会话下一轮
 开始时投递。详见 [automation.md](./automation.md) 与 [m2-subagent.md](./m2-subagent.md)。
 
-## 16. `mcp`
+## 17. `mcp`
 
 ```yaml
 mcp:
@@ -614,7 +638,7 @@ mcp:
 审批；headless 默认拒绝。MCP server 不是沙箱。HTTP 端点不会跟随重定向；
 `Mcp-Session-Id` 由客户端管理，不能配置。详见 [m2-mcp.md](./m2-mcp.md)。
 
-## 17. `web`
+## 18. `web`
 
 ```yaml
 web:
@@ -649,7 +673,7 @@ web:
 `web.enabled=true` 要求 `security.ssrf_protection=true`。SearXNG 允许 loopback
 `http`，其他 host 与 Brave 必须 `https`。完整说明见 [web.md](./web.md)。
 
-## 18. `security`
+## 19. `security`
 
 ```yaml
 security:
@@ -678,7 +702,7 @@ security:
 扫描目前始终开启；这些开关保留为配置/告警项，关闭不会禁用安全检查。详见
 [security.md](./security.md)。
 
-## 19. `logging`
+## 20. `logging`
 
 ```yaml
 logging:

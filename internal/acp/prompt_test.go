@@ -740,3 +740,22 @@ func waitForApproval(t *testing.T, fake *fakeAPI, decision string) {
 	}
 	t.Fatalf("timed out waiting for approval decision %q; got %v", decision, fake.approvalSnapshot())
 }
+
+func TestParsePromptParamsAcceptImages(t *testing.T) {
+	params := json.RawMessage(`{"sessionId":"s","prompt":[{"type":"text","text":"look"},{"type":"image","mimeType":"image/png","data":"aW1n"}]}`)
+	request, text, rpcErr := parsePromptParams(params)
+	if rpcErr != nil {
+		t.Fatalf("parsePromptParams: %+v", rpcErr)
+	}
+	if text != "look" || len(request.Prompt) != 2 || request.Prompt[1].MIMEType != "image/png" {
+		t.Fatalf("parsed = %+v text=%q", request, text)
+	}
+	onlyImage := json.RawMessage(`{"sessionId":"s","prompt":[{"type":"image","mimeType":"image/png","data":"aW1n"}]}`)
+	if _, text, rpcErr := parsePromptParams(onlyImage); rpcErr != nil || text != "" {
+		t.Fatalf("image-only prompt = %q err=%+v", text, rpcErr)
+	}
+	audio := json.RawMessage(`{"sessionId":"s","prompt":[{"type":"audio","data":"aW1n"}]}`)
+	if _, _, rpcErr := parsePromptParams(audio); rpcErr == nil {
+		t.Fatal("audio prompt accepted")
+	}
+}

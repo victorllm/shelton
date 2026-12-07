@@ -311,7 +311,7 @@ func TestRunDoctorCapacityReportsManagedData(t *testing.T) {
 	if check.Status != DoctorOK {
 		t.Errorf("capacity check = %+v, want ok", check)
 	}
-	for _, want := range []string{"db ", "artifacts ", "audit ", "checkpoints ", "total ", "largest dir"} {
+	for _, want := range []string{"db ", "artifacts ", "attachments ", "audit ", "checkpoints ", "total ", "largest dir"} {
 		if !strings.Contains(check.Detail, want) {
 			t.Errorf("capacity detail %q missing %q", check.Detail, want)
 		}

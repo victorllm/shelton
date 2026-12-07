@@ -53,6 +53,8 @@ func main() {
 		os.Exit(runCheckpointCommand(os.Args[2:]))
 	case "session":
 		os.Exit(runSessionCommand(os.Args[2:]))
+	case "attachments":
+		os.Exit(runAttachmentsCommand(os.Args[2:]))
 	case "usage":
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
@@ -91,6 +93,7 @@ func printUsage() {
   shelton curator             Review skill usage and memory suggestions
   shelton checkpoint          Inspect and roll back workspace snapshots
   shelton session search      Search past messages in the profile database
+  shelton attachments         Inspect and prune the attachment store
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
   shelton backup              Back up the profile (stop serve first)

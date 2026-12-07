@@ -409,3 +409,20 @@ func (s *auditEventSink) Emit(ctx context.Context, event model.Event) {
 var _ approval.AuditSink = (*auditSink)(nil)
 var _ gateway.AuditSink = (*auditSink)(nil)
 var _ gateway.CommandAuditSink = (*auditSink)(nil)
+
+// RecordAttachment records attachment import/rejection metadata without the
+// original filename, path or content.
+func (a *auditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeType, source string, size int64, errCode string) {
+	if a == nil {
+		return
+	}
+	detail := fmt.Sprintf("ref=%s mime=%s size=%d source=%s", ref, mimeType, size, source)
+	if errCode != "" {
+		detail += " error=" + errCode
+	}
+	a.write(observability.AuditEvent{
+		Time:   time.Now().UTC(),
+		Type:   eventType,
+		Detail: detail,
+	})
+}

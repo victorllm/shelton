@@ -77,6 +77,40 @@ func TestValidateSSHBackend(t *testing.T) {
 	}
 }
 
+func TestValidateAttachments(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Attachments = AttachmentsConfig{
+		Enabled: true, MaxPerMessage: 4, MaxImageBytes: 10 << 20,
+		MaxFileBytes: 1 << 20, MaxTotalBytes: 2 << 30,
+		AllowedImageTypes: []string{"image/png", "image/jpeg"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*AttachmentsConfig)
+		want   string
+	}{
+		{"count", func(c *AttachmentsConfig) { c.MaxPerMessage = 17 }, "max_per_message"},
+		{"image", func(c *AttachmentsConfig) { c.MaxImageBytes = 65 << 20 }, "max_image_bytes"},
+		{"file", func(c *AttachmentsConfig) { c.MaxFileBytes = 9 << 20 }, "max_file_bytes"},
+		{"type", func(c *AttachmentsConfig) { c.AllowedImageTypes = []string{"image/svg+xml"} }, "allowed_image_types"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			local := validConfig(t)
+			attachments := AttachmentsConfig{Enabled: true}
+			test.mutate(&attachments)
+			local.Attachments = attachments
+			err := local.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestValidateProviderTimeoutRetry(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Providers["local"] = ProviderConfig{

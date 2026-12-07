@@ -647,6 +647,13 @@ tr.clickable {
   outline-offset: 1px;
 }
 
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
 .chat-actions {
   display: flex;
   align-items: center;

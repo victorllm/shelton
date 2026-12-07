@@ -189,8 +189,9 @@ func checkModelMetadata(cfg *config.Config, add func(string, string, string)) {
 		return
 	}
 	info := target.Info
-	detail := fmt.Sprintf("%s/%s source=%s context=%d output=%d",
-		target.ProviderName, target.Model, info.Source, info.ContextWindow, info.MaxOutputTokens)
+	detail := fmt.Sprintf("%s/%s source=%s context=%d output=%d vision=%t",
+		target.ProviderName, target.Model, info.Source, info.ContextWindow,
+		info.MaxOutputTokens, info.SupportsVision)
 	if !info.Known {
 		detail += "; using conservative metadata (configure model.metadata)"
 	}
@@ -458,13 +459,15 @@ func checkCapacity(ctx context.Context, paths config.Paths, auditFile string,
 		regularFileSize(paths.StateDB()+"-wal") +
 		regularFileSize(paths.StateDB()+"-shm")
 	artifacts, artifactsErr := measureTree(ctx, paths.ArtifactsDir())
+	attachments, attachmentsErr := measureTree(ctx, paths.AttachmentsDir())
 	checkpoints, checkpointsErr := measureTree(ctx, paths.CheckpointDir())
 	auditBytes, auditErr := auditFilesSize(auditFile)
-	total := dbBytes + artifacts.total + checkpoints.total + auditBytes
+	total := dbBytes + artifacts.total + attachments.total + checkpoints.total + auditBytes
 
 	parts := []string{
 		"db " + humanBytes(dbBytes),
 		"artifacts " + humanBytes(artifacts.total),
+		"attachments " + humanBytes(attachments.total),
 		"audit " + humanBytes(auditBytes),
 		"checkpoints " + humanBytes(checkpoints.total),
 		"total " + humanBytes(total),
@@ -472,8 +475,11 @@ func checkCapacity(ctx context.Context, paths config.Paths, auditFile string,
 	if artifacts.largest > 0 {
 		parts[1] += fmt.Sprintf(" (largest dir %s)", humanBytes(artifacts.largest))
 	}
+	if attachments.largest > 0 {
+		parts[2] += fmt.Sprintf(" (largest dir %s)", humanBytes(attachments.largest))
+	}
 	if checkpoints.largest > 0 {
-		parts[3] += fmt.Sprintf(" (largest dir %s)", humanBytes(checkpoints.largest))
+		parts[4] += fmt.Sprintf(" (largest dir %s)", humanBytes(checkpoints.largest))
 	}
 	detail := strings.Join(parts, "; ")
 
@@ -482,12 +488,12 @@ func checkCapacity(ctx context.Context, paths config.Paths, auditFile string,
 		status = DoctorWarn
 		detail += fmt.Sprintf("; exceeds warning threshold %s", humanBytes(warnBytes))
 	}
-	scanErr := errors.Join(artifactsErr, checkpointsErr, auditErr)
+	scanErr := errors.Join(artifactsErr, attachmentsErr, checkpointsErr, auditErr)
 	if scanErr != nil {
 		status = DoctorWarn
 		detail += "; scan incomplete: " + scanErr.Error()
 	}
-	if artifacts.truncated || checkpoints.truncated {
+	if artifacts.truncated || attachments.truncated || checkpoints.truncated {
 		detail += fmt.Sprintf("; scan stopped after %d entries", doctorCapacityMaxEntries)
 	}
 	add("capacity", status, detail)

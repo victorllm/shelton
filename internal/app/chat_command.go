@@ -75,6 +75,11 @@ func (c *chatRuntime) handleSlashCommand(
 	switchSession func(context.Context, string) error,
 	restartActor func(context.Context) error,
 ) (commandResult, error) {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "/attach") &&
+		(trimmed == "/attach" || strings.HasPrefix(trimmed, "/attach ")) {
+		return c.commandAttach(ctx, trimmed)
+	}
 	if c.commands == nil {
 		return commandResult{action: commandNotCommand}, nil
 	}
@@ -609,6 +614,7 @@ func writeHelp(w io.Writer) {
 	for _, spec := range command.Default().Specs() {
 		fmt.Fprintf(w, "  %-46s %s\n", spec.Usage, spec.Summary)
 	}
+	fmt.Fprintf(w, "  %-46s %s\n", "/attach <path>", "Attach an image or UTF-8 text file to the next message")
 	fmt.Fprintf(w, "  %-46s %s\n", "/<skill> [args]", "Apply an installed skill to this request")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Anything else is sent to the agent.")

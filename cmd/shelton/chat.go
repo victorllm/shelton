@@ -33,6 +33,10 @@ func runChat(args []string, in io.Reader, out, errOut io.Writer) int {
 	configFile := fs.String("config", "", "Explicit config.yaml path")
 	resume := fs.String("resume", "", "Resume an existing session by id")
 	oneShot := fs.Bool("q", false, "Read all stdin, run one turn and exit")
+	var images stringListFlag
+	var files stringListFlag
+	fs.Var(&images, "image", "Attach an image path (repeatable)")
+	fs.Var(&files, "file", "Attach a text file path (repeatable)")
 	standalone := fs.Bool("standalone", true, "Run the standalone runtime (the only mode in this build)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -56,6 +60,8 @@ func runChat(args []string, in io.Reader, out, errOut io.Writer) int {
 		ConfigFile: *configFile,
 		Resume:     *resume,
 		OneShot:    *oneShot,
+		Images:     images,
+		Files:      files,
 		Version:    version,
 		In:         in,
 		Out:        out,
@@ -82,15 +88,18 @@ the profile lock and does not start the gateway or scheduler.
 Flags:
   -q                          Read all stdin, run one turn and exit
   --resume SESSION            Resume an existing session id
+  --image PATH                Attach an image (repeatable)
+  --file PATH                 Attach a UTF-8 text file (repeatable)
   --standalone                Standalone runtime (default; the only mode)
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME              Named profile (default: default)
   --config FILE               Explicit config.yaml path
 
 Interactive commands:
-  /help  Show commands
-  /new   Start a new conversation session
-  /exit  Quit
+  /help    Show commands
+  /new     Start a new conversation session
+  /attach  Attach a file to the next message
+  /exit    Quit
 
 Press Ctrl-C to cancel the current turn and exit.
 `)

@@ -1800,3 +1800,62 @@ func TestGatewayEventStreamDrainsBacklogWithoutPollDelay(t *testing.T) {
 		t.Fatalf("drain cursor = %q, want evt_1", calls[1].cursor)
 	}
 }
+
+type fakeContentRuntime struct {
+	*fakeRuntime
+	uploads []struct {
+		key, name, mime string
+		data            []byte
+	}
+	contents []localapi.Submitted
+	parts    [][]model.ContentPart
+}
+
+func (f *fakeContentRuntime) ImportAttachment(_ context.Context, key, name, mimeType string, data []byte, _ string) (model.ContentPart, error) {
+	f.uploads = append(f.uploads, struct {
+		key, name, mime string
+		data            []byte
+	}{key, name, mimeType, append([]byte(nil), data...)})
+	return model.ContentPart{Type: model.ContentImage, Ref: "att_" + strings.Repeat("a", 64), Name: name, MIMEType: mimeType}, nil
+}
+
+func (f *fakeContentRuntime) SubmitContent(_ context.Context, key, text string, attachments []model.ContentPart, queue bool) (localapi.Submitted, error) {
+	f.contents = append(f.contents, localapi.Submitted{Key: key, SessionID: "sess-1", Queued: queue})
+	f.parts = append(f.parts, append([]model.ContentPart(nil), attachments...))
+	return f.contents[len(f.contents)-1], nil
+}
+
+func TestAttachmentUploadAndContentSubmit(t *testing.T) {
+	runtime := &fakeContentRuntime{fakeRuntime: newFakeRuntime()}
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	client, err := localapi.NewTCPClient(httpServer.URL, "secret-token")
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	health, err := client.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if !health.HasFeature(localapi.FeatureAttachments) {
+		t.Fatalf("features = %v, want attachments", health.Features)
+	}
+	part, err := client.UploadAttachment(context.Background(), "web:local:test", "shot.png", "image/png", []byte("image"))
+	if err != nil {
+		t.Fatalf("UploadAttachment: %v", err)
+	}
+	if part.Ref == "" || part.Type != model.ContentImage || len(runtime.uploads) != 1 ||
+		string(runtime.uploads[0].data) != "image" {
+		t.Fatalf("upload = %+v / %+v", part, runtime.uploads)
+	}
+	if _, err := client.SubmitContent(context.Background(), "web:local:test", "look", []model.ContentPart{part}, false); err != nil {
+		t.Fatalf("SubmitContent: %v", err)
+	}
+	if len(runtime.parts) != 1 || len(runtime.parts[0]) != 1 || runtime.parts[0][0].Ref != part.Ref {
+		t.Fatalf("submitted parts = %+v", runtime.parts)
+	}
+}

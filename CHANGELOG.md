@@ -4,6 +4,29 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+v1.7 多模态输入与附件工作流（M11）：图片与 UTF-8 文本文件可从 CLI、
+Telegram、Web chat 与 ACP 进入统一 user message；内容寻址附件库、模型视觉
+能力降级、备份/审计/诊断与 v1.7 门禁。零迁移，schema 仍 v5；新增
+`attachments.*` 配置与 `<home>/attachments/` 目录。
+
+### Added
+
+- 附件库：`att_<sha256>` 内容寻址、去重、0600/0700、MIME/尺寸/大小限制，
+  纳入备份与 `doctor capacity`。
+- `agent.TurnInput`/SessionActor/Runtime/Local API 附件传递；Provider 前由
+  Runner 解析引用；非视觉模型拒绝新图片、历史图片降级占位、摘要剥离图片。
+- CLI `--image/--file` 与交互 `/attach`；Telegram 入站导入；Web chat 上传；
+  ACP image content block。
+- `shelton attachments stats|prune` 附件库统计与未引用清理。
+
+### Limitations
+
+- PDF 文本层（P1）已支持；OCR/图片型 PDF、音频/视频、SVG/HTML、远程 URL
+  附件尚未实现。
+- 含 image `ref` 的消息在 v1.6 严格消息校验下可能不可读；回滚前需备份/导出。
+
 ## [1.6.0] - 2026-12-07
 
 v1.6 模型与上下文韧性（M10）：模型元数据覆盖、Provider 超时/重试、doctor

@@ -67,6 +67,7 @@
         Enter the local API token, then send a message.
       </p>
       <p id="chat-error" class="banner error" role="alert" hidden></p>
+      <div id="chat-attachments" class="chat-attachments" aria-live="polite"></div>
       <section id="chat-log" class="chat-log card" aria-live="polite"></section>
       <form id="chat-form" class="chat-compose">
         <label class="field">Message
@@ -74,6 +75,10 @@
             placeholder="Type a message. Slash commands work when the control plane is enabled."></textarea>
         </label>
         <div class="chat-actions">
+          <label class="inline-field">
+            <input type="file" id="chat-files" multiple
+              accept="image/png,image/jpeg,image/gif,.txt,.md,.json,.yaml,.yml,.csv,.log,.go,.py,.js,.ts,.sh,.sql">
+          </label>
           <label class="inline-field">
             <input type="checkbox" id="chat-queue"> Queue while a turn is running
           </label>

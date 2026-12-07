@@ -147,6 +147,17 @@ context:
   # and every 6 hours. 0 disables artifact cleanup.
   artifact_ttl_days: 30
 
+# User-provided images and UTF-8 text files. Attachments are stored under
+# <home>/attachments (content-addressed, 0600); only explicit uploads are sent
+# to the model. GIF/PNG/JPEG images require a model with supports_vision=true.
+attachments:
+  enabled: true
+  max_per_message: 4
+  max_image_bytes: 10485760
+  max_file_bytes: 1048576
+  max_total_bytes: 2147483648
+  allowed_image_types: [image/png, image/jpeg, image/gif]
+
 memory:
   memory_limit_chars: 2200
   user_limit_chars: 1375

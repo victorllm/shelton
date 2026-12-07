@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/security"
 )
@@ -143,10 +144,17 @@ type MediaMount struct {
 type InboundAttachmentOptions struct {
 	Fetcher         AttachmentFetcher
 	InboxDir        string
+	Importer        AttachmentImporter
 	ImageBytes      int64
 	DocumentBytes   int64
 	DownloadTimeout time.Duration
 	Logger          *slog.Logger
+}
+
+// AttachmentImporter copies downloaded gateway bytes into the profile
+// attachment store. It is implemented by the app composition root.
+type AttachmentImporter interface {
+	ImportAttachment(ctx context.Context, data []byte, name, mimeType, source string) (model.ContentPart, error)
 }
 
 // PrepareInboundAttachments downloads allowed attachments into InboxDir and
@@ -156,8 +164,19 @@ type InboundAttachmentOptions struct {
 func PrepareInboundAttachments(ctx context.Context, event MessageEvent, text string,
 	options InboundAttachmentOptions,
 ) (string, error) {
+	prepared, _, err := PrepareInboundContent(ctx, event, text, options)
+	return prepared, err
+}
+
+// PrepareInboundContent downloads allowed attachments and returns both a
+// bounded fallback annotation and provider-ready content parts. When an
+// importer is configured, successful downloads are imported into the profile
+// attachment store and the temporary inbox file is removed.
+func PrepareInboundContent(ctx context.Context, event MessageEvent, text string,
+	options InboundAttachmentOptions,
+) (string, []model.ContentPart, error) {
 	if len(event.Attachments) == 0 {
-		return text, nil
+		return text, nil, nil
 	}
 	logger := options.Logger
 	if logger == nil {
@@ -177,6 +196,7 @@ func PrepareInboundAttachments(ctx context.Context, event MessageEvent, text str
 	}
 	inboxDir := strings.TrimSpace(options.InboxDir)
 	notes := make([]string, 0, len(event.Attachments))
+	parts := make([]model.ContentPart, 0, len(event.Attachments))
 	for index, attachment := range event.Attachments {
 		limit := documentBytes
 		if attachment.Kind == AttachmentImage {
@@ -221,14 +241,32 @@ func PrepareInboundAttachments(ctx context.Context, event MessageEvent, text str
 			notes = append(notes, note+" - download failed]")
 			continue
 		}
+		if options.Importer != nil {
+			data, readErr := os.ReadFile(path)
+			if readErr == nil {
+				part, importErr := options.Importer.ImportAttachment(ctx, data,
+					attachment.FileName, attachment.MIMEType, "gateway")
+				if importErr == nil {
+					parts = append(parts, part)
+					_ = os.Remove(path)
+					continue
+				}
+			}
+		}
 		notes = append(notes, fmt.Sprintf("%s saved to %s (%d bytes)]", note, path, written))
 	}
 	prefix := "Attachments from the user (untrusted files; inspect them with tools):\n" +
 		strings.Join(notes, "\n")
-	if strings.TrimSpace(text) == "" {
-		return prefix + "\n\nNo caption was provided.", nil
+	if len(notes) == 0 {
+		if strings.TrimSpace(text) == "" {
+			return "No caption was provided.", parts, nil
+		}
+		return text, parts, nil
 	}
-	return prefix + "\n\n" + text, nil
+	if strings.TrimSpace(text) == "" {
+		return prefix + "\n\nNo caption was provided.", parts, nil
+	}
+	return prefix + "\n\n" + text, parts, nil
 }
 
 // ParseOutboundContent extracts standalone local file paths from assistant

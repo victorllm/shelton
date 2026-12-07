@@ -3,6 +3,7 @@ package localapi
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,8 @@ import (
 const (
 	// maxRequestBody bounds one JSON request body.
 	maxRequestBody = 1 << 20
+	// maxAttachmentUploadBody bounds one base64 attachment upload.
+	maxAttachmentUploadBody = 16 << 20
 	// defaultMessageLimit is the default history page size.
 	defaultMessageLimit = 20
 	// maxMessageLimit caps one history page.
@@ -115,6 +118,17 @@ type ApprovalResult struct {
 // may use POST /local/sessions/{key}/commands instead of parsing commands
 // themselves.
 const FeatureControlPlane = "control_plane"
+
+// FeatureAttachments advertises the attachment upload and content submission
+// endpoints. Clients that do not see it must stay text-only.
+const FeatureAttachments = "attachments"
+
+// ContentRuntime is the optional attachment-aware submit surface. It is
+// implemented by app.Runtime; older/fake runtimes keep the text-only Runtime.
+type ContentRuntime interface {
+	SubmitContent(ctx context.Context, key, text string, attachments []model.ContentPart, queue bool) (Submitted, error)
+	ImportAttachment(ctx context.Context, key, name, mimeType string, data []byte, source string) (model.ContentPart, error)
+}
 
 // CommandRuntime is the local API's view of the unified command service. It is
 // implemented by the composition root, which resolves the local transport into
@@ -395,6 +409,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("GET /local/health", server.handleHealth)
 	mux.HandleFunc("GET /local/events", server.handleEvents)
 	mux.HandleFunc("POST /local/sessions/{key}/messages", server.handleSubmit)
+	mux.HandleFunc("POST /local/sessions/{key}/attachments", server.handleAttachmentUpload)
 	mux.HandleFunc("GET /local/sessions/{key}/messages", server.handleMessages)
 	mux.HandleFunc("GET /local/sessions/{key}/exists", server.handleSessionExists)
 	mux.HandleFunc("GET /local/sessions/resolve", server.handleResolveSession)
@@ -453,7 +468,10 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	health := Health{Status: "ok", Version: s.version, Workspace: s.workspace}
 	if s.commands != nil {
-		health.Features = []string{FeatureControlPlane}
+		health.Features = append(health.Features, FeatureControlPlane)
+	}
+	if _, ok := s.runtime.(ContentRuntime); ok {
+		health.Features = append(health.Features, FeatureAttachments)
 	}
 	writeJSON(w, http.StatusOK, health)
 }
@@ -720,8 +738,15 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 type submitRequest struct {
-	Text  string `json:"text"`
-	Queue bool   `json:"queue,omitempty"`
+	Text        string              `json:"text"`
+	Queue       bool                `json:"queue,omitempty"`
+	Attachments []model.ContentPart `json:"attachments,omitempty"`
+}
+
+type attachmentUploadRequest struct {
+	Name     string `json:"name,omitempty"`
+	MIMEType string `json:"mime_type,omitempty"`
+	Data     string `json:"data"`
 }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -731,12 +756,53 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	submitted, err := s.runtime.Submit(r.Context(), key, request.Text, request.Queue)
+	var submitted Submitted
+	var err error
+	if len(request.Attachments) > 0 {
+		contentRuntime, ok := s.runtime.(ContentRuntime)
+		if !ok {
+			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.submit",
+				"this runtime does not support attachments"))
+			return
+		}
+		submitted, err = contentRuntime.SubmitContent(r.Context(), key, request.Text, request.Attachments, request.Queue)
+	} else {
+		submitted, err = s.runtime.Submit(r.Context(), key, request.Text, request.Queue)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, submitted)
+}
+
+func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	contentRuntime, ok := s.runtime.(ContentRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.attachment",
+			"this runtime does not support attachments"))
+		return
+	}
+	var request attachmentUploadRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAttachmentUploadBody))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeError(w, model.WrapError(model.CodeInvalidInput, "localapi.decode", err))
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(request.Data)
+	if err != nil {
+		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.attachment",
+			"attachment data is not valid base64"))
+		return
+	}
+	part, err := contentRuntime.ImportAttachment(r.Context(), key, request.Name, request.MIMEType, data, "web")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, part)
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {

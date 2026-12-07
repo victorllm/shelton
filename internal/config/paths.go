@@ -68,6 +68,9 @@ func (p Paths) CheckpointDir() string { return filepath.Join(p.HomeDir, "checkpo
 // ArtifactsDir returns the large tool output/artifact directory.
 func (p Paths) ArtifactsDir() string { return filepath.Join(p.HomeDir, "artifacts") }
 
+// AttachmentsDir returns the user attachment content-addressed store.
+func (p Paths) AttachmentsDir() string { return filepath.Join(p.HomeDir, "attachments") }
+
 // GatewayDir returns the persistent gateway state directory (pairing grants).
 func (p Paths) GatewayDir() string { return filepath.Join(p.HomeDir, "gateway") }
 
@@ -210,6 +213,7 @@ func (p Paths) EnsureDirs() error {
 		p.CuratorDir(),
 		p.CheckpointDir(),
 		p.ArtifactsDir(),
+		p.AttachmentsDir(),
 		p.CacheDir(),
 		p.LogsDir(),
 		p.RunDir(),

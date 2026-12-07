@@ -3,6 +3,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -175,6 +176,10 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 		return nil, newRPCError(codeBusy,
 			"the session is running; cancel or wait before prompting", session.key)
 	}
+	attachments, rpcErr := s.uploadACPImages(ctx, session.key, request.Prompt)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 
 	// Subscribe before submitting so turn.started cannot be missed. The
 	// subscription belongs to the handler context; stdin EOF or a termination
@@ -185,7 +190,7 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 	}
 	defer stream.Close()
 
-	if session.controlPlane {
+	if session.controlPlane && len(attachments) == 0 {
 		commandCtx, cancelCommand := context.WithTimeout(ctx, apiCallTimeout)
 		response, err := s.client.Command(commandCtx, session.key, text, false)
 		cancelCommand()
@@ -214,7 +219,12 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 				"slash commands require the unified command control plane", session.key)
 		}
 		submitCtx, cancelSubmit := context.WithTimeout(ctx, apiCallTimeout)
-		submitted, err := s.client.Submit(submitCtx, session.key, text, false)
+		var submitted localapi.Submitted
+		if len(attachments) > 0 {
+			submitted, err = s.client.SubmitContent(submitCtx, session.key, text, attachments, false)
+		} else {
+			submitted, err = s.client.Submit(submitCtx, session.key, text, false)
+		}
 		cancelSubmit()
 		if err != nil {
 			return nil, mapLocalError(err, session.key)
@@ -223,6 +233,27 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 	}
 
 	return s.streamTurn(ctx, session, run, stream)
+}
+
+func (s *server) uploadACPImages(ctx context.Context, key string, blocks []contentBlock) ([]model.ContentPart, *rpcError) {
+	parts := make([]model.ContentPart, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Type != "image" {
+			continue
+		}
+		data, err := base64.StdEncoding.DecodeString(block.Data)
+		if err != nil {
+			return nil, newRPCError(codeInvalidParams, "image prompt block is not valid base64", key)
+		}
+		uploadCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+		part, uploadErr := s.client.UploadAttachment(uploadCtx, key, "acp-image", block.MIMEType, data)
+		cancel()
+		if uploadErr != nil {
+			return nil, mapLocalError(uploadErr, key)
+		}
+		parts = append(parts, part)
+	}
+	return parts, nil
 }
 
 func parsePromptParams(params json.RawMessage) (promptParams, string, *rpcError) {
@@ -238,22 +269,31 @@ func parsePromptParams(params json.RawMessage) (promptParams, string, *rpcError)
 	}
 	if len(request.Prompt) == 0 {
 		return request, "", newRPCError(codeInvalidParams,
-			"prompt must contain at least one text block", "")
+			"prompt must contain at least one content block", "")
 	}
+	hasImage := false
 	parts := make([]string, 0, len(request.Prompt))
 	for _, block := range request.Prompt {
-		if block.Type != "text" {
+		switch block.Type {
+		case "text":
+			if block.Text == "" {
+				return request, "", newRPCError(codeInvalidParams,
+					"text prompt blocks must not be empty", "")
+			}
+			parts = append(parts, block.Text)
+		case "image":
+			if strings.TrimSpace(block.Data) == "" {
+				return request, "", newRPCError(codeInvalidParams,
+					"image prompt blocks require base64 data", "")
+			}
+			hasImage = true
+		default:
 			return request, "", newRPCError(codeInvalidParams,
-				"only text prompt blocks are supported", "")
+				"only text and image prompt blocks are supported", "")
 		}
-		if block.Text == "" {
-			return request, "", newRPCError(codeInvalidParams,
-				"text prompt blocks must not be empty", "")
-		}
-		parts = append(parts, block.Text)
 	}
 	text := strings.Join(parts, "\n")
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" && !hasImage {
 		return request, "", newRPCError(codeInvalidParams, "prompt text is empty", "")
 	}
 	if len(text) > maxPromptBytes {

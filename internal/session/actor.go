@@ -70,6 +70,13 @@ type Outcome struct {
 
 // Actor serializes turns for one session segment. It is safe for concurrent
 // use; Submit and Interrupt may be called from different goroutines.
+// submission is one queued user message. Attachments are opaque content
+// parts; the Runner resolves them after the actor hands the turn over.
+type submission struct {
+	Text        string
+	Attachments []model.ContentPart
+}
+
 type Actor struct {
 	runner      Runner
 	key         string
@@ -87,7 +94,7 @@ type Actor struct {
 	mu            sync.Mutex
 	sessionID     string
 	state         State
-	queue         []string
+	queue         []submission
 	queueMode     bool
 	closed        bool
 	turnCancel    context.CancelFunc
@@ -188,16 +195,28 @@ func (a *Actor) Pending() int {
 // disabled, the running turn is canceled first. Submit never waits for the
 // turn to finish; outcomes arrive on Outcomes.
 func (a *Actor) Submit(ctx context.Context, text string) error {
-	return a.submit(ctx, text, true)
+	return a.submit(ctx, text, nil, true)
 }
 
 // SubmitQueued queues one user message without canceling a running turn,
 // regardless of queue mode. It backs the CLI's explicit /queue command.
 func (a *Actor) SubmitQueued(ctx context.Context, text string) error {
-	return a.submit(ctx, text, false)
+	return a.submit(ctx, text, nil, false)
 }
 
-func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) error {
+// SubmitContent submits text plus opaque attachment parts. Text may be empty
+// when at least one attachment is present.
+func (a *Actor) SubmitContent(ctx context.Context, text string, attachments []model.ContentPart) error {
+	return a.submit(ctx, text, attachments, true)
+}
+
+// SubmitQueuedContent queues text plus attachments without canceling a
+// running turn.
+func (a *Actor) SubmitQueuedContent(ctx context.Context, text string, attachments []model.ContentPart) error {
+	return a.submit(ctx, text, attachments, false)
+}
+
+func (a *Actor) submit(ctx context.Context, text string, attachments []model.ContentPart, honorInterrupt bool) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "session.submit", "context is nil")
 	}
@@ -205,8 +224,14 @@ func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) er
 		return model.WrapError(model.CodeCanceled, "session.submit", err)
 	}
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(attachments) == 0 {
 		return model.NewError(model.CodeInvalidInput, "session.submit", "user text is empty")
+	}
+	for index := range attachments {
+		if err := attachments[index].Validate(); err != nil {
+			return model.WrapErrorf(model.CodeInvalidInput, "session.submit", err,
+				"attachment %d", index+1)
+		}
 	}
 
 	a.mu.Lock()
@@ -231,7 +256,9 @@ func (a *Actor) submit(ctx context.Context, text string, honorInterrupt bool) er
 		return model.NewError(model.CodeConflict, "session.submit",
 			fmt.Sprintf("session mailbox is full (%d messages)", a.mailboxSize))
 	}
-	a.queue = append(a.queue, text)
+	a.queue = append(a.queue, submission{
+		Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
+	})
 	running := a.state == StateRunning
 	interrupt := honorInterrupt && running && !a.queueMode && a.turnCancel != nil
 	cancelTurn := a.turnCancel
@@ -398,7 +425,7 @@ func (a *Actor) run() {
 				a.mu.Unlock()
 				break
 			}
-			text := a.queue[0]
+			next := a.queue[0]
 			a.queue = a.queue[1:]
 			a.state = StateRunning
 			turnCtx, cancel := context.WithCancel(a.ctx)
@@ -407,7 +434,9 @@ func (a *Actor) run() {
 			runner := a.runner
 			a.mu.Unlock()
 
-			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{SessionID: sessionID, Text: text})
+			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{
+				SessionID: sessionID, Text: next.Text, Attachments: next.Attachments,
+			})
 			cancel()
 
 			a.mu.Lock()

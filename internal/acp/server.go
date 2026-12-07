@@ -510,7 +510,7 @@ func (s *server) initialize(params json.RawMessage) (any, *rpcError) {
 		AgentCapabilities: agentCapabilities{
 			LoadSession: true,
 			PromptCapabilities: promptCapabilities{
-				Image: false, Audio: false, EmbeddedContext: false,
+				Image: true, Audio: false, EmbeddedContext: false,
 			},
 			MCPCapabilities: mcpCapabilities{HTTP: false, SSE: false},
 		},

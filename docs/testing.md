@@ -98,6 +98,9 @@ make m9-gate
 # M10/v1.6 集成门禁：模型元数据/超时重试/doctor + v1.5 互开
 make m10-gate
 
+# M11/v1.7 集成门禁：附件/视觉能力/CLI + v1.6 互开
+make m11-gate
+
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
 
@@ -387,6 +390,7 @@ go test ./cmd/shelton -run '^TestM9GateDemo$' -count=1 -v -timeout 10m
 | M8/v1.4 集成门禁 | `make m8-gate`；v1.3 互开子项需要本地 `v1.3.0` tag，否则 SKIPPED |
 | M9/v1.5 集成门禁 | `make m9-gate`；v1.4 互开子项需要本地 `v1.4.0` tag，否则 SKIPPED；真实公网抓取仍需手工 |
 | M10/v1.6 集成门禁 | `make m10-gate`；v1.5 互开子项需要本地 `v1.5.0` tag，否则 SKIPPED；真实 thinking provider 仍需手工 |
+| M11/v1.7 集成门禁 | `make m11-gate`；v1.6 互开子项需要本地 `v1.6.0` tag，否则 SKIPPED；真实视觉 provider、Telegram/ACP 手工验收仍需执行 |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |

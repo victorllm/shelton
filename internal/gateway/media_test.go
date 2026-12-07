@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"shelton/internal/model"
 	"shelton/internal/security"
 )
 
@@ -256,5 +257,47 @@ func TestSensitiveMediaName(t *testing.T) {
 		if sensitiveMediaName(name) {
 			t.Errorf("sensitiveMediaName(%q) = true", name)
 		}
+	}
+}
+
+type fakeImporter struct {
+	parts []model.ContentPart
+	data  []byte
+}
+
+func (f *fakeImporter) ImportAttachment(_ context.Context, data []byte, name, mimeType, _ string) (model.ContentPart, error) {
+	f.data = append([]byte(nil), data...)
+	part := model.ContentPart{Type: model.ContentImage, Ref: "att_" + strings.Repeat("a", 64), Name: name, MIMEType: mimeType}
+	f.parts = append(f.parts, part)
+	return part, nil
+}
+
+func TestPrepareInboundContentImportsAndRemovesInbox(t *testing.T) {
+	inbox := filepath.Join(t.TempDir(), "inbox")
+	importer := &fakeImporter{}
+	router := testRouter(inbox, &fakeFetcher{data: []byte("image")})
+	router.importer = importer
+	event := MessageEvent{
+		MessageID: "img-1",
+		Attachments: []Attachment{{
+			Kind: AttachmentImage, FileID: "f1", FileName: "shot.png", MIMEType: "image/png",
+		}},
+	}
+	text, parts, err := router.prepareInboundContent(context.Background(), event, "look")
+	if err != nil {
+		t.Fatalf("prepareInboundContent: %v", err)
+	}
+	if text != "look" || len(parts) != 1 || parts[0].Type != model.ContentImage {
+		t.Fatalf("text=%q parts=%+v", text, parts)
+	}
+	if string(importer.data) != "image" || len(importer.parts) != 1 {
+		t.Fatalf("imported data=%q parts=%+v", importer.data, importer.parts)
+	}
+	entries, err := os.ReadDir(inbox)
+	if err != nil {
+		t.Fatalf("read inbox: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("inbox not cleaned: %v", entries)
 	}
 }

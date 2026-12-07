@@ -37,8 +37,8 @@ func TestInitializeContract(t *testing.T) {
 		t.Fatalf("loadSession must be true")
 	}
 	promptCaps := result.AgentCapabilities.PromptCapabilities
-	if promptCaps.Image || promptCaps.Audio || promptCaps.EmbeddedContext {
-		t.Fatalf("unsupported prompt capabilities advertised: %+v", promptCaps)
+	if !promptCaps.Image || promptCaps.Audio || promptCaps.EmbeddedContext {
+		t.Fatalf("prompt capabilities = %+v, want image only", promptCaps)
 	}
 	if result.AgentCapabilities.MCPCapabilities.HTTP || result.AgentCapabilities.MCPCapabilities.SSE {
 		t.Fatalf("MCP capabilities must be false")

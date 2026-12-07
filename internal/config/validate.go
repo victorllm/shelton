@@ -290,6 +290,24 @@ func (c *Config) Validate() error {
 	if c.Context.ProtectLastN <= 0 {
 		add("context.protect_last_n must be > 0")
 	}
+	if c.Attachments.MaxPerMessage < 0 || c.Attachments.MaxPerMessage > 16 {
+		add("attachments.max_per_message must be between 0 and 16 (0 uses the default)")
+	}
+	if c.Attachments.MaxImageBytes < 0 || c.Attachments.MaxImageBytes > 64<<20 {
+		add("attachments.max_image_bytes must be between 0 and 67108864 (0 uses the default)")
+	}
+	if c.Attachments.MaxFileBytes < 0 || c.Attachments.MaxFileBytes > 8<<20 {
+		add("attachments.max_file_bytes must be between 0 and 8388608 (0 uses the default)")
+	}
+	if c.Attachments.MaxTotalBytes < 0 {
+		add("attachments.max_total_bytes must not be negative")
+	}
+	allowedImages := map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true}
+	for _, mimeType := range c.Attachments.AllowedImageTypes {
+		if !allowedImages[strings.ToLower(strings.TrimSpace(mimeType))] {
+			add("attachments.allowed_image_types contains unsupported type %q", mimeType)
+		}
+	}
 	if c.Context.MicroCompactChars <= 0 {
 		add("context.micro_compact_chars must be > 0")
 	}

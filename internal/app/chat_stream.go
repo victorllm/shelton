@@ -17,8 +17,11 @@ import (
 // emitted by the turn (including turn.finished) are delivered before output is
 // finalized.
 func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResult, bool, error) {
+	attachments := c.takePendingAttachments()
 	if c.events == nil {
-		turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
+		turn, err := c.runner.RunTurn(ctx, agent.TurnInput{
+			SessionID: c.sessionID, Text: text, Attachments: attachments,
+		})
 		c.adoptTurnSession(turn)
 		c.scheduleTitle(turn)
 		return turn, false, err
@@ -35,7 +38,9 @@ func (c *chatRuntime) runTurn(ctx context.Context, text string) (agent.TurnResul
 		renderer.finish()
 	}()
 
-	turn, err := c.runner.RunTurn(ctx, agent.TurnInput{SessionID: c.sessionID, Text: text})
+	turn, err := c.runner.RunTurn(ctx, agent.TurnInput{
+		SessionID: c.sessionID, Text: text, Attachments: attachments,
+	})
 	c.adoptTurnSession(turn)
 	c.scheduleTitle(turn)
 	sub.Close()

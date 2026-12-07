@@ -16,6 +16,7 @@ import (
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/approval"
+	"shelton/internal/attachment"
 	"shelton/internal/config"
 	"shelton/internal/cron"
 	"shelton/internal/curator"
@@ -77,6 +78,9 @@ type Runtime struct {
 	logger *slog.Logger
 	store  *sqlite.Store
 	router *provider.Router
+	// attachments stores user-provided images and text files behind opaque
+	// att_<sha256> references; messages never contain binary payloads.
+	attachments *attachment.Store
 	// toolSet is the frozen tool snapshot shared by every session runner that
 	// uses the default workspace.
 	toolSet  *tool.Set
@@ -178,6 +182,10 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 			fmt.Sprintf("no providers are configured in %s; see config.example.yaml", res.ConfigPath))
 	}
 	if err := res.Paths.EnsureDirs(); err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+	attachmentStore, err := newAttachmentStore(cfg, res.Paths)
+	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
 	}
 
@@ -381,6 +389,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
 	runtime := &Runtime{
 		cfg:                cfg,
+		attachments:        attachmentStore,
 		backgroundCtx:      backgroundCtx,
 		backgroundCancel:   backgroundCancel,
 		paths:              res.Paths,
@@ -801,14 +810,43 @@ func (r *Runtime) touchApprovalSession(id string) {
 
 // Submit implements localapi.Runtime.
 func (r *Runtime) Submit(ctx context.Context, key, text string, queue bool) (localapi.Submitted, error) {
+	return r.SubmitContent(ctx, key, text, nil, queue)
+}
+
+// SubmitContent submits text plus attachment references. Attachments must
+// already exist in this profile's attachment store; raw bytes are rejected.
+func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
+	attachments []model.ContentPart, queue bool,
+) (localapi.Submitted, error) {
 	managed, err := r.session(ctx, key)
 	if err != nil {
 		return localapi.Submitted{}, err
 	}
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(attachments) == 0 {
 		return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 			"message text is empty")
+	}
+	if len(attachments) > 0 {
+		if r.cfg != nil && !r.cfg.Attachments.Enabled {
+			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+				"attachments are disabled")
+		}
+		if len(attachments) > effectiveAttachmentMaxPerMessage(r.cfg) {
+			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+				"too many attachments")
+		}
+		for index := range attachments {
+			part := &attachments[index]
+			if strings.TrimSpace(part.Ref) == "" {
+				return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+					"attachments must use a stored attachment reference")
+			}
+			if err := part.Validate(); err != nil {
+				return localapi.Submitted{}, model.WrapErrorf(model.CodeInvalidInput,
+					"app.runtime.submit", err, "attachment %d", index+1)
+			}
+		}
 	}
 	text, err = r.expandSkillCommand(ctx, text)
 	if err != nil {
@@ -832,9 +870,9 @@ func (r *Runtime) Submit(ctx context.Context, key, text string, queue bool) (loc
 	}
 	var submitErr error
 	if queue {
-		submitErr = managed.actor.SubmitQueued(ctx, text)
+		submitErr = managed.actor.SubmitQueuedContent(ctx, text, attachments)
 	} else {
-		submitErr = managed.actor.Submit(ctx, text)
+		submitErr = managed.actor.SubmitContent(ctx, text, attachments)
 	}
 	if submitErr != nil {
 		return localapi.Submitted{}, submitErr
@@ -1651,6 +1689,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 		Memory:        r.memories,
 		Skills:        r.skills,
 		Notices:       r.subagents,
+		Attachments:   attachmentResolver{store: r.attachments},
 
 		ProtectLastN:           r.cfg.Context.ProtectLastN,
 		PreflightThreshold:     r.cfg.Context.PreflightThreshold,

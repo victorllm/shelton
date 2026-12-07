@@ -3,6 +3,7 @@ module shelton
 go 1.25.0
 
 require (
+	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.59.0
 )

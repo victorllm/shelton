@@ -37,13 +37,16 @@ const (
 // ContentPart is one piece of message content. Text is used for text, while
 // image and file parts use one of URL, Data or Path.
 type ContentPart struct {
-	Type     ContentType `json:"type"`
-	Text     string      `json:"text,omitempty"`
-	URL      string      `json:"url,omitempty"`
-	Data     string      `json:"data,omitempty"`
-	Path     string      `json:"path,omitempty"`
-	MIMEType string      `json:"mime_type,omitempty"`
-	Name     string      `json:"name,omitempty"`
+	Type ContentType `json:"type"`
+	Text string      `json:"text,omitempty"`
+	URL  string      `json:"url,omitempty"`
+	Data string      `json:"data,omitempty"`
+	Path string      `json:"path,omitempty"`
+	// Ref is an opaque reference into the profile attachment store. It is
+	// resolved to Data before a provider request; adapters never read it.
+	Ref      string `json:"ref,omitempty"`
+	MIMEType string `json:"mime_type,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 // TextPart creates a text content part.
@@ -69,12 +72,12 @@ func (p ContentPart) Validate() error {
 			return NewError(CodeInvalidMessage, "content.validate", "text content part is empty")
 		}
 	case ContentImage:
-		if p.URL == "" && p.Data == "" && p.Path == "" {
-			return NewError(CodeInvalidMessage, "content.validate", "image content part has no URL, data or path")
+		if p.URL == "" && p.Data == "" && p.Path == "" && p.Ref == "" {
+			return NewError(CodeInvalidMessage, "content.validate", "image content part has no URL, data, path or ref")
 		}
 	case ContentFile:
-		if p.URL == "" && p.Data == "" && p.Path == "" {
-			return NewError(CodeInvalidMessage, "content.validate", "file content part has no URL, data or path")
+		if p.URL == "" && p.Data == "" && p.Path == "" && p.Ref == "" {
+			return NewError(CodeInvalidMessage, "content.validate", "file content part has no URL, data, path or ref")
 		}
 	default:
 		return NewError(CodeInvalidMessage, "content.validate", fmt.Sprintf("unknown content type %q", p.Type))
