@@ -10,7 +10,7 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M11 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
+当前状态：**M0–M12 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
 （2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
 `da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
 `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
@@ -22,10 +22,12 @@ v1.5.0 已发布（tag `d05cc52`，Release run `47724063981`；真实公网/平�
 gateway 轮次间后台压缩；零迁移，schema 仍 v5。v1.7.0/M11 已发布（2026-12-07；
 tag `v1.7.0` → `2f5f8ee`，Release run `47847170939`；GitHub Release 7 资产与
 GHCR `v1.7.0`/`latest`）：图片/文本/PDF 附件统一入口、内容寻址附件库、
-视觉能力降级与 retention/EXIF。v1.8/M12 已实现，待发布：迁移 0006/schema v6、
-`session_queue` durable queue、queued 重启恢复/dispatched 不重放、queue
-list/clear API/CLI 与 Runtime CLI/ACP/Web 后台压缩；M12-04 Dashboard/doctor
-队列面板与 M12-07 子 Agent 预算树待后续。
+视觉能力降级与 retention/EXIF。v1.8.0/M12 已发布（2026-12-07；tag `v1.8.0` →
+`bd3266d`，Release run `47860423606`；GitHub Release 7 资产与 GHCR
+`v1.8.0`/`latest`）：迁移 0006/schema v6、`session_queue` durable queue、
+queued 重启恢复/dispatched 不重放、queue list/clear API/CLI 与 Runtime
+CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预算树
+待后续。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -415,7 +417,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
-| [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8 durable queue/恢复发布说明（待发布） |
+| [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [docs/release-notes-v1.7.md](./docs/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [docs/release-notes-v1.6.md](./docs/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
 | [docs/release-notes-v1.5.md](./docs/release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
@@ -429,7 +431,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8 本机门禁、迁移与发布日步骤（待发布） |
+| [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |

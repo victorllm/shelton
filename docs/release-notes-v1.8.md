@@ -1,7 +1,8 @@
 # v1.8 发布说明：持久自动化与恢复
 
-> 状态：M12 P0/P1（除子 Agent 预算树）已实现并通过本机门禁（2026-12-07），
-> 待发布 tag/Release/GHCR。首次迁移 0006，schema v6。
+> 状态：已发布（2026-12-07；tag `v1.8.0` → `bd3266d`，Release run
+> `47860423606`；GitHub Release 7 资产与 GHCR `v1.8.0`/`latest`）。首次迁移
+> 0006，schema v6。
 
 ## 亮点
 
