@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.7.0] - 2026-12-07
 
 v1.7 多模态输入与附件工作流（M11）：图片与 UTF-8 文本文件可从 CLI、
 Telegram、Web chat 与 ACP 进入统一 user message；内容寻址附件库、模型视觉
