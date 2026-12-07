@@ -10,8 +10,9 @@
 > 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.6.0（M10，模型
 > 与上下文韧性）已发布（tag `v1.6.0` → `7c4cf69`，Release run `47823294043`）：
 > 模型元数据覆盖、Provider 超时/重试、doctor 模型诊断、上下文估算与 gateway
-> 后台压缩。v1.7（M11，多模态与附件）正在实现：图片/文本附件统一入口、
-> `attachments.*` 配置、内容寻址存储与 `make m11-gate`。
+> 后台压缩。v1.7.0（M11，多模态与附件）已发布（tag `v1.7.0` → `2f5f8ee`，
+> Release run `47847170939`）：图片/文本/PDF 附件统一入口、内容寻址存储、
+> 视觉能力降级与 retention/EXIF。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 
@@ -29,7 +30,7 @@
 | [migration.md](./migration.md) | 从 Hermes Agent 或 Claude Code 迁移 |
 | [release-notes-v1.0.0.md](./release-notes-v1.0.0.md) | v1.0.0 亮点、安装/升级与已知限制 |
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
-| [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7 多模态与附件（P0 已实现，待发布） |
+| [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
 | [release-notes-v1.5.md](./release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
 | [release-notes-v1.4.md](./release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
@@ -41,7 +42,7 @@
 | [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7 本机门禁、发布材料与发布日步骤（待发布） |
+| [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
 | [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |

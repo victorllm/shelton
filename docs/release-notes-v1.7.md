@@ -1,7 +1,7 @@
 # v1.7 发布说明：多模态输入与附件工作流
 
-> 状态：P0 + PDF 文本层 + retention/EXIF 已实现并通过本机门禁（2026-12-07）；
-> tag `v1.7.0`/Release/GHCR 待发布。
+> 状态：已发布（2026-12-07；tag `v1.7.0` → `2f5f8ee`，Release run
+> `47847170939`；GitHub Release 7 资产与 GHCR `v1.7.0`/`latest`）。
 > 零迁移，schema 仍为 v5；新增 `attachments.*` 配置与 `<home>/attachments/`。
 
 ## 亮点
