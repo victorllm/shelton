@@ -81,3 +81,48 @@ func TestSessionQueueRecoveryInterruptsDispatchedOnly(t *testing.T) {
 		t.Fatalf("PruneSessionQueue = %d err=%v", count, err)
 	}
 }
+
+func TestSessionQueueKeyStatsReportsCountsAndOldest(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-stats", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	for index, id := range []string{"q-stats-1", "q-stats-2"} {
+		message := model.SessionQueueMessage{
+			ID: id, SessionKey: "cli:local:stats", ConversationID: "conv-stats",
+			Text: id, State: model.SessionQueueQueued, Priority: 50,
+			CreatedAt: now.Add(time.Duration(index) * time.Second),
+		}
+		if err := store.EnqueueSessionMessage(ctx, message); err != nil {
+			t.Fatalf("Enqueue %s: %v", id, err)
+		}
+	}
+	if err := store.ClaimSessionMessage(ctx, "q-stats-2"); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if err := store.FinishSessionMessage(ctx, "q-stats-2", model.SessionQueueCompleted, "", ""); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	stats, err := store.SessionQueueKeyStats(ctx, "cli:local:stats")
+	if err != nil {
+		t.Fatalf("SessionQueueKeyStats: %v", err)
+	}
+	if stats.Queued != 1 || stats.Terminal != 1 || stats.Dispatched != 0 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if stats.OldestQueuedAt == nil || !stats.OldestQueuedAt.Equal(now) {
+		t.Fatalf("oldest queued = %v, want %v", stats.OldestQueuedAt, now)
+	}
+	global, err := store.SessionQueueStats(ctx)
+	if err != nil || global.Queued != 1 || global.Terminal != 1 || global.OldestQueuedAt == nil {
+		t.Fatalf("global = %+v err=%v", global, err)
+	}
+}

@@ -52,9 +52,24 @@ func (r *Runtime) DashboardSessions(ctx context.Context, limit int) ([]dashboard
 			MessageCount:      item.Session.MessageCount,
 			ToolCallCount:     item.Session.ToolCallCount,
 			Usage:             item.Session.Usage,
+			Queue:             r.dashboardQueue(ctx, item.SessionKey),
 		})
 	}
 	return out, nil
+}
+
+func (r *Runtime) dashboardQueue(ctx context.Context, key string) dashboard.QueueInfo {
+	if r.store == nil || key == "" {
+		return dashboard.QueueInfo{}
+	}
+	stats, err := r.store.SessionQueueKeyStats(ctx, key)
+	if err != nil {
+		return dashboard.QueueInfo{}
+	}
+	return dashboard.QueueInfo{
+		Queued: stats.Queued, Dispatched: stats.Dispatched, Interrupted: stats.Interrupted,
+		Terminal: stats.Terminal, OldestQueuedAt: stats.OldestQueuedAt,
+	}
 }
 
 // DashboardSession implements dashboard.Data.
@@ -121,6 +136,7 @@ func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit 
 			MessageCount:      stored.MessageCount,
 			ToolCallCount:     stored.ToolCallCount,
 			Usage:             stored.Usage,
+			Queue:             r.dashboardQueue(ctx, key),
 		},
 		Messages:  messages,
 		Truncated: truncated,

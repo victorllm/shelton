@@ -55,6 +55,14 @@ type Data interface {
 }
 
 // SessionInfo is one session row in the dashboard list.
+type QueueInfo struct {
+	Queued         int        `json:"queued"`
+	Dispatched     int        `json:"dispatched"`
+	Interrupted    int        `json:"interrupted"`
+	Terminal       int        `json:"terminal"`
+	OldestQueuedAt *time.Time `json:"oldest_queued_at,omitempty"`
+}
+
 type SessionInfo struct {
 	ID                string      `json:"id"`
 	ConversationID    string      `json:"conversation_id"`
@@ -70,6 +78,7 @@ type SessionInfo struct {
 	MessageCount      int         `json:"message_count"`
 	ToolCallCount     int         `json:"tool_call_count"`
 	Usage             model.Usage `json:"usage"`
+	Queue             QueueInfo   `json:"queue"`
 }
 
 // MessageInfo is one bounded, redacted transcript row.

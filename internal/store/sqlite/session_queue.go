@@ -232,6 +232,51 @@ func scanSessionQueue(row interface{ Scan(...any) error }) (model.SessionQueueMe
 	return message, nil
 }
 
+// SessionQueueKeyStats summarizes one key's queue states without content.
+func (s *Store) SessionQueueKeyStats(ctx context.Context, key string) (SessionQueueKeyStats, error) {
+	if key == "" {
+		return SessionQueueKeyStats{}, model.NewError(model.CodeInvalidInput, "store.session_queue.key_stats", "session key is empty")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT state, COUNT(*), MIN(CASE WHEN state = ? THEN created_at END)
+		FROM session_queue WHERE session_key = ? GROUP BY state`, string(model.SessionQueueQueued), key)
+	if err != nil {
+		return SessionQueueKeyStats{}, classifyError("store.session_queue.key_stats", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var stats SessionQueueKeyStats
+	for rows.Next() {
+		var (
+			state  string
+			count  int
+			oldest sql.NullInt64
+		)
+		if err := rows.Scan(&state, &count, &oldest); err != nil {
+			return SessionQueueKeyStats{}, classifyError("store.session_queue.key_stats", err)
+		}
+		if oldest.Valid && oldest.Int64 > 0 {
+			t := timeFromUnix(oldest.Int64)
+			stats.OldestQueuedAt = &t
+		}
+		switch model.SessionQueueState(state) {
+		case model.SessionQueueQueued:
+			stats.Queued = count
+		case model.SessionQueueDispatched:
+			stats.Dispatched = count
+		case model.SessionQueueInterrupted:
+			stats.Interrupted = count
+		default:
+			if model.SessionQueueState(state).Terminal() {
+				stats.Terminal += count
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return SessionQueueKeyStats{}, classifyError("store.session_queue.key_stats", err)
+	}
+	return stats, nil
+}
+
 func truncate(value string, limit int) string {
 	if limit <= 0 || len(value) <= limit {
 		return value
@@ -263,25 +308,44 @@ func (s *Store) CancelQueuedSessionMessages(ctx context.Context, key, errorCode 
 
 // SessionQueueStats summarizes durable queue states for diagnostics.
 type SessionQueueStats struct {
-	Queued      int
-	Dispatched  int
-	Interrupted int
-	Terminal    int
+	Queued         int
+	Dispatched     int
+	Interrupted    int
+	Terminal       int
+	OldestQueuedAt *time.Time
+}
+
+// SessionQueueKeyStats summarizes one session key's non-content queue state.
+type SessionQueueKeyStats struct {
+	Queued         int
+	Dispatched     int
+	Interrupted    int
+	Terminal       int
+	OldestQueuedAt *time.Time
 }
 
 // SessionQueueStats reports non-content queue counts.
 func (s *Store) SessionQueueStats(ctx context.Context) (SessionQueueStats, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM session_queue GROUP BY state`)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT state, COUNT(*), MIN(CASE WHEN state = ? THEN created_at END)
+		FROM session_queue GROUP BY state`, string(model.SessionQueueQueued))
 	if err != nil {
 		return SessionQueueStats{}, classifyError("store.session_queue.stats", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var stats SessionQueueStats
 	for rows.Next() {
-		var state string
-		var count int
-		if err := rows.Scan(&state, &count); err != nil {
+		var (
+			state  string
+			count  int
+			oldest sql.NullInt64
+		)
+		if err := rows.Scan(&state, &count, &oldest); err != nil {
 			return SessionQueueStats{}, classifyError("store.session_queue.stats", err)
+		}
+		if oldest.Valid && oldest.Int64 > 0 {
+			t := timeFromUnix(oldest.Int64)
+			stats.OldestQueuedAt = &t
 		}
 		switch model.SessionQueueState(state) {
 		case model.SessionQueueQueued:

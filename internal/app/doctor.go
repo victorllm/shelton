@@ -196,8 +196,16 @@ func checkSessionQueue(ctx context.Context, paths config.Paths, add func(string,
 		add("session_queue", DoctorWarn, err.Error())
 		return
 	}
-	detail := fmt.Sprintf("queued=%d dispatched=%d interrupted=%d terminal=%d",
-		stats.Queued, stats.Dispatched, stats.Interrupted, stats.Terminal)
+	oldest := "none"
+	if stats.OldestQueuedAt != nil {
+		age := time.Since(*stats.OldestQueuedAt)
+		if age < 0 {
+			age = 0
+		}
+		oldest = age.Truncate(time.Second).String()
+	}
+	detail := fmt.Sprintf("queued=%d dispatched=%d interrupted=%d terminal=%d oldest_queued_age=%s",
+		stats.Queued, stats.Dispatched, stats.Interrupted, stats.Terminal, oldest)
 	status := DoctorOK
 	if stats.Dispatched > 0 || stats.Interrupted > 0 {
 		status = DoctorWarn

@@ -5094,6 +5094,103 @@ Agent 预算树。
 
 ---
 
+## 36. 架构变更提案：v1.10 可观测性与自动化收尾（M14）
+
+> 状态：2026-12-08 经用户确认方向 A，M14 规划中。零迁移，schema 保持 v6。
+> P0 完成 v1.8/v1.9 遗留的队列可观测、子 Agent 预算树、附件扫描、延迟指标
+> 与长稳压测；P1 评估 always/tool 授权与 profile 数据导出/擦除。
+
+### 36.1 目标与边界
+
+- 把“能运行”提升为“可观察、可解释、可长期运行”：队列/预算/工具/定时任务
+  状态在 Dashboard、doctor、Prometheus 与审计中一致可见。
+- 不改变审批、硬黑名单、gateway 默认拒绝、路径/SSRF 与本地同步边界。
+- 不新增数据库迁移；复用 `session_queue`、`usage_events`、`tool_audit`、
+  `sessions.parent_session_id` 与现有 sidecar。
+- 指标/队列面板/doctor 只输出计数、状态、时长与脱敏标识，不输出正文、
+  prompt、命令原文、principal 或 session id 作为标签。
+- 72h soak 仍为发布前人工门禁；CI 跑 15s/60s 缩放版与故障注入。
+
+### 36.2 队列可观测性（完成 M12-04）
+
+- 复用现有 `GET /local/sessions/{key}/queue`、`shelton session queue list/clear`
+  与 doctor `session_queue` 检查；不新增写路径。
+- Dashboard sessions 数据增加只读 `queue` 投影：`queued`、`dispatched`、
+  `interrupted`、`terminal` 与最老 queued 的年龄；不包含消息正文。
+- Dashboard 会话表显示队列计数与最老等待时间；排队项为空时显示 `-`。
+- doctor 输出 queued/dispatched/interrupted/terminal 计数与最老 queued 年龄；
+  查询失败只降级为 warn，不阻止启动。
+- 所有查询必须能在 serve 持锁时只读执行，不创建 actor、不触发 turn、不写库。
+
+### 36.3 子 Agent 预算树（完成 M12-07）
+
+- 预算树根为触发委派的父 conversation；子 Agent conversation 通过
+  `sessions.parent_session_id` 归属根。树的 usage 聚合 `usage_events`，包含
+  已完成子 Agent；独立 cron conversation 不进入任何父树。
+- 根 Runner 与所有子 Runner 共享一个树级预算对象：
+  - token 上限按树累计，子 turn 与父 turn 都在每次模型调用前预留/结算；
+  - 成本上限按根 conversation 及其后代的 `usage_events` 聚合；
+  - 子 Agent 可配置更低上限，但不得超过根剩余预算；
+  - 根预算耗尽时取消未完成子 Agent 批次，已产生工具结果保留，未执行工具写
+    `CANCELED`，不重放。
+- 预算事件沿用 `budget.warning`/`budget.exceeded`/`budget.cost_unknown`，
+  detail 只含 dimension/used/limit/percent 与 tree root，不含 prompt/命令。
+- 树级取消与父会话 `/stop`、`/new`、删除、gateway 断连和子 Agent 正常完成
+  的语义一致；不改变子 Agent 固定深度 1。
+- 不以新增表实现树关系；若现有 `sessions` 血缘不足，才单独评审迁移 0007。
+
+### 36.4 Prometheus 延迟与错误指标（M14-04）
+
+在现有只读 `GET /local/metrics` 快照上增加低基数 histogram/counter：
+
+- `shelton_turn_duration_seconds{source,status}`；
+- `shelton_provider_request_duration_seconds{provider,status}`；
+- `shelton_tool_call_duration_seconds{tool,status}`；
+- `shelton_queue_wait_seconds{source}`；
+- `shelton_cron_run_duration_seconds{status}`；
+- `shelton_metrics_collect_errors_total{source}` 保持既有语义。
+
+约束：
+
+- 标签只使用固定枚举、已知工具名/渠道名；不使用 session、principal、命令、
+  job id、URL 或模型输出作为标签。
+- histogram bucket 固定；单次 scrape 仍 5s 超时；单源失败只递增
+  `collect_errors` 并返回其余分组。
+- 指标只增不减；重启后清零；不持久化、不写数据库。
+- Dashboard 不直接抓取 Prometheus；仅展示队列/预算摘要。
+
+### 36.5 长稳与故障注入门禁（M14-05）
+
+- 新增 `scripts/m14-gate.sh` 与 `make m14-gate`：
+  - 组件测试：队列、预算树、附件扫描、指标、doctor/Dashboard 投影；
+  - 真实二进制 demo：真实 `serve` + fake provider，覆盖排队、预算树耗尽、
+    附件 finding、Dashboard 队列面板与 `/local/metrics`；
+  - 15s/60s soak：复用现有 soak harness，断言 0 失败、WAL 0、RSS/线程有界；
+  - 故障注入：provider 500/超时、metrics 单源失败、队列恢复；
+  - 72h soak 通过 `SOAK_DURATION=72h make soak` 人工执行并记录报告。
+- 门禁不启动真实 Telegram/外部网络；不执行破坏性命令。
+
+### 36.6 P1：授权与数据治理收尾
+
+- always/tool 授权：默认关闭；显式 `approvals.persist_always` 才允许 shell
+  `always` 跨重启，带 TTL 与撤销；tool `always` 默认仍进程内。只存哈希，
+  不存命令原文；损坏/过期时 fail-closed 忽略。不自动恢复 pending 审批。
+- profile 数据导出/擦除：导出只含用户可读数据，排除 `.env`/密钥/运行 token；
+  擦除默认 dry-run，必须先备份、独占 profile 锁并二次确认；不改变
+  `session delete` 语义。
+- 若需要新增表/列，先单独评审迁移；v1.10 P0 不依赖 P1。
+
+### 36.7 验收与非目标
+
+验收：`make check`、全量 `-race`、`make m14-gate`、15s soak、Markdown 与
+安全语料通过；Dashboard/doctor/指标无正文与密钥；预算树取消/超限/独立 cron
+矩阵通过；附件 finding 只记录类型；无已知 P0。
+
+非目标：多租户/RBAC、远程 API/TLS、TUI/Web 大改、SQLite 全库加密、向量
+数据库、72h soak 自动化到 CI、工具调用级全链路 tracing（P2）。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

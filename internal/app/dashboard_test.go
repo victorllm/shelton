@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"shelton/internal/dashboard"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
+	"shelton/internal/store/sqlite"
 )
 
 const dashboardTestToken = "dashboard-test-token"
@@ -105,6 +107,20 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
+	if err := runtime.store.BindSession(ctx, sqlite.Binding{
+		SessionKey: "cli:local:dashboard", ConversationID: "conv-dashboard",
+		ActiveSessionID: "sess-dashboard", UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("BindSession() error = %v", err)
+	}
+	queuedAt := now.Add(-30 * time.Second)
+	if err := runtime.store.EnqueueSessionMessage(ctx, model.SessionQueueMessage{
+		ID: "q-dashboard", SessionKey: "cli:local:dashboard", ConversationID: "conv-dashboard",
+		Text: "queued text must not leak", State: model.SessionQueueQueued,
+		Priority: 50, CreatedAt: queuedAt,
+	}); err != nil {
+		t.Fatalf("EnqueueSessionMessage() error = %v", err)
+	}
 	for _, message := range []model.Message{
 		model.UserMessage("hello with api_key=sk-dashboard-secret-value"),
 		model.AssistantMessage("acknowledged"),
@@ -157,6 +173,13 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 	if sessions[0].ConversationTitle != "Dashboard demo" {
 		t.Errorf("conversation title = %q", sessions[0].ConversationTitle)
 	}
+	if sessions[0].Queue.Queued != 1 || sessions[0].Queue.OldestQueuedAt == nil ||
+		sessions[0].Queue.OldestQueuedAt.Unix() != queuedAt.Unix() {
+		t.Errorf("queue projection = %+v", sessions[0].Queue)
+	}
+	if bytes.Contains(payload, []byte("queued text must not leak")) {
+		t.Error("queue payload leaked message text")
+	}
 
 	status, payload = dashboardFetch(t, server, http.MethodGet, "/local/dashboard/sessions/sess-dashboard", dashboardTestToken, "", nil)
 	if status != http.StatusOK {
@@ -165,6 +188,9 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 	detail := decodeDashboard[dashboard.SessionDetail](t, payload)
 	if len(detail.Messages) != 2 {
 		t.Fatalf("messages = %+v", detail.Messages)
+	}
+	if detail.Queue.Queued != 1 {
+		t.Errorf("detail queue = %+v", detail.Queue)
 	}
 	for _, message := range detail.Messages {
 		if strings.Contains(message.Text, "sk-dashboard-secret-value") {

@@ -108,6 +108,17 @@
     return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
   }
 
+  function queueSummary(queue) {
+    if (!queue) return "—";
+    const parts = [];
+    if (queue.queued) parts.push("queued " + queue.queued);
+    if (queue.dispatched) parts.push("running " + queue.dispatched);
+    if (queue.interrupted) parts.push("interrupted " + queue.interrupted);
+    if (!parts.length) return "—";
+    if (queue.oldest_queued_at) parts.push("oldest " + duration(queue.oldest_queued_at));
+    return parts.join(" · ");
+  }
+
   function statusBadge(status) {
     const value = String(status || "unknown");
     const kind = ["ok", "success", "active", "running", "good"].includes(value)
@@ -346,6 +357,7 @@
       session.source || "—",
       session.model || "—",
       statusBadge(session.status),
+      el("span", { class: "mono", text: queueSummary(session.queue) }),
       el("span", { class: "mono", text: String(session.message_count || 0) }),
       formatCost(session.usage?.cost_usd || 0),
     ]);
@@ -356,6 +368,7 @@
       { label: "Source" },
       { label: "Model" },
       { label: "Status" },
+      { label: "Queue" },
       { label: "Msgs", num: true },
       { label: "Cost", num: true },
     ], rows, {
@@ -420,6 +433,7 @@
         el("span", { text: "Duration " + duration(detail.started_at, detail.ended_at) }),
         el("span", { text: "Messages " + (detail.message_count || 0) }),
         el("span", { text: "Tool calls " + (detail.tool_call_count || 0) }),
+        el("span", { text: "Queue " + queueSummary(detail.queue) }),
         el("span", { text: "Cost " + formatCost(detail.usage?.cost_usd || 0) })),
       el("div", { class: "stat-grid" },
         stat("Input tokens", compactNumber(detail.usage?.input_tokens || 0)),
