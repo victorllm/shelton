@@ -10,7 +10,7 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M12 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
+当前状态：**M0–M13 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
 （2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
 `da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
 `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
@@ -27,8 +27,11 @@ GHCR `v1.7.0`/`latest`）：图片/文本/PDF 附件统一入口、内容寻址�
 `v1.8.0`/`latest`）：迁移 0006/schema v6、`session_queue` durable queue、
 queued 重启恢复/dispatched 不重放、queue list/clear API/CLI 与 Runtime
 CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预算树
-待后续。v1.9/M13 已实现（P0 + 部分 P1），待发布：审批策略、审计查询、
-age 加密备份、安全诊断、session 授权持久化与 session export。
+待后续。v1.9.0/M13 已发布（2026-12-08；tag `v1.9.0` → `c91ca1c`，Release
+run `47950928486`；GitHub Release 7 资产与 GHCR `v1.9.0`/`latest`）：审批
+策略、审计查询、age 加密备份、安全诊断、session 授权持久化与 session
+export；M13-06 的 always/tool 持久化、M13-07 profile 擦除与 M13-08 附件扫描
+待后续。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -423,7 +426,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
-| [docs/release-notes-v1.9.md](./docs/release-notes-v1.9.md) | v1.9 安全治理发布说明（待发布） |
+| [docs/release-notes-v1.9.md](./docs/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
 | [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [docs/release-notes-v1.7.md](./docs/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [docs/release-notes-v1.6.md](./docs/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
@@ -438,7 +441,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.9-release-checklist.md](./docs/v1.9-release-checklist.md) | v1.9 安全治理门禁与发布步骤（待发布） |
+| [docs/v1.9-release-checklist.md](./docs/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
