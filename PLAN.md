@@ -3173,7 +3173,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-05 长稳与故障注入门禁
 
-- [ ] 状态：planned（2026-12-08）
+- [x] 状态：done（2026-12-08；`m14-gate` 组件/真实 serve demo/15s soak；72h 仍为 `SOAK_DURATION=72h make soak` 人工门禁）
 - 依赖：M14-01..M14-04
 - 设计依据：design.md §36.5
 - 内容：`scripts/m14-gate.sh`、`make m14-gate`；真实 serve+fake provider
