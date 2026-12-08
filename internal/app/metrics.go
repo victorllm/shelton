@@ -67,14 +67,15 @@ var (
 )
 
 type metricsOptions struct {
-	runtime  *Runtime
-	store    metricsStore
-	gateway  bool
-	channels channelHealthSource
-	limiter  inboundLimiterStats
-	cron     bool
-	version  string
-	commit   string
+	runtime    *Runtime
+	store      metricsStore
+	gateway    bool
+	channels   channelHealthSource
+	limiter    inboundLimiterStats
+	cron       bool
+	version    string
+	commit     string
+	histograms *metricsHistograms
 	// now and startedAt are injectable for deterministic tests.
 	now       func() time.Time
 	startedAt time.Time
@@ -85,17 +86,18 @@ type metricsOptions struct {
 // concurrent scrapes: counters are atomic and every scrape renders into its
 // own buffer.
 type metricsCollector struct {
-	runtime  *Runtime
-	store    metricsStore
-	gateway  bool
-	channels channelHealthSource
-	limiter  inboundLimiterStats
-	cron     bool
-	version  string
-	commit   string
-	now      func() time.Time
-	started  time.Time
-	timeout  time.Duration
+	runtime    *Runtime
+	store      metricsStore
+	gateway    bool
+	channels   channelHealthSource
+	limiter    inboundLimiterStats
+	cron       bool
+	version    string
+	commit     string
+	histograms *metricsHistograms
+	now        func() time.Time
+	started    time.Time
+	timeout    time.Duration
 	// sources is the fixed ordered label set for collect errors.
 	sources []string
 	errors  map[string]*atomic.Uint64
@@ -103,18 +105,19 @@ type metricsCollector struct {
 
 func newMetricsCollector(options metricsOptions) *metricsCollector {
 	collector := &metricsCollector{
-		runtime:  options.runtime,
-		store:    options.store,
-		gateway:  options.gateway,
-		channels: options.channels,
-		limiter:  options.limiter,
-		cron:     options.cron,
-		version:  strings.TrimSpace(options.version),
-		commit:   strings.TrimSpace(options.commit),
-		now:      options.now,
-		started:  options.startedAt,
-		timeout:  options.timeout,
-		errors:   make(map[string]*atomic.Uint64),
+		runtime:    options.runtime,
+		store:      options.store,
+		gateway:    options.gateway,
+		channels:   options.channels,
+		limiter:    options.limiter,
+		cron:       options.cron,
+		version:    strings.TrimSpace(options.version),
+		commit:     strings.TrimSpace(options.commit),
+		histograms: options.histograms,
+		now:        options.now,
+		started:    options.startedAt,
+		timeout:    options.timeout,
+		errors:     make(map[string]*atomic.Uint64),
 	}
 	if collector.now == nil {
 		collector.now = time.Now
@@ -175,6 +178,7 @@ func (c *metricsCollector) Metrics(ctx context.Context) string {
 	if c.cron {
 		c.renderCron(ctx, &builder)
 	}
+	c.renderHistograms(&builder)
 	c.renderCollectErrors(&builder)
 	return builder.String()
 }

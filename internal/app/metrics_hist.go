@@ -1,0 +1,172 @@
+package app
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var metricDurationBuckets = []float64{
+	0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
+}
+
+type durationHistogram struct {
+	buckets []float64
+	counts  []uint64
+	sum     float64
+	count   uint64
+}
+
+func newDurationHistogram() *durationHistogram {
+	return &durationHistogram{
+		buckets: append([]float64(nil), metricDurationBuckets...),
+		counts:  make([]uint64, len(metricDurationBuckets)),
+	}
+}
+
+func (h *durationHistogram) observe(seconds float64) {
+	if seconds < 0 {
+		seconds = 0
+	}
+	h.sum += seconds
+	h.count++
+	for index, upper := range h.buckets {
+		if seconds <= upper {
+			h.counts[index]++
+		}
+	}
+}
+
+type histogramKey struct {
+	first  string
+	second string
+}
+
+type metricsHistograms struct {
+	mu       sync.Mutex
+	turns    map[histogramKey]*durationHistogram
+	provider map[histogramKey]*durationHistogram
+	tools    map[histogramKey]*durationHistogram
+	queues   map[histogramKey]*durationHistogram
+	cron     map[histogramKey]*durationHistogram
+}
+
+func newMetricsHistograms() *metricsHistograms {
+	return &metricsHistograms{
+		turns:    make(map[histogramKey]*durationHistogram),
+		provider: make(map[histogramKey]*durationHistogram),
+		tools:    make(map[histogramKey]*durationHistogram),
+		queues:   make(map[histogramKey]*durationHistogram),
+		cron:     make(map[histogramKey]*durationHistogram),
+	}
+}
+
+// ObserveTurn records one terminal turn duration.
+func (m *metricsHistograms) ObserveTurn(source, status string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.turns, source, status, duration)
+}
+
+// ObserveProvider records one provider request duration.
+func (m *metricsHistograms) ObserveProvider(providerName, status string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.provider, providerName, status, duration)
+}
+
+// ObserveTool records one tool execution duration.
+func (m *metricsHistograms) ObserveTool(toolName, status string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.tools, toolName, status, duration)
+}
+
+// ObserveQueueWait records enqueue-to-claim latency for one source.
+func (m *metricsHistograms) ObserveQueueWait(source string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.queues, source, "", duration)
+}
+
+// ObserveCron records one cron run duration.
+func (m *metricsHistograms) ObserveCron(status string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.cron, status, "", duration)
+}
+
+func (m *metricsHistograms) observe(target map[histogramKey]*durationHistogram, first, second string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	first = strings.TrimSpace(first)
+	second = strings.TrimSpace(second)
+	if first == "" {
+		first = "unknown"
+	}
+	if second == "" {
+		second = "unknown"
+	}
+	m.mu.Lock()
+	key := histogramKey{first: first, second: second}
+	histogram := target[key]
+	if histogram == nil {
+		histogram = newDurationHistogram()
+		target[key] = histogram
+	}
+	histogram.observe(duration.Seconds())
+	m.mu.Unlock()
+}
+
+func (c *metricsCollector) renderHistograms(b *strings.Builder) {
+	if c.histograms == nil {
+		return
+	}
+	c.histograms.mu.Lock()
+	defer c.histograms.mu.Unlock()
+	renderHistogramFamily(b, "shelton_turn_duration_seconds", "Turn duration in seconds.", "source", "status", c.histograms.turns)
+	renderHistogramFamily(b, "shelton_provider_request_duration_seconds", "Provider request duration in seconds.", "provider", "status", c.histograms.provider)
+	renderHistogramFamily(b, "shelton_tool_call_duration_seconds", "Tool call duration in seconds.", "tool", "status", c.histograms.tools)
+	renderHistogramFamily(b, "shelton_queue_wait_seconds", "Queue wait before claim in seconds.", "source", "", c.histograms.queues)
+	renderHistogramFamily(b, "shelton_cron_run_duration_seconds", "Cron run duration in seconds.", "status", "", c.histograms.cron)
+}
+
+func renderHistogramFamily(b *strings.Builder, name, help, firstLabel, secondLabel string,
+	series map[histogramKey]*durationHistogram,
+) {
+	if len(series) == 0 {
+		return
+	}
+	writeHelpType(b, name, "histogram", help)
+	keys := make([]histogramKey, 0, len(series))
+	for key := range series {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].first != keys[j].first {
+			return keys[i].first < keys[j].first
+		}
+		return keys[i].second < keys[j].second
+	})
+	for _, key := range keys {
+		histogram := series[key]
+		labels := firstLabel + "=\"" + escapeLabel(key.first) + "\""
+		if secondLabel != "" {
+			labels += "," + secondLabel + "=\"" + escapeLabel(key.second) + "\""
+		}
+		for index, upper := range histogram.buckets {
+			fmt.Fprintf(b, "%s_bucket{%s,le=\"%g\"} %d\n", name, labels, upper, histogram.counts[index])
+		}
+		fmt.Fprintf(b, "%s_bucket{%s,le=\"+Inf\"} %d\n", name, labels, histogram.count)
+		fmt.Fprintf(b, "%s_sum{%s} %.6f\n", name, labels, histogram.sum)
+		fmt.Fprintf(b, "%s_count{%s} %d\n", name, labels, histogram.count)
+	}
+}

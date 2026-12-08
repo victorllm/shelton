@@ -344,3 +344,36 @@ func TestMetricsCollectorConcurrentScrapes(t *testing.T) {
 		t.Fatalf("concurrent scrape returned incomplete text:\n%s", text)
 	}
 }
+
+func TestMetricsRendersDurationHistograms(t *testing.T) {
+	histograms := newMetricsHistograms()
+	histograms.ObserveTurn("runtime", "completed", 150*time.Millisecond)
+	histograms.ObserveProvider("local", "ok", 90*time.Millisecond)
+	histograms.ObserveTool("read_file", "ok", 25*time.Millisecond)
+	histograms.ObserveQueueWait("cli", 2*time.Second)
+	histograms.ObserveCron("completed", 3*time.Second)
+	collector := newMetricsCollector(metricsOptions{
+		version:    "test",
+		commit:     "abc",
+		histograms: histograms,
+		now:        func() time.Time { return time.Unix(1000, 0).UTC() },
+		startedAt:  time.Unix(900, 0).UTC(),
+	})
+	text := collector.Metrics(context.Background())
+	for _, line := range []string{
+		"# TYPE shelton_turn_duration_seconds histogram",
+		`# HELP shelton_turn_duration_seconds Turn duration in seconds.`,
+		`shelton_turn_duration_seconds_bucket{source="runtime",status="completed",le="0.25"} 1`,
+		`shelton_turn_duration_seconds_bucket{source="runtime",status="completed",le="+Inf"} 1`,
+		`shelton_turn_duration_seconds_count{source="runtime",status="completed"} 1`,
+		`shelton_provider_request_duration_seconds_count{provider="local",status="ok"} 1`,
+		`shelton_tool_call_duration_seconds_count{tool="read_file",status="ok"} 1`,
+		`shelton_queue_wait_seconds_count{source="cli"} 1`,
+		`shelton_cron_run_duration_seconds_count{status="completed"} 1`,
+	} {
+		requireMetricLine(t, text, line)
+	}
+	if strings.Contains(text, `session_id=`) || strings.Contains(text, `command=`) {
+		t.Fatalf("metrics contain a forbidden high-cardinality label:\n%s", text)
+	}
+}

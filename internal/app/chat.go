@@ -279,7 +279,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	}
 	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit, budgetCounters)
+		logger, composed.registry, composed.MCP(), audit, budgetCounters, nil)
 	if err != nil {
 		return result, err
 	}

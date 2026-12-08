@@ -37,7 +37,7 @@ const subagentToolCleanupTimeout = 5 * time.Second
 func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
 	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager,
-	audit *auditSink, budgetCounters *agent.BudgetCounters) (*subagent.Manager, error) {
+	audit *auditSink, budgetCounters *agent.BudgetCounters, metrics *metricsHistograms) (*subagent.Manager, error) {
 	if cfg == nil || store == nil || router == nil || registry == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.subagent", "incomplete dependencies")
 	}
@@ -64,6 +64,7 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		logger:         logger,
 		audit:          audit,
 		budgetCounters: budgetCounters,
+		metrics:        metrics,
 	}
 	// With the control plane enabled, completion notices are admitted through
 	// the durable gateway inbox before they reach the parent session. The
@@ -121,6 +122,7 @@ type subagentExecutor struct {
 	logger         *slog.Logger
 	audit          *auditSink
 	budgetCounters *agent.BudgetCounters
+	metrics        *metricsHistograms
 }
 
 // Execute implements subagent.Executor.
@@ -199,6 +201,8 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		ConversationUsage:      conversationUsage,
 		BudgetCounters:         e.budgetCounters,
 		BudgetTree:             request.TreeBudget,
+		Metrics:                e.metrics,
+		MetricsSource:          "subagent",
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)

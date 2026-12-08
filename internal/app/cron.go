@@ -84,6 +84,7 @@ type cronExecutor struct {
 	logger         *slog.Logger
 	audit          *auditSink
 	budgetCounters *agent.BudgetCounters
+	metrics        *metricsHistograms
 }
 
 // Execute implements cron.Executor.
@@ -96,6 +97,19 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 	}
 	if err := ctx.Err(); err != nil {
 		return cron.Execution{}, model.WrapError(model.CodeCanceled, "app.cron", err)
+	}
+	if e.metrics != nil {
+		started := time.Now()
+		defer func() {
+			status := "completed"
+			if err != nil {
+				status = "failed"
+				if model.IsCode(err, model.CodeCanceled) || ctx.Err() != nil {
+					status = "canceled"
+				}
+			}
+			e.metrics.ObserveCron(status, time.Since(started))
+		}()
 	}
 	e.audit.CronEvent("cron.run.start", job.ID, runID, "", "running", "schedule="+string(job.ScheduleKind))
 	defer func() {
@@ -220,6 +234,8 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
 		ConversationUsage:      e.store,
 		BudgetCounters:         e.budgetCounters,
+		Metrics:                e.metrics,
+		MetricsSource:          "cron",
 	})
 	if err != nil {
 		return execution, err
@@ -414,6 +430,7 @@ func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) 
 		logger:         runtime.Logger(),
 		audit:          runtime.audit,
 		budgetCounters: runtime.budgetCounters,
+		metrics:        runtime.metrics,
 	}
 	engine, err := cron.NewEngine(cron.EngineOptions{
 		Store:       runtime.store,

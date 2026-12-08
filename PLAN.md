@@ -3162,7 +3162,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-04 Prometheus 延迟与错误指标
 
-- [ ] 状态：planned（2026-12-08）
+- [x] 状态：done（2026-12-08；turn/provider/tool/queue/cron duration histograms；固定 bucket/低基数标签；5s scrape 上限）
 - 依赖：M14-01..M14-03
 - 设计依据：design.md §36.4
 - 内容：在现有手写 exposition 增加 turn/provider/tool/queue/cron histogram 与

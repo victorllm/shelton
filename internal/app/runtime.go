@@ -109,6 +109,8 @@ type Runtime struct {
 	// turnCounters counts terminal states of resident-session turns for
 	// /local/metrics. Chat/cron/subagent runners have no scrape surface.
 	turnCounters *turnCounters
+	// metrics holds low-cardinality duration histograms for /local/metrics.
+	metrics *metricsHistograms
 	// titles generates automatic conversation titles in the background.
 	titles *titleGenerator
 	// curator records skill usage and runs debounced idle reviews.
@@ -382,7 +384,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	// metrics report every budget crossing.
 	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit, budgetCounters)
+		logger, composed.registry, composed.MCP(), audit, budgetCounters, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -421,6 +423,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		subagents:          subagents,
 		budgetCounters:     budgetCounters,
 		turnCounters:       &turnCounters{},
+		metrics:            newMetricsHistograms(),
 		workspaces:         workspaces,
 		defaultWorkspace:   workspaces.Default(),
 		workspaceStacks:    make(map[string]*workspaceStack),
@@ -1674,7 +1677,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	var queueStore session.QueueStore
 	var durableQueue *runtimeQueueStore
 	if !strings.HasPrefix(key, "gw:") {
-		durableQueue = newRuntimeQueueStore(r.store, key, conversationID)
+		durableQueue = newRuntimeQueueStore(r.store, key, conversationID, r.metrics)
 		queueStore = durableQueue
 	}
 	actor, err := session.New(session.Options{
@@ -1751,6 +1754,8 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 		MaxConversationCostUSD: r.cfg.Agent.MaxCostPerSessionUSD,
 		ConversationUsage:      r.store,
 		BudgetCounters:         r.budgetCounters,
+		Metrics:                r.metrics,
+		MetricsSource:          "runtime",
 	})
 }
 

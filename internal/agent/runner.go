@@ -80,6 +80,14 @@ type BudgetCounters struct {
 	costUnknown atomic.Uint64
 }
 
+// MetricsRecorder receives low-cardinality duration observations. Implementations
+// must be safe for concurrent use and must not retain command or session text.
+type MetricsRecorder interface {
+	ObserveTurn(source, status string, duration time.Duration)
+	ObserveProvider(provider, status string, duration time.Duration)
+	ObserveTool(tool, status string, duration time.Duration)
+}
+
 // BudgetSnapshot is one consistent read of the process budget counters.
 type BudgetSnapshot struct {
 	Warnings    uint64
@@ -262,6 +270,10 @@ type Options struct {
 	// BudgetTree optionally shares token/cost limits with delegated children.
 	// Nil keeps the budget local to this turn.
 	BudgetTree *BudgetTree
+	// Metrics records turn/provider/tool durations. Nil disables observations.
+	Metrics MetricsRecorder
+	// MetricsSource labels turn durations; empty means "runtime".
+	MetricsSource string
 	// Temperature is passed through to provider requests when set.
 	Temperature *float64
 	// Logger receives turn lifecycle logs. Defaults to slog.Default.
@@ -352,6 +364,8 @@ type Runner struct {
 	conversationUsage      ConversationUsageReader
 	budgetCounters         *BudgetCounters
 	budgetTree             *BudgetTree
+	metrics                MetricsRecorder
+	metricsSource          string
 	temperature            *float64
 	logger                 *slog.Logger
 	eventSink              EventSink
@@ -531,6 +545,8 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		conversationUsage:      options.ConversationUsage,
 		budgetCounters:         options.BudgetCounters,
 		budgetTree:             options.BudgetTree,
+		metrics:                options.Metrics,
+		metricsSource:          strings.TrimSpace(options.MetricsSource),
 		temperature:            temperature,
 		logger:                 logger,
 		eventSink:              options.EventSink,
@@ -1134,6 +1150,20 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		SessionID: sessionID,
 		Status:    TurnStatusFailed,
 	}
+	if r.metrics != nil {
+		started := time.Now()
+		source := r.metricsSource
+		if source == "" {
+			source = "runtime"
+		}
+		defer func() {
+			status := string(result.Status)
+			if status == "" {
+				status = "unknown"
+			}
+			r.metrics.ObserveTurn(source, status, time.Since(started))
+		}()
+	}
 	newEvent := func(eventType model.EventType) model.Event {
 		return model.Event{
 			Type:      eventType,
@@ -1305,6 +1335,9 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		modelStarted := time.Now()
 		events, err := r.target.Provider.Stream(ctx, request)
 		if err != nil {
+			if r.metrics != nil {
+				r.metrics.ObserveProvider(r.target.ProviderName, "error", time.Since(modelStarted))
+			}
 			return turnFailure(result, err)
 		}
 		response, err := provider.CollectWithHandler(ctx, events, func(event provider.Event) {
@@ -1334,10 +1367,20 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			}
 		})
 		if err != nil {
+			if r.metrics != nil {
+				status := "error"
+				if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
+					status = "canceled"
+				}
+				r.metrics.ObserveProvider(r.target.ProviderName, status, time.Since(modelStarted))
+			}
 			return turnFailure(result, err)
 		}
 		latency := time.Since(modelStarted)
 		servedBy := r.responseTarget(response)
+		if r.metrics != nil {
+			r.metrics.ObserveProvider(servedBy.ProviderName, "ok", latency)
+		}
 		response.Usage.CostUSD = servedBy.Info.EstimateCost(response.Usage)
 		totalUsage.Add(response.Usage)
 		result.Usage = totalUsage
@@ -1617,11 +1660,23 @@ func (r *Runner) executeToolCalls(ctx context.Context, session model.Session, tu
 
 func (r *Runner) executeToolCall(ctx context.Context, session model.Session, turnID string, call model.ToolCall) model.ToolResult {
 	startedAt := time.Now()
+	var result model.ToolResult
+	if r.metrics != nil {
+		defer func() {
+			status := "ok"
+			switch {
+			case ctx.Err() != nil:
+				status = "canceled"
+			case result.IsError:
+				status = "error"
+			}
+			r.metrics.ObserveTool(call.Name, status, time.Since(startedAt))
+		}()
+	}
 	r.emitToolEvent(ctx, model.EventToolStarted, session, turnID, call, "", "", map[string]string{
 		"args_preview": r.toolArgumentsPreview(call),
 	})
 
-	var result model.ToolResult
 	switch {
 	case ctx.Err() != nil:
 		result = interruptedToolResult(call)

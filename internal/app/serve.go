@@ -233,14 +233,15 @@ func Serve(parent context.Context, options ServeOptions) error {
 	}
 	limits := runtime.controlPlaneLimits()
 	metrics := newMetricsCollector(metricsOptions{
-		runtime:  runtime,
-		store:    runtime.store,
-		gateway:  runtime.cfg.Gateway.ControlPlane.Enabled,
-		channels: channels,
-		limiter:  limiter,
-		cron:     runtime.cfg.Cron.Enabled,
-		version:  options.Version,
-		commit:   options.Commit,
+		runtime:    runtime,
+		store:      runtime.store,
+		gateway:    runtime.cfg.Gateway.ControlPlane.Enabled,
+		channels:   channels,
+		limiter:    limiter,
+		cron:       runtime.cfg.Cron.Enabled,
+		version:    options.Version,
+		commit:     options.Commit,
+		histograms: runtime.metrics,
 	})
 	api, err := localapi.NewServer(localapi.Options{
 		Runtime:       runtime,

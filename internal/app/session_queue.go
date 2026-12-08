@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"shelton/internal/localapi"
@@ -19,11 +20,15 @@ type runtimeQueueStore struct {
 	key            string
 	conversationID string
 	source         string
+	metrics        *metricsHistograms
+	mu             sync.Mutex
+	enqueued       map[string]time.Time
 }
 
-func newRuntimeQueueStore(store *sqlite.Store, key, conversationID string) *runtimeQueueStore {
+func newRuntimeQueueStore(store *sqlite.Store, key, conversationID string, metrics *metricsHistograms) *runtimeQueueStore {
 	return &runtimeQueueStore{
 		store: store, key: key, conversationID: conversationID, source: queueSourceFor(key),
+		metrics: metrics, enqueued: make(map[string]time.Time),
 	}
 }
 
@@ -63,11 +68,28 @@ func (q *runtimeQueueStore) Enqueue(ctx context.Context, text string, attachment
 	if err := q.store.EnqueueSessionMessage(ctx, message); err != nil {
 		return "", err
 	}
+	q.mu.Lock()
+	q.enqueued[id] = message.CreatedAt
+	q.mu.Unlock()
 	return id, nil
 }
 
 func (q *runtimeQueueStore) Claim(ctx context.Context, id string) error {
-	return q.store.ClaimSessionMessage(ctx, id)
+	if err := q.store.ClaimSessionMessage(ctx, id); err != nil {
+		return err
+	}
+	q.mu.Lock()
+	createdAt, ok := q.enqueued[id]
+	delete(q.enqueued, id)
+	q.mu.Unlock()
+	if ok && q.metrics != nil {
+		wait := time.Since(createdAt)
+		if wait < 0 {
+			wait = 0
+		}
+		q.metrics.ObserveQueueWait(q.source, wait)
+	}
+	return nil
 }
 
 func (q *runtimeQueueStore) Finish(ctx context.Context, id string, state model.SessionQueueState,
