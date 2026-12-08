@@ -112,6 +112,22 @@ func NewBudgetTree(maxTokens int, maxCost float64) *BudgetTree {
 	return &BudgetTree{maxTokens: maxTokens, maxCost: maxCost}
 }
 
+type budgetTreeKey struct{}
+
+// WithBudgetTree attaches a shared tree budget to a tool-execution context.
+func WithBudgetTree(ctx context.Context, tree *BudgetTree) context.Context {
+	return context.WithValue(ctx, budgetTreeKey{}, tree)
+}
+
+// BudgetTreeFromContext returns the tree attached by a parent turn, if any.
+func BudgetTreeFromContext(ctx context.Context) *BudgetTree {
+	if ctx == nil {
+		return nil
+	}
+	tree, _ := ctx.Value(budgetTreeKey{}).(*BudgetTree)
+	return tree
+}
+
 // Add records one model call's usage against the tree.
 func (b *BudgetTree) Add(usage model.Usage) {
 	if b == nil {
@@ -120,6 +136,18 @@ func (b *BudgetTree) Add(usage model.Usage) {
 	b.mu.Lock()
 	b.tokens += usage.Total()
 	b.cost += usage.CostUSD
+	b.mu.Unlock()
+}
+
+// SetCost seeds the tree with a conversation's existing cost baseline.
+func (b *BudgetTree) SetCost(cost float64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if cost > b.cost {
+		b.cost = cost
+	}
 	b.mu.Unlock()
 }
 
@@ -1219,6 +1247,13 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		}
 		budget.cost = baseline.CostUSD
 	}
+	tree := r.budgetTree
+	if tree == nil {
+		tree = NewBudgetTree(r.maxTokensPerTurn, r.maxConversationCostUSD)
+	}
+	tree.SetCost(budget.cost)
+	budget.tree = tree
+	ctx = WithBudgetTree(ctx, tree)
 	history, err := r.prepareHistory(ctx, sessionID, turnID)
 	if err != nil {
 		return turnFailure(result, err)

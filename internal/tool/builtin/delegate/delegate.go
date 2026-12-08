@@ -10,6 +10,7 @@ import (
 	"errors"
 	"strings"
 
+	"shelton/internal/agent"
 	"shelton/internal/approval"
 	"shelton/internal/model"
 	"shelton/internal/subagent"
@@ -154,6 +155,7 @@ func (t *delegateTool) Execute(ctx context.Context, call tool.Call) (tool.Result
 		ParentSessionID:      parentSessionID,
 		InheritedTools:       inherited,
 		Tasks:                tasks,
+		TreeBudget:           agent.BudgetTreeFromContext(ctx),
 	})
 	if err != nil {
 		switch {

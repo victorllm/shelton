@@ -3139,7 +3139,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-02 子 Agent 预算树（完成 M12-07）
 
-- [x] 状态：done（2026-12-08；`BudgetTree` 共享 token/cost；`ConversationUsage` 聚合子 Agent 后代；子 Runner 继承父树预算；测试覆盖树超限/父成本基线）
+- [x] 状态：done（2026-12-08；父 turn 通过 context 把 `BudgetTree` 传给 delegate；`ConversationUsage` 聚合子 Agent 后代；测试覆盖树超限/父成本基线）
 - 依赖：M14-00
 - 设计依据：design.md §36.3
 - 内容：根 conversation 与子 Agent 共享树级 token/成本预算；聚合后代

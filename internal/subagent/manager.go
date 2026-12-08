@@ -53,6 +53,8 @@ type Request struct {
 	// intersects it with the subagent exclusion list.
 	InheritedTools []string
 	Tasks          []Task
+	// TreeBudget is the parent turn's shared budget, when available.
+	TreeBudget *agent.BudgetTree
 }
 
 // SubmittedJob is the handle returned to the parent for one task.
@@ -278,7 +280,10 @@ func (m *Manager) Delegate(ctx context.Context, request Request) (Submission, er
 		m.cancelQueued(parentConversationID)
 		return Submission{}, model.NewError(model.CodeConflict, "subagent.delegate", "manager is shutting down")
 	}
-	tree := agent.NewBudgetTree(m.treeTokenLimit, m.treeCostLimit)
+	tree := request.TreeBudget
+	if tree == nil {
+		tree = agent.NewBudgetTree(m.treeTokenLimit, m.treeCostLimit)
+	}
 	m.batches[batchID] = &batchState{
 		parentConversationID: parentConversationID,
 		cancel:               batchCancel,
