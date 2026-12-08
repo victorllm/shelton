@@ -368,3 +368,54 @@ func TestBudgetGatewayChannelsDeliverSummaries(t *testing.T) {
 		})
 	}
 }
+
+func TestBudgetSubagentUsesParentConversationTreeUsage(t *testing.T) {
+	home := t.TempDir()
+	server := newBudgetModelServer(t)
+	writeBudgetConfig(t, home, server.URL, "")
+
+	runtime := openTestRuntime(t, home)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := runtime.store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-root", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := runtime.store.CreateSession(ctx, model.Session{
+		ID: "sess-root", ConversationID: "conv-root", Source: model.SourceCLI,
+		Status: model.SessionActive, StartedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := runtime.store.RecordUsage(ctx, model.UsageRecord{
+		SessionID: "sess-root", Usage: model.Usage{InputTokens: 100, CostUSD: 1},
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("RecordUsage: %v", err)
+	}
+	broker, err := newCronApprovalBroker(runtime.Config(), runtime.Logger(), runtime.audit)
+	if err != nil {
+		t.Fatalf("newCronApprovalBroker: %v", err)
+	}
+	executor := &subagentExecutor{
+		cfg: runtime.Config(), paths: runtime.Paths(), store: runtime.store,
+		router: runtime.router, memories: runtime.memories, skills: runtime.skills,
+		approvals: broker, mcp: runtime.mcp, logger: runtime.Logger(),
+		audit: runtime.audit, budgetCounters: runtime.budgetCounters,
+	}
+	execution, err := executor.Execute(ctx, subagent.ExecutorRequest{
+		JobID: "job-tree", ParentConversationID: "conv-root", ParentSessionID: "sess-root",
+		Goal: "child task", InheritedTools: []string{"read_file"},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.HasPrefix(execution.Summary, "[budget reached] ") ||
+		!strings.Contains(execution.Summary, "cost budget") {
+		t.Fatalf("summary = %q, want a cost budget summary", execution.Summary)
+	}
+	if server.requestCount() != 0 {
+		t.Fatalf("model requests = %d, want 0 before any child model call", server.requestCount())
+	}
+}

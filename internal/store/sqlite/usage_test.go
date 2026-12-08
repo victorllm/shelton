@@ -325,18 +325,27 @@ func TestConversationUsageSumsAllSessionSegments(t *testing.T) {
 			t.Fatalf("create conversation %s: %v", conversationID, err)
 		}
 	}
-	for _, session := range []struct{ id, conversationID string }{
-		{"sess-parent", "conv-1"},
-		{"sess-child", "conv-1"},
-		{"sess-other", "conv-2"},
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-sub", Kind: model.ConversationSubagent, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create subagent conversation: %v", err)
+	}
+	for _, session := range []struct {
+		id, conversationID, parentID string
+	}{
+		{"sess-parent", "conv-1", ""},
+		{"sess-child", "conv-1", "sess-parent"},
+		{"sess-other", "conv-2", ""},
+		{"sess-sub", "conv-sub", "sess-parent"},
 	} {
 		if err := store.CreateSession(ctx, model.Session{
-			ID:             session.id,
-			ConversationID: session.conversationID,
-			Source:         model.SourceCLI,
-			Model:          "model-a",
-			Status:         model.SessionActive,
-			StartedAt:      now,
+			ID:              session.id,
+			ConversationID:  session.conversationID,
+			ParentSessionID: session.parentID,
+			Source:          model.SourceCLI,
+			Model:           "model-a",
+			Status:          model.SessionActive,
+			StartedAt:       now,
 		}); err != nil {
 			t.Fatalf("create session %s: %v", session.id, err)
 		}
@@ -345,6 +354,7 @@ func TestConversationUsageSumsAllSessionSegments(t *testing.T) {
 		{SessionID: "sess-parent", Usage: model.Usage{InputTokens: 100, OutputTokens: 10, CostUSD: 0.25}, CreatedAt: now},
 		{SessionID: "sess-child", Usage: model.Usage{InputTokens: 50, OutputTokens: 5, CostUSD: 0.5}, CreatedAt: now},
 		{SessionID: "sess-other", Usage: model.Usage{InputTokens: 900, OutputTokens: 90, CostUSD: 9}, CreatedAt: now},
+		{SessionID: "sess-sub", Usage: model.Usage{InputTokens: 7, OutputTokens: 3, CostUSD: 0.05}, CreatedAt: now},
 	}
 	for _, record := range records {
 		if err := store.RecordUsage(ctx, record); err != nil {
@@ -356,11 +366,11 @@ func TestConversationUsageSumsAllSessionSegments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConversationUsage() error = %v", err)
 	}
-	if usage.InputTokens != 150 || usage.OutputTokens != 15 {
-		t.Errorf("tokens = %+v, want both segments of conv-1", usage)
+	if usage.InputTokens != 157 || usage.OutputTokens != 18 {
+		t.Errorf("tokens = %+v, want conv-1 segments plus the subagent child", usage)
 	}
-	if math.Abs(usage.CostUSD-0.75) > 1e-9 {
-		t.Errorf("cost = %f, want 0.75", usage.CostUSD)
+	if math.Abs(usage.CostUSD-0.80) > 1e-9 {
+		t.Errorf("cost = %f, want 0.80", usage.CostUSD)
 	}
 
 	empty, err := store.ConversationUsage(ctx, "conv-empty")

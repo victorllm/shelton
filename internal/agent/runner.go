@@ -87,6 +87,50 @@ type BudgetSnapshot struct {
 	CostUnknown uint64
 }
 
+// BudgetTree is a shared token/cost budget for a parent turn and its delegated
+// children. The zero value has no limits; NewBudgetTree sets both dimensions.
+// All methods are safe for concurrent use.
+type BudgetTree struct {
+	mu        sync.Mutex
+	maxTokens int
+	maxCost   float64
+	tokens    int
+	cost      float64
+}
+
+// NewBudgetTree returns a shared tree budget. Zero limits disable that
+// dimension.
+func NewBudgetTree(maxTokens int, maxCost float64) *BudgetTree {
+	return &BudgetTree{maxTokens: maxTokens, maxCost: maxCost}
+}
+
+// Add records one model call's usage against the tree.
+func (b *BudgetTree) Add(usage model.Usage) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.tokens += usage.Total()
+	b.cost += usage.CostUSD
+	b.mu.Unlock()
+}
+
+// Exceeded reports the first dimension at or over its tree limit.
+func (b *BudgetTree) Exceeded() (string, float64, float64, bool) {
+	if b == nil {
+		return "", 0, 0, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.maxTokens > 0 && b.tokens >= b.maxTokens {
+		return "tokens", float64(b.tokens), float64(b.maxTokens), true
+	}
+	if b.maxCost > 0 && b.cost >= b.maxCost {
+		return "cost", b.cost, b.maxCost, true
+	}
+	return "", 0, 0, false
+}
+
 // NoteCostUnknown records one use of an unpriced model under an enabled cost
 // cap. Background callers outside the runner (for example automatic session
 // titles) use it to keep the process-wide counter consistent.
@@ -215,6 +259,9 @@ type Options struct {
 	// BudgetCounters accumulates process-wide warning/exceeded counters. Nil
 	// disables counting.
 	BudgetCounters *BudgetCounters
+	// BudgetTree optionally shares token/cost limits with delegated children.
+	// Nil keeps the budget local to this turn.
+	BudgetTree *BudgetTree
 	// Temperature is passed through to provider requests when set.
 	Temperature *float64
 	// Logger receives turn lifecycle logs. Defaults to slog.Default.
@@ -304,6 +351,7 @@ type Runner struct {
 	maxConversationCostUSD float64
 	conversationUsage      ConversationUsageReader
 	budgetCounters         *BudgetCounters
+	budgetTree             *BudgetTree
 	temperature            *float64
 	logger                 *slog.Logger
 	eventSink              EventSink
@@ -482,6 +530,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		maxConversationCostUSD: options.MaxConversationCostUSD,
 		conversationUsage:      options.ConversationUsage,
 		budgetCounters:         options.BudgetCounters,
+		budgetTree:             options.BudgetTree,
 		temperature:            temperature,
 		logger:                 logger,
 		eventSink:              options.EventSink,
@@ -1128,6 +1177,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 	budget := &turnBudget{
 		maxTokens: r.maxTokensPerTurn,
 		maxCost:   r.maxConversationCostUSD,
+		tree:      r.budgetTree,
 	}
 	if budget.maxCost > 0 {
 		// The cost cap is per conversation, so the baseline includes every
@@ -1852,6 +1902,7 @@ type turnBudget struct {
 	maxCost   float64
 	tokens    int
 	cost      float64
+	tree      *BudgetTree
 
 	tokenWarned       bool
 	costWarned        bool
@@ -1861,6 +1912,9 @@ type turnBudget struct {
 func (b *turnBudget) add(usage model.Usage) {
 	b.tokens += usage.Total()
 	b.cost += usage.CostUSD
+	if b.tree != nil {
+		b.tree.Add(usage)
+	}
 }
 
 // exceeded reports the dimension that is at or over its limit. Token takes
@@ -1871,6 +1925,9 @@ func (b *turnBudget) exceeded() (string, float64, float64, bool) {
 	}
 	if b.maxCost > 0 && b.cost >= b.maxCost {
 		return "cost", b.cost, b.maxCost, true
+	}
+	if b.tree != nil {
+		return b.tree.Exceeded()
 	}
 	return "", 0, 0, false
 }

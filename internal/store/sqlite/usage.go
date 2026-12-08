@@ -84,11 +84,11 @@ func (s *Store) RecordUsage(ctx context.Context, record model.UsageRecord) error
 	})
 }
 
-// ConversationUsage returns the accumulated usage of every session segment in
-// one conversation. Compaction starts a child session inside the same
-// conversation, so joining usage events through sessions keeps a conversation's
-// cost total stable across compression. It is the cost-budget baseline read by
-// the agent runner at turn start.
+// ConversationUsage returns the accumulated usage of one conversation and its
+// delegated child conversations. Compaction segments share the conversation
+// id; subagent children link through sessions.parent_session_id. The recursive
+// UNION deduplicates compressed segments that are already in the root set. It
+// is the cost-budget baseline read by the agent runner at turn start.
 func (s *Store) ConversationUsage(ctx context.Context, conversationID string) (model.Usage, error) {
 	conversationID = strings.TrimSpace(conversationID)
 	if conversationID == "" {
@@ -97,12 +97,16 @@ func (s *Store) ConversationUsage(ctx context.Context, conversationID string) (m
 	}
 	var usage model.Usage
 	err := s.db.QueryRowContext(ctx, `
+		WITH RECURSIVE tree(session_id) AS (
+			SELECT id FROM sessions WHERE conversation_id = ?
+			UNION
+			SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.session_id
+		)
 		SELECT COALESCE(SUM(u.input_tokens),0), COALESCE(SUM(u.output_tokens),0),
 		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cache_write_tokens),0),
 		       COALESCE(SUM(u.reasoning_tokens),0), COALESCE(SUM(u.cost_usd),0)
 		FROM usage_events u
-		JOIN sessions s ON s.id = u.session_id
-		WHERE s.conversation_id = ?`, conversationID).Scan(
+		JOIN tree t ON t.session_id = u.session_id`, conversationID).Scan(
 		&usage.InputTokens,
 		&usage.OutputTokens,
 		&usage.CacheReadTokens,

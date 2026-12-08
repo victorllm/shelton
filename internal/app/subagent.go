@@ -77,11 +77,13 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 		notices = deliverer
 	}
 	manager, err := subagent.NewManager(subagent.Options{
-		Store:         store,
-		Executor:      executor,
-		Logger:        logger,
-		Notices:       notices,
-		MaxConcurrent: cfg.Delegation.MaxConcurrentChildren,
+		Store:          store,
+		Executor:       executor,
+		Logger:         logger,
+		Notices:        notices,
+		MaxConcurrent:  cfg.Delegation.MaxConcurrentChildren,
+		TreeTokenLimit: cfg.Agent.MaxTokensPerTurn,
+		TreeCostLimit:  cfg.Agent.MaxCostPerSessionUSD,
 	})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.subagent", err)
@@ -98,6 +100,15 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 // subagentExecutor runs one child turn in a fresh conversation. Each child has
 // its own local environment, process manager and headless approval broker, so
 // child processes die with the child and cannot use the parent's grants.
+type rootConversationUsageReader struct {
+	store          *sqlite.Store
+	conversationID string
+}
+
+func (r rootConversationUsageReader) ConversationUsage(ctx context.Context, _ string) (model.Usage, error) {
+	return r.store.ConversationUsage(ctx, r.conversationID)
+}
+
 type subagentExecutor struct {
 	cfg            *config.Config
 	paths          config.Paths
@@ -160,6 +171,10 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		return execution, model.WrapError(model.CodeInvalidInput, "app.subagent.auxiliary", err)
 	}
 	temperature := e.cfg.Model.Temperature
+	var conversationUsage agent.ConversationUsageReader = e.store
+	if rootID := strings.TrimSpace(request.ParentConversationID); rootID != "" {
+		conversationUsage = rootConversationUsageReader{store: e.store, conversationID: rootID}
+	}
 	runner, err := agent.NewRunner(e.store, target, agent.Options{
 		MaxIterations: e.cfg.Delegation.MaxIterations,
 		MaxTokens:     e.cfg.Model.MaxOutputTokens,
@@ -181,8 +196,9 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		SummaryTarget:          summaryTarget,
 		MaxTokensPerTurn:       e.cfg.Agent.MaxTokensPerTurn,
 		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
-		ConversationUsage:      e.store,
+		ConversationUsage:      conversationUsage,
 		BudgetCounters:         e.budgetCounters,
+		BudgetTree:             request.TreeBudget,
 	})
 	if err != nil {
 		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)

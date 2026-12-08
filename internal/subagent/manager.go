@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"shelton/internal/agent"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 )
@@ -80,6 +81,7 @@ type ExecutorRequest struct {
 	InheritedTools       []string
 	Goal                 string
 	Context              string
+	TreeBudget           *agent.BudgetTree
 }
 
 // Execution is one child turn's outcome.
@@ -117,17 +119,23 @@ type Options struct {
 	Notices NoticeDeliverer
 	// MaxConcurrent caps running child turns across all parents.
 	MaxConcurrent int
-	Now           func() time.Time
+	// TreeTokenLimit and TreeCostLimit bound one delegated batch's shared tree.
+	// Zero disables that dimension.
+	TreeTokenLimit int
+	TreeCostLimit  float64
+	Now            func() time.Time
 }
 
 // Manager owns the process-wide child worker pool and the completion notices
 // that are delivered to parent conversations.
 type Manager struct {
-	store    Store
-	executor Executor
-	logger   *slog.Logger
-	now      func() time.Time
-	notices  NoticeDeliverer
+	store          Store
+	executor       Executor
+	logger         *slog.Logger
+	now            func() time.Time
+	notices        NoticeDeliverer
+	treeTokenLimit int
+	treeCostLimit  float64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -146,6 +154,7 @@ type batchState struct {
 	parentConversationID string
 	cancel               context.CancelFunc
 	pending              int
+	tree                 *agent.BudgetTree
 }
 
 type work struct {
@@ -154,6 +163,7 @@ type work struct {
 	parentSessionID string
 	model           string
 	inheritedTools  []string
+	tree            *agent.BudgetTree
 }
 
 // NewManager validates dependencies and starts the worker pool.
@@ -268,10 +278,12 @@ func (m *Manager) Delegate(ctx context.Context, request Request) (Submission, er
 		m.cancelQueued(parentConversationID)
 		return Submission{}, model.NewError(model.CodeConflict, "subagent.delegate", "manager is shutting down")
 	}
+	tree := agent.NewBudgetTree(m.treeTokenLimit, m.treeCostLimit)
 	m.batches[batchID] = &batchState{
 		parentConversationID: parentConversationID,
 		cancel:               batchCancel,
 		pending:              len(jobs),
+		tree:                 tree,
 	}
 	m.mu.Unlock()
 
@@ -283,6 +295,7 @@ func (m *Manager) Delegate(ctx context.Context, request Request) (Submission, er
 			parentSessionID: parentSessionID,
 			model:           parentModel,
 			inheritedTools:  inheritedTools,
+			tree:            tree,
 		}:
 		case <-m.ctx.Done():
 			batchCancel()
@@ -379,6 +392,7 @@ func (m *Manager) run(task *work) {
 		InheritedTools:       append([]string(nil), task.inheritedTools...),
 		Goal:                 task.job.Goal,
 		Context:              task.job.Context,
+		TreeBudget:           task.tree,
 	})
 
 	status, resultText := outcome(task.ctx, execution, runErr)

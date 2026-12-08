@@ -487,3 +487,35 @@ type fixedUsageReader struct {
 func (r fixedUsageReader) ConversationUsage(context.Context, string) (model.Usage, error) {
 	return r.usage, nil
 }
+
+func TestBudgetTreeStopsTheTurnBeforeTools(t *testing.T) {
+	store := newTestStore(t)
+	sink := &captureSink{}
+	var executed atomic.Int32
+	set := newToolSet(t, "", 0, countToolsCalls(&executed))
+	call := toolCall(t, "tree-call", "lookup", map[string]string{"value": "x"})
+	p := &scriptedProvider{stream: responseEvents(provider.Response{
+		Message: assistantToolCalls(t, call),
+		Usage:   model.Usage{InputTokens: 10},
+	})}
+	tree := agent.NewBudgetTree(10, 0)
+	runner := newBudgetRunner(t, store, p, agent.Options{
+		MaxTokensPerTurn: 100,
+		BudgetTree:       tree,
+		Tools:            set,
+		EventSink:        sink,
+	}, nil)
+	result, err := runner.RunTurn(context.Background(), agent.TurnInput{SessionID: testSessionID, Text: "tree work"})
+	if err != nil {
+		t.Fatalf("RunTurn() error = %v", err)
+	}
+	if result.Status != agent.TurnStatusBudgetExceeded {
+		t.Fatalf("status = %q, want budget_exceeded", result.Status)
+	}
+	if executed.Load() != 0 {
+		t.Fatalf("tools executed = %d, want 0", executed.Load())
+	}
+	if _, _, _, over := tree.Exceeded(); !over {
+		t.Fatal("shared tree did not record the exceeded budget")
+	}
+}
