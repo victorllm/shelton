@@ -4,11 +4,11 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.10.0] - 2026-12-08
 
 v1.10 可观测性与自动化收尾（M14）：队列 Dashboard/doctor 投影、子 Agent 预算
 树、附件敏感内容 finding、低基数 duration histogram 与 `m14-gate`。零迁移，
-schema 保持 v6；P1 always/tool 持久授权与 profile 导出/擦除待后续。
+schema 保持 v6；P1 shell always 持久授权与 profile 导出/擦除已实现。
 
 ### Added
 
