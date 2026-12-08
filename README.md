@@ -31,8 +31,9 @@ CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预
 run `47950928486`；GitHub Release 7 资产与 GHCR `v1.9.0`/`latest`）：审批
 策略、审计查询、age 加密备份、安全诊断、session 授权持久化与 session
 export；M13-06 的 always/tool 持久化、M13-07 profile 擦除与 M13-08 附件扫描
-待后续。v1.10/M14 正在实现：队列 Dashboard/doctor、子 Agent 预算树、附件
-finding、duration histogram 与 m14-gate（P0 已完成，待发布）。
+待后续。v1.10/M14 已实现（P0 + P1）：队列 Dashboard/doctor、子 Agent 预算树、附件
+finding、duration histogram、m14-gate、持久 always 授权与 profile 导出/擦除
+（待发布）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
