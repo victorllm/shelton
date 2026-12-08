@@ -10,7 +10,7 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M13 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
+当前状态：**M0–M14 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
 （2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
 `da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
 `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
@@ -31,9 +31,10 @@ CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预
 run `47950928486`；GitHub Release 7 资产与 GHCR `v1.9.0`/`latest`）：审批
 策略、审计查询、age 加密备份、安全诊断、session 授权持久化与 session
 export；M13-06 的 always/tool 持久化、M13-07 profile 擦除与 M13-08 附件扫描
-待后续。v1.10/M14 已实现（P0 + P1）：队列 Dashboard/doctor、子 Agent 预算树、附件
-finding、duration histogram、m14-gate、持久 always 授权与 profile 导出/擦除
-（已发布）。
+待后续。v1.10.0/M14 已发布（2026-12-08；tag `v1.10.0` → `a700538`，Release run
+`47999265774`；GitHub Release 7 资产与 GHCR `v1.10.0`/`latest`）：队列
+Dashboard/doctor、子 Agent 预算树、附件 finding、duration histogram、
+m14-gate、持久 always 授权与 profile 导出/擦除。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
