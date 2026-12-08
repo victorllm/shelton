@@ -770,3 +770,15 @@ func TestValidationErrorAggregatesAndDoesNotLeakSecret(t *testing.T) {
 		t.Fatalf("error = %q", err)
 	}
 }
+
+func TestValidateAlwaysGrantTTL(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Approvals.AlwaysGrantTTLHours = 720
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid TTL: %v", err)
+	}
+	cfg.Approvals.AlwaysGrantTTLHours = 721
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "always_grant_ttl_hours") {
+		t.Fatalf("TTL error = %v", err)
+	}
+}

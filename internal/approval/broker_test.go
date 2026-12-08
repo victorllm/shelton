@@ -910,3 +910,59 @@ func TestSessionGrantPersistsAcrossBrokers(t *testing.T) {
 		t.Fatal("persisted session grant did not auto-allow")
 	}
 }
+
+type memoryAlwaysStore struct {
+	mu     sync.Mutex
+	grants []AlwaysGrant
+}
+
+func (s *memoryAlwaysStore) Load(context.Context) ([]AlwaysGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]AlwaysGrant(nil), s.grants...), nil
+}
+
+func (s *memoryAlwaysStore) Add(_ context.Context, grant AlwaysGrant) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grants = append(s.grants, grant)
+	return nil
+}
+
+func (s *memoryAlwaysStore) Revoke(_ context.Context, hash string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.grants[:0]
+	for _, grant := range s.grants {
+		if grant.Hash != hash {
+			kept = append(kept, grant)
+		}
+	}
+	s.grants = kept
+	return nil
+}
+
+func TestAlwaysGrantPersistsAcrossBrokers(t *testing.T) {
+	store := &memoryAlwaysStore{}
+	first := testBroker(t, Options{AlwaysGrantStore: store, AlwaysGrantTTL: time.Hour})
+	results := startRequest(first, context.Background(), Request{
+		ID: "ap-always-persist", Command: "chmod 777 file",
+	})
+	waitPending(t, first, "ap-always-persist")
+	if err := first.Resolve("ap-always-persist", DecisionAlways); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("Resolve(always) error = %v", err)
+	}
+	if err := first.ConfirmAlways(context.Background(), "ap-always-persist"); err != nil {
+		t.Fatalf("ConfirmAlways: %v", err)
+	}
+	requireOutcome(t, waitResult(t, results), true, DecisionAlways)
+
+	second := testBroker(t, Options{AlwaysGrantStore: store, AlwaysGrantTTL: time.Hour})
+	outcome, err := second.Request(context.Background(), Request{Command: "chmod 777 file"})
+	if err != nil || !outcome.Allowed {
+		t.Fatalf("persisted always grant = %+v err=%v", outcome, err)
+	}
+	if len(store.grants) != 1 || store.grants[0].Hash == "" {
+		t.Fatalf("grant store = %+v", store.grants)
+	}
+}

@@ -267,6 +267,11 @@ type ApprovalsConfig struct {
 	CronMode         string               `yaml:"cron_mode"`
 	CommandAllowlist []string             `yaml:"command_allowlist,omitempty"`
 	Policy           []ApprovalPolicyRule `yaml:"policy,omitempty"`
+	// PersistAlways allows shell "always" decisions to survive restarts. It is
+	// off by default; tool always decisions stay process-scoped regardless.
+	PersistAlways bool `yaml:"persist_always"`
+	// AlwaysGrantTTLHours bounds persisted shell grants. Zero selects 24h.
+	AlwaysGrantTTLHours int `yaml:"always_grant_ttl_hours,omitempty"`
 }
 
 // ApprovalPolicyRule is one deterministic approval rule. Hard blacklist and
@@ -544,9 +549,10 @@ func Defaults(paths Paths) Config {
 			SSH: SSHConfig{Port: 22},
 		},
 		Approvals: ApprovalsConfig{
-			Mode:           "manual",
-			TimeoutSeconds: 300,
-			CronMode:       "deny",
+			Mode:                "manual",
+			TimeoutSeconds:      300,
+			CronMode:            "deny",
+			AlwaysGrantTTLHours: 24,
 		},
 		Gateway: GatewayConfig{
 			Enabled:      true,

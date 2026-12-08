@@ -235,6 +235,20 @@ type SessionGrantStore interface {
 	Add(ctx context.Context, grant SessionGrant) error
 }
 
+// AlwaysGrant is one persistent shell "always" grant. Only the hash is stored.
+type AlwaysGrant struct {
+	Hash      string    `json:"hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// AlwaysGrantStore persists shell "always" grants. Tool grants are never
+// written here; they remain process-scoped.
+type AlwaysGrantStore interface {
+	Load(ctx context.Context) ([]AlwaysGrant, error)
+	Add(ctx context.Context, grant AlwaysGrant) error
+	Revoke(ctx context.Context, hash string) error
+}
+
 // AllowlistStore persists an "always" decision, normally into the config
 // allowlist. A nil store keeps the approval in memory for this process only.
 // Implementations must write atomically and must not log the command.

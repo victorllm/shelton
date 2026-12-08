@@ -417,6 +417,8 @@ approvals:
   timeout_seconds: 300
   cron_mode: deny
   command_allowlist: []
+  persist_always: false
+  always_grant_ttl_hours: 24
   policy:
     - name: allow-git-status
       tool: terminal
@@ -438,6 +440,8 @@ approvals:
 | `cron_mode` | `deny` | 无头 cron/subagent：`deny` 拒绝所有需审批命令；`allow_safe` 额外放行 allowlist |
 | `command_allowlist` | 空 | 允许在 headless `allow_safe` 下执行的命令模式 |
 | `policy` | 空 | 确定性规则：`tool`（精确/glob）、`command_prefix`/`command_glob`、`cwd_prefix`、`action`（allow/deny/require） |
+| `persist_always` | `false` | 显式开启后，shell `always` 授权跨重启保存；tool `always` 仍只在进程内 |
+| `always_grant_ttl_hours` | 24 | 持久 always 授权 TTL（0 取 24，最大 720） |
 
 硬黑名单永远不能绕过；`off` 只是不弹审批，不是关闭安全检查。审批是纵深防御，
 不是强沙箱。详见 [security.md](./security.md)。

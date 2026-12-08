@@ -244,6 +244,11 @@ approvals:
   # cron run, so this must not be loosened casually.
   cron_mode: deny
   command_allowlist: []
+  # Persist shell "always" decisions across restarts when true. Tool "always"
+  # decisions remain process-scoped. Only hashes and expiry are stored under
+  # run/approval-always-grants.json (0600). Default off.
+  persist_always: false
+  always_grant_ttl_hours: 24
   # Deterministic approval policy. Hard blacklist always wins; explicit deny
   # wins over require, and require wins over allow. Tool supports path.Match
   # globs; command_prefix/command_glob are mutually exclusive; cwd_prefix must

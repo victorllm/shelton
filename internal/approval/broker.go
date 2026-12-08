@@ -98,9 +98,13 @@ type Options struct {
 	AllowlistStore AllowlistStore
 	// SessionGrantStore persists session-scoped grants by hashed key.
 	SessionGrantStore SessionGrantStore
-	Logger            *slog.Logger
-	Now               func() time.Time
-	NewID             func() (string, error)
+	// AlwaysGrantStore persists shell always grants when explicitly enabled.
+	AlwaysGrantStore AlwaysGrantStore
+	// AlwaysGrantTTL bounds a persisted always grant. Zero means 24h.
+	AlwaysGrantTTL time.Duration
+	Logger         *slog.Logger
+	Now            func() time.Time
+	NewID          func() (string, error)
 }
 
 // Broker serializes approval state and correlates requests with decisions.
@@ -114,6 +118,9 @@ type Broker struct {
 	audit          AuditSink
 	allowlistStore AllowlistStore
 	sessionGrants  SessionGrantStore
+	alwaysGrants   AlwaysGrantStore
+	alwaysTTL      time.Duration
+	alwaysHashes   map[string]time.Time
 	policy         []PolicyRule
 	logger         *slog.Logger
 	now            func() time.Time
@@ -166,6 +173,25 @@ func New(options Options) (*Broker, error) {
 			allowlist[command] = struct{}{}
 		}
 	}
+	alwaysHashes := make(map[string]time.Time)
+	if options.AlwaysGrantStore != nil {
+		grants, loadErr := options.AlwaysGrantStore.Load(context.Background())
+		if loadErr != nil {
+			logger.Warn("could not load persistent always grants; starting without them",
+				observability.Component("approval"), observability.Err(loadErr))
+		}
+		now := time.Now()
+		for _, grant := range grants {
+			if grant.Hash == "" || !grant.ExpiresAt.After(now) {
+				continue
+			}
+			alwaysHashes[grant.Hash] = grant.ExpiresAt
+		}
+	}
+	alwaysTTL := 24 * time.Hour
+	if options.AlwaysGrantTTL > 0 {
+		alwaysTTL = options.AlwaysGrantTTL
+	}
 	sessionHashes := make(map[string]map[string]struct{})
 	if options.SessionGrantStore != nil {
 		grants, loadErr := options.SessionGrantStore.Load(context.Background())
@@ -196,6 +222,8 @@ func New(options Options) (*Broker, error) {
 		audit:          options.Audit,
 		allowlistStore: options.AllowlistStore,
 		sessionGrants:  options.SessionGrantStore,
+		alwaysGrants:   options.AlwaysGrantStore,
+		alwaysTTL:      alwaysTTL,
 		policy:         append([]PolicyRule(nil), options.Policy...),
 		logger:         logger,
 		now:            now,
@@ -203,6 +231,7 @@ func New(options Options) (*Broker, error) {
 		allowlist:      allowlist,
 		sessions:       make(map[string]map[string]struct{}),
 		sessionHashes:  sessionHashes,
+		alwaysHashes:   alwaysHashes,
 		pending:        make(map[string]*pendingRequest),
 	}, nil
 }
@@ -567,6 +596,22 @@ func (b *Broker) ConfirmAlways(ctx context.Context, id string) error {
 		}
 	}
 
+	if !tool && b.alwaysGrants != nil {
+		hash := hashGrant(command)
+		expiresAt := b.now().UTC().Add(b.alwaysTTL)
+		if err := b.alwaysGrants.Add(ctx, AlwaysGrant{Hash: hash, ExpiresAt: expiresAt}); err != nil {
+			b.mu.Lock()
+			if b.pending[id] == pending {
+				pending.confirming = false
+			}
+			b.mu.Unlock()
+			return fmt.Errorf("persist always approval grant: %w", err)
+		}
+		b.mu.Lock()
+		b.alwaysHashes[hash] = expiresAt
+		b.mu.Unlock()
+	}
+
 	b.mu.Lock()
 	if tool {
 		b.allowlist[grant] = struct{}{}
@@ -624,6 +669,9 @@ func (b *Broker) automaticAllow(request Request) (string, bool) {
 	if _, ok := b.allowlist[request.Command]; ok {
 		return decisionAllowlist, true
 	}
+	if expires, ok := b.alwaysHashes[hashGrant(request.Command)]; ok && time.Now().Before(expires) {
+		return decisionAllowlist, true
+	}
 	if request.SessionID != "" {
 		grant := grantKey(request)
 		if _, ok := b.sessions[request.SessionID][grant]; ok {
@@ -665,6 +713,11 @@ func automaticReason(decision string) string {
 }
 
 func hashGrant(grant string) string {
+	return GrantHash(grant)
+}
+
+// GrantHash returns the opaque hash used for persistent approval grants.
+func GrantHash(grant string) string {
 	sum := sha256.Sum256([]byte(grant))
 	return hex.EncodeToString(sum[:])
 }

@@ -324,3 +324,11 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
 LICENSE 文件；安全联系渠道以仓库维护者配置为准。
 
 审批策略、审计查询与 age 加密备份见 [security-governance.md](./security-governance.md)。
+
+## 持久 always 授权
+
+默认 `approvals.persist_always: false`，`always` 决策只在当前进程内有效。
+显式开启后，仅 shell 命令的 always 授权会以 SHA-256 哈希和过期时间保存到
+`<home>/run/approval-always-grants.json`（0600）；tool 授权仍不持久化。
+授权默认 24 小时过期，可用 `shelton approvals revoke <command>` 撤销。损坏、
+过期或权限异常的 grant 文件按 fail-closed 忽略，不会自动恢复 pending 审批。

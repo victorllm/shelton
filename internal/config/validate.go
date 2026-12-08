@@ -438,6 +438,9 @@ func (c *Config) Validate() error {
 	if !cronApprovalModes[c.Approvals.CronMode] {
 		add("approvals.cron_mode must be deny or allow_safe")
 	}
+	if c.Approvals.AlwaysGrantTTLHours < 0 || c.Approvals.AlwaysGrantTTLHours > 720 {
+		add("approvals.always_grant_ttl_hours must be between 0 and 720")
+	}
 	policyNames := make(map[string]bool)
 	for index, rule := range c.Approvals.Policy {
 		prefix := fmt.Sprintf("approvals.policy[%d]", index)

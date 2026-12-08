@@ -3193,7 +3193,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-07 持久 always/tool 授权（P1）
 
-- [ ] 状态：planned（2026-12-08；默认关闭，需单独确认）
+- [x] 状态：done（2026-12-08；`approvals.persist_always` 默认关闭；shell always 哈希+TTL 持久化；tool always 仍进程内；`shelton approvals revoke`；损坏/过期 fail-closed）
 - 依赖：M14-01
 - 设计依据：design.md §36.6
 - 内容：显式 `approvals.persist_always`；shell always 带 TTL/撤销；tool always

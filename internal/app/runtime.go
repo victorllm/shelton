@@ -282,6 +282,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		Allowlist:         cfg.Approvals.CommandAllowlist,
 		Policy:            approvalPolicyRules(cfg),
 		SessionGrantStore: newFileSessionGrantStore(res.Paths.RunDir()),
+		AlwaysGrantStore:  alwaysGrantStoreFor(cfg, res.Paths.RunDir()),
+		AlwaysGrantTTL:    alwaysGrantTTL(cfg),
 		EventSink:         &auditEventSink{next: approvalRouter, audit: audit},
 		Audit:             audit,
 		Logger:            logger,
