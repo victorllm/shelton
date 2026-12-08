@@ -3203,7 +3203,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-08 profile 数据导出/擦除（P1）
 
-- [ ] 状态：planned（2026-12-08；高风险，需单独确认）
+- [x] 状态：done（2026-12-08；`profile export` 可读导出排除 `.env`/run/logs；`profile erase` 默认 dry-run、要求备份+`--yes --confirm erase`、独占锁、保留 config/.env/backups）
 - 依赖：M14-01
 - 设计依据：design.md §36.6
 - 内容：profile 导出排除 `.env`/密钥/运行 token；擦除默认 dry-run、先备份、

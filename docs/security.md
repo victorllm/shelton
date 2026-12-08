@@ -332,3 +332,5 @@ LICENSE 文件；安全联系渠道以仓库维护者配置为准。
 `<home>/run/approval-always-grants.json`（0600）；tool 授权仍不持久化。
 授权默认 24 小时过期，可用 `shelton approvals revoke <command>` 撤销。损坏、
 过期或权限异常的 grant 文件按 fail-closed 忽略，不会自动恢复 pending 审批。
+`profile erase` 默认 dry-run；真实擦除要求先备份、`--yes` 与
+`--confirm erase`，保留 `config.yaml`、`.env`、`backups` 和 `run`。

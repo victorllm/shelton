@@ -28,4 +28,8 @@
 - queue wait histogram 只统计本进程内新入队的消息；恢复队列的历史等待不补记。
 - turn/provider/tool histogram 目前接入 Runtime、cron 与 subagent；standalone
   chat 无 scrape surface。
-- P1 always/tool 持久授权与 profile 导出/擦除尚未实现。
+- P1：`approvals.persist_always` 默认关闭；开启后 shell always 授权以哈希
+  +TTL 持久化，tool always 仍进程内；`shelton approvals revoke` 撤销。
+- P1：`shelton profile export` 可读导出且排除 `.env`/run/日志/密钥；
+  `shelton profile erase` 默认 dry-run，真实擦除要求备份、`--yes` 与
+  `--confirm erase`，保留 config/.env/backups。

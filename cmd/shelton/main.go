@@ -59,6 +59,8 @@ func main() {
 		os.Exit(runAuditCommand(os.Args[2:]))
 	case "approvals":
 		os.Exit(runApprovalsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	case "profile":
+		os.Exit(runProfileCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "usage":
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
@@ -100,6 +102,8 @@ func printUsage() {
   shelton attachments         Inspect and prune the attachment store
   shelton audit               Query redacted tool and approval audit records
   shelton approvals revoke    Revoke one persisted shell always grant
+  shelton profile export      Export readable profile data without secrets
+  shelton profile erase       Preview/erase profile data after a backup
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
   shelton backup              Back up the profile (stop serve first)

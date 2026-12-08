@@ -155,9 +155,11 @@
 - age 加密只保护备份归档；本地 SQLite、附件与运行中内存仍是明文。身份文件
   必须 0600，丢失 identity 将无法恢复该备份。
 - session 级授权持久化已实现；`approvals.persist_always=true` 时 shell
-  `always` 授权带 TTL 跨重启，tool `always` 仍不持久化。profile 导出/擦除仍
-  待后续（v1.10 P1）。附件文本/PDF 提取文本已做 finding 扫描，图片/二进制
-  不扫描，且扫描不阻断导入。
+  `always` 授权带 TTL 跨重启，tool `always` 仍不持久化。`profile erase`
+  默认 dry-run，真实擦除需要备份与二次确认；保留 `config.yaml`、`.env`、
+  `backups` 与 `run`，因此不是“安全擦除”，也不会清理运行期 token。
+- 附件文本/PDF 提取文本已做 finding 扫描，图片/二进制不扫描，且扫描不阻断
+  导入。
 - 审批是纵深防御，不是安全边界；静态匹配可被编码、别名、脚本绕过。
 - `smart` 模式当前等同 `manual`；`always` 只保留在 Broker 内存，不写回
   `config.yaml`。

@@ -19,6 +19,8 @@ schema 保持 v6；P1 always/tool 持久授权与 profile 导出/擦除待后续
 - 附件文本/PDF 提取文本扫描；finding 类型写入 sidecar，审计仅记计数。
 - `/local/metrics` 新增 turn/provider/tool/queue/cron duration histogram。
 - `scripts/m14-gate.sh` 与 `make m14-gate`。
+- P1：`approvals.persist_always` shell always 哈希+TTL 持久化与
+  `shelton approvals revoke`；`profile export`/`profile erase` 安全检查。
 
 ## [1.9.0] - 2026-12-08
 
