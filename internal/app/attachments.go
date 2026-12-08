@@ -51,9 +51,10 @@ func (i gatewayAttachmentImporter) ImportAttachment(ctx context.Context, data []
 	part, err := i.runtime.attachments.ImportBytes(ctx, data, name, mimeType, source)
 	if i.runtime.audit != nil {
 		if err != nil {
-			i.runtime.audit.RecordAttachment(ctx, "attachment.rejected", "", mimeType, source, int64(len(data)), string(model.CodeOf(err)))
+			i.runtime.audit.RecordAttachment(ctx, "attachment.rejected", "", mimeType, source, int64(len(data)), string(model.CodeOf(err)), nil)
 		} else {
-			i.runtime.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, source, int64(len(data)), "")
+			findings, _ := i.runtime.attachments.Findings(ctx, part.Ref)
+			i.runtime.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, source, int64(len(data)), "", findings)
 		}
 	}
 	return part, err
@@ -102,12 +103,13 @@ func (r *Runtime) ImportAttachment(ctx context.Context, key, name, mimeType stri
 	part, err := r.attachments.ImportBytes(ctx, data, name, mimeType, source)
 	if err != nil {
 		if r.audit != nil {
-			r.audit.RecordAttachment(ctx, "attachment.rejected", "", mimeType, source, int64(len(data)), string(model.CodeOf(err)))
+			r.audit.RecordAttachment(ctx, "attachment.rejected", "", mimeType, source, int64(len(data)), string(model.CodeOf(err)), nil)
 		}
 		return model.ContentPart{}, err
 	}
 	if r.audit != nil {
-		r.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, source, int64(len(data)), "")
+		findings, _ := r.attachments.Findings(ctx, part.Ref)
+		r.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, source, int64(len(data)), "", findings)
 	}
 	return part, nil
 }
@@ -139,12 +141,13 @@ func (c *chatRuntime) importAttachmentPath(ctx context.Context, path string, wan
 	part, err := c.attachmentStore.ImportFile(ctx, strings.TrimSpace(path), "cli")
 	if err != nil {
 		if c.audit != nil {
-			c.audit.RecordAttachment(ctx, "attachment.rejected", "", "", "cli", 0, string(model.CodeOf(err)))
+			c.audit.RecordAttachment(ctx, "attachment.rejected", "", "", "cli", 0, string(model.CodeOf(err)), nil)
 		}
 		return err
 	}
 	if c.audit != nil {
-		c.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, "cli", 0, "")
+		findings, _ := c.attachmentStore.Findings(ctx, part.Ref)
+		c.audit.RecordAttachment(ctx, "attachment.imported", part.Ref, part.MIMEType, "cli", 0, "", findings)
 	}
 	if wantImage && part.Type != model.ContentImage {
 		return model.NewError(model.CodeInvalidInput, "app.chat.attachment",

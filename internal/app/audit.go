@@ -412,13 +412,16 @@ var _ gateway.CommandAuditSink = (*auditSink)(nil)
 
 // RecordAttachment records attachment import/rejection metadata without the
 // original filename, path or content.
-func (a *auditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeType, source string, size int64, errCode string) {
+func (a *auditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeType, source string, size int64, errCode string, findings []string) {
 	if a == nil {
 		return
 	}
 	detail := fmt.Sprintf("ref=%s mime=%s size=%d source=%s", ref, mimeType, size, source)
 	if errCode != "" {
 		detail += " error=" + errCode
+	}
+	if len(findings) > 0 {
+		detail += fmt.Sprintf(" scan_findings=%d", len(findings))
 	}
 	a.write(observability.AuditEvent{
 		Time:   time.Now().UTC(),

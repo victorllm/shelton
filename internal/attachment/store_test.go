@@ -189,3 +189,30 @@ func TestStorePruneOlderThan(t *testing.T) {
 		t.Fatal("old attachment still resolves")
 	}
 }
+
+func TestStoreRecordsScanFindingsWithoutContent(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir, Limits{MaxImageBytes: 1 << 20, MaxFileBytes: 1 << 20})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	secret := "api_key=sk-live-supersecret-123456"
+	part, err := store.ImportBytes(context.Background(), []byte(secret+"\n"), "notes.txt", "text/plain", "cli")
+	if err != nil {
+		t.Fatalf("ImportBytes: %v", err)
+	}
+	findings, err := store.Findings(context.Background(), part.Ref)
+	if err != nil {
+		t.Fatalf("Findings: %v", err)
+	}
+	if len(findings) == 0 {
+		t.Fatal("expected at least one sensitive-content finding")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, part.Ref+metaSuffix))
+	if err != nil {
+		t.Fatalf("read metadata: %v", err)
+	}
+	if bytes.Contains(raw, []byte("supersecret")) {
+		t.Fatal("attachment metadata contains the secret content")
+	}
+}

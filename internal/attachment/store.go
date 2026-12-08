@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"shelton/internal/model"
+	"shelton/internal/security"
 )
 
 const (
@@ -56,14 +57,15 @@ type Store struct {
 // Metadata is the sidecar description for one stored attachment. It never
 // contains file contents or absolute paths.
 type Metadata struct {
-	Ref       string            `json:"ref"`
-	Name      string            `json:"name,omitempty"`
-	MIMEType  string            `json:"mime_type"`
-	Size      int64             `json:"size"`
-	Kind      model.ContentType `json:"kind"`
-	Source    string            `json:"source,omitempty"`
-	SHA256    string            `json:"sha256"`
-	CreatedAt time.Time         `json:"created_at"`
+	Ref          string            `json:"ref"`
+	Name         string            `json:"name,omitempty"`
+	MIMEType     string            `json:"mime_type"`
+	Size         int64             `json:"size"`
+	Kind         model.ContentType `json:"kind"`
+	Source       string            `json:"source,omitempty"`
+	SHA256       string            `json:"sha256"`
+	CreatedAt    time.Time         `json:"created_at"`
+	ScanFindings []string          `json:"scan_findings,omitempty"`
 }
 
 // Resolved is one attachment read back from disk.
@@ -148,6 +150,14 @@ func (s *Store) ImportBytes(ctx context.Context, data []byte, name, mimeType, so
 		return model.ContentPart{}, model.NewError(model.CodeInvalidInput, "attachment.import",
 			fmt.Sprintf("attachment exceeds the %d-byte limit", limit))
 	}
+	var scanFindings []string
+	if kind == model.ContentFile {
+		scan := security.ScanMemory(string(data))
+		for _, finding := range scan.Findings {
+			scanFindings = append(scanFindings, string(finding.Kind))
+		}
+		scanFindings = uniqueStrings(scanFindings)
+	}
 	sum := sha256.Sum256(data)
 	ref := refPrefix + hex.EncodeToString(sum[:])
 	blob := filepath.Join(s.dir, ref)
@@ -164,7 +174,7 @@ func (s *Store) ImportBytes(ctx context.Context, data []byte, name, mimeType, so
 	meta := Metadata{
 		Ref: ref, Name: name, MIMEType: mimeType, Size: int64(len(data)),
 		Kind: kind, Source: sanitizeSource(source), SHA256: hex.EncodeToString(sum[:]),
-		CreatedAt: s.now().UTC(),
+		CreatedAt: s.now().UTC(), ScanFindings: scanFindings,
 	}
 	if err := s.writeMetadata(meta); err != nil {
 		return model.ContentPart{}, err
@@ -258,6 +268,15 @@ func (s *Store) Resolve(ctx context.Context, ref string) (Resolved, error) {
 		return Resolved{}, model.WrapError(model.CodeInternal, "attachment.resolve", err)
 	}
 	return Resolved{Metadata: meta, Data: data}, nil
+}
+
+// Findings returns the sanitized finding kinds recorded for one attachment.
+func (s *Store) Findings(ctx context.Context, ref string) ([]string, error) {
+	resolved, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), resolved.ScanFindings...), nil
 }
 
 // Stats counts stored blobs and their bytes.
@@ -487,4 +506,17 @@ func (s *Store) prune(ctx context.Context, keep map[string]struct{}, dryRun bool
 		result.Removed++
 	}
 	return result, nil
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }

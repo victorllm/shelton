@@ -226,3 +226,25 @@ func TestAuditSinkRecordsTurnEvents(t *testing.T) {
 		t.Errorf("turn.end event = %+v", event)
 	}
 }
+
+func TestAuditSinkRecordsAttachmentFindingCount(t *testing.T) {
+	sink, _, paths := newTestAuditSink(t)
+	sink.RecordAttachment(context.Background(), "attachment.imported", "att_test", "text/plain",
+		"cli", 42, "", []string{"secret_exposure", "persistence"})
+	events := readAuditEvents(t, paths.LogsDir())
+	var found *observability.AuditEvent
+	for index := range events {
+		if events[index].Type == "attachment.imported" {
+			found = &events[index]
+		}
+	}
+	if found == nil {
+		t.Fatal("missing attachment.imported audit event")
+	}
+	if !strings.Contains(found.Detail, "scan_findings=2") {
+		t.Fatalf("detail = %q, want scan finding count", found.Detail)
+	}
+	if strings.Contains(found.Detail, "secret") {
+		t.Fatalf("detail leaked finding/content: %q", found.Detail)
+	}
+}
