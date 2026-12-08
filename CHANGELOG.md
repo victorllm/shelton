@@ -4,6 +4,22 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+v1.10 可观测性与自动化收尾（M14）：队列 Dashboard/doctor 投影、子 Agent 预算
+树、附件敏感内容 finding、低基数 duration histogram 与 `m14-gate`。零迁移，
+schema 保持 v6；P1 always/tool 持久授权与 profile 导出/擦除待后续。
+
+### Added
+
+- Dashboard sessions/detail 新增只读 `queue` 投影（计数与最老等待）。
+- `doctor session_queue` 新增 `oldest_queued_age`。
+- `agent.BudgetTree` 与递归 `ConversationUsage`：父 conversation 与子 Agent
+  共享 token/cost 预算，独立 cron 不受影响。
+- 附件文本/PDF 提取文本扫描；finding 类型写入 sidecar，审计仅记计数。
+- `/local/metrics` 新增 turn/provider/tool/queue/cron duration histogram。
+- `scripts/m14-gate.sh` 与 `make m14-gate`。
+
 ## [1.9.0] - 2026-12-08
 
 v1.9 安全治理与数据主权（M13）：配置化审批策略、脱敏审计查询/JSONL 导出、

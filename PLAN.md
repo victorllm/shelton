@@ -3183,7 +3183,7 @@ M14-03 附件扫描、M14-04 延迟指标、M14-05 长稳故障门禁、M14-06 �
 
 #### M14-06 v1.10 集成与门禁
 
-- [ ] 状态：planned（2026-12-08）
+- [x] 状态：done（2026-12-08；`m14-gate`、release notes/checklist、README/docs/limitations/testing/CHANGELOG 同步；P1 仍待）
 - 依赖：M14-01..M14-05
 - 设计依据：design.md §36.7
 - 内容：`m14_demo_test.go`、release notes/checklist、文档/配置/限制同步；

@@ -154,7 +154,9 @@
 - 审计查询只覆盖已脱敏的 `tool_audit`/`approvals`，不返回 prompt/回复/参数原文。
 - age 加密只保护备份归档；本地 SQLite、附件与运行中内存仍是明文。身份文件
   必须 0600，丢失 identity 将无法恢复该备份。
-- P1 持久 session/always 授权、数据导出/擦除与附件敏感内容扫描仍未实现。
+- session 级授权持久化已实现；always/tool 跨重启授权、profile 导出/擦除仍
+  待后续（v1.10 P1）。附件文本/PDF 提取文本已做 finding 扫描，图片/二进制
+  不扫描，且扫描不阻断导入。
 - 审批是纵深防御，不是安全边界；静态匹配可被编码、别名、脚本绕过。
 - `smart` 模式当前等同 `manual`；`always` 只保留在 Broker 内存，不写回
   `config.yaml`。
