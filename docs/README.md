@@ -33,6 +33,7 @@
 | [release-notes-v1.9.md](./release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
 | [release-notes-v1.10.md](./release-notes-v1.10.md) | v1.10.0 可观测性与自动化收尾发布说明 |
 | [release-notes-v1.11.md](./release-notes-v1.11.md) | v1.11.0 CLI 与 Paseo 交互增强发布说明 |
+| [release-notes-v1.11.1.md](./release-notes-v1.11.1.md) | v1.11.1 ACP 命令发现修复说明（待发布） |
 | [release-notes-v1.8.md](./release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
@@ -49,6 +50,7 @@
 | [v1.9-release-checklist.md](./v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
 | [v1.10-release-checklist.md](./v1.10-release-checklist.md) | v1.10.0 门禁与发布结果 |
 | [v1.11-release-checklist.md](./v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
+| [v1.11.1-release-checklist.md](./v1.11.1-release-checklist.md) | v1.11.1 门禁与发布步骤（待发布） |
 | [v1.8-release-checklist.md](./v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |

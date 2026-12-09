@@ -4,6 +4,17 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.11.1] - 2026-12-09
+
+v1.11.1 补丁：修复 ACP v1 客户端（包括 Paseo）收不到命令列表的问题。
+
+### Fixed
+
+- ACP `session/new` 与 `session/load` 后发送 `session/update` 的
+  `available_commands_update`；保留 `session/new` 的 `availableCommands`
+  以兼容 ACP v2 风格客户端。
+- 新增命令通知测试，并过滤 `session/load` 历史重放中的控制通知。
+
 ## [1.11.0] - 2026-12-09
 
 v1.11 CLI 与 Paseo 交互增强（M15）：ACP 就绪检查、命令发现、`/session`/
