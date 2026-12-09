@@ -61,6 +61,12 @@ func main() {
 		os.Exit(runApprovalsCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "profile":
 		os.Exit(runProfileCommand(os.Args[2:], os.Stdout, os.Stderr))
+	case "paseo":
+		os.Exit(runPaseoCommand(os.Args[2:], os.Stdout, os.Stderr))
+	case "status":
+		os.Exit(runStatusCommand(os.Args[2:], os.Stdout, os.Stderr))
+	case "completion":
+		os.Exit(runCompletionCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "usage":
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
@@ -104,6 +110,9 @@ func printUsage() {
   shelton approvals revoke    Revoke one persisted shell always grant
   shelton profile export      Export readable profile data without secrets
   shelton profile erase       Preview/erase profile data after a backup
+  shelton paseo doctor        Check the Paseo ACP provider and runtime
+  shelton status              Show runtime, database and queue status
+  shelton completion          Print bash/zsh/fish completion
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
   shelton backup              Back up the profile (stop serve first)
