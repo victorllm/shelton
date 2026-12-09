@@ -1,6 +1,7 @@
 # v1.11 发布说明：CLI 与 Paseo 交互增强
 
-> 状态：已发布（2026-12-09；tag `v1.11.0`，Release workflow 待记录）。零迁移，
+> 状态：已发布（2026-12-09；tag `v1.11.0` → `2715bf7`，Release run
+> `48196864483`；GitHub Release 7 资产与 GHCR `v1.11.0`/`latest`）。零迁移，
 > schema 保持 v6。
 
 ## 亮点
