@@ -1,6 +1,6 @@
 # Shelton 文档
 
-> 适用版本：M0–M14；v1.11/M15 开发中。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
+> 适用版本：M0–M15。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
 > 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
 > SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
 > `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
@@ -32,7 +32,7 @@
 | [release-notes-v1.1.0.md](./release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与已知限制 |
 | [release-notes-v1.9.md](./release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
 | [release-notes-v1.10.md](./release-notes-v1.10.md) | v1.10.0 可观测性与自动化收尾发布说明 |
-| [release-notes-v1.11.md](./release-notes-v1.11.md) | v1.11 CLI 与 Paseo 交互增强发布说明（待发布） |
+| [release-notes-v1.11.md](./release-notes-v1.11.md) | v1.11.0 CLI 与 Paseo 交互增强发布说明 |
 | [release-notes-v1.8.md](./release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [release-notes-v1.7.md](./release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [release-notes-v1.6.md](./release-notes-v1.6.md) | v1.6.0 模型与上下文韧性说明 |
@@ -48,7 +48,7 @@
 | [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
 | [v1.9-release-checklist.md](./v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
 | [v1.10-release-checklist.md](./v1.10-release-checklist.md) | v1.10.0 门禁与发布结果 |
-| [v1.11-release-checklist.md](./v1.11-release-checklist.md) | v1.11 门禁与发布步骤（待发布） |
+| [v1.11-release-checklist.md](./v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
 | [v1.8-release-checklist.md](./v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |

@@ -4,10 +4,11 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.11.0] - 2026-12-09
 
 v1.11 CLI 与 Paseo 交互增强（M15）：ACP 就绪检查、命令发现、`/session`/
-`/budget`、附件命令拒绝与 `shelton status`。零迁移，schema v6；P1/P2 待后续。
+`/budget`、附件命令拒绝、`shelton status`、诊断/搜索/补全与 `paseo setup`。
+零迁移，schema v6。
 
 ### Added
 
