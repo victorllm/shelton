@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"shelton/internal/approval"
@@ -100,21 +101,35 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 	plane.gate = &runtimeApprovalGate{runtime: runtime}
 	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
 		Handlers: map[command.Name]gateway.CommandHandler{
-			command.NameNew:     gateway.CommandHandlerFunc(plane.handleNew),
-			command.NameStop:    gateway.CommandHandlerFunc(plane.handleStop),
-			command.NameStatus:  gateway.CommandHandlerFunc(plane.handleStatus),
-			command.NameQueue:   gateway.CommandHandlerFunc(plane.handleQueue),
-			command.NameCompact: gateway.CommandHandlerFunc(plane.handleCompact),
-			command.NameModel:   gateway.CommandHandlerFunc(plane.handleModel),
-			command.NameSkills:  gateway.CommandHandlerFunc(plane.handleSkills),
-			command.NameMemory:  gateway.CommandHandlerFunc(plane.handleMemory),
+			command.NameNew:      gateway.CommandHandlerFunc(plane.handleNew),
+			command.NameStop:     gateway.CommandHandlerFunc(plane.handleStop),
+			command.NameStatus:   gateway.CommandHandlerFunc(plane.handleStatus),
+			command.NameSession:  gateway.CommandHandlerFunc(plane.handleSession),
+			command.NameBudget:   gateway.CommandHandlerFunc(plane.handleBudget),
+			command.NameDoctor:   gateway.CommandHandlerFunc(plane.handleDoctor),
+			command.NameLogs:     gateway.CommandHandlerFunc(plane.handleLogs),
+			command.NameFind:     gateway.CommandHandlerFunc(plane.handleFind),
+			command.NameSessions: gateway.CommandHandlerFunc(plane.handleSessions),
+			command.NameResume:   gateway.CommandHandlerFunc(plane.handleResume),
+			command.NameQueue:    gateway.CommandHandlerFunc(plane.handleQueue),
+			command.NameCompact:  gateway.CommandHandlerFunc(plane.handleCompact),
+			command.NameModel:    gateway.CommandHandlerFunc(plane.handleModel),
+			command.NameSkills:   gateway.CommandHandlerFunc(plane.handleSkills),
+			command.NameMemory:   gateway.CommandHandlerFunc(plane.handleMemory),
 		},
 		Skills:     localSkillExpander{runtime: runtime},
 		Approvals:  plane.gate,
 		State:      localCommandState{runtime: runtime},
 		Limiter:    limiter,
 		Audit:      runtime.audit,
-		HelpSuffix: "/resume is only available in standalone chat.",
+		HelpSuffix: "/resume and /exit are only available in standalone chat.",
+		AvailableCommands: []command.Name{
+			command.NameNew, command.NameStop, command.NameStatus, command.NameSession,
+			command.NameBudget, command.NameDoctor, command.NameLogs, command.NameFind,
+			command.NameSessions, command.NameResume, command.NameQueue,
+			command.NameCompact, command.NameModel, command.NameSkills, command.NameMemory,
+			command.NameApprove, command.NameDeny, command.NameHelp,
+		},
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
@@ -276,6 +291,210 @@ func (p *localCommandPlane) handleStatus(ctx context.Context, request gateway.Co
 	return strings.TrimRight(out.String(), "\n"), nil
 }
 
+func (p *localCommandPlane) handleDoctor(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 0 {
+		return "usage: /doctor", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/doctor is only available in private chats.", nil
+	}
+	report, err := RunDoctor(ctx, DoctorOptions{
+		Home: p.runtime.paths.HomeDir, Profile: p.runtime.paths.Profile,
+	})
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "doctor: profile=%s checks=%d\n", report.Profile, len(report.Checks))
+	for _, check := range report.Checks {
+		fmt.Fprintf(&out, "  %-16s %-5s %s\n", check.Name, check.Status, check.Detail)
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func (p *localCommandPlane) handleLogs(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if !privateOnlyAllowed(request) {
+		return "/logs is only available in private chats.", nil
+	}
+	if len(invocation.Args) > 1 {
+		return "usage: /logs [lines]", nil
+	}
+	limit := 40
+	if len(invocation.Args) == 1 {
+		parsed, err := strconv.Atoi(invocation.Args[0])
+		if err != nil || parsed <= 0 {
+			return "usage: /logs [lines]", nil
+		}
+		limit = parsed
+	}
+	path := runtimeLogPath(p.runtime.paths.HomeDir, p.runtime.cfg.Logging.File)
+	lines, err := readLogTail(path, limit)
+	if err != nil {
+		return "logs unavailable: " + err.Error(), nil
+	}
+	if len(lines) == 0 {
+		return "logs: (empty)", nil
+	}
+	return "logs: " + path + "\n" + strings.Join(lines, "\n"), nil
+}
+
+func (p *localCommandPlane) handleFind(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	query := strings.TrimSpace(invocation.RawArgs)
+	if query == "" {
+		return "usage: /find <query>", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/find is only available in private chats.", nil
+	}
+	result, err := p.runtime.store.SearchSessionMessages(ctx, model.SessionSearchQuery{
+		Query: query, Limit: 10,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(result.Hits) == 0 {
+		return "no matches", nil
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "matches: %d (newest first)\n", len(result.Hits))
+	seen := make(map[string]bool)
+	for _, hit := range result.Hits {
+		if seen[hit.ConversationID] {
+			continue
+		}
+		seen[hit.ConversationID] = true
+		fmt.Fprintf(&out, "  session=%s conversation=%s source=%s\n",
+			hit.SessionID, hit.ConversationID, hit.Source)
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func (p *localCommandPlane) handleSessions(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 1 {
+		return "usage: /sessions [limit]", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/sessions is only available in private chats.", nil
+	}
+	limit := 20
+	if len(invocation.Args) == 1 {
+		parsed, err := strconv.Atoi(invocation.Args[0])
+		if err != nil || parsed <= 0 || parsed > 200 {
+			return "usage: /sessions [limit]", nil
+		}
+		limit = parsed
+	}
+	result, err := p.runtime.store.ListSessionSummaries(ctx, model.SessionListQuery{Limit: limit})
+	if err != nil {
+		return "", err
+	}
+	if len(result.Sessions) == 0 {
+		return "no sessions", nil
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "sessions: %d\n", len(result.Sessions))
+	for _, item := range result.Sessions {
+		title := strings.TrimSpace(item.Title)
+		if title == "" {
+			title = "-"
+		}
+		fmt.Fprintf(&out, "  %s status=%s source=%s title=%s\n",
+			item.ID, item.Status, item.Source, title)
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func (p *localCommandPlane) handleResume(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) != 1 {
+		return "usage: /resume <session-id>", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/resume is only available in private chats.", nil
+	}
+	resolved, err := p.runtime.ResolveSession(ctx, invocation.Args[0])
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("resume target: session=%s key=%s status=%s\n"+
+		"ACP: use the editor's session/load; attach: shelton attach --resume %s",
+		resolved.SessionID, resolved.SessionKey, resolved.Status, resolved.SessionID), nil
+}
+
+func (p *localCommandPlane) handleSession(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 0 {
+		return "usage: /session", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/session is only available in private chats.", nil
+	}
+	status, err := p.runtime.SessionStatus(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	contextInfo := ""
+	if detail, showErr := p.runtime.store.ShowSession(ctx, status.SessionID); showErr == nil {
+		if fillErr := fillSessionContext(ctx, p.runtime.store, &detail); fillErr == nil && detail.Context != nil {
+			contextInfo = fmt.Sprintf("%d / %d (%.1f%%)", detail.Context.EstimatedTokens,
+				detail.Context.ContextWindow, detail.Context.Percent)
+		}
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "session: %s\n", status.SessionID)
+	fmt.Fprintf(&out, "conversation: %s\n", status.ConversationID)
+	fmt.Fprintf(&out, "key: %s\n", status.Key)
+	fmt.Fprintf(&out, "workspace: %s\n", status.Workspace)
+	fmt.Fprintf(&out, "state: %s\n", status.State)
+	fmt.Fprintf(&out, "status: %s\n", status.Status)
+	fmt.Fprintf(&out, "model: %s\n", status.Model)
+	fmt.Fprintf(&out, "messages: %d\n", status.Messages)
+	fmt.Fprintf(&out, "queued: %d\n", status.Queued)
+	if contextInfo != "" {
+		fmt.Fprintf(&out, "context: %s\n", contextInfo)
+	} else {
+		out.WriteString("context: unavailable\n")
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+func (p *localCommandPlane) handleBudget(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
+	if len(invocation.Args) > 0 {
+		return "usage: /budget", nil
+	}
+	if !privateOnlyAllowed(request) {
+		return "/budget is only available in private chats.", nil
+	}
+	status, err := p.runtime.BudgetStatus(ctx, request.Binding.SessionKey)
+	if err != nil {
+		return "", err
+	}
+	tokenLimit := strconv.Itoa(status.MaxTokensPerTurn)
+	if status.TokensDisabled {
+		tokenLimit = "disabled"
+	}
+	costLimit := fmt.Sprintf("$%.2f", status.MaxCostPerSession)
+	if status.CostDisabled {
+		costLimit = "disabled"
+	}
+	var out strings.Builder
+	if status.LastTurnStatus != "" {
+		fmt.Fprintf(&out, "turn status: %s\n", status.LastTurnStatus)
+	}
+	fmt.Fprintf(&out, "turn tokens: input=%d output=%d cache_read=%d total=%d\n",
+		status.LastTurnUsage.InputTokens, status.LastTurnUsage.OutputTokens,
+		status.LastTurnUsage.CacheReadTokens, status.LastTurnUsage.Total())
+	fmt.Fprintf(&out, "turn cost: $%.6f\n", status.LastTurnUsage.CostUSD)
+	fmt.Fprintf(&out, "conversation tokens: input=%d output=%d total=%d\n",
+		status.ConversationUsage.InputTokens, status.ConversationUsage.OutputTokens,
+		status.ConversationUsage.Total())
+	fmt.Fprintf(&out, "conversation cost: $%.6f\n", status.ConversationUsage.CostUSD)
+	fmt.Fprintf(&out, "limits: tokens=%s cost=%s\n", tokenLimit, costLimit)
+	if status.Context != nil {
+		fmt.Fprintf(&out, "context: %d / %d (%.1f%%)\n", status.Context.EstimatedTokens,
+			status.Context.ContextWindow, status.Context.Percent)
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
 func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.CommandRequest, invocation command.Invocation) (string, error) {
 	managed, err := p.runtime.session(ctx, request.Binding.SessionKey)
 	if err != nil {
@@ -333,6 +552,7 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 	if err := p.runtime.checkSessionOperation("app.local_command.compact", request.Binding.SessionKey, managed); err != nil {
 		return "", err
 	}
+	before, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
 	result, err := managed.actor.Compact(ctx)
 	if err != nil {
 		return "", err
@@ -345,6 +565,15 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 		effect.sessionID = managed.actor.SessionID()
 	}
 	text, note := compactSummaryText(result)
+	if result.Compressed {
+		after, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
+		if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
+			text += fmt.Sprintf("\ncontext: %d -> %d tokens", before.EstimatedTokens, after.EstimatedTokens)
+		}
+		if result.PreviousSessionID != "" && result.PreviousSessionID != result.SessionID {
+			text += "\nprevious session: " + result.PreviousSessionID
+		}
+	}
 	if note != "" {
 		text += "\n" + note
 	}

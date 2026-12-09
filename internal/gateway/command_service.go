@@ -234,6 +234,9 @@ type CommandServiceOptions struct {
 	// use it to explain command differences without forking the registry; it
 	// never changes which commands exist.
 	HelpSuffix string
+	// AvailableCommands optionally limits /help to commands this channel can
+	// execute. Empty keeps the full registry for compatibility.
+	AvailableCommands []command.Name
 }
 
 // CommandService parses and dispatches commands for every frontend. It owns
@@ -249,6 +252,7 @@ type CommandService struct {
 	limiter    InboundLimiter
 	audit      CommandAuditSink
 	helpSuffix string
+	available  map[command.Name]bool
 }
 
 // NewCommandService validates options and applies channel-neutral defaults.
@@ -270,6 +274,13 @@ func NewCommandService(options CommandServiceOptions) (*CommandService, error) {
 		}
 		handlers[name] = handler
 	}
+	var available map[command.Name]bool
+	if len(options.AvailableCommands) > 0 {
+		available = make(map[command.Name]bool, len(options.AvailableCommands))
+		for _, name := range options.AvailableCommands {
+			available[name] = true
+		}
+	}
 	return &CommandService{
 		registry:   registry,
 		handlers:   handlers,
@@ -280,6 +291,7 @@ func NewCommandService(options CommandServiceOptions) (*CommandService, error) {
 		limiter:    options.Limiter,
 		audit:      options.Audit,
 		helpSuffix: strings.TrimSpace(options.HelpSuffix),
+		available:  available,
 	}, nil
 }
 
@@ -295,6 +307,9 @@ func (s *CommandService) HelpText() string {
 	var out strings.Builder
 	out.WriteString("Shelton commands:")
 	for _, spec := range s.registry.Specs() {
+		if s.available != nil && !s.available[spec.Name] {
+			continue
+		}
 		fmt.Fprintf(&out, "\n%s - %s", spec.Usage, spec.Summary)
 	}
 	out.WriteString("\n/<skill> [args] - apply an installed skill")

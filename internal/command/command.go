@@ -20,19 +20,25 @@ import (
 type Name string
 
 const (
-	NameNew     Name = "new"
-	NameStop    Name = "stop"
-	NameStatus  Name = "status"
-	NameModel   Name = "model"
-	NameQueue   Name = "queue"
-	NameApprove Name = "approve"
-	NameDeny    Name = "deny"
-	NameSkills  Name = "skills"
-	NameMemory  Name = "memory"
-	NameCompact Name = "compact"
-	NameResume  Name = "resume"
-	NameHelp    Name = "help"
-	NameExit    Name = "exit"
+	NameNew      Name = "new"
+	NameStop     Name = "stop"
+	NameStatus   Name = "status"
+	NameSession  Name = "session"
+	NameBudget   Name = "budget"
+	NameDoctor   Name = "doctor"
+	NameLogs     Name = "logs"
+	NameFind     Name = "find"
+	NameSessions Name = "sessions"
+	NameModel    Name = "model"
+	NameQueue    Name = "queue"
+	NameApprove  Name = "approve"
+	NameDeny     Name = "deny"
+	NameSkills   Name = "skills"
+	NameMemory   Name = "memory"
+	NameCompact  Name = "compact"
+	NameResume   Name = "resume"
+	NameHelp     Name = "help"
+	NameExit     Name = "exit"
 )
 
 // RunningPolicy describes how a frontend should treat a command while a turn
@@ -147,6 +153,42 @@ var defaultRegistry = newRegistry([]Spec{
 		Name:    NameStatus,
 		Summary: "Show session, model, usage, tools and pending approvals",
 		Usage:   "/status",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameSession,
+		Summary: "Show the current session, workspace, context and queue",
+		Usage:   "/session",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameBudget,
+		Summary: "Show turn/conversation token and cost budget status",
+		Usage:   "/budget",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameDoctor,
+		Summary: "Show read-only runtime and profile diagnostics",
+		Usage:   "/doctor",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameLogs,
+		Summary: "Show the redacted tail of the runtime log",
+		Usage:   "/logs [lines]",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameFind,
+		Summary: "Search past messages by session without printing transcripts",
+		Usage:   "/find <query>",
+		Policy:  PolicyBypass,
+	},
+	{
+		Name:    NameSessions,
+		Summary: "List recent sessions without printing transcripts",
+		Usage:   "/sessions [limit]",
 		Policy:  PolicyBypass,
 	},
 	{

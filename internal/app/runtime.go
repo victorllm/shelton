@@ -1663,7 +1663,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		watchDone:      make(chan struct{}),
 		lastUsed:       time.Now(),
 	}
-	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession}
+	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &turnStateSink{
 		next:   sink,
 		store:  r.store,
@@ -1887,6 +1887,11 @@ type runtimeSession struct {
 	// backgroundCompacting prevents overlapping post-turn compaction attempts
 	// for the same session key.
 	backgroundCompacting atomic.Bool
+	// lastTurn* is the most recent terminal turn observed for /budget. It is
+	// protected by s.mu and never contains message text.
+	lastTurnStatus string
+	lastTurnUsage  model.Usage
+	lastTurnAt     time.Time
 }
 
 // currentModel returns the model the session's runner is configured with.
@@ -1910,7 +1915,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.model",
 			"session tools are no longer available")
 	}
-	sink := &sessionEventSink{bus: s.events, observe: s.observeEventSession}
+	sink := &sessionEventSink{bus: s.events, observe: s.observeEventSession, onEvent: s.observeTurnEvent}
 	return s.runtime.buildRunner(modelSpec, &turnStateSink{
 		next:   sink,
 		store:  s.runtime.store,
@@ -2055,6 +2060,21 @@ func (s *runtimeSession) emitTitleEvent(event model.Event) {
 		audit: s.runtime.audit,
 	}
 	sink.Emit(context.Background(), event)
+}
+
+// observeTurnEvent retains the latest terminal turn usage and status for
+// /budget. It only copies numeric fields and the fixed status enum.
+func (s *runtimeSession) observeTurnEvent(event model.Event) {
+	if event.Type != model.EventTurnFinished {
+		return
+	}
+	s.mu.Lock()
+	s.lastTurnStatus = event.Status
+	s.lastTurnAt = event.At
+	if event.Usage != nil {
+		s.lastTurnUsage = *event.Usage
+	}
+	s.mu.Unlock()
 }
 
 // observeEventSession registers a segment id seen in an event. Compression can
@@ -2221,11 +2241,15 @@ func (s *runtimeSession) close(ctx context.Context) error {
 type sessionEventSink struct {
 	bus     *agentevent.Bus
 	observe func(string)
+	onEvent func(model.Event)
 }
 
 func (s *sessionEventSink) Emit(ctx context.Context, event model.Event) {
 	if s.observe != nil && event.SessionID != "" {
 		s.observe(event.SessionID)
+	}
+	if s.onEvent != nil {
+		s.onEvent(event)
 	}
 	s.bus.Emit(ctx, event)
 }

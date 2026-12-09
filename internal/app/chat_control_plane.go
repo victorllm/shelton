@@ -91,6 +91,10 @@ func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*
 		command.NameNew,
 		command.NameStop,
 		command.NameStatus,
+		command.NameSession,
+		command.NameBudget,
+		command.NameDoctor,
+		command.NameLogs,
 		command.NameQueue,
 		command.NameModel,
 		command.NameSkills,
@@ -121,6 +125,13 @@ func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*
 		State:     chatCommandState{},
 		Limiter:   limiter,
 		Audit:     chat.audit,
+		AvailableCommands: []command.Name{
+			command.NameNew, command.NameStop, command.NameStatus, command.NameSession,
+			command.NameBudget, command.NameDoctor, command.NameLogs, command.NameQueue,
+			command.NameModel, command.NameSkills, command.NameMemory, command.NameCompact,
+			command.NameApprove, command.NameDeny, command.NameResume,
+			command.NameHelp, command.NameExit,
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -217,6 +228,18 @@ func (d chatCommandDispatcher) HandleCommand(ctx context.Context,
 		return "", nil
 	case command.NameStatus:
 		d.chat.commandStatus(ctx, env.actor, env.renderer)
+		return "", nil
+	case command.NameSession:
+		d.chat.commandSession(ctx, env.actor)
+		return "", nil
+	case command.NameBudget:
+		d.chat.commandBudget(ctx)
+		return "", nil
+	case command.NameDoctor:
+		d.chat.commandDoctor(ctx)
+		return "", nil
+	case command.NameLogs:
+		d.chat.commandLogs(ctx, invocation)
 		return "", nil
 	case command.NameQueue:
 		result, err := d.chat.commandQueue(ctx, invocation, env.actor)

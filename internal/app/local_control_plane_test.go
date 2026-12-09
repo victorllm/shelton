@@ -164,6 +164,46 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 		t.Errorf("principal after second key = %q, want %q", again.ID, principalID)
 	}
 
+	sessionView, err := plane.Command(ctx, key, "/session", false)
+	if err != nil {
+		t.Fatalf("Command(/session) error = %v", err)
+	}
+	for _, want := range []string{"session: ", "conversation: ", "key: " + key, "workspace: ", "context: "} {
+		if !strings.Contains(sessionView.Text, want) {
+			t.Errorf("/session text = %q, want substring %q", sessionView.Text, want)
+		}
+	}
+	budgetView, err := plane.Command(ctx, key, "/budget", false)
+	if err != nil {
+		t.Fatalf("Command(/budget) error = %v", err)
+	}
+	for _, want := range []string{"turn tokens: ", "conversation tokens: ", "limits: tokens="} {
+		if !strings.Contains(budgetView.Text, want) {
+			t.Errorf("/budget text = %q, want substring %q", budgetView.Text, want)
+		}
+	}
+
+	doctorView, err := plane.Command(ctx, key, "/doctor", false)
+	if err != nil || !strings.Contains(doctorView.Text, "doctor: profile=") {
+		t.Fatalf("/doctor = %q err=%v", doctorView.Text, err)
+	}
+	logsView, err := plane.Command(ctx, key, "/logs 5", false)
+	if err != nil || !strings.Contains(logsView.Text, "logs") {
+		t.Fatalf("/logs = %q err=%v", logsView.Text, err)
+	}
+	sessionsView, err := plane.Command(ctx, key, "/sessions 5", false)
+	if err != nil || !strings.Contains(sessionsView.Text, "sessions:") {
+		t.Fatalf("/sessions = %q err=%v", sessionsView.Text, err)
+	}
+	findView, err := plane.Command(ctx, key, "/find no-such-marker-xyz", false)
+	if err != nil || !strings.Contains(findView.Text, "no matches") {
+		t.Fatalf("/find = %q err=%v", findView.Text, err)
+	}
+	resumeView, err := plane.Command(ctx, key, "/resume "+status.SessionID, false)
+	if err != nil || !strings.Contains(resumeView.Text, "resume target:") {
+		t.Fatalf("/resume = %q err=%v", resumeView.Text, err)
+	}
+
 	help, err := plane.Command(ctx, key, "/help", false)
 	if err != nil {
 		t.Fatalf("Command(/help) error = %v", err)
@@ -175,7 +215,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 		"Shelton commands:",
 		"/approve",
 		"/queue",
-		"/resume is only available in standalone chat.",
+		"/resume and /exit are only available in standalone chat.",
 	} {
 		if !strings.Contains(help.Text, want) {
 			t.Errorf("/help text = %q, want substring %q", help.Text, want)
@@ -672,7 +712,9 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 		t.Fatalf("/compact response = %#v", compacted)
 	}
 	if !strings.Contains(compacted.Text, "compacted: session ") ||
-		!strings.Contains(compacted.Text, "summarized 2 messages") {
+		!strings.Contains(compacted.Text, "summarized 2 messages") ||
+		!strings.Contains(compacted.Text, "context: ") ||
+		!strings.Contains(compacted.Text, "previous session: ") {
 		t.Errorf("/compact text = %q", compacted.Text)
 	}
 	if compacted.SessionID == "" || compacted.SessionID == before {

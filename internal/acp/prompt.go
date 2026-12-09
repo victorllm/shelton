@@ -176,6 +176,10 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 		return nil, newRPCError(codeBusy,
 			"the session is running; cancel or wait before prompting", session.key)
 	}
+	if session.controlPlane && strings.HasPrefix(strings.TrimSpace(text), "/") && hasImageBlocks(request.Prompt) {
+		return nil, newRPCError(codeUnsupported,
+			"slash commands do not accept attachments", session.key)
+	}
 	attachments, rpcErr := s.uploadACPImages(ctx, session.key, request.Prompt)
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -233,6 +237,15 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, *rpcE
 	}
 
 	return s.streamTurn(ctx, session, run, stream)
+}
+
+func hasImageBlocks(blocks []contentBlock) bool {
+	for _, block := range blocks {
+		if block.Type == "image" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) uploadACPImages(ctx context.Context, key string, blocks []contentBlock) ([]model.ContentPart, *rpcError) {

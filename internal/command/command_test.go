@@ -69,7 +69,7 @@ func TestParseAmbiguousPrefix(t *testing.T) {
 		line string
 		want []Name
 	}{
-		{line: "/s", want: []Name{NameStop, NameStatus, NameSkills}},
+		{line: "/s", want: []Name{NameStop, NameStatus, NameSession, NameSessions, NameSkills}},
 		{line: "/st", want: []Name{NameStop, NameStatus}},
 		{line: "/m", want: []Name{NameModel, NameMemory}},
 		{line: "/r", want: []Name{NameNew, NameResume}},

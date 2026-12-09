@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -253,6 +254,81 @@ func (c *chatRuntime) commandQueue(ctx context.Context, invocation command.Invoc
 	}
 	fmt.Fprintf(c.out, "queued (%d pending)\n", actor.Pending())
 	return commandResult{action: commandHandled}, nil
+}
+
+func (c *chatRuntime) commandDoctor(ctx context.Context) {
+	report, err := RunDoctor(ctx, DoctorOptions{Home: c.homeDir, Profile: c.profile})
+	if err != nil {
+		fmt.Fprintf(c.errOut, "error: %v\n", err)
+		return
+	}
+	fmt.Fprintf(c.out, "doctor: profile=%s checks=%d\n", report.Profile, len(report.Checks))
+	for _, check := range report.Checks {
+		fmt.Fprintf(c.out, "  %-16s %-5s %s\n", check.Name, check.Status, check.Detail)
+	}
+}
+
+func (c *chatRuntime) commandLogs(ctx context.Context, invocation command.Invocation) {
+	if len(invocation.Args) > 1 {
+		fmt.Fprintln(c.out, "usage: /logs [lines]")
+		return
+	}
+	limit := 40
+	if len(invocation.Args) == 1 {
+		parsed, err := strconv.Atoi(invocation.Args[0])
+		if err != nil || parsed <= 0 {
+			fmt.Fprintln(c.out, "usage: /logs [lines]")
+			return
+		}
+		limit = parsed
+	}
+	path := runtimeLogPath(c.homeDir, c.logFile)
+	lines, err := readLogTail(path, limit)
+	if err != nil {
+		fmt.Fprintf(c.errOut, "logs unavailable: %v\n", err)
+		return
+	}
+	if len(lines) == 0 {
+		fmt.Fprintln(c.out, "logs: (empty)")
+		return
+	}
+	fmt.Fprintf(c.out, "logs: %s\n%s\n", path, strings.Join(lines, "\n"))
+}
+
+func (c *chatRuntime) commandSession(ctx context.Context, actor *session.Actor) {
+	state := "idle"
+	if actor != nil {
+		state = string(actor.State())
+	}
+	fmt.Fprintf(c.out, "session: %s\n", c.sessionID)
+	fmt.Fprintf(c.out, "conversation: %s\n", c.conversationID)
+	fmt.Fprintf(c.out, "model: %s\n", c.modelSpec)
+	fmt.Fprintf(c.out, "workspace: %s\n", c.workspace)
+	fmt.Fprintf(c.out, "state: %s\n", state)
+	if stored, err := c.store.GetSession(ctx, c.sessionID); err == nil {
+		fmt.Fprintf(c.out, "status: %s\n", stored.Status)
+		fmt.Fprintf(c.out, "messages: %d\n", stored.MessageCount)
+	}
+}
+
+func (c *chatRuntime) commandBudget(ctx context.Context) {
+	stored, err := c.store.GetSession(ctx, c.sessionID)
+	if err != nil {
+		fmt.Fprintf(c.errOut, "error: budget status unavailable: %v\n", err)
+		return
+	}
+	tokenLimit := "disabled"
+	if c.maxTokensPerTurn > 0 {
+		tokenLimit = fmt.Sprintf("%d", c.maxTokensPerTurn)
+	}
+	costLimit := "disabled"
+	if c.maxCostPerSession > 0 {
+		costLimit = fmt.Sprintf("$%.2f", c.maxCostPerSession)
+	}
+	fmt.Fprintf(c.out, "conversation tokens: input=%d output=%d total=%d\n",
+		stored.Usage.InputTokens, stored.Usage.OutputTokens, stored.Usage.Total())
+	fmt.Fprintf(c.out, "conversation cost: $%.6f\n", stored.Usage.CostUSD)
+	fmt.Fprintf(c.out, "limits: tokens=%s cost=%s\n", tokenLimit, costLimit)
 }
 
 func (c *chatRuntime) commandStatus(ctx context.Context, actor *session.Actor, renderer *streamRenderer) {

@@ -759,3 +759,18 @@ func TestParsePromptParamsAcceptImages(t *testing.T) {
 		t.Fatal("audio prompt accepted")
 	}
 }
+
+func TestPromptRejectsSlashCommandWithImageBeforeUpload(t *testing.T) {
+	fake, h, session := setupPromptSession(t, true)
+	id := h.sendRequest("session/prompt", withSession(session, map[string]any{
+		"prompt": []map[string]any{
+			{"type": "text", "text": "/status"},
+			{"type": "image", "mimeType": "image/png", "data": "aW1n"},
+		},
+	}))
+	requireError(t, mustResponse(t, h, id), codeUnsupported)
+	if len(fake.commandSnapshot()) != 0 || len(fake.messageSnapshot()) != 0 {
+		t.Fatalf("slash command with image reached the runtime: commands=%+v messages=%+v",
+			fake.commandSnapshot(), fake.messageSnapshot())
+	}
+}
