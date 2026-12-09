@@ -34,7 +34,9 @@ export；M13-06 的 always/tool 持久化、M13-07 profile 擦除与 M13-08 附�
 待后续。v1.10.0/M14 已发布（2026-12-08；tag `v1.10.0` → `a700538`，Release run
 `47999265774`；GitHub Release 7 资产与 GHCR `v1.10.0`/`latest`）：队列
 Dashboard/doctor、子 Agent 预算树、附件 finding、duration histogram、
-m14-gate、持久 always 授权与 profile 导出/擦除。
+m14-gate、持久 always 授权与 profile 导出/擦除。v1.11/M15 正在实现：
+Paseo/ACP 就绪检查、命令发现、`/session`/`/budget`、附件命令路由与
+`shelton status`（P0 已完成并通过 m15-gate，待发布）。
 M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
 outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
 返回，不写异步 outbox），cron/subagent 使用 internal origin；
@@ -348,6 +350,11 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | `shelton profile export` | 导出可读 profile 数据，排除 `.env`、run、日志与密钥 |
 | `shelton profile erase` | 默认 dry-run；备份后二次确认擦除用户数据，保留 config/.env/backups |
 | `shelton approvals revoke` | 撤销一个持久 shell always 授权 |
+| `shelton status` | 只读查看版本、serve、数据库、队列与 runtime 状态 |
+| `shelton paseo doctor` | 检查 Paseo ACP provider 与运行中的 serve |
+| `shelton acp --print-commands` | 输出 ACP/Paseo 可用的斜杠命令（可 `--json`） |
+| `shelton paseo setup` | 打印/校验 Paseo provider 配置；`--write` 备份后写入 |
+| `shelton completion` | 输出 bash/zsh/fish completion |
 | `shelton audit query` | 查询脱敏工具/审批审计；支持过滤、`--json` 与 JSONL 导出 |
 | `shelton backup keygen` / `--encrypt-to` | 生成 age identity，或加密 profile 备份 |
 | `shelton restore --identity` | 恢复 age 加密备份 |
@@ -433,7 +440,8 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
 | [docs/release-notes-v1.9.md](./docs/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
-| [docs/release-notes-v1.10.md](./docs/release-notes-v1.10.md) | v1.10 可观测性与自动化收尾发布说明（待发布） |
+| [docs/release-notes-v1.10.md](./docs/release-notes-v1.10.md) | v1.10 可观测性与自动化收尾发布说明 |
+| [docs/release-notes-v1.11.md](./docs/release-notes-v1.11.md) | v1.11 CLI 与 Paseo 交互增强发布说明（待发布） |
 | [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
 | [docs/release-notes-v1.7.md](./docs/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
 | [docs/release-notes-v1.6.md](./docs/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
@@ -449,7 +457,8 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
 | [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.9-release-checklist.md](./docs/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
-| [docs/v1.10-release-checklist.md](./docs/v1.10-release-checklist.md) | v1.10 门禁与发布步骤（待发布） |
+| [docs/v1.10-release-checklist.md](./docs/v1.10-release-checklist.md) | v1.10 门禁与发布结果 |
+| [docs/v1.11-release-checklist.md](./docs/v1.11-release-checklist.md) | v1.11 门禁与发布步骤（待发布） |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |

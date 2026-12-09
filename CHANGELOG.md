@@ -4,6 +4,24 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+v1.11 CLI 与 Paseo 交互增强（M15）：ACP 就绪检查、命令发现、`/session`/
+`/budget`、附件命令拒绝与 `shelton status`。零迁移，schema v6；P1/P2 待后续。
+
+### Added
+
+- `shelton acp --ensure-serve` 与 `shelton paseo doctor`。
+- `shelton acp --print-commands [--json]`；ACP `session/new` 增加
+  `availableCommands`；`/help` 过滤不可用命令。
+- `/session` 与 `/budget`，显示会话/上下文/队列与 token/cost 预算。
+- ACP 斜杠命令带图片时在上传和模型前拒绝。
+- 只读 `shelton status`，支持 `--json` 与 socket/TCP 覆盖。
+- `/doctor`、`/logs [n]`、`/find`、`/sessions`、`/resume` 映射；`/compact`
+  前后 context/previous segment。
+- bash/zsh/fish completion；`shelton paseo setup`（默认只读，`--write` 备份）。
+- ACP `session/load` 增加工具活动/100 条截断提示。
+
 ## [1.10.0] - 2026-12-08
 
 v1.10 可观测性与自动化收尾（M14）：队列 Dashboard/doctor 投影、子 Agent 预算

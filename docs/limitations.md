@@ -82,6 +82,8 @@
 ### 2.1 ACP 编辑器桥
 
 - 仅 ACP v1 与文本 prompt（每轮 ≤64 KiB）；无图片/音频/嵌入上下文。
+- `acp --ensure-serve` 只检查运行中的 serve；未实现自动启动。`/session`/
+  `/budget` 只输出计数/状态，不输出 prompt 或命令原文。
 - `session/load` 只重放最近 100 条展示消息（每条 ≤4 KiB），不含工具调用/
   审批；更早或已压缩历史需用 `shelton attach --session acp:local:<id>` 或
   `session_search` 查看。

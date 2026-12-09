@@ -5191,6 +5191,99 @@ Agent 预算树。
 
 ---
 
+## 37. 架构变更提案：v1.11 CLI 与 Paseo 交互增强（M15）
+
+> 状态：2026-12-09 经用户请求整理为下一版本重点，M15 规划中。零迁移，
+> schema 保持 v6；不新增第三方依赖。
+
+### 37.1 目标与边界
+
+- 把 `shelton` CLI 和 ACP/Paseo 桥接从“能调用”提升为“可发现、可诊断、
+  可解释”：用户能知道命令、当前会话、预算、压缩与错误原因。
+- Paseo 的 `shelton acp` 仍是瘦客户端：不打开 SQLite、不取 profile 锁、
+  不启动第二个 runtime；所有命令继续走 Local API 统一命令面。
+- 不改变审批、硬黑名单、gateway 默认拒绝、路径/SSRF 与本地同步边界。
+- 不新增数据库迁移；命令元数据从 `internal/command` 注册表生成。
+- 不在 Paseo 中显示正文、prompt、命令原文、principal 或密钥。
+
+### 37.2 ACP 就绪检查与 Paseo 诊断
+
+- `shelton acp --ensure-serve`：启动 ACP 前检查 Local API `/healthz`；
+  未运行时不进入 JSON-RPC 循环，向 stderr 输出结构化错误和 systemd 提示。
+- 默认不自动启动 `serve`，避免并发启动/profile 锁冲突；可显式提供
+  `--start-serve`，但必须在启动失败时 fail-closed。
+- `shelton paseo doctor`：只读检查 Paseo provider 配置中的 `shelton` 命令、
+  二进制版本、serve 健康、profile 锁和 ACP 版本；不修改 Paseo 配置。
+- Paseo 未安装/未配置只报类别，不读取或输出无关 token。
+
+### 37.3 命令发现与 ACP 广告
+
+- 从 `command.Registry` 生成稳定命令元数据：名称/别名、usage、summary、
+  idle-only、是否接受附件。
+- `shelton acp --print-commands --json` 输出上述元数据，供 Paseo 或脚本使用。
+- ACP `session/new` 后优先发送 `available_commands_update`（若 Paseo 支持
+  ACP 该扩展）；否则发送一条简短的 `/help` 提示，不污染普通回复。
+- `/help` 的文本和 `--print-commands` 必须同源，避免两套命令列表漂移。
+- 未知斜杠命令仍拒绝且不进入模型；命令元数据不包含隐藏参数或密钥。
+
+### 37.4 会话与预算可见性
+
+新增运行时命令（ACP、attach、Web/本地命令面共用）：
+
+- `/session`：ACP session id ↔ Shelton session id、conversation id、session key、
+  workspace、model、状态、context 估算、queue 计数。
+- `/budget`：本 turn token/cost 使用量、配置上限（`0` 显示 disabled）、
+  最近一次 stop reason、最近一次压缩方式（模型/确定性 fallback）。
+- `/compact`：输出压缩前后 token 估算、summarized messages、旧/新 segment、
+  fallback 原因（仅错误类别，不输出 provider 原文）。
+- `/status` 保留现有 turn/queue/审批信息，并增加 runtime version 与 ACP key。
+
+### 37.5 附件与命令路由
+
+- 斜杠命令必须在附件处理之前分流：`/status` 等命令始终走命令面。
+- 不接受附件的命令返回稳定拒绝：
+  `/<command> does not accept attachments`；不得调用模型。
+- 只有普通消息才解析图片/文本附件；保持现有附件上限、扫描和审计。
+- 命令路径不写附件引用，不把附件内容带入命令输出。
+
+### 37.6 CLI 运行态与错误可读性
+
+- 新增只读 `shelton status`：版本、serve 状态、profile lock、schema/WAL、
+  queue、活跃 sessions、预算与最近错误摘要；不重启服务。
+- 新增只读 `shelton logs [--lines N] [--json]`：默认最新每日文本日志的
+  脱敏尾部；不跟随、不输出密钥；`--follow` 留 P1 并需 TTY 限制。
+- 顶层 CLI 和运行时 `/help` 统一描述；提供 bash/zsh/fish completion。
+- `shelton paseo setup`（P1）：打印/校验 provider 配置建议，不自动改
+  用户文件；用户显式 `--write` 才写入并先备份。
+
+### 37.7 P1 与 P2
+
+P1：
+
+- `/doctor`：只读显示 config、DB/schema、provider、serve、队列摘要。
+- `/find <query>`、`/sessions [limit]`：复用只读会话检索，不打印 transcript。
+- `/resume <session-id>`：在 ACP 会话内切换/重新绑定到已有 Shelton 会话；
+  需要明确“当前 ACP session 与新 Shelton session”的映射。
+- `shelton logs --follow`、`shelton paseo setup --write`。
+
+P2：
+
+- ACP `mcpServers` 支持（或明确保持不支持并提供说明）。
+- `session/load` 重放工具调用摘要与截断可见提示。
+- Paseo 命令补全的端到端适配（依赖 Paseo 版本）。
+
+### 37.8 验收与非目标
+
+验收：Paseo 在 serve 停止时得到可操作错误；`--print-commands` 与 `/help`
+同源；`/session`/`/budget` 信息与日志一致；带附件的 `/status` 不进入模型；
+`shelton status` 只读、无正文/密钥；`make check`、全量 `-race`、
+`make m15-gate`、Markdown 与安全语料通过；schema 保持 v6。
+
+非目标：远程 API/TLS、多租户/RBAC、Bubble Tea TUI 重写、数据库迁移、
+自动修改 Paseo 配置、把 Paseo MCP 变成 Shelton MCP。
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml

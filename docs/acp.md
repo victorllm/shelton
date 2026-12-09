@@ -34,6 +34,8 @@ runtime。
 
 `initialize` 只读取进程内版本信息，可离线完成；`session/new`、
 `session/load` 与 `session/prompt` 需要可达的 `serve`，否则返回 `-32002`。
+使用 `shelton acp --ensure-serve` 可在启动 ACP 前检查 serve，并得到可操作的
+systemd 提示；`shelton paseo doctor` 检查 Paseo provider 配置和运行态。
 
 ## 2. 连接参数
 
@@ -47,6 +49,9 @@ shelton acp [flags]
 --server URL               回环 TCP Local API，例如 http://127.0.0.1:7788
 --token TOKEN              TCP bearer token
 --token-file PATH          TCP bearer token 文件（默认 <profile>/run/api.token）
+--ensure-serve             启动前检查 /local/health
+--print-commands           输出可用斜杠命令并退出
+--json                     --print-commands 的 JSON 输出
 ```
 
 `--socket` 与 `--server` 互斥。默认值来自 profile 配置，与 `attach` 一致。
@@ -157,9 +162,17 @@ ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即�
   - `message`/`skill`：命令端点已经把输入提交给 runtime，ACP 不再调用
     `/messages`，直接转发该 turn 的流式事件。
   - 控制面关闭的旧 runtime：仅接受普通文本；斜杠输入返回 `-32001`。
-- 命令面共享的 `/skills`、`/memory`、`/skills reload` 与 `/model [name]`
+- 命令面共享的 `/help`、`/new`、`/stop`、`/status`、`/session`、`/budget`、
+  `/queue`、`/compact`、`/model`、`/skills`、`/memory`、`/approve`、`/deny`
   自动可用；`/skills reload` 与 `/model` 切换要求 runtime session idle。
-  `/resume` 不进入命令面，恢复由编辑器的 `session/load` 完成。
+  `/resume` 与 `/exit` 不进入 ACP 命令面，分别由编辑器 `session/load` 和
+  关闭 agent 处理。
+- `session/new` 结果包含加法字段 `availableCommands`（名称、usage、summary、
+  running_policy）；客户端不支持时可用 `acp --print-commands --json`。
+- `/session`、`/budget`、`/doctor`、`/logs`、`/find`、`/sessions`、`/resume`
+  均走共享命令面；`/resume` 返回目标映射并提示编辑器 `session/load` 或
+  `attach --resume`，不直接重绑当前 ACP session。
+- 斜杠命令带图片附件时返回 `-32601`，不会上传图片或进入模型。
 - 提交前先订阅 `GET /local/events?session=<key>`，因此 `turn.started` 不会
   丢失。只转发当前 turn 与当前 ACP session 已知 runtime session id 的事件
   （上下文压缩会切换到新的 child session id）。
