@@ -98,10 +98,18 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 		health.HasFeature(localapi.FeatureControlPlane))
 	session.addKnown(status.SessionID)
 	s.mu.Lock()
+	added := false
 	if s.sessions[sessionID] == nil {
 		s.sessions[sessionID] = session
+		added = true
 	}
 	s.mu.Unlock()
+	if added {
+		if err := s.sendAvailableCommands(sessionID); err != nil {
+			return nil, newRPCError(codeServerUnavailable,
+				"the editor connection closed", sessionKey)
+		}
+	}
 	return struct{}{}, nil
 }
 

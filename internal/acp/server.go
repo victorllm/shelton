@@ -572,6 +572,10 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 	s.mu.Lock()
 	s.sessions[sessionID] = session
 	s.mu.Unlock()
+	if err := s.sendAvailableCommands(sessionID); err != nil {
+		return nil, newRPCError(codeServerUnavailable,
+			"the editor connection closed", sessionKey)
+	}
 
 	return newSessionResult{
 		SessionID:         sessionID,

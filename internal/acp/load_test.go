@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +22,30 @@ func seedLoadable(t *testing.T, fake *fakeAPI) (sessionID, sessionKey string) {
 	fake.statuses[sessionKey] = "sess-restored"
 	fake.mu.Unlock()
 	return sessionID, sessionKey
+}
+
+func nonCommandUpdates(t *testing.T, frames []wireFrame) []wireFrame {
+	t.Helper()
+	out := make([]wireFrame, 0, len(frames))
+	for _, frame := range frames {
+		if frame.Method != "session/update" {
+			out = append(out, frame)
+			continue
+		}
+		var params struct {
+			Update struct {
+				SessionUpdate string `json:"sessionUpdate"`
+			} `json:"update"`
+		}
+		if err := json.Unmarshal(frame.Params, &params); err != nil {
+			t.Fatalf("decode update: %v", err)
+		}
+		if params.Update.SessionUpdate == updateAvailableCommands {
+			continue
+		}
+		out = append(out, frame)
+	}
+	return out
 }
 
 func sendLoad(h *harness, sessionID, cwd string) int {
@@ -239,8 +264,8 @@ func TestSessionLoadRestoresPersistedWorkspace(t *testing.T) {
 	if frame.Error != nil {
 		t.Fatalf("load with the saved workspace failed: %d %s", frame.Error.Code, frame.Error.Message)
 	}
-	if len(notifications) != 0 {
-		t.Fatalf("empty history produced updates: %+v", notifications)
+	if filtered := nonCommandUpdates(t, notifications); len(filtered) != 0 {
+		t.Fatalf("empty history produced updates: %+v", filtered)
 	}
 
 	// A fresh bridge with the same persisted session must reject the default
@@ -310,8 +335,8 @@ func TestSessionLoadTwiceReplaysOnce(t *testing.T) {
 	if frame.Error != nil {
 		t.Fatalf("second load failed: %+v", frame.Error)
 	}
-	if len(notifications) != 0 {
-		t.Fatalf("second load replayed history: %+v", notifications)
+	if filtered := nonCommandUpdates(t, notifications); len(filtered) != 0 {
+		t.Fatalf("second load replayed history: %+v", filtered)
 	}
 	if history := fake.historySnapshot(); len(history) != 1 {
 		t.Fatalf("history calls = %+v, want 1", history)
@@ -387,8 +412,8 @@ func TestSessionLoadWithoutHistory(t *testing.T) {
 	if frame.Error != nil {
 		t.Fatalf("load failed: %+v", frame.Error)
 	}
-	if len(notifications) != 0 {
-		t.Fatalf("empty history produced updates: %+v", notifications)
+	if filtered := nonCommandUpdates(t, notifications); len(filtered) != 0 {
+		t.Fatalf("empty history produced updates: %+v", filtered)
 	}
 }
 

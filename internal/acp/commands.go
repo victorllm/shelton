@@ -2,6 +2,7 @@ package acp
 
 import (
 	"sort"
+	"strings"
 
 	"shelton/internal/command"
 )
@@ -33,4 +34,19 @@ func AvailableCommands() []CommandInfo {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (s *server) sendAvailableCommands(sessionID string) error {
+	commands := AvailableCommands()
+	out := make([]availableCommand, 0, len(commands))
+	for _, item := range commands {
+		command := availableCommand{Name: item.Name, Description: item.Summary}
+		if hint := strings.TrimSpace(item.Usage); hint != "" {
+			command.Input = &availableCommandInput{Hint: hint}
+		}
+		out = append(out, command)
+	}
+	return s.sendUpdate(sessionID, availableCommandsUpdate{
+		SessionUpdate: updateAvailableCommands, AvailableCommands: out,
+	})
 }

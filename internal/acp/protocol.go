@@ -127,6 +127,21 @@ type toolCallContent struct {
 	Content textContent `json:"content"`
 }
 
+type availableCommandInput struct {
+	Hint string `json:"hint,omitempty"`
+}
+
+type availableCommand struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Input       *availableCommandInput `json:"input,omitempty"`
+}
+
+type availableCommandsUpdate struct {
+	SessionUpdate     string             `json:"sessionUpdate"`
+	AvailableCommands []availableCommand `json:"availableCommands"`
+}
+
 type permissionRequest struct {
 	SessionID string                 `json:"sessionId"`
 	ToolCall  permissionToolCall     `json:"toolCall"`
@@ -170,4 +185,5 @@ const (
 	updateAgentThoughtChunk = "agent_thought_chunk"
 	updateToolCall          = "tool_call"
 	updateToolCallUpdate    = "tool_call_update"
+	updateAvailableCommands = "available_commands_update"
 )

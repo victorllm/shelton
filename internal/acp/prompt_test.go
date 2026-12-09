@@ -72,6 +72,9 @@ func decodeUpdates(t *testing.T, frames []wireFrame) []decodedUpdate {
 		if err := json.Unmarshal(frame.Params, &params); err != nil {
 			t.Fatalf("decode session/update: %v (%s)", err, frame.Params)
 		}
+		if params.Update.SessionUpdate == updateAvailableCommands {
+			continue
+		}
 		decoded := decodedUpdate{
 			SessionID:  params.SessionID,
 			Kind:       params.Update.SessionUpdate,
