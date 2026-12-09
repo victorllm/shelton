@@ -574,7 +574,8 @@ func (s *server) newSession(ctx context.Context, params json.RawMessage) (any, *
 	s.mu.Unlock()
 
 	return newSessionResult{
-		SessionID: sessionID,
+		SessionID:         sessionID,
+		AvailableCommands: AvailableCommands(),
 		Metadata: sessionMetadata{
 			SessionKey: sessionKey,
 			Workspace:  workspace,

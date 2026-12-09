@@ -66,6 +66,9 @@ type loadSessionParams struct {
 
 type newSessionResult struct {
 	SessionID string `json:"sessionId"`
+	// AvailableCommands is additive metadata. Clients that do not understand
+	// it ignore the field; /help remains the compatibility fallback.
+	AvailableCommands []CommandInfo `json:"availableCommands,omitempty"`
 	// The wire shape uses dotted keys inside _meta. A dedicated struct keeps
 	// those keys explicit instead of relying on free-form maps.
 	Metadata sessionMetadata `json:"_meta"`
