@@ -346,8 +346,19 @@ approvalLoop:
 	waitSessionIdle(t, client, runtimeTestKey)
 	stream.Close()
 
-	if _, err := runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{Confirm: true}); err != nil {
-		t.Fatalf("DeleteSession() after approval error = %v", err)
+	// stream.Close only stops the client loop; the server may observe the
+	// disconnect a moment later. Retry the short conflict window instead of
+	// making this test depend on scheduler timing.
+	deleteDeadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err = runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{Confirm: true})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deleteDeadline) {
+			t.Fatalf("DeleteSession() after approval error = %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if pending := runtime.approvals.Pending(); len(pending) != 0 {
 		t.Fatalf("pending approvals after delete = %+v", pending)
