@@ -116,7 +116,12 @@ func (s *server) replayHistory(ctx context.Context, sessionID, sessionKey string
 	if err != nil {
 		return mapLocalError(err, sessionKey)
 	}
+	toolActivityOmitted := false
 	for _, message := range page.Messages {
+		if message.HasToolCalls {
+			toolActivityOmitted = true
+			continue
+		}
 		text := message.Text
 		if strings.TrimSpace(text) == "" {
 			continue
@@ -138,6 +143,18 @@ func (s *server) replayHistory(ctx context.Context, sessionID, sessionKey string
 		if err := s.sendChunk(sessionID, kind, text); err != nil {
 			return newRPCError(codeServerUnavailable,
 				"the editor connection closed", sessionKey)
+		}
+	}
+	if toolActivityOmitted {
+		if err := s.sendChunk(sessionID, updateAgentMessageChunk,
+			"[tool activity omitted from replayed history]"); err != nil {
+			return newRPCError(codeServerUnavailable, "the editor connection closed", sessionKey)
+		}
+	}
+	if len(page.Messages) >= loadHistoryLimit {
+		if err := s.sendChunk(sessionID, updateAgentMessageChunk,
+			"[history replay is bounded to the most recent 100 messages]"); err != nil {
+			return newRPCError(codeServerUnavailable, "the editor connection closed", sessionKey)
 		}
 	}
 	return nil
