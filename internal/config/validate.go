@@ -258,8 +258,8 @@ func (c *Config) Validate() error {
 	if c.Agent.MaxIterations <= 0 {
 		add("agent.max_iterations must be > 0")
 	}
-	if c.Agent.MaxTokensPerTurn <= 0 {
-		add("agent.max_tokens_per_turn must be > 0")
+	if c.Agent.MaxTokensPerTurn < 0 {
+		add("agent.max_tokens_per_turn must be >= 0 (0 disables the cap)")
 	}
 	if c.Agent.MaxCostPerSessionUSD < 0 {
 		add("agent.max_cost_per_session_usd must be >= 0")

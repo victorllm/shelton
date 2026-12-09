@@ -418,7 +418,7 @@ func TestValidationErrors(t *testing.T) {
 		{"model output", "model.max_output_tokens", func(c *Config) { c.Model.MaxOutputTokens = 0 }},
 		{"model temperature", "model.temperature", func(c *Config) { c.Model.Temperature = 3 }},
 		{"agent iterations", "agent.max_iterations", func(c *Config) { c.Agent.MaxIterations = 0 }},
-		{"agent tokens", "agent.max_tokens_per_turn", func(c *Config) { c.Agent.MaxTokensPerTurn = 0 }},
+		{"agent tokens", "agent.max_tokens_per_turn", func(c *Config) { c.Agent.MaxTokensPerTurn = -1 }},
 		{"agent interrupt", "agent.interrupt_behavior", func(c *Config) { c.Agent.InterruptBehavior = "steer" }},
 		{"agent workspace", "agent.workspace", func(c *Config) { c.Agent.Workspace = "" }},
 		{"agent workspace root empty", "agent.workspace_roots[0] must not be empty", func(c *Config) {

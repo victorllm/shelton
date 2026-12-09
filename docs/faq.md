@@ -146,7 +146,7 @@ Telegram 入站支持 photo/document/audio/video，但附件只会下载到 work
 
 ### 有预算硬停止吗？
 
-有。`agent.max_tokens_per_turn` 限制单个 turn 的累计 token；
+有。`agent.max_tokens_per_turn` 限制单个 turn 的累计 token，`0` 关闭该上限；
 `agent.max_cost_per_session_usd` 限制单个 conversation 的累计估算成本（`0`
 关闭）。达到上限后不再发起模型调用或执行工具，落盘确定性预算摘要并以
 `budget_exceeded` 结束；最终回答即使越限也会完成。80% 时审计日志记录一次

@@ -115,6 +115,7 @@ agent:
   # compaction summaries. Must be > 0. Reaching it stops further model calls
   # and tool execution, persists a deterministic summary and ends the turn as
   # budget_exceeded; a final answer already produced still completes.
+  # 0 disables the per-turn cumulative token cap.
   max_tokens_per_turn: 120000
   # Hard per-conversation cost cap in USD, estimated from `model.pricing`.
   # `0` disables the cap. The baseline is read from usage_events at turn

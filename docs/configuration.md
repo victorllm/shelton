@@ -224,7 +224,7 @@ agent:
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `max_iterations` | 200 | 单个 turn 内最多模型调用次数；耗尽返回 `budget_exceeded` |
-| `max_tokens_per_turn` | 120000 | 单个 turn 内所有模型调用（含压缩摘要）的输入+输出 token 硬上限，必须 > 0；到达上限后不再发起模型调用或执行工具，落盘确定性预算摘要并以 `budget_exceeded` 结束 |
+| `max_tokens_per_turn` | 120000 | 单个 turn 内所有模型调用（含压缩摘要）的输入+输出 token 硬上限；`0` 关闭该上限；到达上限后不再发起模型调用或执行工具，落盘确定性预算摘要并以 `budget_exceeded` 结束 |
 | `max_cost_per_session_usd` | 5 | 按 conversation 累计的估算成本硬上限，必须 ≥ 0；`0` 关闭。turn 开始时从 `usage_events` 读取基线，压缩不重置；压缩、cron run、每个子 Agent 任务各自是新 conversation。未知定价时成本无法累计但 token 上限仍生效 |
 | `interrupt_behavior` | `interrupt` | 运行中收到新消息：`interrupt` 取消当前 turn，`queue` 排队 |
 | `queue_retention_days` | 30 | 启动时清理超过窗口的终态 durable queue 行；0 取默认；queued/dispatched 不受影响 |
