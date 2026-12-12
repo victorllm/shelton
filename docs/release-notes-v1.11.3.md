@@ -1,6 +1,8 @@
 # v1.11.3 发布说明：Dashboard 单页导航
 
-> 状态：待发布（2026-12-12）。零迁移，schema 保持 v6。
+> 状态：已发布（2026-12-12；tag `v1.11.3` → `ddac72e`，Release run
+> `48955661843`；GitHub Release 7 资产与 GHCR `v1.11.3`/`latest`）。零迁移，
+> schema 保持 v6。
 
 ## 修复
 
