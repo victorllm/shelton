@@ -4,6 +4,14 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- `shelton update`：查询 GitHub 最新 Release；`--yes` 下载并校验 SHA256；
+  `--restart` 停止服务、备份 profile、安装、启动并做健康检查；失败恢复旧二进制。
+- 旧二进制保存为 `<binary>.prev`，支持回滚。
+
 ## [1.11.1] - 2026-12-09
 
 v1.11.1 补丁：修复 ACP v1 客户端（包括 Paseo）收不到命令列表的问题。

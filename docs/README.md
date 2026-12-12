@@ -89,6 +89,7 @@
 | [../SECURITY.md](../SECURITY.md) | 漏洞报告、支持版本与安全范围 |
 | [limitations.md](./limitations.md) | 当前已知限制与发布门禁 |
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
+| [update.md](./update.md) | 检查、升级、回滚与 Paseo Agent 重载 |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
 | [windows.md](./windows.md) | Windows 原生限制与 WSL2 验收 |

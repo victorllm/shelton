@@ -9,7 +9,7 @@ var completionCommands = []string{
 	"version", "config", "chat", "serve", "attach", "acp", "pairing", "cron",
 	"skills", "curator", "checkpoint", "session", "attachments", "audit",
 	"approvals", "profile", "paseo", "status", "usage", "doctor", "backup",
-	"restore", "completion", "help",
+	"restore", "completion", "update", "help",
 }
 
 func runCompletionCommand(args []string, out, errOut io.Writer) int {

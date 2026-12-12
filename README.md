@@ -355,6 +355,7 @@ Webhook 需要 ≥16 字节 `WEBHOOK_SECRET` 和 `gateway.webhook.routes`，签�
 | `shelton acp --print-commands` | 输出 ACP/Paseo 可用的斜杠命令（可 `--json`） |
 | `shelton paseo setup` | 打印/校验 Paseo provider 配置；`--write` 备份后写入 |
 | `shelton completion` | 输出 bash/zsh/fish completion |
+| `shelton update` | 检查/安装 GitHub 最新 Release；`--restart` 可备份并重启服务 |
 | `shelton audit query` | 查询脱敏工具/审批审计；支持过滤、`--json` 与 JSONL 导出 |
 | `shelton backup keygen` / `--encrypt-to` | 生成 age identity，或加密 profile 备份 |
 | `shelton restore --identity` | 恢复 age 加密备份 |
@@ -461,6 +462,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.10-release-checklist.md](./docs/v1.10-release-checklist.md) | v1.10 门禁与发布结果 |
 | [docs/v1.11-release-checklist.md](./docs/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
 | [docs/v1.11.1-release-checklist.md](./docs/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
+| [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |

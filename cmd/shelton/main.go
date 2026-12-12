@@ -67,6 +67,8 @@ func main() {
 		os.Exit(runStatusCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "completion":
 		os.Exit(runCompletionCommand(os.Args[2:], os.Stdout, os.Stderr))
+	case "update":
+		os.Exit(runUpdateCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "usage":
 		os.Exit(runUsageCommand(os.Args[2:]))
 	case "doctor":
@@ -113,6 +115,7 @@ func printUsage() {
   shelton paseo doctor        Check the Paseo ACP provider and runtime
   shelton status              Show runtime, database and queue status
   shelton completion          Print bash/zsh/fish completion
+  shelton update              Check or install a newer release
   shelton usage               Aggregate token usage and estimated cost
   shelton doctor              Check config, permissions, database and disk
   shelton backup              Back up the profile (stop serve first)
