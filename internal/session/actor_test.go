@@ -90,6 +90,18 @@ func receive(t *testing.T, actor *session.Actor) session.Outcome {
 	}
 }
 
+func waitIdle(t *testing.T, actor *session.Actor) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if actor.State() == session.StateIdle {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("state = %q, want idle", actor.State())
+}
+
 func TestActorRunsSubmittedTurns(t *testing.T) {
 	runner := &fakeRunner{}
 	actor := newActor(t, runner, nil)
@@ -107,9 +119,7 @@ func TestActorRunsSubmittedTurns(t *testing.T) {
 	if got := actor.SessionID(); got != "sess-1" {
 		t.Fatalf("SessionID() = %q", got)
 	}
-	if actor.State() != session.StateIdle {
-		t.Fatalf("state = %q, want idle", actor.State())
-	}
+	waitIdle(t, actor)
 }
 
 func TestActorInterruptsRunningTurnAndQueuesMessage(t *testing.T) {
