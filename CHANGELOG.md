@@ -4,6 +4,22 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.11.3] - 2026-12-12
+
+v1.11.3 补丁：Dashboard 单页导航与固定外壳。
+
+### Changed
+
+- Dashboard 改为固定应用外壳和单页导航：顶部菜单通过 hash 路由切换页面，
+  浏览器前进/后退可用；页面本身不滚动，只有当前内容区按需滚动。
+- Overview 使用两栏概览；Sessions 改为列表/详情分栏；Chat 输入区固定、
+  仅消息区滚动；Cron 运行记录改为分栏。
+
+### Fixed
+
+- 修复 `.panel` 的 `display: flex` 覆盖 `hidden`，导致 Dashboard 所有页面
+  同时纵向堆叠的问题。
+
 ## [1.11.2] - 2026-12-12
 
 v1.11.2 补丁：新增安全的一键自更新命令。

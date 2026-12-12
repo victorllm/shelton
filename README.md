@@ -463,8 +463,10 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.11-release-checklist.md](./docs/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
 | [docs/v1.11.1-release-checklist.md](./docs/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
 | [docs/v1.11.2-release-checklist.md](./docs/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
+| [docs/v1.11.3-release-checklist.md](./docs/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
+| [docs/release-notes-v1.11.3.md](./docs/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明（待发布） |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
