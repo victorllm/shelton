@@ -786,3 +786,210 @@ details summary {
     min-width: 140px;
   }
 }
+
+/* Dashboard application shell: the page itself stays fixed; only the active
+   panel and explicitly scrollable regions move. */
+html,
+body {
+  height: 100%;
+}
+
+body {
+  min-height: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.topbar,
+.tabs {
+  flex: 0 0 auto;
+}
+
+main {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+.panel[hidden],
+[hidden] {
+  display: none !important;
+}
+
+.panel > .section-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 10px;
+  background: var(--page);
+}
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.sessions-panel,
+.chat-panel {
+  overflow: hidden;
+}
+
+.sessions-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.pane-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pane-title {
+  font-weight: 600;
+}
+
+.pane-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+}
+
+.pane-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.pane-empty strong {
+  color: var(--ink);
+}
+
+.sessions-detail-pane .card {
+  box-shadow: none;
+}
+
+.memory-grid {
+  align-items: start;
+}
+
+.cron-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  overflow: auto;
+}
+
+.cron-split > [hidden] {
+  display: none !important;
+}
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-panel > .section-head,
+.chat-panel > .filters,
+.chat-panel > .hint,
+.chat-panel > .chat-attachments,
+.chat-panel > .chat-compose {
+  flex: 0 0 auto;
+}
+
+.chat-panel .chat-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+@media (max-width: 900px) {
+  main {
+    padding: 16px 14px 24px;
+  }
+
+  .overview-grid,
+  .sessions-split,
+  .cron-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sessions-panel {
+    overflow-y: auto;
+  }
+
+  .sessions-split {
+    min-height: auto;
+  }
+
+  .pane {
+    min-height: 320px;
+  }
+
+  .pane.sessions-detail-pane {
+    min-height: 420px;
+  }
+
+  .tabs {
+    padding: 8px 14px;
+  }
+
+  .topbar {
+    padding: 10px 14px;
+  }
+}
+
+@media (max-height: 720px) {
+  main {
+    padding-top: 14px;
+    padding-bottom: 18px;
+  }
+
+  .panel {
+    gap: 10px;
+  }
+}

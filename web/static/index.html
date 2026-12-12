@@ -21,32 +21,34 @@
     </div>
   </header>
 
-  <nav class="tabs" aria-label="Dashboard sections">
-    <button type="button" class="tab" data-tab="overview">Overview</button>
-    <button type="button" class="tab" data-tab="chat">Chat</button>
-    <button type="button" class="tab" data-tab="sessions">Sessions</button>
-    <button type="button" class="tab" data-tab="memory">Memory</button>
-    <button type="button" class="tab" data-tab="skills">Skills</button>
-    <button type="button" class="tab" data-tab="cron">Cron</button>
-    <button type="button" class="tab" data-tab="usage">Usage</button>
-    <button type="button" class="tab" data-tab="logs">Logs</button>
-    <button type="button" class="tab" data-tab="config">Config</button>
-    <button type="button" class="tab" data-tab="health">Health</button>
+  <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+    <button type="button" class="tab" role="tab" id="nav-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
+    <button type="button" class="tab" role="tab" id="nav-chat" aria-controls="tab-chat" data-tab="chat">Chat</button>
+    <button type="button" class="tab" role="tab" id="nav-sessions" aria-controls="tab-sessions" data-tab="sessions">Sessions</button>
+    <button type="button" class="tab" role="tab" id="nav-memory" aria-controls="tab-memory" data-tab="memory">Memory</button>
+    <button type="button" class="tab" role="tab" id="nav-skills" aria-controls="tab-skills" data-tab="skills">Skills</button>
+    <button type="button" class="tab" role="tab" id="nav-cron" aria-controls="tab-cron" data-tab="cron">Cron</button>
+    <button type="button" class="tab" role="tab" id="nav-usage" aria-controls="tab-usage" data-tab="usage">Usage</button>
+    <button type="button" class="tab" role="tab" id="nav-logs" aria-controls="tab-logs" data-tab="logs">Logs</button>
+    <button type="button" class="tab" role="tab" id="nav-config" aria-controls="tab-config" data-tab="config">Config</button>
+    <button type="button" class="tab" role="tab" id="nav-health" aria-controls="tab-health" data-tab="health">Health</button>
   </nav>
 
   <main id="main">
     <p id="error-banner" class="banner error" role="alert" hidden></p>
 
-    <section id="tab-overview" class="panel" hidden>
+    <section id="tab-overview" class="panel" role="tabpanel" aria-labelledby="nav-overview" hidden>
       <div class="section-head">
         <h2>Overview</h2>
         <button type="button" class="button ghost" data-refresh="overview">Refresh</button>
       </div>
-      <div id="overview-health" class="stack"></div>
-      <div id="overview-usage" class="stack"></div>
+      <div class="overview-grid">
+        <div id="overview-health" class="stack"></div>
+        <div id="overview-usage" class="stack"></div>
+      </div>
     </section>
 
-    <section id="tab-chat" class="panel" hidden>
+    <section id="tab-chat" class="panel chat-panel" role="tabpanel" aria-labelledby="nav-chat" hidden>
       <div class="section-head">
         <h2>Chat</h2>
         <div class="section-actions">
@@ -87,7 +89,7 @@
       </form>
     </section>
 
-    <section id="tab-sessions" class="panel" hidden>
+    <section id="tab-sessions" class="panel sessions-panel" role="tabpanel" aria-labelledby="nav-sessions" hidden>
       <div class="section-head">
         <h2>Sessions</h2>
         <div class="section-actions">
@@ -97,19 +99,33 @@
           <button type="button" class="button ghost" data-refresh="sessions">Refresh</button>
         </div>
       </div>
-      <div id="sessions-list" class="stack"></div>
-      <div id="session-detail" class="stack" hidden></div>
+      <div class="sessions-split">
+        <section class="pane sessions-list-pane" aria-label="Session list">
+          <div class="pane-head">
+            <span class="pane-title">Recent sessions</span>
+            <span class="hint">Select a session to inspect it</span>
+          </div>
+          <div id="sessions-list" class="pane-scroll stack"></div>
+        </section>
+        <section class="pane sessions-detail-pane" aria-label="Session detail">
+          <div id="session-empty" class="pane-empty">
+            <strong>No session selected</strong>
+            <span>Pick a session from the list to view its transcript and usage.</span>
+          </div>
+          <div id="session-detail" class="pane-scroll stack" hidden></div>
+        </section>
+      </div>
     </section>
 
-    <section id="tab-memory" class="panel" hidden>
+    <section id="tab-memory" class="panel" role="tabpanel" aria-labelledby="nav-memory" hidden>
       <div class="section-head">
         <h2>Memory</h2>
         <button type="button" class="button ghost" data-refresh="memory">Refresh</button>
       </div>
-      <div id="memory-sections" class="grid two"></div>
+      <div id="memory-sections" class="grid two memory-grid"></div>
     </section>
 
-    <section id="tab-skills" class="panel" hidden>
+    <section id="tab-skills" class="panel" role="tabpanel" aria-labelledby="nav-skills" hidden>
       <div class="section-head">
         <h2>Skills</h2>
         <button type="button" class="button ghost" data-refresh="skills">Refresh</button>
@@ -117,16 +133,18 @@
       <div id="skills-list" class="stack"></div>
     </section>
 
-    <section id="tab-cron" class="panel" hidden>
+    <section id="tab-cron" class="panel" role="tabpanel" aria-labelledby="nav-cron" hidden>
       <div class="section-head">
         <h2>Cron</h2>
         <button type="button" class="button ghost" data-refresh="cron">Refresh</button>
       </div>
-      <div id="cron-list" class="stack"></div>
-      <div id="cron-runs" class="stack" hidden></div>
+      <div class="cron-split">
+        <div id="cron-list" class="stack"></div>
+        <div id="cron-runs" class="stack" hidden></div>
+      </div>
     </section>
 
-    <section id="tab-usage" class="panel" hidden>
+    <section id="tab-usage" class="panel" role="tabpanel" aria-labelledby="nav-usage" hidden>
       <div class="section-head">
         <h2>Usage</h2>
         <button type="button" class="button ghost" data-refresh="usage">Refresh</button>
@@ -141,7 +159,7 @@
       <div id="usage-summary" class="stack"></div>
     </section>
 
-    <section id="tab-logs" class="panel" hidden>
+    <section id="tab-logs" class="panel" role="tabpanel" aria-labelledby="nav-logs" hidden>
       <div class="section-head">
         <h2>Audit log</h2>
         <div class="section-actions">
@@ -155,7 +173,7 @@
       <div id="logs-list" class="stack"></div>
     </section>
 
-    <section id="tab-config" class="panel" hidden>
+    <section id="tab-config" class="panel" role="tabpanel" aria-labelledby="nav-config" hidden>
       <div class="section-head">
         <h2>Configuration</h2>
         <button type="button" class="button ghost" data-refresh="config">Refresh</button>
@@ -164,7 +182,7 @@
       <div id="config-list" class="stack"></div>
     </section>
 
-    <section id="tab-health" class="panel" hidden>
+    <section id="tab-health" class="panel" role="tabpanel" aria-labelledby="nav-health" hidden>
       <div class="section-head">
         <h2>Health</h2>
         <button type="button" class="button ghost" data-refresh="health">Refresh</button>

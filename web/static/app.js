@@ -348,6 +348,8 @@
     const sessions = await api("/local/dashboard/sessions?limit=" + limit);
     const detail = $("#session-detail");
     detail.hidden = true;
+    const empty = $("#session-empty");
+    if (empty) empty.hidden = false;
     const rows = sessions.map((session) => [
       formatDate(session.started_at),
       el("div", {},
@@ -407,6 +409,8 @@
     state.sessionID = id;
     const detail = await api("/local/dashboard/sessions/" + encodeURIComponent(id) + "?limit=300");
     const target = $("#session-detail");
+    const empty = $("#session-empty");
+    if (empty) empty.hidden = true;
     target.hidden = false;
 
     const overview = card("",
@@ -426,6 +430,8 @@
           onclick: () => {
             stopLive();
             target.hidden = true;
+            if (empty) empty.hidden = false;
+            state.sessionID = "";
           },
         })),
       el("div", { class: "meta" },
@@ -1571,14 +1577,27 @@
     }
   }
 
-  function showTab(name) {
+  function tabFromHash() {
+    const raw = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
+    return Object.prototype.hasOwnProperty.call(loaders, raw) ? raw : "overview";
+  }
+
+  function showTab(name, options = {}) {
+    if (!Object.prototype.hasOwnProperty.call(loaders, name)) name = "overview";
     state.tab = name;
     for (const button of $$(".tab")) {
-      button.setAttribute("aria-selected", String(button.dataset.tab === name));
+      const selected = button.dataset.tab === name;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
     }
     for (const panel of $$(".panel")) {
       panel.hidden = panel.id !== "tab-" + name;
     }
+    if (options.syncHash !== false) {
+      const target = "#/" + name;
+      if (location.hash !== target) history.pushState(null, "", target);
+    }
+    document.title = "Shelton Dashboard · " + name;
     loadTab(name);
   }
 
@@ -1589,6 +1608,21 @@
     for (const button of $$(".tab")) {
       button.addEventListener("click", () => showTab(button.dataset.tab));
     }
+    $(".tabs").addEventListener("keydown", (event) => {
+      const tabs = $$(".tab");
+      const current = tabs.indexOf(document.activeElement);
+      if (current < 0) return;
+      let next = current;
+      if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      tabs[next].focus();
+      showTab(tabs[next].dataset.tab);
+    });
+    window.addEventListener("hashchange", () => showTab(tabFromHash(), { syncHash: false }));
     for (const button of $$("[data-refresh]")) {
       button.addEventListener("click", () => loadTab(button.dataset.refresh));
     }
@@ -1636,7 +1670,7 @@
       });
     });
 
-    showTab("overview");
+    showTab(tabFromHash(), { syncHash: false });
     if (!state.token) {
       setStatus("Token required", "warn");
       openTokenDialog("");

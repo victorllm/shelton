@@ -176,6 +176,31 @@ func TestStaticAssetsAreEmbeddedAndHardened(t *testing.T) {
 	}
 }
 
+func TestDashboardUsesSinglePageShell(t *testing.T) {
+	dashboard := newTestDashboard(t, &fakeData{})
+	index := request(t, dashboard.StaticHandler(), http.MethodGet, "/", "", nil).Body.String()
+	for _, want := range []string{
+		`role="tablist"`, `role="tab"`, `aria-controls="tab-sessions"`,
+		`class="sessions-split"`, `id="session-empty"`, `class="overview-grid"`,
+	} {
+		if !strings.Contains(index, want) {
+			t.Errorf("dashboard shell missing %q", want)
+		}
+	}
+	css := request(t, dashboard.StaticHandler(), http.MethodGet, "/style.css", "", nil).Body.String()
+	for _, want := range []string{".panel[hidden]", "height: 100dvh", ".sessions-split", ".chat-panel .chat-log"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("dashboard CSS missing %q", want)
+		}
+	}
+	js := request(t, dashboard.StaticHandler(), http.MethodGet, "/app.js", "", nil).Body.String()
+	for _, want := range []string{"tabFromHash", "history.pushState", "hashchange", "syncHash"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("dashboard JS missing %q", want)
+		}
+	}
+}
+
 func TestChatShellUsesSafeRenderingAndLocalEndpoints(t *testing.T) {
 	dashboard := newTestDashboard(t, &fakeData{})
 
