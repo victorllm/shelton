@@ -90,8 +90,8 @@
 | [limitations.md](./limitations.md) | 当前已知限制与发布门禁 |
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
 | [update.md](./update.md) | 检查、升级、回滚与 Paseo Agent 重载 |
-| [release-notes-v1.11.2.md](./release-notes-v1.11.2.md) | v1.11.2 一键自更新说明（待发布） |
-| [v1.11.2-release-checklist.md](./v1.11.2-release-checklist.md) | v1.11.2 门禁与发布步骤（待发布） |
+| [release-notes-v1.11.2.md](./release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
+| [v1.11.2-release-checklist.md](./v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
 | [windows.md](./windows.md) | Windows 原生限制与 WSL2 验收 |
