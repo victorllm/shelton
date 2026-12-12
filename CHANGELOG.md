@@ -4,7 +4,9 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.11.2] - 2026-12-12
+
+v1.11.2 补丁：新增安全的一键自更新命令。
 
 ### Added
 
