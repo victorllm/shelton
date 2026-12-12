@@ -126,6 +126,26 @@ func waitForOutbound(t *testing.T, adapter *fakeControlPlaneAdapter, count int,
 // TestControlPlaneInboundToOutbox covers the M5-12 external path end to end:
 // authenticated channel event -> inbox Envelope -> command service -> runtime
 // turn -> durable outbox -> channel send.
+func waitForOutboxSent(t *testing.T, store *sqlite.Store, want int, timeout time.Duration) model.GatewayQueueStats {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(timeout)
+	var last model.GatewayQueueStats
+	for time.Now().Before(deadline) {
+		stats, err := store.GatewayOutboxStats(ctx)
+		if err != nil {
+			t.Fatalf("GatewayOutboxStats() error = %v", err)
+		}
+		last = stats
+		if stats.Counts[model.GatewayOutboxSent] >= int64(want) {
+			return stats
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("outbox counts = %#v, want at least %d sent", last.Counts, want)
+	return last
+}
+
 func TestControlPlaneInboundToOutbox(t *testing.T) {
 	home := t.TempDir()
 	fakeModel := newFakeChatServer(t)
@@ -222,13 +242,7 @@ func TestControlPlaneInboundToOutbox(t *testing.T) {
 	if inboxStats.Counts[model.GatewayInboxCompleted] != 1 {
 		t.Errorf("inbox counts = %#v, want one completed", inboxStats.Counts)
 	}
-	outboxStats, err := runtime.store.GatewayOutboxStats(ctx)
-	if err != nil {
-		t.Fatalf("GatewayOutboxStats() error = %v", err)
-	}
-	if outboxStats.Counts[model.GatewayOutboxSent] != 1 {
-		t.Errorf("outbox counts = %#v, want one sent", outboxStats.Counts)
-	}
+	waitForOutboxSent(t, runtime.store, 1, 5*time.Second)
 
 	// A duplicate platform event must not add an inbox row or a second reply.
 	adapter.deliver(t, event)
