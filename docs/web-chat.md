@@ -169,7 +169,9 @@ OpenAI-compatible provider 运行，并用 Chrome DevTools pipe 驱动真实 hea
 
 ## 8. 已知限制
 
-- 纯文本渲染；不渲染 Markdown、图片、附件，也不支持上传文件。
+- 支持安全的 Markdown 子集：标题、段落、粗体/斜体/删除线、行内代码、围栏代码块、列表、引用、分隔线、链接和简单表格；不改写原始消息存储。
+- 不渲染图片、原始 HTML 或外部嵌入；链接只允许同源、`http`、`https` 和 `mailto`，并以新标签打开。
+- 流式输出期间以纯文本显示，turn 完成后替换为渲染后的 Markdown。
 - 历史固定最多 100 条（`?limit=100`）；更早内容用 Sessions 页或
   `session_search` 查看。
 - 同一页面只跟随一个 session key；没有会话列表/多标签 UI。

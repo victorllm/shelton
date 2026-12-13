@@ -469,7 +469,7 @@ func TestWebChatBrowserSmoke(t *testing.T) {
 	t.Run("control plane", func(t *testing.T) {
 		home := t.TempDir()
 		workspace := t.TempDir()
-		provider := newBrowserProvider(t, true, "approval-ok")
+		provider := newBrowserProvider(t, true, "**approval-ok**")
 		writeBrowserConfig(t, home, workspace, provider.URL, true)
 
 		port := browserFreePort(t)
@@ -493,6 +493,7 @@ func TestWebChatBrowserSmoke(t *testing.T) {
     (document.querySelector("#chat-log").textContent || "").includes("approval-ok"));
   const logText = document.querySelector("#chat-log").textContent;
   const approvals = document.querySelectorAll(".chat-approval").length;
+  const markdownStrong = document.querySelectorAll(".markdown-body strong").length;
   document.querySelector("#chat-new").click();
   await waitFor("new session", () =>
     (document.querySelector("#chat-log").textContent || "").includes("No messages in this session"));
@@ -509,6 +510,7 @@ func TestWebChatBrowserSmoke(t *testing.T) {
     workspace: document.querySelector("#chat-workspace").textContent,
     logText: logText,
     approvals: approvals,
+    markdownStrong: markdownStrong,
     afterNew: afterNew,
     afterStop: document.querySelector("#chat-log").textContent,
     tokenSaved: sessionStorage.getItem("shelton.token") === TOKEN,
@@ -516,13 +518,14 @@ func TestWebChatBrowserSmoke(t *testing.T) {
 `
 		value := chrome.evaluate(browserExpression(script, token))
 		var report struct {
-			Mode       string `json:"mode"`
-			Workspace  string `json:"workspace"`
-			LogText    string `json:"logText"`
-			Approvals  int    `json:"approvals"`
-			AfterNew   string `json:"afterNew"`
-			AfterStop  string `json:"afterStop"`
-			TokenSaved bool   `json:"tokenSaved"`
+			Mode           string `json:"mode"`
+			Workspace      string `json:"workspace"`
+			LogText        string `json:"logText"`
+			Approvals      int    `json:"approvals"`
+			MarkdownStrong int    `json:"markdownStrong"`
+			AfterNew       string `json:"afterNew"`
+			AfterStop      string `json:"afterStop"`
+			TokenSaved     bool   `json:"tokenSaved"`
 		}
 		if err := json.Unmarshal(value, &report); err != nil {
 			t.Fatalf("decode page report %s: %v", value, err)
@@ -538,6 +541,9 @@ func TestWebChatBrowserSmoke(t *testing.T) {
 		}
 		if report.Approvals != 1 {
 			t.Errorf("approval cards = %d, want 1", report.Approvals)
+		}
+		if report.MarkdownStrong == 0 {
+			t.Error("assistant Markdown was not rendered as a strong element")
 		}
 		if !strings.Contains(report.AfterNew, "No messages") {
 			t.Errorf("new session did not clear the transcript: %q", report.AfterNew)

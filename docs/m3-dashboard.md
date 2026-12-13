@@ -35,6 +35,8 @@ cat "${SHELTON_HOME:-$HOME/.shelton}/run/api.token"
 
 会话详情固定最多返回最新 500 条消息（页面默认 300 条）；超出时标记 `truncated`。工具调用消息只显示工具名摘要，不渲染原始参数。消息、技能描述、cron 输出与错误都会再经过凭据脱敏和有界截断。
 
+用户与 assistant 消息使用安全的 Markdown 子集渲染（标题、列表、代码块、引用、链接、表格等），全部通过 DOM 文本节点构建，不使用 `innerHTML`；原始 HTML、图片和外部嵌入不渲染。窗口内的流式输出在 turn 完成后转换为 Markdown。
+
 ## 导航与布局
 
 Dashboard 是固定应用外壳，不是把所有页面纵向堆在一个长文档里：

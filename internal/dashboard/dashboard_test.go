@@ -194,7 +194,7 @@ func TestDashboardUsesSinglePageShell(t *testing.T) {
 		}
 	}
 	js := request(t, dashboard.StaticHandler(), http.MethodGet, "/app.js", "", nil).Body.String()
-	for _, want := range []string{"tabFromHash", "history.pushState", "hashchange", "syncHash"} {
+	for _, want := range []string{"tabFromHash", "history.pushState", "hashchange", "syncHash", "markdownBody", "markdownBlocks"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("dashboard JS missing %q", want)
 		}

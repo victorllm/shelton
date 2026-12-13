@@ -66,6 +66,222 @@
     return el("p", { class: "empty", text: message });
   }
 
+  function safeLink(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+      const parsed = new URL(raw, location.origin);
+      if (parsed.origin === location.origin) return parsed.pathname + parsed.search + parsed.hash;
+      if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+        return raw;
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
+  function inlineMarkdown(text) {
+    const fragment = document.createDocumentFragment();
+    let plain = "";
+    const flush = () => {
+      if (!plain) return;
+      fragment.append(document.createTextNode(plain));
+      plain = "";
+    };
+    const append = (node) => {
+      flush();
+      fragment.append(node);
+    };
+    const source = String(text || "");
+    for (let i = 0; i < source.length;) {
+      if (source[i] === "\\" && i + 1 < source.length) {
+        plain += source[i + 1];
+        i += 2;
+        continue;
+      }
+      if (source[i] === "`") {
+        const close = source.indexOf("`", i + 1);
+        if (close > i) {
+          append(el("code", { text: source.slice(i + 1, close) }));
+          i = close + 1;
+          continue;
+        }
+      }
+      if (source.startsWith("![", i)) {
+        const labelEnd = source.indexOf("](", i + 2);
+        const urlEnd = labelEnd >= 0 ? source.indexOf(")", labelEnd + 2) : -1;
+        if (labelEnd > i && urlEnd > labelEnd) {
+          plain += source.slice(i + 2, labelEnd);
+          i = urlEnd + 1;
+          continue;
+        }
+      }
+      if (source[i] === "[" && !source.startsWith("[^", i)) {
+        const labelEnd = source.indexOf("](", i + 1);
+        const urlEnd = labelEnd >= 0 ? source.indexOf(")", labelEnd + 2) : -1;
+        if (labelEnd > i && urlEnd > labelEnd) {
+          const href = safeLink(source.slice(labelEnd + 2, urlEnd));
+          const label = source.slice(i + 1, labelEnd);
+          if (href) {
+            const link = el("a", { href, target: "_blank", rel: "noopener noreferrer" },
+              inlineMarkdown(label));
+            append(link);
+            i = urlEnd + 1;
+            continue;
+          }
+        }
+      }
+      const strong = source.startsWith("**", i) || source.startsWith("__", i);
+      if (strong) {
+        const marker = source.slice(i, i + 2);
+        const close = source.indexOf(marker, i + 2);
+        if (close > i + 2) {
+          append(el("strong", {}, inlineMarkdown(source.slice(i + 2, close))));
+          i = close + 2;
+          continue;
+        }
+      }
+      if (source.startsWith("~~", i)) {
+        const close = source.indexOf("~~", i + 2);
+        if (close > i + 2) {
+          append(el("del", {}, inlineMarkdown(source.slice(i + 2, close))));
+          i = close + 2;
+          continue;
+        }
+      }
+      if (source[i] === "*" || source[i] === "_") {
+        const marker = source[i];
+        const close = source.indexOf(marker, i + 1);
+        if (close > i + 1 && source[i + 1] !== " " && source[close - 1] !== " ") {
+          append(el("em", {}, inlineMarkdown(source.slice(i + 1, close))));
+          i = close + 1;
+          continue;
+        }
+      }
+      plain += source[i];
+      i += 1;
+    }
+    flush();
+    return fragment;
+  }
+
+  function isBlockStart(line) {
+    return /^\s*(```|#{1,6}\s|>\s?|[-*+]\s+|\d+[.)]\s+)/.test(line) ||
+      /^\s*([-*_])\1\1+\s*$/.test(line);
+  }
+
+  function markdownBlocks(text) {
+    const fragment = document.createDocumentFragment();
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+      const fence = line.match(/^\s*```([A-Za-z0-9_.+-]*)\s*$/);
+      if (fence) {
+        const body = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+          body.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        const code = el("code", { text: body.join("\n") });
+        if (fence[1]) code.className = "language-" + fence[1];
+        fragment.append(el("pre", {}, code));
+        continue;
+      }
+      const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+      if (heading) {
+        const level = Math.min(6, heading[1].length);
+        fragment.append(el("h" + level, {}, inlineMarkdown(heading[2])));
+        i += 1;
+        continue;
+      }
+      if (/^\s*([-*_])\1\1+\s*$/.test(line)) {
+        fragment.append(el("hr"));
+        i += 1;
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        const quoted = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          quoted.push(lines[i].replace(/^\s*>\s?/, ""));
+          i += 1;
+        }
+        fragment.append(el("blockquote", {}, markdownBlocks(quoted.join("\n"))));
+        continue;
+      }
+      const list = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+      if (list) {
+        const ordered = /^\d/.test(list[1]);
+        const listNode = el(ordered ? "ol" : "ul");
+        while (i < lines.length) {
+          const item = lines[i].match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+          if (!item || /^\d/.test(item[1]) !== ordered) break;
+          const li = el("li");
+          const task = item[2].match(/^\[([ xX])\]\s+(.*)$/);
+          if (task) {
+            li.append(el("input", { type: "checkbox", disabled: true }));
+            if (task[1].toLowerCase() === "x") li.firstChild.checked = true;
+            li.append(inlineMarkdown(task[2]));
+          } else {
+            li.append(inlineMarkdown(item[2]));
+          }
+          listNode.append(li);
+          i += 1;
+        }
+        fragment.append(listNode);
+        continue;
+      }
+      if (line.includes("|") && i + 1 < lines.length &&
+          /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+        const cells = (row) => row.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((cell) => cell.trim());
+        const table = el("table");
+        const headRow = el("tr");
+        for (const cell of cells(line)) headRow.append(el("th", {}, inlineMarkdown(cell)));
+        table.append(el("thead", {}, headRow));
+        const body = el("tbody");
+        i += 2;
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+          const row = el("tr");
+          for (const cell of cells(lines[i])) row.append(el("td", {}, inlineMarkdown(cell)));
+          body.append(row);
+          i += 1;
+        }
+        table.append(body);
+        fragment.append(table);
+        continue;
+      }
+      const paragraph = [];
+      while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
+        paragraph.push(lines[i].trim());
+        i += 1;
+      }
+      if (paragraph.length === 0) {
+        paragraph.push(lines[i].trim());
+        i += 1;
+      }
+      const p = el("p");
+      paragraph.forEach((part, index) => {
+        if (index) p.append(el("br"));
+        p.append(inlineMarkdown(part));
+      });
+      fragment.append(p);
+    }
+    return fragment;
+  }
+
+  function markdownBody(text, extraClass = "") {
+    const body = el("div", { class: "message-text markdown-body" + (extraClass ? " " + extraClass : "") });
+    body.append(markdownBlocks(text));
+    return body;
+  }
+
   function formatTime(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -390,8 +606,11 @@
       message.tool_name ? el("span", { class: "mono", text: message.tool_name }) : null,
       message.has_tool_calls ? el("span", { text: "tool calls" }) : null,
       el("span", { text: formatTime(message.created_at) }));
-    return el("article", { class: "message role-" + role }, head,
-      el("pre", { class: "message-text", text: message.text || "" }));
+    const text = message.text || "";
+    const body = role === "user" || role === "assistant"
+      ? markdownBody(text)
+      : el("pre", { class: "message-text", text });
+    return el("article", { class: "message role-" + role }, head, body);
   }
 
   function renderMessages(messages) {
@@ -1052,6 +1271,13 @@
     record.status.textContent = data.decision ? "Resolved: " + data.decision : "Resolved.";
   }
 
+  function chatRenderTurnMarkdown(turn) {
+    if (!turn || !turn.body || turn.body.classList.contains("markdown-body")) return;
+    const body = markdownBody(turn.body.textContent || "", "chat-text");
+    turn.article.replaceChild(body, turn.body);
+    turn.body = body;
+  }
+
   function chatFinishTurn(event, generation) {
     const status = event.status || "completed";
     if (chatState.turn) {
@@ -1059,6 +1285,7 @@
       if (!chatState.turn.body.textContent && status === "canceled") {
         chatState.turn.body.textContent = "[canceled before a reply]";
       }
+      chatRenderTurnMarkdown(chatState.turn);
       chatState.turn.finished = true;
     }
     chatState.streaming = false;
@@ -1071,6 +1298,7 @@
     chatShowError(message);
     if (chatState.turn) {
       chatState.turn.status.textContent = "Error";
+      chatRenderTurnMarkdown(chatState.turn);
       chatState.turn.finished = true;
     }
     chatState.streaming = false;

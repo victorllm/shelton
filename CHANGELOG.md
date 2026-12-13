@@ -4,6 +4,14 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- Dashboard 的用户与 assistant 消息支持安全 Markdown 子集渲染：标题、列表、
+  代码块、引用、链接、删除线和简单表格；不渲染原始 HTML、图片或外部嵌入。
+- 流式输出在 turn 完成后转换为 Markdown，历史 transcript 与 Chat 共用同一渲染器。
+
 ## [1.11.3] - 2026-12-12
 
 v1.11.3 补丁：Dashboard 单页导航与固定外壳。
