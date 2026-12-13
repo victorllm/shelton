@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"shelton/internal/app"
+	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
 
@@ -22,6 +23,10 @@ const sessionUsage = `Usage:
   shelton session show <session-id|session-key> [flags]
   shelton session delete (<session-id|key> | --session <id|key> | --conversation <id>) [--yes] [--dry-run] [flags]
   shelton session delete <session-id|key> --online [--dry-run] [--yes] [flags]
+  shelton session resume <session-id|key> --key <session-key> [--switch] [flags]
+  shelton session fork <session-id|key> --key <new-key> [--title T] [--before msg-id] [flags]
+  shelton session archive <session-id|key> --yes [flags]
+  shelton session unarchive <session-id|key> [flags]
   shelton session queue list <session-key> [flags]
   shelton session queue clear <session-key> --yes [flags]
   shelton session export <session-id|key> --out DIR [--force] [flags]
@@ -35,6 +40,7 @@ while serve is running.
 List/show flags:
   --limit N        sessions to list (default 20, max 200)
   --source NAME    only sessions from one source
+  --include-archived  include archived conversations
   --json           print the complete result as JSON
 
 Search flags:
@@ -100,6 +106,14 @@ func runSession(args []string, out, errOut io.Writer) int {
 		return runSessionShow(args[1:], out, errOut)
 	case "delete":
 		return runSessionDelete(args[1:], out, errOut)
+	case "resume":
+		return runSessionResume(args[1:], out, errOut)
+	case "fork":
+		return runSessionFork(args[1:], out, errOut)
+	case "archive":
+		return runSessionArchive(args[1:], out, errOut)
+	case "unarchive":
+		return runSessionUnarchive(args[1:], out, errOut)
 	case "queue":
 		return runSessionQueue(args[1:], out, errOut)
 	default:
@@ -107,6 +121,177 @@ func runSession(args []string, out, errOut io.Writer) int {
 		fmt.Fprint(errOut, sessionUsage)
 		return 2
 	}
+}
+
+func lifecycleFlags(name string, errOut io.Writer) (*flag.FlagSet, *string, *string, *string, *string, *string, *string, *string, *bool) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() { fmt.Fprint(errOut, sessionUsage) }
+	home := fs.String("home", "", "Shelton home directory")
+	profile := fs.String("profile", "", "Profile name")
+	configFile := fs.String("config", "", "Explicit config.yaml path")
+	socket := fs.String("socket", "", "Unix socket path")
+	serverURL := fs.String("server", "", "TCP endpoint")
+	token := fs.String("token", "", "TCP bearer token")
+	tokenFile := fs.String("token-file", "", "TCP token file")
+	asJSON := fs.Bool("json", false, "print JSON")
+	return fs, home, profile, configFile, socket, serverURL, token, tokenFile, asJSON
+}
+
+func lifecycleClient(home, profile, configFile, socket, serverURL, token, tokenFile string) (*localapi.Client, error) {
+	client, _, err := app.OpenLocalClient(app.LocalClientOptions{
+		Home: home, Profile: profile, ConfigFile: configFile,
+		Socket: socket, ServerURL: serverURL, Token: token, TokenFile: tokenFile,
+	})
+	return client, err
+}
+
+func runSessionResume(args []string, out, errOut io.Writer) int {
+	fs, home, profile, configFile, socket, serverURL, token, tokenFile, asJSON := lifecycleFlags("session resume", errOut)
+	key := fs.String("key", "", "session key to bind")
+	switchKey := fs.Bool("switch", false, "switch a key bound to another conversation")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) != 1 || strings.TrimSpace(*key) == "" {
+		fmt.Fprintln(errOut, "usage: shelton session resume <session-id|key> --key <session-key> [--switch]")
+		return 2
+	}
+	client, err := lifecycleClient(*home, *profile, *configFile, *socket, *serverURL, *token, *tokenFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := client.ResumeSession(ctx, operands[0], localapi.SessionResumeRequest{Key: *key, Switch: *switchKey})
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	return printLifecycle(out, errOut, result, *asJSON, "resumed")
+}
+
+func runSessionFork(args []string, out, errOut io.Writer) int {
+	fs, home, profile, configFile, socket, serverURL, token, tokenFile, asJSON := lifecycleFlags("session fork", errOut)
+	key := fs.String("key", "", "new session key")
+	title := fs.String("title", "", "conversation title")
+	before := fs.String("before", "", "boundary message id")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) != 1 || strings.TrimSpace(*key) == "" {
+		fmt.Fprintln(errOut, "usage: shelton session fork <session-id|key> --key <new-key> [--title T] [--before msg-id]")
+		return 2
+	}
+	client, err := lifecycleClient(*home, *profile, *configFile, *socket, *serverURL, *token, *tokenFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := client.ForkSession(ctx, operands[0], localapi.SessionForkRequest{Key: *key, Title: *title, BeforeMessageID: *before})
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	return printLifecycle(out, errOut, result, *asJSON, "forked")
+}
+
+func runSessionArchive(args []string, out, errOut io.Writer) int {
+	fs, home, profile, configFile, socket, serverURL, token, tokenFile, asJSON := lifecycleFlags("session archive", errOut)
+	yes := fs.Bool("yes", false, "confirm archive")
+	reason := fs.String("reason", "", "archive reason")
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) != 1 || !*yes {
+		fmt.Fprintln(errOut, "usage: shelton session archive <session-id|key> --yes [--reason TEXT]")
+		return 2
+	}
+	client, err := lifecycleClient(*home, *profile, *configFile, *socket, *serverURL, *token, *tokenFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := client.ArchiveSession(ctx, operands[0], localapi.SessionArchiveRequest{Reason: *reason})
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	return printLifecycle(out, errOut, result, *asJSON, "archived")
+}
+
+func runSessionUnarchive(args []string, out, errOut io.Writer) int {
+	fs, home, profile, configFile, socket, serverURL, token, tokenFile, asJSON := lifecycleFlags("session unarchive", errOut)
+	flags, operands := splitSessionArgs(args)
+	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(operands) != 1 {
+		fmt.Fprintln(errOut, "usage: shelton session unarchive <session-id|key>")
+		return 2
+	}
+	client, err := lifecycleClient(*home, *profile, *configFile, *socket, *serverURL, *token, *tokenFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := client.UnarchiveSession(ctx, operands[0])
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	return printLifecycle(out, errOut, result, *asJSON, "unarchived")
+}
+
+func printLifecycle(out, errOut io.Writer, result localapi.SessionLifecycleResult, asJSON bool, action string) int {
+	if asJSON {
+		encoded, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(out, string(encoded))
+		return 0
+	}
+	switch action {
+	case "resumed":
+		fmt.Fprintf(out, "resumed conversation=%s session=%s key=%s followed_compression=%t\n",
+			result.ConversationID, result.SessionID, result.SessionKey, result.FollowedCompression)
+	case "forked":
+		fmt.Fprintf(out, "forked conversation=%s session=%s key=%s messages=%d\n",
+			result.ConversationID, result.SessionID, result.SessionKey, result.MessageCount)
+	case "archived":
+		fmt.Fprintf(out, "archived conversation=%s\n", result.ConversationID)
+	default:
+		fmt.Fprintf(out, "%s session=%s key=%s\n", action, result.SessionID, result.SessionKey)
+	}
+	return 0
 }
 
 func runSessionSearch(args []string, out, errOut io.Writer) int {
@@ -212,6 +397,7 @@ func runSessionList(args []string, out, errOut io.Writer) int {
 	configFile := fs.String("config", "", "Explicit config.yaml path")
 	limit := fs.Int("limit", 20, "number of sessions")
 	source := fs.String("source", "", "session source filter")
+	includeArchived := fs.Bool("include-archived", false, "include archived conversations")
 	asJSON := fs.Bool("json", false, "print JSON")
 
 	flags, operands := splitSessionArgs(args)
@@ -239,7 +425,7 @@ func runSessionList(args []string, out, errOut io.Writer) int {
 		Profile:    *profile,
 		ConfigFile: *configFile,
 		Version:    version,
-	}, model.SessionListQuery{Limit: *limit, Source: sourceFilter})
+	}, model.SessionListQuery{Limit: *limit, Source: sourceFilter, IncludeArchived: *includeArchived})
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)
 		return 1
