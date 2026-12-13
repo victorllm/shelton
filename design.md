@@ -5284,6 +5284,377 @@ P2：
 
 ---
 
+
+## 38. 架构变更提案：会话恢复、分支与归档（M17）
+
+> 状态：2026-12-13 经用户确认，进入设计冻结（M17-00）。本阶段不写代码、
+> 不新增迁移；下一阶段从 schema v6 → v7 开始。目标是保留 Shelton 的
+> session-key + 多入口 + Actor 串行模型，补齐 Codex 风格的
+> Resume / Fork / Archive 语义，不引入 rollout 文件或事件溯源存储。
+
+### 38.1 目标与非目标
+
+目标：
+
+- 用户可以从 Dashboard、CLI、attach、ACP 继续过去的对话；
+- 同一任务可以用同一 session key 在多个入口共享；
+- 同一 session 同一时刻只有一个 running turn；
+- 可以从历史 conversation 派生独立分支；
+- 可以隐藏历史 conversation 而不删除；
+- 旧 session segment 保持不可变，避免原地改写历史。
+
+非目标：
+
+- 不引入 Codex 的 per-session rollout JSONL；
+- 不引入 append-only SessionEvent 存储；
+- 不把 messages 改为事件投影；
+- 不改变压缩产生新 segment 的现有模型；
+- 不做多租户/RBAC；
+- 不做跨机器单会话文件复制。
+
+### 38.2 领域模型
+
+```text
+conversation
+  ├─ session segment A
+  ├─ session segment B（压缩）
+  └─ session segment C（resume 续写）
+
+session key
+  └─ session_bindings → conversation + active segment
+```
+
+新增语义：
+
+| 动作 | 对象 | 结果 |
+|---|---|---|
+| Resume | conversation | 绑定 key 到 active segment，或创建续写 segment |
+| Fork | conversation + boundary | 新 conversation，复制历史 |
+| Archive | conversation | 隐藏，不删除 |
+| Unarchive | conversation | 恢复可见 |
+| Continue | compressed segment | 跟随 active child |
+
+旧 session segment 不可变；Resume 不重新打开旧 segment，而是：
+
+- 有 active segment：直接绑定；
+- interrupted：Reactivate；
+- ended：在同一 conversation 下创建新的 active 续写 segment；
+- compressed：跟随 active child。
+
+### 38.3 Resume
+
+API 输入：
+
+```text
+session id 或 conversation id
+target session key
+switch（是否允许从其他 conversation 切换 key）
+```
+
+规则：
+
+- key 未绑定：绑定目标 conversation；
+- key 已绑定目标 conversation：切到 active segment；
+- key 绑定其他 conversation：
+  - `switch=false` → `SESSION_KEY_CONFLICT`；
+  - `switch=true` → 结束旧段（`end_reason=resumed_other`）后绑定；
+- 当前 key 有 running turn、排队消息、pending approval 或未完成子 Agent：
+  默认拒绝；不静默取消；
+- archived conversation 默认拒绝，要求先 unarchive；
+- 返回 `followed_compression` 和实际 active session id；
+- 审计 `session.resumed`，不记录正文。
+
+### 38.4 Fork
+
+Fork 从源 conversation 的已完成 turn 边界复制历史，创建新 conversation。
+
+规则：
+
+- 默认边界为最后一个完整 turn；
+- 禁止在 running turn、未完成 tool call、无对应 tool result 的 assistant
+  tool-call 处切分；
+- 复制 messages（role/content/tool_calls/tool_call_id/reasoning/extras），
+  重新分配 seq 与 session id；
+- 复制 workspace metadata；
+- 不复制 usage、approvals、tool audit、排队消息、gateway binding；
+- 新 conversation 记录 `parent_conversation_id` 和
+  `metadata.forked_from_session_id`/`forked_from_message_id`；
+- 新 session `source=fork`，`parent_session_id` 指向源最后 segment；
+- 新 key 必须不同，或显式 `replace_key=true`；
+- 审计 `session.forked`。
+
+### 38.5 Archive / Unarchive
+
+Archive 以 conversation 为单位：
+
+- 要求无 running turn、无排队消息、无 pending approval；
+- 不删除 messages/FTS/usage/audit；
+- 默认从 Sessions/list/recent 隐藏；
+- Chat 解析 archived key 返回 `CONVERSATION_ARCHIVED`；
+- `include_archived=true` 可查询；
+- Unarchive 恢复可见，但不自动 Resume；
+- Delete 保持现有永久级联删除语义，与 Archive 分离。
+
+### 38.6 Turn-level ownership
+
+保留 Actor，不采用 Codex 的 thread-level owner。
+
+```text
+多个入口可以连接同一 session key
+同一时刻只有一个 running turn
+turn 结束后任何授权入口都可以继续
+```
+
+约定：
+
+- idle 时任何入口可 Submit；
+- running 时按消息策略：interrupt、queue 或 reject；
+- `/stop`、`/approve` 任意授权入口可执行；
+- approval 结果广播给所有订阅者，重复决定返回已处理；
+- 事件可携带 `turn_id`、`entry_kind`、`client_id` 供展示；
+- 不阻止客户端连接，只串行化 turn。
+
+### 38.7 数据模型（schema v7）
+
+conversations 新增：
+
+```text
+archived_at
+archive_reason
+forked_from_conversation_id
+```
+
+sessions 复用：
+
+```text
+parent_session_id
+status
+end_reason
+source
+metadata
+```
+
+Resume 续写段：
+
+```text
+source = resume
+parent_session_id = 上一段 session id
+status = active
+```
+
+Fork 新 conversation 使用新 conversation/session id；旧数据不改。
+
+新增索引：
+
+```text
+conversations(archived_at)
+sessions(conversation_id, status)
+sessions(parent_session_id)
+```
+
+迁移前自动备份；v7 不兼容旧二进制，回滚需恢复 v6 备份。
+
+### 38.8 Local API
+
+新增：
+
+```text
+POST /local/sessions/{id}/resume
+POST /local/sessions/{id}/fork
+POST /local/sessions/{id}/archive
+POST /local/sessions/{id}/unarchive
+GET  /local/sessions?include_archived=true
+GET  /local/sessions/{id}/lineage
+```
+
+请求示例：
+
+```json
+{"key":"web:local:default","switch":true}
+```
+
+```json
+{"key":"web:local:fork-1","before_message_id":"msg-...","title":"分支"}
+```
+
+错误码：
+
+```text
+CONVERSATION_ARCHIVED
+SESSION_KEY_CONFLICT
+SESSION_RUNNING
+SESSION_QUEUE_NOT_EMPTY
+SESSION_APPROVAL_PENDING
+FORK_INVALID_BOUNDARY
+FORK_MID_TURN
+```
+
+所有写操作要求 Bearer 认证；Dashboard 写操作还要求现有 CSRF 头、同源
+校验与 `confirm`。
+
+### 38.9 Runtime
+
+新增：
+
+```text
+ResumeSession
+ForkConversation
+ArchiveConversation
+UnarchiveConversation
+```
+
+Runtime 负责：
+
+- 解析 session/conversation；
+- 校验 archived/running/queue/approval；
+- 找 active segment 或创建续写 segment；
+- 结束旧 key 绑定（switch）；
+- 更新 binding；
+- 复用/重建 Actor；
+- 清理旧审批与队列；
+- 审计；
+- 与 `createMu`/lifecycle 锁协调。
+
+同一 profile 仍只允许一个 Runtime；同一 conversation 不允许两个 active
+segment；同一 key 的 turn 仍由 Actor 串行。
+
+### 38.10 CLI
+
+新增：
+
+```bash
+shelton session resume <id> --key <key> [--switch]
+shelton session fork <id> --key <new-key> [--before <message-id>] [--title ...]
+shelton session archive <id>
+shelton session unarchive <id>
+shelton session list --include-archived
+```
+
+P1：
+
+```bash
+shelton chat --resume <id>
+shelton attach --resume <id>
+shelton chat --continue
+shelton chat --last
+```
+
+离线 Resume 需停 serve 并持有 profile 锁；在线 Resume 走 Local API。
+
+### 38.11 Dashboard
+
+Sessions 详情增加：
+
+```text
+Resume in Chat
+Fork
+Archive
+Unarchive
+```
+
+行为：
+
+- Resume 切换 Chat key 并打开目标 active segment；
+- Fork 要求新 key/标题，创建后打开新会话；
+- Archive 确认后隐藏；
+- archived filter；
+- Recent 排除 archived；
+- Chat header 显示 conversation/session/key；
+- 移动端操作放入详情操作区；
+- 所有写请求沿用现有 CSRF 与审计。
+
+### 38.12 ACP / Gateway
+
+P0：
+
+- 保持现有 ACP `acp_<32hex>`/`acp:local:<hex>` 行为；
+- ACP session/load 不回归；
+- ACP 会话仍可通过 `attach --session acp:local:<hex>` 继续。
+
+P1：
+
+- 评估 `shelton acp --session-key <key>` 或 ACP 扩展，使 Paseo 可加载任意
+  Shelton session；
+- 必须校验 workspace、单 writer、有界历史重放；
+- gateway `/resume` 需要 principal/scope 校验；
+- cron/subagent 默认不可 Resume/Fork；
+- archived conversation 不参与新 gateway binding。
+
+### 38.13 安全与审计
+
+- Fork 复制敏感历史，认证边界与原 conversation 相同；
+- 不复制 pending approval/queued message；
+- Archive 不等于 Delete；
+- 审计 `session.resumed`/`session.forked`/`session.archived`/
+  `session.unarchived`，只含 ID/来源/结果，不含正文；
+- 多入口共享时 UI 明示 Stop/Approve 会影响所有连接；
+- 不在日志、错误或 URL 中输出 token、session key 正文或消息内容。
+
+### 38.14 测试与验收
+
+Store：
+
+- v6→v7 迁移与备份；
+- archive 过滤/unarchive；
+- resume active/interrupted/ended/compressed；
+- fork 复制 messages/FTS/counts，不复制 usage/approvals/queue；
+- key 冲突/切换；
+- 事务回滚、并发、race。
+
+Runtime/API：
+
+- 同 key 多入口；
+- running/queued/approval 时 resume 拒绝；
+- switch 结束旧段；
+- approval 竞争；
+- archived key 拒绝；
+- CSRF/认证/错误码。
+
+Dashboard/CLI/ACP：
+
+- Resume/Fork/Archive/Unarchive；
+- archived filter；
+- 移动端；
+- ACP 现有 load 不回归；
+- 浏览器 smoke。
+
+验收：
+
+- 旧 conversation 可继续且旧 segment 不变；
+- Fork 后原 conversation 字节不变，新 conversation 独立；
+- Archive 默认隐藏、可恢复、不可直接 Chat；
+- 压缩段 Resume 跟随 active child；
+- 同 session 不出现两个 active segment；
+- `make check`、全量 `-race`、m17-gate、浏览器 smoke 通过。
+
+### 38.15 分阶段任务
+
+```text
+M17-00 设计冻结
+M17-01 schema v7 + Store Resume/Fork/Archive
+M17-02 Runtime + Local API + turn ownership
+M17-03 CLI
+M17-04 Dashboard
+M17-05 ACP/Gateway 适配
+M17-06 集成门禁与发布
+```
+
+### 38.16 关键决策
+
+| 问题 | 决策 |
+|---|---|
+| Resume ended session | 创建续写 segment，不重开旧段 |
+| Resume 压缩段 | 跟随 active child |
+| Fork 边界 | 最后一个完整 turn |
+| Archive 范围 | conversation 级 |
+| archived 能否 Chat | 默认拒绝 |
+| key 切换 | 显式 `switch=true`，结束旧段 |
+| 多入口 writer | turn-level，不是 thread-level |
+| 存储 | 保留 SQLite messages，不引入 rollout |
+| ACP 跨入口 | P1 评估，不阻塞 P0 |
+
+---
+
 ## 附录 A：配置示例
 
 ```yaml
