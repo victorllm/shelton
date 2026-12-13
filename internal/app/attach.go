@@ -221,6 +221,19 @@ func resumeAttachError(identifier string, err error) error {
 }
 
 func attachClient(options AttachOptions, res *config.Result) (*localapi.Client, string, error) {
+	if strings.TrimSpace(options.ServerURL) == "" && strings.TrimSpace(options.Socket) == "" {
+		network, address, found, err := readGatewayEndpoint(res.Paths)
+		if err != nil {
+			return nil, "", model.WrapError(model.CodeUnavailable, "app.attach.discovery", err)
+		}
+		if found {
+			if network == "tcp" {
+				options.ServerURL = "tcp://" + address
+			} else {
+				options.Socket = address
+			}
+		}
+	}
 	if strings.TrimSpace(options.ServerURL) != "" {
 		token := strings.TrimSpace(options.Token)
 		if token == "" {

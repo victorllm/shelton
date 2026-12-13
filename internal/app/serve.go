@@ -198,6 +198,10 @@ func Serve(parent context.Context, options ServeOptions) error {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
+	if err := writeGatewayEndpoint(runtime.Paths(), endpoint); err != nil {
+		return err
+	}
+	defer removeGatewayEndpoint(runtime.Paths())
 
 	dash, err := dashboard.New(dashboard.Options{Data: runtime, Logger: runtime.Logger()})
 	if err != nil {

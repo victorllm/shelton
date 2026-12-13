@@ -90,6 +90,12 @@ func (p Paths) RunDir() string { return filepath.Join(p.HomeDir, "run") }
 // SocketFile returns the local runtime Unix socket path.
 func (p Paths) SocketFile() string { return filepath.Join(p.RunDir(), "shelton.sock") }
 
+// GatewayEndpointFile returns the discovery file describing the active
+// listener. It contains only the endpoint, never credentials.
+func (p Paths) GatewayEndpointFile() string {
+	return filepath.Join(p.RunDir(), "gateway.endpoint")
+}
+
 // LockFile returns the profile runtime lock path.
 func (p Paths) LockFile() string { return filepath.Join(p.RunDir(), "runtime.lock") }
 

@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.12.1] - 2026-12-13
+
+v1.12.1 补丁：Gateway Discovery。
+
+### Added
+
+- `serve` 写入 `<profile>/run/gateway.endpoint`（`0600`），内容为实际
+  `unix:/absolute/path` 或 `tcp://127.0.0.1:PORT`。
+- `attach`/ACP 在未显式指定 endpoint 时读取 discovery 文件；优先级为
+  显式参数 > discovery > 默认 Unix socket。
+- TCP discovery 继续使用 `<profile>/run/api.token`。
+
+### Security
+
+- 原子写入、正常退出删除；拒绝符号链接，文件必须是普通文件且权限 `0600`。
+- Unix endpoint 必须绝对路径；TCP endpoint 必须是 loopback。
+- discovery 文件不包含 token、profile、版本或能力信息。
+
+### Limits
+
+- 一个 serve 仍只监听一种传输，不支持 Unix + TCP 同时监听。
+- 自定义 `--token-file` 的 TCP 服务仍需显式传 token；discovery 只记录 endpoint。
+
 ## [1.12.0] - 2026-12-13
 
 v1.12 会话恢复、分支与归档（M17）。

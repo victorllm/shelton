@@ -41,6 +41,7 @@ shelton serve [flags]
 默认行为：
 
 - 创建 `<profile>/run/`（`0700`），Unix socket 权限 `0600`；启动前只清理**已死**的同路径 socket，拒绝覆盖仍在监听的实例。
+- 监听建立后原子写入 `<profile>/run/gateway.endpoint`（`0600`），内容只有一行 `unix:/absolute/path` 或 `tcp://127.0.0.1:PORT`；正常退出删除，崩溃残留由下一次启动覆盖。该文件不包含 token、profile、版本或能力信息。
 - TCP 仅接受 `127.0.0.1`、`::1` 和 `localhost`；启动时生成 32 字节随机 token，以 `0600` 写入 token 文件，不打印到 stdout/stderr/日志。
 - `SIGINT`/`SIGTERM` 触发优雅退出：停止 HTTP 服务、关闭 SSE、取消活动 turn、关闭 SQLite、释放 profile 锁。
 - 同名 profile 的第二个 `serve` 会因运行时锁失败退出。
@@ -60,6 +61,8 @@ shelton attach [flags]
 | `--resume ID` | 按 session id 恢复；经 serve 的只读 resolve 端点解析 key，与 `--session` 互斥 |
 | `--socket PATH` | Unix socket 路径覆盖 |
 | `--server URL` | TCP 本地 API 基址；与 `--socket` 互斥 |
+
+未显式传 `--server`/`--socket` 时，attach 和 ACP 优先读取 `<profile>/run/gateway.endpoint`；文件不存在才回退默认 Unix socket。因此 `serve --listen tcp://127.0.0.1:8787` 启动后，`shelton attach --resume ...` 无需重复指定 endpoint。TCP discovery 仍从 `<profile>/run/api.token` 读取 bearer token；discovery 文件本身不含凭据。
 | `--token STRING` | TCP bearer token（不推荐，会进入 shell 历史） |
 | `--token-file PATH` | TCP token 文件；默认 `<profile>/run/api.token` |
 
