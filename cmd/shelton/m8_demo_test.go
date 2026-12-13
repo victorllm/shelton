@@ -791,12 +791,12 @@ func TestM8GateDemo(t *testing.T) {
 	}
 	schemaCurrent := false
 	for _, check := range report.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 6 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 7 is current") {
 			schemaCurrent = true
 		}
 	}
 	if !schemaCurrent {
-		t.Fatalf("doctor does not report schema 5: %+v", report.Checks)
+		t.Fatalf("doctor does not report current schema: %+v", report.Checks)
 	}
 }
 
@@ -856,7 +856,7 @@ logging:
 		}
 	}
 	if !schemaCurrent {
-		t.Fatalf("v1.3 doctor does not see schema 5: %+v", report.Checks)
+		t.Fatalf("v1.3 doctor does not see current schema: %+v", report.Checks)
 	}
 
 	search := runE2EBinary(t, v13, home, "", "session", "search", marker, "--home", home, "--json")

@@ -483,3 +483,12 @@ JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
   审计或非 Chrome 浏览器矩阵。
 - 保留期清理有边界/默认值/不触碰用户数据的单元测试，但不覆盖长期磁盘压力或
   TB 级 profile；窗口内日志按大小轮转仍依赖外部工具。
+
+
+## M17 会话恢复/分支/归档
+
+```bash
+make m17-gate
+```
+
+覆盖 Store Resume/Fork/Archive、Runtime lifecycle、Local API 与 Dashboard 静态测试、schema 迁移与构建。

@@ -437,6 +437,11 @@
   `context.gateway_threshold=0` 变为合法；v1.5 严格 YAML 回滚前必须删除/
   恢复这些键。上下文估算不是精确 tokenizer，`session show` 的百分比只用于
   趋势判断。
+- v1.12 引入迁移 0007，schema 升至 v7；v1.11.3 及更早二进制不能直接读取
+  v1.12 数据库（回滚需 v1.11.3 备份）。Dashboard 尚未提供 archived filter/
+  Unarchive 按钮，需用 `shelton session list --include-archived` 与
+  `session unarchive`。ACP/Paseo 仍只支持 `acp:local:<hex>`，不能直接加载
+  任意 Shelton session key；Fork 复制 transcript，不复制 usage/审批/队列。
 - v1.8 首次引入迁移 0006，schema 升至 v6；v1.7 二进制不能直接读取 v1.8
   数据库（回滚需 v1.7 备份）。durable queue 的 `queued` 可恢复，`dispatched`
   不重放；重启时未决审批标记 interrupted，不自动批准。standalone chat、

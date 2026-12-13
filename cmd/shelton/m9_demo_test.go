@@ -379,12 +379,12 @@ func TestM9GateDemo(t *testing.T) {
 	}
 	schemaCurrent := false
 	for _, check := range report.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 6 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 7 is current") {
 			schemaCurrent = true
 		}
 	}
 	if !schemaCurrent {
-		t.Fatalf("doctor does not see schema 5: %+v", report.Checks)
+		t.Fatalf("doctor does not see current schema: %+v", report.Checks)
 	}
 }
 

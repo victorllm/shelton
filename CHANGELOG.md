@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.12.0] - 2026-12-13
+
+v1.12 会话恢复、分支与归档（M17）。
+
+### Added
+
+- `session resume`：继续 conversation；ended session 创建续写 segment，
+  compressed 跟随 active child，interrupted 先恢复。
+- `session fork`：复制 transcript 到独立 conversation，保留 lineage。
+- `session archive` / `unarchive`：conversation 级隐藏但保留历史。
+- Local API resume/fork/archive/unarchive，Dashboard Sessions 操作。
+
+### Changed
+
+- schema v7（迁移 0007）：conversation archive/fork 元数据与索引。
+- 默认 session list 隐藏 archived；archived Chat 需先 unarchive。
+- 新增 resume/fork source 与 `resumed_other` end reason。
+
+### Limits
+
+- Dashboard archived filter/unarchive 仍使用 CLI。
+- ACP/Paseo 仍只支持 acp:local key；跨入口加载留后续。
+
 ## [1.11.3] - 2026-12-12
 
 v1.11.3 补丁：Dashboard 单页导航与固定外壳。
