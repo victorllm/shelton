@@ -10,13 +10,16 @@ import (
 // Conversation is the logical, long-lived thread. Compression creates new
 // session segments beneath the same conversation.
 type Conversation struct {
-	ID                   string            `json:"id"`
-	Kind                 ConversationKind  `json:"kind"`
-	Title                string            `json:"title,omitempty"`
-	ParentConversationID string            `json:"parent_conversation_id,omitempty"`
-	CreatedAt            time.Time         `json:"created_at"`
-	UpdatedAt            time.Time         `json:"updated_at"`
-	Metadata             map[string]string `json:"metadata,omitempty"`
+	ID                       string            `json:"id"`
+	Kind                     ConversationKind  `json:"kind"`
+	Title                    string            `json:"title,omitempty"`
+	ParentConversationID     string            `json:"parent_conversation_id,omitempty"`
+	CreatedAt                time.Time         `json:"created_at"`
+	UpdatedAt                time.Time         `json:"updated_at"`
+	ArchivedAt               *time.Time        `json:"archived_at,omitempty"`
+	ArchiveReason            string            `json:"archive_reason,omitempty"`
+	ForkedFromConversationID string            `json:"forked_from_conversation_id,omitempty"`
+	Metadata                 map[string]string `json:"metadata,omitempty"`
 }
 
 // Validate checks the minimum conversation fields.
@@ -34,8 +37,10 @@ func (c Conversation) Validate() error {
 // agent runner. Compression creates a child segment; the parent keeps its
 // messages and records why it ended.
 const (
-	SessionEndReasonCompressed  = "compressed"
-	SessionEndReasonInterrupted = "interrupted"
+	SessionEndReasonCompressed   = "compressed"
+	SessionEndReasonInterrupted  = "interrupted"
+	SessionEndReasonResumedOther = "resumed_other"
+	SessionEndReasonForked       = "forked"
 
 	SessionMetadataContextSummary         = "context_summary"
 	SessionMetadataCompressedFrom         = "compressed_from"

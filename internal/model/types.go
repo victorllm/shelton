@@ -225,11 +225,13 @@ const (
 	SourceCron     Source = "cron"
 	SourceSubagent Source = "subagent"
 	SourceAPI      Source = "api"
+	SourceResume   Source = "resume"
+	SourceFork     Source = "fork"
 )
 
 func (s Source) Valid() bool {
 	switch s {
-	case SourceCLI, SourceGateway, SourceTelegram, SourceWebhook, SourceCron, SourceSubagent, SourceAPI:
+	case SourceCLI, SourceGateway, SourceTelegram, SourceWebhook, SourceCron, SourceSubagent, SourceAPI, SourceResume, SourceFork:
 		return true
 	default:
 		return false

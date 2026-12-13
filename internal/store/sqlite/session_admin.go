@@ -47,11 +47,18 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 	if limit > 200 {
 		limit = 200
 	}
-	where := ""
+	where := " WHERE c.archived_at IS NULL"
 	args := make([]any, 0, 2)
 	if query.Source != "" {
-		where = " WHERE s.source = ?"
+		where += " AND s.source = ?"
 		args = append(args, string(query.Source))
+	}
+	if query.IncludeArchived {
+		where = " WHERE 1=1"
+		if query.Source != "" {
+			where += " AND s.source = ?"
+			args = append(args, string(query.Source))
+		}
 	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `

@@ -49,17 +49,25 @@ func (s *Store) CreateConversation(ctx context.Context, conversation model.Conve
 		return err
 	}
 
+	var archivedAt any
+	if conversation.ArchivedAt != nil {
+		archivedAt = normalizeTime(*conversation.ArchivedAt, now).Unix()
+	}
 	return s.withWriteTx(ctx, "store.create_conversation", func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO conversations
-				(id, kind, title, parent_conversation_id, created_at, updated_at, metadata)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				(id, kind, title, parent_conversation_id, created_at, updated_at,
+				 archived_at, archive_reason, forked_from_conversation_id, metadata)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			conversation.ID,
 			string(conversation.Kind),
 			nullString(conversation.Title),
 			nullString(conversation.ParentConversationID),
 			created.Unix(),
 			updated.Unix(),
+			archivedAt,
+			nullString(conversation.ArchiveReason),
+			nullString(conversation.ForkedFromConversationID),
 			metadata,
 		)
 		return classifyError("store.create_conversation", err)
@@ -69,19 +77,24 @@ func (s *Store) CreateConversation(ctx context.Context, conversation model.Conve
 // GetConversation loads a conversation by id.
 func (s *Store) GetConversation(ctx context.Context, id string) (model.Conversation, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, kind, title, parent_conversation_id, created_at, updated_at, metadata
+		SELECT id, kind, title, parent_conversation_id, created_at, updated_at,
+		       archived_at, archive_reason, forked_from_conversation_id, metadata
 		FROM conversations WHERE id = ?`, id)
 
 	var (
-		conversation model.Conversation
-		kind         string
-		title        sql.NullString
-		parentID     sql.NullString
-		createdAt    int64
-		updatedAt    int64
-		metadata     sql.NullString
+		conversation  model.Conversation
+		kind          string
+		title         sql.NullString
+		parentID      sql.NullString
+		createdAt     int64
+		updatedAt     int64
+		archivedAt    sql.NullInt64
+		archiveReason sql.NullString
+		forkedFrom    sql.NullString
+		metadata      sql.NullString
 	)
-	if err := row.Scan(&conversation.ID, &kind, &title, &parentID, &createdAt, &updatedAt, &metadata); err != nil {
+	if err := row.Scan(&conversation.ID, &kind, &title, &parentID, &createdAt, &updatedAt,
+		&archivedAt, &archiveReason, &forkedFrom, &metadata); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Conversation{}, notFound("store.get_conversation", "conversation", id)
 		}
@@ -89,6 +102,12 @@ func (s *Store) GetConversation(ctx context.Context, id string) (model.Conversat
 	}
 	conversation.Kind = model.ConversationKind(kind)
 	conversation.ParentConversationID = parentID.String
+	conversation.ArchiveReason = archiveReason.String
+	conversation.ForkedFromConversationID = forkedFrom.String
+	if archivedAt.Valid {
+		archived := timeFromUnix(archivedAt.Int64)
+		conversation.ArchivedAt = &archived
+	}
 	conversation.CreatedAt = timeFromUnix(createdAt)
 	conversation.UpdatedAt = timeFromUnix(updatedAt)
 	decodedMetadata, err := unmarshalStringMap(metadata)
@@ -311,6 +330,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem,
 		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1)
 		FROM sessions s
 		JOIN conversations c ON c.id = s.conversation_id
+		WHERE c.archived_at IS NULL
 		ORDER BY s.started_at DESC, s.id DESC
 		LIMIT ?`, limit)
 	if err != nil {

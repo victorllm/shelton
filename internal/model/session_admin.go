@@ -28,8 +28,9 @@ type SessionSummary struct {
 
 // SessionListQuery narrows the offline session listing.
 type SessionListQuery struct {
-	Limit  int    `json:"limit"`
-	Source Source `json:"source,omitempty"`
+	Limit           int    `json:"limit"`
+	Source          Source `json:"source,omitempty"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
 }
 
 // Validate checks the listing bounds. Zero values select the CLI defaults.
