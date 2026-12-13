@@ -1593,3 +1593,10 @@ main {
 .sidebar-recent-item:hover {
   background: var(--surface-2);
 }
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

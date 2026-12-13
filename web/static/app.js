@@ -660,6 +660,58 @@
     $("#sessions-list").replaceChildren(table);
   }
 
+  async function resumeSessionFromDashboard(id, existingKey) {
+    const key = window.prompt("Session key to resume into", existingKey || "web:local:default");
+    if (!key) return;
+    try {
+      await api("/local/sessions/" + encodeURIComponent(id) + "/resume", {
+        method: "POST",
+        body: JSON.stringify({ key: key.trim(), switch: true }),
+      });
+      const input = $("#chat-key");
+      if (input) input.value = key.trim();
+      showTab("chat");
+      await loadChat();
+      chatSetStatus("Resumed session " + id);
+    } catch (error) {
+      if (!error.unauthorized) showError(error.message);
+    }
+  }
+
+  async function forkSessionFromDashboard(id) {
+    const suffix = Date.now().toString(36);
+    const key = window.prompt("New session key for the fork", "web:local:fork-" + suffix);
+    if (!key) return;
+    const title = window.prompt("Fork title (optional)", "Forked conversation") || "";
+    try {
+      const result = await api("/local/sessions/" + encodeURIComponent(id) + "/fork", {
+        method: "POST",
+        body: JSON.stringify({ key: key.trim(), title }),
+      });
+      const input = $("#chat-key");
+      if (input) input.value = result.session_key || key.trim();
+      showTab("chat");
+      await loadChat();
+      chatSetStatus("Forked to " + (result.session_key || key.trim()));
+    } catch (error) {
+      if (!error.unauthorized) showError(error.message);
+    }
+  }
+
+  async function archiveSessionFromDashboard(id) {
+    if (!window.confirm("Archive this conversation? History is kept and can be unarchived.")) return;
+    try {
+      await api("/local/sessions/" + encodeURIComponent(id) + "/archive", {
+        method: "POST",
+        body: JSON.stringify({ reason: "dashboard" }),
+      });
+      showTab("sessions");
+      await loadSessions();
+    } catch (error) {
+      if (!error.unauthorized) showError(error.message);
+    }
+  }
+
   function messageArticle(message) {
     const role = message.role || "unknown";
     const head = el("div", { class: "message-head" },
@@ -705,18 +757,31 @@
             el("span", { text: detail.source || "—" }),
             el("span", { text: detail.model || "—" }),
             statusBadge(detail.status))),
-        el("button", {
-          type: "button",
-          class: "button ghost small",
-          text: "Close",
-          onclick: () => {
-            stopLive();
-            target.hidden = true;
-            if (empty) empty.hidden = false;
-            if (panel) panel.classList.remove("showing-detail");
-            state.sessionID = "";
-          },
-        })),
+        el("div", { class: "detail-actions" },
+          el("button", {
+            type: "button", class: "button small", text: "Resume",
+            onclick: () => resumeSessionFromDashboard(detail.id, detail.session_key),
+          }),
+          el("button", {
+            type: "button", class: "button ghost small", text: "Fork",
+            onclick: () => forkSessionFromDashboard(detail.id),
+          }),
+          el("button", {
+            type: "button", class: "button danger small", text: "Archive",
+            onclick: () => archiveSessionFromDashboard(detail.id),
+          }),
+          el("button", {
+            type: "button",
+            class: "button ghost small",
+            text: "Close",
+            onclick: () => {
+              stopLive();
+              target.hidden = true;
+              if (empty) empty.hidden = false;
+              if (panel) panel.classList.remove("showing-detail");
+              state.sessionID = "";
+            },
+          }))),
       el("div", { class: "meta" },
         el("span", { text: "Started " + formatTime(detail.started_at) }),
         el("span", { text: "Duration " + duration(detail.started_at, detail.ended_at) }),
