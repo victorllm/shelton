@@ -182,6 +182,34 @@ func (f *fakeRuntime) DeleteSession(_ context.Context, key string,
 	return result, nil
 }
 
+func (f *fakeRuntime) ResumeSession(_ context.Context, identifier string,
+	request localapi.SessionResumeRequest,
+) (localapi.SessionLifecycleResult, error) {
+	return localapi.SessionLifecycleResult{
+		ConversationID: "conv-1", SessionID: "sess-2", SessionKey: request.Key,
+		Created: true, FollowedCompression: false,
+	}, nil
+}
+
+func (f *fakeRuntime) ForkSession(_ context.Context, identifier string,
+	request localapi.SessionForkRequest,
+) (localapi.SessionLifecycleResult, error) {
+	return localapi.SessionLifecycleResult{
+		ConversationID: "conv-fork", SessionID: "sess-fork", SessionKey: request.Key,
+		MessageCount: 2,
+	}, nil
+}
+
+func (f *fakeRuntime) ArchiveSession(_ context.Context, key string,
+	request localapi.SessionArchiveRequest,
+) (localapi.SessionLifecycleResult, error) {
+	return localapi.SessionLifecycleResult{SessionKey: key, Archived: true}, nil
+}
+
+func (f *fakeRuntime) UnarchiveSession(_ context.Context, key string) (localapi.SessionLifecycleResult, error) {
+	return localapi.SessionLifecycleResult{SessionKey: key, Archived: false}, nil
+}
+
 func (f *fakeRuntime) Messages(_ context.Context, key string, limit int) (localapi.Messages, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

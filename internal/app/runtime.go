@@ -1483,6 +1483,14 @@ func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorks
 		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default, workspace)
 	}
 
+	conversation, err := r.store.GetConversation(ctx, binding.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if conversation.ArchivedAt != nil {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.archived_session",
+			"conversation is archived; unarchive it before chatting")
+	}
 	active, err := r.resolveActiveSegment(ctx, binding)
 	if err != nil {
 		return nil, err

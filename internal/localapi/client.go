@@ -250,6 +250,40 @@ func (c *Client) OpenSession(ctx context.Context, key, workspace string) (Sessio
 	return status, err
 }
 
+// ResumeSession continues a conversation and returns its active segment.
+func (c *Client) ResumeSession(ctx context.Context, identifier string,
+	request SessionResumeRequest,
+) (SessionLifecycleResult, error) {
+	var result SessionLifecycleResult
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(identifier, "/resume"), request, &result)
+	return result, err
+}
+
+// ForkSession copies a conversation transcript into a new conversation.
+func (c *Client) ForkSession(ctx context.Context, identifier string,
+	request SessionForkRequest,
+) (SessionLifecycleResult, error) {
+	var result SessionLifecycleResult
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(identifier, "/fork"), request, &result)
+	return result, err
+}
+
+// ArchiveSession hides a conversation without deleting it.
+func (c *Client) ArchiveSession(ctx context.Context, identifier string,
+	request SessionArchiveRequest,
+) (SessionLifecycleResult, error) {
+	var result SessionLifecycleResult
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(identifier, "/archive"), request, &result)
+	return result, err
+}
+
+// UnarchiveSession restores a hidden conversation.
+func (c *Client) UnarchiveSession(ctx context.Context, identifier string) (SessionLifecycleResult, error) {
+	var result SessionLifecycleResult
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(identifier, "/unarchive"), SessionArchiveRequest{}, &result)
+	return result, err
+}
+
 // Messages returns a bounded page of displayable history.
 func (c *Client) Messages(ctx context.Context, key string, limit int) (Messages, error) {
 	return c.MessagesBounded(ctx, key, limit, 0)

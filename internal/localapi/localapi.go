@@ -98,6 +98,14 @@ type Runtime interface {
 	// for a session key while the runtime is live. Dry-run never writes; a real
 	// delete requires Confirm.
 	DeleteSession(ctx context.Context, key string, request SessionDeleteRequest) (SessionDeleteResult, error)
+	// ResumeSession continues a conversation and optionally switches the key.
+	ResumeSession(ctx context.Context, identifier string, request SessionResumeRequest) (SessionLifecycleResult, error)
+	// ForkSession copies a conversation into an independent active conversation.
+	ForkSession(ctx context.Context, identifier string, request SessionForkRequest) (SessionLifecycleResult, error)
+	// ArchiveSession hides a conversation without deleting it.
+	ArchiveSession(ctx context.Context, key string, request SessionArchiveRequest) (SessionLifecycleResult, error)
+	// UnarchiveSession restores a hidden conversation.
+	UnarchiveSession(ctx context.Context, key string) (SessionLifecycleResult, error)
 }
 
 // Submitted is the response to a message submission.
@@ -296,6 +304,35 @@ type Messages struct {
 // SessionDeleteRequest selects a preview or a real conversation cascade
 // delete. DryRun never writes and does not require Confirm; a real delete
 // requires Confirm.
+// SessionResumeRequest selects the key for continuing a conversation.
+type SessionResumeRequest struct {
+	Key    string `json:"key"`
+	Switch bool   `json:"switch,omitempty"`
+}
+
+// SessionForkRequest creates an independent copy of a completed transcript.
+type SessionForkRequest struct {
+	Key             string `json:"key"`
+	Title           string `json:"title,omitempty"`
+	BeforeMessageID string `json:"before_message_id,omitempty"`
+}
+
+// SessionArchiveRequest hides a conversation without deleting it.
+type SessionArchiveRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// SessionLifecycleResult is shared by resume/fork/archive/unarchive.
+type SessionLifecycleResult struct {
+	ConversationID      string `json:"conversation_id,omitempty"`
+	SessionID           string `json:"session_id,omitempty"`
+	SessionKey          string `json:"session_key,omitempty"`
+	Created             bool   `json:"created,omitempty"`
+	FollowedCompression bool   `json:"followed_compression,omitempty"`
+	MessageCount        int    `json:"message_count,omitempty"`
+	Archived            bool   `json:"archived,omitempty"`
+}
+
 type SessionDeleteRequest struct {
 	Confirm bool `json:"confirm"`
 	DryRun  bool `json:"dry_run"`
@@ -454,6 +491,10 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/stop", server.handleStop)
 	mux.HandleFunc("POST /local/sessions/{key}/new", server.handleNewSession)
 	mux.HandleFunc("POST /local/sessions/{key}/delete", server.handleDeleteSession)
+	mux.HandleFunc("POST /local/sessions/{key}/resume", server.handleResumeSession)
+	mux.HandleFunc("POST /local/sessions/{key}/fork", server.handleForkSession)
+	mux.HandleFunc("POST /local/sessions/{key}/archive", server.handleArchiveSession)
+	mux.HandleFunc("POST /local/sessions/{key}/unarchive", server.handleUnarchiveSession)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
@@ -1075,6 +1116,57 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.runtime.DeleteSession(r.Context(), r.PathValue("key"), request)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleResumeSession(w http.ResponseWriter, r *http.Request) {
+	var request SessionResumeRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.runtime.ResumeSession(r.Context(), r.PathValue("key"), request)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
+	var request SessionForkRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.runtime.ForkSession(r.Context(), r.PathValue("key"), request)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
+	var request SessionArchiveRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.runtime.ArchiveSession(r.Context(), r.PathValue("key"), request)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleUnarchiveSession(w http.ResponseWriter, r *http.Request) {
+	result, err := s.runtime.UnarchiveSession(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
