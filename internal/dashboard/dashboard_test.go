@@ -182,6 +182,8 @@ func TestDashboardUsesSinglePageShell(t *testing.T) {
 	for _, want := range []string{
 		`role="tablist"`, `role="tab"`, `aria-controls="tab-sessions"`,
 		`class="sessions-split"`, `id="session-empty"`, `class="overview-grid"`,
+		`id="sidebar"`, `class="sidebar-nav"`, `id="sidebar-new-chat"`,
+		`class="bottom-nav"`, `id="drawer-backdrop"`, `id="sidebar-recent"`,
 	} {
 		if !strings.Contains(index, want) {
 			t.Errorf("dashboard shell missing %q", want)

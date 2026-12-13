@@ -39,6 +39,9 @@ func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
 	token := readBrowserToken(t, home)
 
 	chrome := startBrowserCDP(t, chromePath)
+	chrome.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false,
+	})
 	chrome.navigate(baseURL + "/dashboard/")
 	script := `
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,8 +67,8 @@ func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
   const split = document.querySelector(".sessions-split");
 
   history.back();
-  await waitFor("overview after back", () =>
-    location.hash !== "#/sessions" && !document.querySelector("#tab-overview").hidden);
+  await waitFor("chat after back", () =>
+    location.hash !== "#/sessions" && !document.querySelector("#tab-chat").hidden);
   const visibleAfterBack = [...document.querySelectorAll(".panel")]
     .filter((panel) => !panel.hidden).map((panel) => panel.id);
 
@@ -101,11 +104,11 @@ func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
 	if len(report.VisibleAfterSessions) != 1 || report.VisibleAfterSessions[0] != "tab-sessions" {
 		t.Errorf("visible panels after Sessions = %v, want [tab-sessions]", report.VisibleAfterSessions)
 	}
-	if len(report.VisibleAfterBack) != 1 || report.VisibleAfterBack[0] != "tab-overview" {
-		t.Errorf("visible panels after Back = %v, want [tab-overview]", report.VisibleAfterBack)
+	if len(report.VisibleAfterBack) != 1 || report.VisibleAfterBack[0] != "tab-chat" {
+		t.Errorf("visible panels after Back = %v, want [tab-chat]", report.VisibleAfterBack)
 	}
-	if len(report.SelectedTabs) != 1 || report.SelectedTabs[0] != "overview" {
-		t.Errorf("selected tabs after Back = %v, want [overview]", report.SelectedTabs)
+	if len(report.SelectedTabs) != 1 || report.SelectedTabs[0] != "chat" {
+		t.Errorf("selected tabs after Back = %v, want [chat]", report.SelectedTabs)
 	}
 	if !report.EmptyVisible {
 		t.Error("session detail placeholder is not visible")
@@ -168,7 +171,11 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
   document.querySelector("#token-form").requestSubmit();
   await waitFor("token accepted", () =>
     (document.querySelector("#conn-status").textContent || "").includes("Connected"));
+  document.querySelector("#nav-toggle").click();
+  await waitFor("drawer open", () => document.querySelector("#sidebar").classList.contains("open"));
+  const drawerOpened = !document.querySelector("#drawer-backdrop").hidden;
   document.querySelector('[data-tab="sessions"]').click();
+  await waitFor("drawer closed", () => !document.querySelector("#sidebar").classList.contains("open"));
   await waitFor("sessions tab", () => !document.querySelector("#tab-sessions").hidden);
   await waitFor("sessions table", () => document.querySelector("#sessions-list table"));
   const table = document.querySelector("#sessions-list table");
@@ -185,6 +192,9 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
     horizontalOverflow: overflow,
     viewportWidth: window.innerWidth,
     bodyOverflow: getComputedStyle(document.body).overflow,
+    drawerOpened,
+    drawerClosed: !document.querySelector("#drawer-backdrop").hidden,
+    bottomNavDisplay: getComputedStyle(document.querySelector(".bottom-nav")).display,
     listDisplay,
     detailDisplay,
     selected: [...document.querySelectorAll(".tab")]
@@ -199,6 +209,9 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
 		HorizontalOverflow int      `json:"horizontalOverflow"`
 		ViewportWidth      int      `json:"viewportWidth"`
 		BodyOverflow       string   `json:"bodyOverflow"`
+		DrawerOpened       bool     `json:"drawerOpened"`
+		DrawerClosed       bool     `json:"drawerClosed"`
+		BottomNavDisplay   string   `json:"bottomNavDisplay"`
 		ListDisplay        string   `json:"listDisplay"`
 		DetailDisplay      string   `json:"detailDisplay"`
 		Selected           []string `json:"selected"`
@@ -214,6 +227,12 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
 	}
 	if report.BodyOverflow != "hidden" {
 		t.Errorf("mobile body overflow = %q, want hidden", report.BodyOverflow)
+	}
+	if !report.DrawerOpened || report.DrawerClosed {
+		t.Errorf("mobile drawer opened=%v closed=%v, want true/false", report.DrawerOpened, report.DrawerClosed)
+	}
+	if report.BottomNavDisplay != "grid" {
+		t.Errorf("mobile bottom nav display = %q, want grid", report.BottomNavDisplay)
 	}
 	if report.ListDisplay != "none" || report.DetailDisplay != "flex" {
 		t.Errorf("mobile detail switch list=%q detail=%q, want none/flex", report.ListDisplay, report.DetailDisplay)

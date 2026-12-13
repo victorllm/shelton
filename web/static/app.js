@@ -430,9 +430,22 @@
   }
 
   function setStatus(text, kind) {
-    const pill = $("#conn-status");
-    pill.textContent = text;
-    pill.className = "pill " + (kind || "");
+    for (const selector of ["#conn-status", "#sidebar-status"]) {
+      const pill = $(selector);
+      if (!pill) continue;
+      pill.textContent = text;
+      pill.className = "pill " + (kind || "");
+    }
+  }
+
+  async function loadSidebarHealth() {
+    try {
+      const report = await publicJSON("/healthz");
+      const version = $("#sidebar-version");
+      if (version) version.textContent = report.version || "";
+    } catch {
+      // The connection status already reports an unreachable runtime.
+    }
   }
 
   function unauthorized() {
@@ -497,6 +510,7 @@
     try {
       await api("/local/dashboard/sessions?limit=1");
       setStatus("Connected", "ok");
+      await loadSidebarRecent();
       return true;
     } catch (error) {
       if (!error.unauthorized) {
@@ -505,6 +519,48 @@
       }
       return false;
     }
+  }
+
+  async function loadSidebarRecent() {
+    const group = $("#sidebar-recent-group");
+    const target = $("#sidebar-recent");
+    if (!group || !target) return;
+    if (!state.token) {
+      group.hidden = true;
+      target.replaceChildren();
+      return;
+    }
+    try {
+      const sessions = await api("/local/dashboard/sessions?limit=6");
+      if (!sessions.length) {
+        group.hidden = true;
+        target.replaceChildren();
+        return;
+      }
+      target.replaceChildren(...sessions.map((session) => el("button", {
+        type: "button",
+        class: "sidebar-recent-item",
+        title: session.id,
+        text: session.conversation_title || session.id.slice(0, 18),
+        onclick: () => {
+          openSessionFromSidebar(session.id).catch((error) => {
+            if (!error.unauthorized) showError(error.message);
+          });
+        },
+      })));
+      group.hidden = false;
+    } catch (error) {
+      if (error.unauthorized) {
+        group.hidden = true;
+        target.replaceChildren();
+      }
+    }
+  }
+
+  async function openSessionFromSidebar(id) {
+    showTab("sessions", { skipLoad: true });
+    await loadSessions();
+    await openSession(id);
   }
 
   function healthBadge(status) {
@@ -1299,6 +1355,7 @@
     chatState.streaming = false;
     chatSetStatus("Connected to " + chatState.key + " · turn " + status);
     chatScheduleRefresh(generation);
+    loadSidebarRecent().catch(() => {});
   }
 
   function chatSessionError(event, generation) {
@@ -1773,6 +1830,7 @@
       chatState.approvals.clear();
       chatRenderHistory([]);
       chatSetStatus("Started a new session.");
+      loadSidebarRecent().catch(() => {});
     } catch (error) {
       if (!error.unauthorized) chatShowError(error.message);
     }
@@ -1815,11 +1873,11 @@
 
   function tabFromHash() {
     const raw = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
-    return Object.prototype.hasOwnProperty.call(loaders, raw) ? raw : "overview";
+    return Object.prototype.hasOwnProperty.call(loaders, raw) ? raw : "chat";
   }
 
   function showTab(name, options = {}) {
-    if (!Object.prototype.hasOwnProperty.call(loaders, name)) name = "overview";
+    if (!Object.prototype.hasOwnProperty.call(loaders, name)) name = "chat";
     state.tab = name;
     for (const button of $$(".tab")) {
       const selected = button.dataset.tab === name;
@@ -1827,25 +1885,53 @@
       button.tabIndex = selected ? 0 : -1;
       if (selected) button.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
+    for (const button of $$(".mobile-tab[data-tab]")) {
+      const selected = button.dataset.tab === name;
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
     for (const panel of $$(".panel")) {
       panel.hidden = panel.id !== "tab-" + name;
     }
+    closeSidebar();
     if (options.syncHash !== false) {
       const target = "#/" + name;
       if (location.hash !== target) history.pushState(null, "", target);
     }
     document.title = "Shelton Dashboard · " + name;
-    loadTab(name);
+    if (options.skipLoad !== true) loadTab(name);
+  }
+
+  function closeSidebar() {
+    const sidebar = $("#sidebar");
+    const backdrop = $("#drawer-backdrop");
+    if (!sidebar) return;
+    sidebar.classList.remove("open");
+    if (backdrop) backdrop.hidden = true;
+    const toggle = $("#nav-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
+
+  function openSidebar() {
+    const sidebar = $("#sidebar");
+    const backdrop = $("#drawer-backdrop");
+    if (!sidebar) return;
+    sidebar.classList.add("open");
+    if (backdrop) backdrop.hidden = false;
+    const toggle = $("#nav-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "true");
+    const first = sidebar.querySelector(".tab");
+    if (first) setTimeout(() => first.focus(), 0);
   }
 
   function init() {
     const saved = sessionStorage.getItem(TOKEN_KEY);
     if (saved) state.token = saved;
 
-    for (const button of $$(".tab")) {
+    for (const button of $$(".tab, .mobile-tab[data-tab]")) {
       button.addEventListener("click", () => showTab(button.dataset.tab));
     }
-    $(".tabs").addEventListener("keydown", (event) => {
+    $(".sidebar-nav").addEventListener("keydown", (event) => {
       const tabs = $$(".tab");
       const current = tabs.indexOf(document.activeElement);
       if (current < 0) return;
@@ -1860,6 +1946,27 @@
       showTab(tabs[next].dataset.tab);
     });
     window.addEventListener("hashchange", () => showTab(tabFromHash(), { syncHash: false }));
+    $("#nav-toggle").addEventListener("click", openSidebar);
+    $("#nav-more").addEventListener("click", openSidebar);
+    $("#sidebar-close").addEventListener("click", closeSidebar);
+    $("#drawer-backdrop").addEventListener("click", closeSidebar);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeSidebar();
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 900) closeSidebar();
+    });
+    $("#sidebar-new-chat").addEventListener("click", () => {
+      showTab("chat");
+      if (!state.token) {
+        openTokenDialog("");
+        return;
+      }
+      chatNew().catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
+      });
+    });
+    loadSidebarHealth();
     for (const button of $$("[data-refresh]")) {
       button.addEventListener("click", () => loadTab(button.dataset.refresh));
     }

@@ -9,32 +9,72 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">S</span>
-      <span class="brand-name">Shelton</span>
-      <span class="brand-sub">Dashboard</span>
-    </div>
-    <div class="topbar-actions">
-      <span id="conn-status" class="pill" role="status" aria-live="polite">Connecting…</span>
-      <button type="button" id="token-button" class="button ghost">Token</button>
-    </div>
-  </header>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Dashboard navigation">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span class="brand-name">Shelton</span>
+        </div>
+        <button type="button" id="sidebar-close" class="icon-button" aria-label="Close navigation">×</button>
+      </div>
 
-  <nav class="tabs" role="tablist" aria-label="Dashboard sections">
-    <button type="button" class="tab" role="tab" id="nav-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
-    <button type="button" class="tab" role="tab" id="nav-chat" aria-controls="tab-chat" data-tab="chat">Chat</button>
-    <button type="button" class="tab" role="tab" id="nav-sessions" aria-controls="tab-sessions" data-tab="sessions">Sessions</button>
-    <button type="button" class="tab" role="tab" id="nav-memory" aria-controls="tab-memory" data-tab="memory">Memory</button>
-    <button type="button" class="tab" role="tab" id="nav-skills" aria-controls="tab-skills" data-tab="skills">Skills</button>
-    <button type="button" class="tab" role="tab" id="nav-cron" aria-controls="tab-cron" data-tab="cron">Cron</button>
-    <button type="button" class="tab" role="tab" id="nav-usage" aria-controls="tab-usage" data-tab="usage">Usage</button>
-    <button type="button" class="tab" role="tab" id="nav-logs" aria-controls="tab-logs" data-tab="logs">Logs</button>
-    <button type="button" class="tab" role="tab" id="nav-config" aria-controls="tab-config" data-tab="config">Config</button>
-    <button type="button" class="tab" role="tab" id="nav-health" aria-controls="tab-health" data-tab="health">Health</button>
-  </nav>
+      <button type="button" id="sidebar-new-chat" class="button new-chat">+ New chat</button>
 
-  <main id="main">
+      <nav class="sidebar-nav" role="tablist" aria-label="Dashboard sections">
+        <div class="nav-group">
+          <span class="nav-group-label">Workspace</span>
+          <button type="button" class="tab nav-item" role="tab" id="nav-chat" aria-controls="tab-chat" data-tab="chat">Chat</button>
+          <button type="button" class="tab nav-item" role="tab" id="nav-sessions" aria-controls="tab-sessions" data-tab="sessions">Sessions</button>
+        </div>
+        <div id="sidebar-recent-group" class="nav-group sidebar-recent-group" hidden>
+          <span class="nav-group-label">Recent</span>
+          <div id="sidebar-recent" class="sidebar-recent"></div>
+        </div>
+        <div class="nav-group">
+          <span class="nav-group-label">Knowledge</span>
+          <button type="button" class="tab nav-item" role="tab" id="nav-memory" aria-controls="tab-memory" data-tab="memory">Memory</button>
+          <button type="button" class="tab nav-item" role="tab" id="nav-skills" aria-controls="tab-skills" data-tab="skills">Skills</button>
+        </div>
+        <div class="nav-group">
+          <span class="nav-group-label">Automation</span>
+          <button type="button" class="tab nav-item" role="tab" id="nav-cron" aria-controls="tab-cron" data-tab="cron">Cron</button>
+        </div>
+        <div class="nav-group">
+          <span class="nav-group-label">Observe</span>
+          <button type="button" class="tab nav-item" role="tab" id="nav-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
+          <button type="button" class="tab nav-item" role="tab" id="nav-usage" aria-controls="tab-usage" data-tab="usage">Usage</button>
+          <button type="button" class="tab nav-item" role="tab" id="nav-logs" aria-controls="tab-logs" data-tab="logs">Logs</button>
+          <button type="button" class="tab nav-item" role="tab" id="nav-health" aria-controls="tab-health" data-tab="health">Health</button>
+        </div>
+        <div class="nav-group">
+          <span class="nav-group-label">System</span>
+          <button type="button" class="tab nav-item" role="tab" id="nav-config" aria-controls="tab-config" data-tab="config">Config</button>
+        </div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <span id="sidebar-status" class="pill" role="status" aria-live="polite">Connecting…</span>
+        <span id="sidebar-version" class="meta"></span>
+      </div>
+    </aside>
+
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <div class="app-main">
+      <header class="topbar">
+        <button type="button" id="nav-toggle" class="icon-button" aria-label="Open navigation">☰</button>
+        <div class="brand topbar-brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span class="brand-name">Shelton</span>
+        </div>
+        <div class="topbar-actions">
+          <span id="conn-status" class="pill" role="status" aria-live="polite">Connecting…</span>
+          <button type="button" id="token-button" class="button ghost">Token</button>
+        </div>
+      </header>
+
+<main id="main">
     <p id="error-banner" class="banner error" role="alert" hidden></p>
 
     <section id="tab-overview" class="panel" role="tabpanel" aria-labelledby="nav-overview" hidden>
@@ -189,7 +229,16 @@
       </div>
       <div id="health-list" class="stack"></div>
     </section>
-  </main>
+      </main>
+    </div>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Primary navigation">
+    <button type="button" class="mobile-tab" data-tab="chat">Chat</button>
+    <button type="button" class="mobile-tab" data-tab="sessions">Sessions</button>
+    <button type="button" class="mobile-tab" data-tab="overview">Overview</button>
+    <button type="button" id="nav-more" class="mobile-tab">More</button>
+  </nav>
 
   <dialog id="token-dialog" aria-labelledby="token-title">
     <form id="token-form" method="dialog">

@@ -41,7 +41,11 @@ cat "${SHELTON_HOME:-$HOME/.shelton}/run/api.token"
 
 Dashboard 是固定应用外壳，不是把所有页面纵向堆在一个长文档里：
 
-- 顶部菜单使用 hash 路由：`#/overview`、`#/chat`、`#/sessions` 等；
+- 默认页面是 Chat（`#/chat`）；桌面端使用分组侧边栏，按 Workspace、
+  Knowledge、Automation、Observe、System 分组；
+- 侧边栏显示最近会话和连接/版本状态；
+- 移动端侧边栏变为抽屉，底部导航提供 Chat、Sessions、Overview 和 More；
+- 所有页面使用 hash 路由：`#/overview`、`#/chat`、`#/sessions` 等；
 - 刷新、浏览器前进/后退和直接打开 hash 都能恢复当前页面；
 - 页面本身不滚动，只有当前 panel 或表格/聊天记录内部滚动；
 - Overview 使用两栏卡片；Sessions 使用左侧列表、右侧详情；
