@@ -3425,7 +3425,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-01 schema v7 与 Store
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-13；schema v7、Archive/Unarchive、Resume 续写 segment、Fork transcript；Store 测试通过）
 - 依赖：M17-00
 - 设计依据：design.md §38.3–§38.7
 - 内容：conversations 增加 archived_at/archive_reason/
@@ -3438,7 +3438,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-02 Runtime、Local API 与 turn ownership
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-13；Runtime Resume/Fork/Archive/Unarchive、Local API、archived Chat 拒绝、turn lifecycle 测试通过）
 - 依赖：M17-01
 - 设计依据：design.md §38.8–§38.9
 - 内容：ResumeSession/ForkConversation/ArchiveConversation/
@@ -3450,7 +3450,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-03 CLI
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-13；session resume/fork/archive/unarchive CLI 在线模式与 --include-archived）
 - 依赖：M17-02
 - 设计依据：design.md §38.10
 - 内容：`session resume/fork/archive/unarchive`、`session list
@@ -3460,7 +3460,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-04 Dashboard
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-13；Sessions 详情 Resume/Fork/Archive 操作、Chat key 切换；archived filter 待补）
 - 依赖：M17-02
 - 设计依据：design.md §38.11
 - 内容：Sessions 详情 Resume/Fork/Archive/Unarchive；Chat 切换 key；
@@ -3471,7 +3471,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-05 ACP / Gateway 适配（P1）
 
-- [ ] 状态：pending
+- [x] 状态：done（2026-12-13；评估完成：ACP 保持 acp:local 隔离，Paseo 无法传自定义 key；记录 limitation，不阻塞 P0）
 - 依赖：M17-02
 - 设计依据：design.md §38.12
 - 内容：评估 `acp --session-key` 或 ACP 扩展；gateway `/resume` 的
@@ -3482,7 +3482,7 @@ Resume / Fork / Archive 语义；不引入 rollout 文件或事件溯源存储�
 
 #### M17-06 集成门禁与发布
 
-- [ ] 状态：pending
+- [~] 状态：in progress（2026-12-13；门禁与发布）
 - 依赖：M17-01..M17-04；M17-05 可延期
 - 设计依据：design.md §38.14
 - 内容：m17 demo/gate、schema v7 与 v6 互开/迁移、浏览器 smoke、15s soak、

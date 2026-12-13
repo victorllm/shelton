@@ -182,3 +182,34 @@ serve 不可达提示、运行中 turn/排队/订阅者/审批/子 Agent/gateway
 行，`/new` 取消旧 key 的 queued 行。队列正文不写日志/审计，`dispatched`
 行在崩溃重启后标记 `interrupted`，不重放。详见
 [durable-automation.md](./durable-automation.md)。
+
+## 4. Resume / Fork / Archive（v1.12/M17）
+
+v1.12 在原有 list/show/delete 之上增加 conversation 级恢复、分支与归档。
+这些操作通过运行中的 `shelton serve` Local API 执行；CLI 需要在 serve 运行时
+使用在线模式（默认 Unix socket，支持 `--server`/`--token-file`）。
+
+```bash
+shelton session resume <session-id|key> --key <session-key> [--switch] [--json]
+shelton session fork <session-id|key> --key <new-key> [--title T] [--before msg-id] [--json]
+shelton session archive <session-id|key> --yes [--reason TEXT] [--json]
+shelton session unarchive <session-id|key> [--json]
+shelton session list --include-archived
+```
+
+语义：
+
+- **Resume**：绑定 key 到 conversation 的 active segment；压缩段跟随 active
+  child；interrupted 先 reactivate；ended 在同一 conversation 下创建新的
+  `source=resume` 续写 segment，旧 segment 不改写；
+- **Fork**：从最后一个完整 turn（或 `--before` 指定的 message id）复制
+  transcript 到新 conversation；不复制 usage/approvals/queue/gateway binding；
+- **Archive**：conversation 级隐藏，不删除消息/FTS/usage/audit；archived key
+  不能直接 Chat，需先 unarchive；
+- **Unarchive**：恢复可见，不自动 Resume；
+- key 已绑定其他 conversation 时，Resume 需要 `--switch`，并结束旧 active
+  segment（`end_reason=resumed_other`）。
+
+`delete` 仍是永久级联删除；Archive 不能替代备份。Dashboard Sessions 详情提供
+Resume / Fork / Archive 操作；`session/*` 写操作需要 Bearer 认证，Dashboard
+沿用同源与 CSRF 保护。

@@ -266,3 +266,14 @@ token、prompt 正文或工具参数。
 - 无多用户/RBAC；ACP 使用本机 Local API 的本地 owner 身份。
 - `terminal.backend=ssh` 时 ACP 不可用（health 不暴露本地 workspace）。
 - 审批安全网超时为 5 分 30 秒（Broker 通常更早超时）。
+
+
+## 跨入口 Session（v1.12/M17）
+
+ACP 仍使用 `acp_<32hex>` / `acp:local:<32hex>` 身份；`session/load` 只接受该
+格式，不会把 `web:local:*` 或任意 Shelton key 当作 ACP session id。
+
+因此 Dashboard Chat 不能直接加载到 Paseo；可先创建 Paseo ACP session，再在
+Dashboard Chat 使用同一个 `acp:local:<hex>` key 共享。`shelton acp
+--session-key` 或任意 key 的 ACP load 仍是后续扩展，需 Paseo 能传递自定义
+session id 并通过 workspace/单 writer 校验。
