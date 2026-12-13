@@ -96,6 +96,7 @@
 | [v1.11.3-release-checklist.md](./v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
 | [release-notes-v1.12.md](./release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
 | [release-notes-v1.12.1.md](./release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
+| [release-notes-v1.12.2.md](./release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
 | [v1.12.0-release-checklist.md](./v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |

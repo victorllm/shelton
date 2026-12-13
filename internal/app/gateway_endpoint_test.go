@@ -48,3 +48,27 @@ func TestGatewayEndpointRejectsUnsafeFiles(t *testing.T) {
 		t.Fatal("relative unix endpoint accepted")
 	}
 }
+
+func TestAttachUsesDiscoveredTCPAsHTTP(t *testing.T) {
+	paths := config.Paths{HomeDir: t.TempDir()}
+	if err := os.MkdirAll(paths.RunDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.RunDir(), "api.token"), []byte("token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGatewayEndpoint(paths, endpoint{network: "tcp", address: "127.0.0.1:8787"}); err != nil {
+		t.Fatal(err)
+	}
+	res := &config.Result{Config: &config.Config{}, Paths: paths}
+	client, description, err := attachClient(AttachOptions{}, res)
+	if err != nil {
+		t.Fatalf("attachClient: %v", err)
+	}
+	if client == nil {
+		t.Fatal("nil client")
+	}
+	if description != "http://127.0.0.1:8787" {
+		t.Fatalf("description = %q", description)
+	}
+}

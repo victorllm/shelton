@@ -228,7 +228,9 @@ func attachClient(options AttachOptions, res *config.Result) (*localapi.Client, 
 		}
 		if found {
 			if network == "tcp" {
-				options.ServerURL = "tcp://" + address
+				// Discovery records the listener transport; the HTTP client
+				// expects an http(s) base URL.
+				options.ServerURL = "http://" + address
 			} else {
 				options.Socket = address
 			}

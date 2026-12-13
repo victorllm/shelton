@@ -17,6 +17,16 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.12.2] - 2026-12-13
+
+v1.12.2 补丁：修复 Gateway Discovery TCP URL。
+
+### Fixed
+
+- `attach`/ACP 读取 `tcp://` discovery endpoint 时，现在使用
+  `http://host:port` 构造 Local API base URL，不再报
+  `localapi: unsupported base URL scheme "tcp"`。
+
 ## [1.12.1] - 2026-12-13
 
 v1.12.1 补丁：Gateway Discovery。

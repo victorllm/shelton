@@ -1,5 +1,7 @@
 # v1.12.1 发布说明：Gateway Discovery 补丁
 
+> 注：v1.12.1 的 TCP discovery URL 存在回归，已由 v1.12.2 修复。
+
 > 状态：2026-12-13。零迁移，schema 仍 v7；无新增配置键。
 
 ## 背景
