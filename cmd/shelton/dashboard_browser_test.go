@@ -121,3 +121,104 @@ func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
 			report.DocumentHeight, report.ViewportHeight)
 	}
 }
+
+func TestDashboardMobileBrowserSmoke(t *testing.T) {
+	if os.Getenv("SHELTON_WEB_BROWSER_SMOKE") != "1" {
+		t.Skip("set SHELTON_WEB_BROWSER_SMOKE=1 to run the headless Chrome acceptance")
+	}
+	chromePath := ""
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			chromePath = path
+			break
+		}
+	}
+	if chromePath == "" {
+		t.Skip("no Chrome or Chromium on PATH")
+	}
+	binary := buildE2EBinary(t)
+	home := t.TempDir()
+	workspace := t.TempDir()
+	provider := newBrowserProvider(t, false, "unused")
+	writeBrowserConfig(t, home, workspace, provider.URL, false)
+	port := browserFreePort(t)
+	listen := fmt.Sprintf("127.0.0.1:%d", port)
+	baseURL := "http://" + listen
+	process := startBrowserServe(t, binary, home, listen)
+	defer stopBrowserProcess(t, process, "mobile dashboard serve")
+	waitBrowserHealth(t, baseURL)
+	token := readBrowserToken(t, home)
+
+	chrome := startBrowserCDP(t, chromePath)
+	chrome.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": 390, "height": 844, "deviceScaleFactor": 3, "mobile": true,
+	})
+	chrome.navigate(baseURL + "/dashboard/")
+	script := `
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (label, fn, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (fn()) return;
+      await sleep(100);
+    }
+    throw new Error("timeout waiting for " + label);
+  };
+  document.querySelector("#token-input").value = TOKEN;
+  document.querySelector("#token-form").requestSubmit();
+  await waitFor("token accepted", () =>
+    (document.querySelector("#conn-status").textContent || "").includes("Connected"));
+  document.querySelector('[data-tab="sessions"]').click();
+  await waitFor("sessions tab", () => !document.querySelector("#tab-sessions").hidden);
+  await waitFor("sessions table", () => document.querySelector("#sessions-list table"));
+  const table = document.querySelector("#sessions-list table");
+  const head = document.querySelector("#sessions-list thead");
+  const overflow = document.documentElement.scrollWidth - window.innerWidth;
+  const panel = document.querySelector("#tab-sessions");
+  panel.classList.add("showing-detail");
+  const listDisplay = getComputedStyle(document.querySelector(".sessions-list-pane")).display;
+  const detailDisplay = getComputedStyle(document.querySelector(".sessions-detail-pane")).display;
+  panel.classList.remove("showing-detail");
+  return {
+    tableDisplay: table ? getComputedStyle(table).display : "",
+    headDisplay: head ? getComputedStyle(head).display : "",
+    horizontalOverflow: overflow,
+    viewportWidth: window.innerWidth,
+    bodyOverflow: getComputedStyle(document.body).overflow,
+    listDisplay,
+    detailDisplay,
+    selected: [...document.querySelectorAll(".tab")]
+      .filter((tab) => tab.getAttribute("aria-selected") === "true")
+      .map((tab) => tab.dataset.tab),
+  };
+`
+	value := chrome.evaluate(browserExpression(script, token))
+	var report struct {
+		TableDisplay       string   `json:"tableDisplay"`
+		HeadDisplay        string   `json:"headDisplay"`
+		HorizontalOverflow int      `json:"horizontalOverflow"`
+		ViewportWidth      int      `json:"viewportWidth"`
+		BodyOverflow       string   `json:"bodyOverflow"`
+		ListDisplay        string   `json:"listDisplay"`
+		DetailDisplay      string   `json:"detailDisplay"`
+		Selected           []string `json:"selected"`
+	}
+	if err := json.Unmarshal(value, &report); err != nil {
+		t.Fatalf("decode mobile page report %s: %v", value, err)
+	}
+	if report.TableDisplay != "block" || report.HeadDisplay != "none" {
+		t.Errorf("mobile table display=%q head=%q, want card layout", report.TableDisplay, report.HeadDisplay)
+	}
+	if report.HorizontalOverflow > 1 {
+		t.Errorf("mobile horizontal overflow = %d px at viewport %d", report.HorizontalOverflow, report.ViewportWidth)
+	}
+	if report.BodyOverflow != "hidden" {
+		t.Errorf("mobile body overflow = %q, want hidden", report.BodyOverflow)
+	}
+	if report.ListDisplay != "none" || report.DetailDisplay != "flex" {
+		t.Errorf("mobile detail switch list=%q detail=%q, want none/flex", report.ListDisplay, report.DetailDisplay)
+	}
+	if len(report.Selected) != 1 || report.Selected[0] != "sessions" {
+		t.Errorf("selected tabs = %v, want [sessions]", report.Selected)
+	}
+}

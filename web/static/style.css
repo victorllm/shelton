@@ -1097,3 +1097,227 @@ main {
     gap: 10px;
   }
 }
+
+@media (max-width: 720px) {
+  .sessions-panel {
+    overflow: hidden;
+  }
+
+  .sessions-split {
+    display: block;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .pane.sessions-list-pane,
+  .pane.sessions-detail-pane {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .pane.sessions-detail-pane {
+    display: none;
+  }
+
+  .sessions-panel.showing-detail .pane.sessions-list-pane {
+    display: none;
+  }
+
+  .sessions-panel.showing-detail .pane.sessions-detail-pane {
+    display: flex;
+  }
+
+  /* Tables become stacked cards on narrow screens. makeTable adds the
+     data-label attribute without changing the desktop table layout. */
+  .table-wrap {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  .table-wrap table,
+  .table-wrap thead,
+  .table-wrap tbody,
+  .table-wrap tr,
+  .table-wrap th,
+  .table-wrap td {
+    display: block;
+  }
+
+  .table-wrap thead {
+    display: none;
+  }
+
+  .table-wrap tbody tr {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .table-wrap tbody tr:last-child {
+    margin-bottom: 0;
+  }
+
+  .table-wrap tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .table-wrap tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 34%;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  .table-wrap tbody td[colspan]::before {
+    content: "";
+  }
+
+  .table-wrap tbody td > * {
+    min-width: 0;
+  }
+
+  .table-wrap tbody td.num {
+    text-align: left;
+  }
+
+  .table-wrap tbody tr.clickable {
+    cursor: pointer;
+  }
+
+  .table-wrap tbody tr.clickable:active {
+    background: var(--surface-2);
+  }
+}
+
+@media (max-width: 600px) {
+  body {
+    font-size: 13px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .topbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .brand-name {
+    font-size: 15px;
+  }
+
+  .tabs {
+    padding: 6px 10px;
+    gap: 2px;
+  }
+
+  .tab {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  main {
+    padding: 10px 10px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .panel {
+    gap: 10px;
+    padding-right: 0;
+  }
+
+  .panel > .section-head {
+    padding-bottom: 8px;
+  }
+
+  h2 {
+    font-size: 18px;
+  }
+
+  .section-actions {
+    gap: 6px;
+  }
+
+  .filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .filters label {
+    width: 100%;
+  }
+
+  .filters input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .filters .button {
+    width: 100%;
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat-value {
+    font-size: 22px;
+  }
+
+  .chat-panel > .filters {
+    gap: 8px;
+  }
+
+  .chat-panel .chat-compose {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .chat-compose textarea {
+    min-height: 56px;
+  }
+
+  .chat-actions {
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .chat-actions .button {
+    min-height: 40px;
+  }
+
+  .actions {
+    gap: 4px;
+  }
+
+  .actions .button {
+    padding: 5px 8px;
+  }
+
+  .pane-head {
+    padding: 10px 12px;
+  }
+
+  .pane-head .hint {
+    display: none;
+  }
+
+  .pane-scroll {
+    padding: 10px;
+  }
+
+  .message {
+    padding: 10px 12px;
+  }
+}

@@ -253,6 +253,7 @@ SHELTON_WEB_BROWSER_SMOKE=1 go test ./cmd/shelton -run TestWebChatBrowserSmoke -
 # Dashboard 单页导航/固定外壳
 go test ./internal/dashboard -run TestDashboardUsesSinglePageShell -count=1 -v
 SHELTON_WEB_BROWSER_SMOKE=1 go test ./cmd/shelton -run TestDashboardSinglePageBrowserSmoke -count=1 -v
+SHELTON_WEB_BROWSER_SMOKE=1 go test ./cmd/shelton -run TestDashboardMobileBrowserSmoke -count=1 -v
 ```
 
 覆盖：token 只经表单进入 `sessionStorage`、`/local/health` feature/workspace

@@ -394,7 +394,10 @@
       for (let index = 0; index < cells.length; index++) {
         const header = headers[index] || {};
         const value = cells[index];
-        const cell = el("td", { class: header.num ? "num" : "" });
+        const cell = el("td", {
+          class: header.num ? "num" : "",
+          "data-label": header.label || "",
+        });
         cell.append(value instanceof Node ? value : document.createTextNode(String(value ?? "")));
         row.append(cell);
       }
@@ -566,6 +569,8 @@
     detail.hidden = true;
     const empty = $("#session-empty");
     if (empty) empty.hidden = false;
+    const panel = $("#tab-sessions");
+    if (panel) panel.classList.remove("showing-detail");
     const rows = sessions.map((session) => [
       formatDate(session.started_at),
       el("div", {},
@@ -631,6 +636,8 @@
     const empty = $("#session-empty");
     if (empty) empty.hidden = true;
     target.hidden = false;
+    const panel = $("#tab-sessions");
+    if (panel) panel.classList.add("showing-detail");
 
     const overview = card("",
       el("div", { class: "detail-head" },
@@ -650,6 +657,7 @@
             stopLive();
             target.hidden = true;
             if (empty) empty.hidden = false;
+            if (panel) panel.classList.remove("showing-detail");
             state.sessionID = "";
           },
         })),
@@ -1817,6 +1825,7 @@
       const selected = button.dataset.tab === name;
       button.setAttribute("aria-selected", String(selected));
       button.tabIndex = selected ? 0 : -1;
+      if (selected) button.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
     for (const panel of $$(".panel")) {
       panel.hidden = panel.id !== "tab-" + name;

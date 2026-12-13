@@ -11,6 +11,8 @@
 - Dashboard 的用户与 assistant 消息支持安全 Markdown 子集渲染：标题、列表、
   代码块、引用、链接、删除线和简单表格；不渲染原始 HTML、图片或外部嵌入。
 - 流式输出在 turn 完成后转换为 Markdown，历史 transcript 与 Chat 共用同一渲染器。
+- Dashboard 移动端适配：Sessions 列表/详情单页切换、表格卡片化、表单压缩、
+  安全区域与软键盘处理。
 
 ## [1.11.3] - 2026-12-12
 
