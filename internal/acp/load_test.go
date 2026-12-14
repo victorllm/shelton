@@ -486,3 +486,26 @@ func TestSessionLifecycleExtensions(t *testing.T) {
 		t.Fatalf("unarchive failed: %d %s", unarchiveFrame.Error.Code, unarchiveFrame.Error.Message)
 	}
 }
+
+func TestSessionModelExtension(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	key := "web:local:model"
+	fake.statuses[key] = "sess-model"
+	h := newHarness(t, fake)
+	id := sessionIDForKey(key)
+	getID := h.sendRequest("shelton/session/model", map[string]any{"action": "get", "sessionId": id})
+	getFrame, _ := h.readResponse(getID, testTimeout)
+	if getFrame.Error != nil {
+		t.Fatalf("get model: %d %s", getFrame.Error.Code, getFrame.Error.Message)
+	}
+	setID := h.sendRequest("shelton/session/model", map[string]any{"action": "set", "sessionId": id, "model": "local/new"})
+	setFrame, _ := h.readResponse(setID, testTimeout)
+	if setFrame.Error != nil {
+		t.Fatalf("set model: %d %s", setFrame.Error.Code, setFrame.Error.Message)
+	}
+	var result acpModelResult
+	if err := json.Unmarshal(setFrame.Result, &result); err != nil || result.Model != "local/new" {
+		t.Fatalf("set result = %s err=%v", setFrame.Result, err)
+	}
+}

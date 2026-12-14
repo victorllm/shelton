@@ -617,3 +617,17 @@ func decodeAPIError(response *http.Response) *APIError {
 func sessionPath(key, suffix string) string {
 	return "/local/sessions/" + url.PathEscape(strings.TrimSpace(key)) + suffix
 }
+
+// SessionModel returns the active segment model for a session key.
+func (c *Client) SessionModel(ctx context.Context, key string) (SessionModelResponse, error) {
+	var response SessionModelResponse
+	err := c.doJSON(ctx, http.MethodGet, sessionPath(key, "/model"), nil, &response)
+	return response, err
+}
+
+// SwitchModel changes the active segment model while idle.
+func (c *Client) SwitchModel(ctx context.Context, key, modelSpec string) (SessionModelResponse, error) {
+	var response SessionModelResponse
+	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/model"), SessionModelRequest{Model: modelSpec}, &response)
+	return response, err
+}

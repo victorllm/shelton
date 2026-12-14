@@ -54,6 +54,11 @@ type Data interface {
 	DashboardUsage(ctx context.Context, query UsageQuery) (model.UsageSummary, error)
 }
 
+// ArchivedSessionData is the optional dashboard extension for archived lists.
+type ArchivedSessionData interface {
+	DashboardSessionsWithArchived(ctx context.Context, limit int, includeArchived bool) ([]SessionInfo, error)
+}
+
 // SessionInfo is one session row in the dashboard list.
 type QueueInfo struct {
 	Queued         int        `json:"queued"`
@@ -69,6 +74,7 @@ type SessionInfo struct {
 	ConversationKind  string      `json:"conversation_kind"`
 	ConversationTitle string      `json:"conversation_title,omitempty"`
 	SessionKey        string      `json:"session_key,omitempty"`
+	Archived          bool        `json:"archived,omitempty"`
 	Source            string      `json:"source"`
 	Model             string      `json:"model,omitempty"`
 	Status            string      `json:"status"`
@@ -436,7 +442,18 @@ func checkSameOrigin(r *http.Request) error {
 
 func (d *Dashboard) handleSessions(w http.ResponseWriter, r *http.Request) {
 	limit := parseLimit(r, defaultSessionLimit, maxSessionLimit)
-	sessions, err := d.data.DashboardSessions(r.Context(), limit)
+	includeArchived := r.URL.Query().Get("include_archived") == "true" || r.URL.Query().Get("include_archived") == "1"
+	var sessions []SessionInfo
+	var err error
+	if includeArchived {
+		if extended, ok := d.data.(ArchivedSessionData); ok {
+			sessions, err = extended.DashboardSessionsWithArchived(r.Context(), limit, true)
+		} else {
+			sessions, err = d.data.DashboardSessions(r.Context(), limit)
+		}
+	} else {
+		sessions, err = d.data.DashboardSessions(r.Context(), limit)
+	}
 	if err != nil {
 		writeError(w, err)
 		return

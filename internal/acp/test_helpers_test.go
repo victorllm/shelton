@@ -111,6 +111,8 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	mux.HandleFunc("POST /local/sessions/{key}/fork", fake.handleLifecycle("fork"))
 	mux.HandleFunc("POST /local/sessions/{key}/archive", fake.handleLifecycle("archive"))
 	mux.HandleFunc("POST /local/sessions/{key}/unarchive", fake.handleLifecycle("unarchive"))
+	mux.HandleFunc("GET /local/sessions/{key}/model", fake.handleGetModel)
+	mux.HandleFunc("POST /local/sessions/{key}/model", fake.handleSetModel)
 	mux.HandleFunc("GET /local/events", fake.handleEvents)
 	mux.HandleFunc("POST /local/approvals/{id}", fake.handleApproval)
 	fake.server = httptest.NewServer(mux)
@@ -838,4 +840,17 @@ func (f *fakeAPI) handleLifecycle(action string) http.HandlerFunc {
 			ConversationID: "conv-" + action, Archived: action == "archive"}
 		writeFakeJSON(w, http.StatusOK, result)
 	}
+}
+
+func (f *fakeAPI) handleGetModel(w http.ResponseWriter, r *http.Request) {
+	writeFakeJSON(w, http.StatusOK, localapi.SessionModelResponse{Model: "local/test", SessionID: "sess-model"})
+}
+
+func (f *fakeAPI) handleSetModel(w http.ResponseWriter, r *http.Request) {
+	var request localapi.SessionModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeFakeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_input", "message": "bad model"}})
+		return
+	}
+	writeFakeJSON(w, http.StatusOK, localapi.SessionModelResponse{Model: request.Model})
 }

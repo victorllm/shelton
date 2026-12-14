@@ -136,6 +136,22 @@ const FeatureAttachments = "attachments"
 // FeatureQueue advertises the read-only durable queue endpoint.
 const FeatureQueue = "queue"
 
+// ModelRuntime is the optional model switching surface.
+type ModelRuntime interface {
+	SwitchModel(ctx context.Context, key, modelSpec string) (string, error)
+}
+
+// SessionModelRequest changes the active segment model.
+type SessionModelRequest struct {
+	Model string `json:"model"`
+}
+
+// SessionModelResponse reports the active segment model.
+type SessionModelResponse struct {
+	Model     string `json:"model"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
 // FeatureAudit advertises the read-only redacted audit endpoint.
 const FeatureAudit = "audit"
 
@@ -495,6 +511,8 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/fork", server.handleForkSession)
 	mux.HandleFunc("POST /local/sessions/{key}/archive", server.handleArchiveSession)
 	mux.HandleFunc("POST /local/sessions/{key}/unarchive", server.handleUnarchiveSession)
+	mux.HandleFunc("GET /local/sessions/{key}/model", server.handleGetModel)
+	mux.HandleFunc("POST /local/sessions/{key}/model", server.handleSetModel)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
@@ -1316,4 +1334,32 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	encoder := json.NewEncoder(w)
 	encoder.SetEscapeHTML(false)
 	_ = encoder.Encode(value)
+}
+
+func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
+	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionModelResponse{Model: status.Model, SessionID: status.SessionID})
+}
+
+func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
+	var request SessionModelRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	models, ok := s.runtime.(ModelRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.model", "model switching is not supported"))
+		return
+	}
+	modelSpec, err := models.SwitchModel(r.Context(), r.PathValue("key"), request.Model)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionModelResponse{Model: modelSpec})
 }

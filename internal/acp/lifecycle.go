@@ -306,3 +306,55 @@ func (s *server) dropSessionsByKey(key string) {
 	}
 	s.mu.Unlock()
 }
+
+type acpModelParams struct {
+	Action    string `json:"action"`
+	SessionID string `json:"sessionId"`
+	Model     string `json:"model"`
+}
+
+type acpModelResult struct {
+	SessionID string `json:"sessionId"`
+	Model     string `json:"model"`
+}
+
+func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any, *rpcError) {
+	if len(bytes.TrimSpace(params)) == 0 || string(bytes.TrimSpace(params)) == "null" {
+		return nil, newRPCError(codeInvalidParams, "shelton/session/model requires params", "")
+	}
+	var request acpModelParams
+	if err := json.Unmarshal(params, &request); err != nil {
+		return nil, newRPCError(codeInvalidParams, "invalid model params", "")
+	}
+	ref, rpcErr := s.resolveSessionRef(ctx, request.SessionID)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	action := strings.TrimSpace(request.Action)
+	if action == "" {
+		action = "get"
+	}
+	switch action {
+	case "get":
+		modelCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+		response, err := s.client.SessionModel(modelCtx, ref.key)
+		cancel()
+		if err != nil {
+			return nil, mapLocalError(err, ref.key)
+		}
+		return acpModelResult{SessionID: request.SessionID, Model: response.Model}, nil
+	case "set":
+		if strings.TrimSpace(request.Model) == "" {
+			return nil, newRPCError(codeInvalidParams, "model is required", ref.key)
+		}
+		modelCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+		response, err := s.client.SwitchModel(modelCtx, ref.key, request.Model)
+		cancel()
+		if err != nil {
+			return nil, mapLocalError(err, ref.key)
+		}
+		return acpModelResult{SessionID: request.SessionID, Model: response.Model}, nil
+	default:
+		return nil, newRPCError(codeInvalidParams, "action must be get or set", ref.key)
+	}
+}

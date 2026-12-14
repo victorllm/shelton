@@ -31,7 +31,19 @@ var _ dashboard.Data = (*Runtime)(nil)
 
 // DashboardSessions implements dashboard.Data.
 func (r *Runtime) DashboardSessions(ctx context.Context, limit int) ([]dashboard.SessionInfo, error) {
+	return r.dashboardSessions(ctx, limit, false)
+}
+
+// DashboardSessionsWithArchived is the archived-list extension.
+func (r *Runtime) DashboardSessionsWithArchived(ctx context.Context, limit int, includeArchived bool) ([]dashboard.SessionInfo, error) {
+	return r.dashboardSessions(ctx, limit, includeArchived)
+}
+
+func (r *Runtime) dashboardSessions(ctx context.Context, limit int, includeArchived bool) ([]dashboard.SessionInfo, error) {
 	items, err := r.store.ListSessions(ctx, limit)
+	if includeArchived {
+		items, err = r.store.ListSessionsIncludingArchived(ctx, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -39,6 +51,7 @@ func (r *Runtime) DashboardSessions(ctx context.Context, limit int) ([]dashboard
 	for _, item := range items {
 		out = append(out, dashboard.SessionInfo{
 			ID:                item.Session.ID,
+			Archived:          item.Archived,
 			ConversationID:    item.Session.ConversationID,
 			ConversationKind:  string(item.ConversationKind),
 			ConversationTitle: dashboardText(item.ConversationTitle, dashboardTextRunes),
@@ -86,9 +99,11 @@ func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit 
 	}
 	title := ""
 	kind := ""
+	archived := false
 	if conversation, err := r.store.GetConversation(ctx, stored.ConversationID); err == nil {
 		title = conversation.Title
 		kind = string(conversation.Kind)
+		archived = conversation.ArchivedAt != nil
 	} else if !model.IsCode(err, model.CodeNotFound) {
 		return dashboard.SessionDetail{}, err
 	}
@@ -123,6 +138,7 @@ func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit 
 	return dashboard.SessionDetail{
 		SessionInfo: dashboard.SessionInfo{
 			ID:                stored.ID,
+			Archived:          archived,
 			ConversationID:    stored.ConversationID,
 			ConversationKind:  kind,
 			ConversationTitle: dashboardText(title, dashboardTextRunes),

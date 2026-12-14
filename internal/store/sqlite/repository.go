@@ -308,29 +308,44 @@ type SessionListItem struct {
 	ConversationKind  model.ConversationKind
 	ConversationTitle string
 	SessionKey        string
+	Archived          bool
 }
 
 // ListSessions returns the most recent session segments across every
 // conversation, newest first. limit is clamped to 1..200.
 func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem, error) {
+	return s.listSessions(ctx, limit, false)
+}
+
+// ListSessionsIncludingArchived returns sessions including archived
+// conversations for dashboard maintenance views.
+func (s *Store) ListSessionsIncludingArchived(ctx context.Context, limit int) ([]SessionListItem, error) {
+	return s.listSessions(ctx, limit, true)
+}
+
+func (s *Store) listSessions(ctx context.Context, limit int, includeArchived bool) ([]SessionListItem, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	archivedWhere := "WHERE c.archived_at IS NULL"
+	if includeArchived {
+		archivedWhere = "WHERE 1=1"
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT s.id, s.conversation_id, s.parent_session_id, s.source, s.model, s.model_config,
 		       s.prompt_snapshot, s.status, s.started_at, s.ended_at, s.end_reason,
 		       s.message_count, s.tool_call_count, s.input_tokens, s.output_tokens,
 		       s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens, s.cost_usd, s.metadata,
-		       c.kind, c.title, c.metadata,
+		       c.kind, c.title, c.metadata, c.archived_at IS NOT NULL,
 		       (SELECT b.session_key FROM session_bindings b
 		        WHERE b.active_session_id = s.id
 		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1)
 		FROM sessions s
 		JOIN conversations c ON c.id = s.conversation_id
-		WHERE c.archived_at IS NULL
+		`+archivedWhere+`
 		ORDER BY s.started_at DESC, s.id DESC
 		LIMIT ?`, limit)
 	if err != nil {
@@ -345,8 +360,9 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem,
 			title    sql.NullString
 			metadata sql.NullString
 			key      sql.NullString
+			archived bool
 		)
-		session, err := scanSessionWith(rows, &kind, &title, &metadata, &key)
+		session, err := scanSessionWith(rows, &kind, &title, &metadata, &archived, &key)
 		if err != nil {
 			return nil, classifyError("store.list_sessions", err)
 		}
@@ -359,6 +375,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]SessionListItem,
 			ConversationKind:  model.ConversationKind(kind),
 			ConversationTitle: conversationDisplayTitle(title.String, decoded),
 			SessionKey:        key.String,
+			Archived:          archived,
 		})
 	}
 	if err := rows.Err(); err != nil {

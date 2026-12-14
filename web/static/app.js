@@ -620,7 +620,9 @@
     clearError();
     stopLive();
     const limit = Math.max(1, Math.min(200, Number($("#session-limit").value) || 100));
-    const sessions = await api("/local/dashboard/sessions?limit=" + limit);
+    const includeArchived = $("#session-archived") && $("#session-archived").checked;
+    const sessions = await api("/local/dashboard/sessions?limit=" + limit +
+      (includeArchived ? "&include_archived=true" : ""));
     const detail = $("#session-detail");
     detail.hidden = true;
     const empty = $("#session-empty");
@@ -635,7 +637,8 @@
       session.conversation_kind || "—",
       session.source || "—",
       session.model || "—",
-      statusBadge(session.status),
+      el("span", {}, statusBadge(session.status),
+        session.archived ? el("span", { class: "badge", text: " archived" }) : null),
       el("span", { class: "mono", text: queueSummary(session.queue) }),
       el("span", { class: "mono", text: String(session.message_count || 0) }),
       formatCost(session.usage?.cost_usd || 0),
@@ -683,10 +686,13 @@
     const key = window.prompt("New session key for the fork", "web:local:fork-" + suffix);
     if (!key) return;
     const title = window.prompt("Fork title (optional)", "Forked conversation") || "";
+    const before = window.prompt("Fork before message id (optional; empty = latest)", "") || "";
+    const payload = { key: key.trim(), title };
+    if (before.trim()) payload.before_message_id = before.trim();
     try {
       const result = await api("/local/sessions/" + encodeURIComponent(id) + "/fork", {
         method: "POST",
-        body: JSON.stringify({ key: key.trim(), title }),
+        body: JSON.stringify(payload),
       });
       const input = $("#chat-key");
       if (input) input.value = result.session_key || key.trim();
@@ -706,6 +712,20 @@
         body: JSON.stringify({ reason: "dashboard" }),
       });
       showTab("sessions");
+      await loadSessions();
+    } catch (error) {
+      if (!error.unauthorized) showError(error.message);
+    }
+  }
+
+  async function unarchiveSessionFromDashboard(id) {
+    if (!window.confirm("Restore this archived conversation?")) return;
+    try {
+      await api("/local/sessions/" + encodeURIComponent(id) + "/unarchive", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await openSession(id);
       await loadSessions();
     } catch (error) {
       if (!error.unauthorized) showError(error.message);
@@ -766,10 +786,15 @@
             type: "button", class: "button ghost small", text: "Fork",
             onclick: () => forkSessionFromDashboard(detail.id),
           }),
-          el("button", {
-            type: "button", class: "button danger small", text: "Archive",
-            onclick: () => archiveSessionFromDashboard(detail.id),
-          }),
+          detail.archived
+            ? el("button", {
+                type: "button", class: "button small", text: "Unarchive",
+                onclick: () => unarchiveSessionFromDashboard(detail.id),
+              })
+            : el("button", {
+                type: "button", class: "button danger small", text: "Archive",
+                onclick: () => archiveSessionFromDashboard(detail.id),
+              }),
           el("button", {
             type: "button",
             class: "button ghost small",
@@ -795,7 +820,12 @@
         stat("Cache read", compactNumber(detail.usage?.cache_read_tokens || 0)),
         stat("Reasoning", compactNumber(detail.usage?.reasoning_tokens || 0))));
 
-    const parts = [overview];
+    const parts = [];
+    if (detail.archived) {
+      parts.push(el("p", { class: "banner", role: "status",
+        text: "This conversation is archived. Unarchive it to continue chatting." }));
+    }
+    parts.push(overview);
     if (detail.session_key) {
       parts.push(el("div", { class: "live", id: "live-box" },
         el("div", { class: "meta" },

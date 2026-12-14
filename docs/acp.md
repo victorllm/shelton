@@ -75,6 +75,7 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
   "_meta": {
     "shelton": {
       "sessionLifecycle": ["load", "resume", "fork", "archive", "unarchive"],
+      "sessionModel": true,
       "sessionIdSchemes": ["acp", "sl", "sid"]
     }
   }
@@ -84,7 +85,8 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
 - 只接受 `protocolVersion: 1`；其他版本返回 `-32602`。
 - 支持标准 `session/load`（见 §4.1）。
 - Shelton 扩展方法：`shelton/session/resume`、`shelton/session/fork`、
-  `shelton/session/archive`、`shelton/session/unarchive`（见 §4.2）。
+  `shelton/session/archive`、`shelton/session/unarchive`、
+  `shelton/session/model`（见 §4.2）。
 - 不支持 `session/set_mode`、`session/set_model` 等其他可选方法，返回 `-32601`。
 - 不使用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
   `terminal/*`；文件与终端工具仍由 Shelton 自己的工具层执行。
@@ -307,3 +309,18 @@ shelton/session/unarchive
 - `unarchive`：恢复归档 conversation（重新 load/resume 后使用）。
 
 这些扩展不是 ACP 标准；只支持标准 ACP 的客户端只能使用 `session/load`。
+
+### 4.3 模型查询与切换
+
+`shelton/session/model` 支持：
+
+```json
+{"action":"get","sessionId":"sid_..."}
+{"action":"set","sessionId":"sid_...","model":"provider/model"}
+```
+
+- `set` 仅在 session idle 且无排队时成功；
+- 校验模型/provider；
+- 失败不修改 session；
+- 只影响后续 turn；
+- 对应 Local API：`GET/POST /local/sessions/{key}/model`。
