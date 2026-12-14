@@ -136,6 +136,47 @@ const FeatureAttachments = "attachments"
 // FeatureQueue advertises the read-only durable queue endpoint.
 const FeatureQueue = "queue"
 
+// ModelCatalogRuntime is the optional model catalog surface.
+type ModelCatalogRuntime interface {
+	ModelCatalog(ctx context.Context) (ModelCatalogResponse, error)
+}
+
+// SessionModelStateRuntime returns the enriched session model state.
+type SessionModelStateRuntime interface {
+	SessionModelState(ctx context.Context, key string) (SessionModelResponse, error)
+}
+
+// ModelInfo is the provider-independent model description exposed to clients.
+type ModelInfo struct {
+	ID                string `json:"id"`
+	Provider          string `json:"provider"`
+	Model             string `json:"model"`
+	DisplayName       string `json:"display_name,omitempty"`
+	ContextWindow     int    `json:"context_window,omitempty"`
+	MaxOutputTokens   int    `json:"max_output_tokens,omitempty"`
+	SupportsTools     bool   `json:"supports_tools"`
+	SupportsVision    bool   `json:"supports_vision"`
+	SupportsReasoning bool   `json:"supports_reasoning"`
+	SupportsStreaming bool   `json:"supports_streaming"`
+	Priced            bool   `json:"priced"`
+	Available         bool   `json:"available"`
+}
+
+// ModelCatalogResponse lists configured models without secrets.
+type ModelCatalogResponse struct {
+	Default string      `json:"default"`
+	Models  []ModelInfo `json:"models"`
+}
+
+// SessionModelLastTurn reports the most recent actual model call.
+type SessionModelLastTurn struct {
+	RequestedModel string `json:"requested_model,omitempty"`
+	ActualProvider string `json:"actual_provider,omitempty"`
+	ActualModel    string `json:"actual_model,omitempty"`
+	FallbackUsed   bool   `json:"fallback_used"`
+	CompletedAt    string `json:"completed_at,omitempty"`
+}
+
 // MCPRuntime is the optional MCP reload surface.
 type MCPRuntime interface {
 	ReloadMCP(ctx context.Context) ([]string, error)
@@ -158,8 +199,14 @@ type SessionModelRequest struct {
 
 // SessionModelResponse reports the active segment model.
 type SessionModelResponse struct {
-	Model     string `json:"model"`
-	SessionID string `json:"session_id,omitempty"`
+	Model     string                `json:"model"`
+	SessionID string                `json:"session_id,omitempty"`
+	Provider  string                `json:"provider,omitempty"`
+	Source    string                `json:"source,omitempty"`
+	Busy      bool                  `json:"busy,omitempty"`
+	Archived  bool                  `json:"archived,omitempty"`
+	ModelInfo *ModelInfo            `json:"model_info,omitempty"`
+	LastTurn  *SessionModelLastTurn `json:"last_turn,omitempty"`
 }
 
 // FeatureAudit advertises the read-only redacted audit endpoint.
@@ -524,6 +571,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("GET /local/sessions/{key}/model", server.handleGetModel)
 	mux.HandleFunc("POST /local/sessions/{key}/model", server.handleSetModel)
 	mux.HandleFunc("POST /local/mcp/reload", server.handleMCPReload)
+	mux.HandleFunc("GET /local/models", server.handleModelCatalog)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
@@ -1348,12 +1396,35 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
+	if stateRuntime, ok := s.runtime.(SessionModelStateRuntime); ok {
+		response, err := stateRuntime.SessionModelState(r.Context(), r.PathValue("key"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
 	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionModelResponse{Model: status.Model, SessionID: status.SessionID})
+}
+
+func (s *Server) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
+	runtime, ok := s.runtime.(ModelCatalogRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.models", "model catalog is not supported"))
+		return
+	}
+	catalog, err := runtime.ModelCatalog(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, catalog)
 }
 
 func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {

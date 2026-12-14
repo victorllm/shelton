@@ -31,6 +31,8 @@ func main() {
 	switch os.Args[1] {
 	case "version", "--version", "-v":
 		printVersion()
+	case "model":
+		os.Exit(runModelCommand(os.Args[2:]))
 	case "config":
 		os.Exit(runConfigCommand(os.Args[2:]))
 	case "chat":
@@ -106,6 +108,7 @@ func printUsage() {
   shelton skills              Install, verify and bundle profile skills
   shelton curator             Review skill usage and memory suggestions
   shelton checkpoint          Inspect and roll back workspace snapshots
+  shelton model list          List configured models
   shelton session search      Search past messages in the profile database
   shelton attachments         Inspect and prune the attachment store
   shelton audit               Query redacted tool and approval audit records

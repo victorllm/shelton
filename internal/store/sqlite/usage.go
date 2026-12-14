@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -505,4 +506,28 @@ func Inspect(ctx context.Context, path string) (HealthSnapshot, error) {
 		snapshot.WALBytes = wal.Size()
 	}
 	return snapshot, nil
+}
+
+// LatestUsage returns the most recent recorded model call for one session.
+func (s *Store) LatestUsage(ctx context.Context, sessionID string) (model.UsageRecord, error) {
+	var record model.UsageRecord
+	var created int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT session_id, provider, model, input_tokens, output_tokens,
+		       cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd,
+		       latency_ms, created_at
+		FROM usage_events WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, sessionID).
+		Scan(&record.SessionID, &record.Provider, &record.Model,
+			&record.Usage.InputTokens, &record.Usage.OutputTokens,
+			&record.Usage.CacheReadTokens, &record.Usage.CacheWriteTokens,
+			&record.Usage.ReasoningTokens, &record.Usage.CostUSD,
+			&record.LatencyMS, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.UsageRecord{}, model.NewError(model.CodeNotFound, "store.latest_usage", "no usage recorded")
+	}
+	if err != nil {
+		return model.UsageRecord{}, classifyError("store.latest_usage", err)
+	}
+	record.CreatedAt = time.Unix(created, 0).UTC()
+	return record, nil
 }

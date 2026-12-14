@@ -523,3 +523,17 @@ func TestMCPReloadExtension(t *testing.T) {
 		t.Fatalf("result = %s err=%v", frame.Result, err)
 	}
 }
+
+func TestModelsListExtension(t *testing.T) {
+	fake := newFakeAPI(t)
+	h := newHarness(t, fake)
+	id := h.sendRequest("shelton/models/list", map[string]any{})
+	frame, _ := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("models list: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	var catalog localapi.ModelCatalogResponse
+	if err := json.Unmarshal(frame.Result, &catalog); err != nil || len(catalog.Models) != 1 || catalog.Default != "local/test" {
+		t.Fatalf("catalog = %s err=%v", frame.Result, err)
+	}
+}

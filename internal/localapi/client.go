@@ -638,3 +638,10 @@ func (c *Client) ReloadMCP(ctx context.Context) (MCPReloadResponse, error) {
 	err := c.doJSON(ctx, http.MethodPost, "/local/mcp/reload", struct{}{}, &response)
 	return response, err
 }
+
+// ModelCatalog lists configured models without secrets.
+func (c *Client) ModelCatalog(ctx context.Context) (ModelCatalogResponse, error) {
+	var response ModelCatalogResponse
+	err := c.doJSON(ctx, http.MethodGet, "/local/models", nil, &response)
+	return response, err
+}

@@ -1542,6 +1542,65 @@
     chatHandleEvent(event, generation);
   }
 
+  async function chatLoadModels() {
+    const select = $("#chat-model");
+    if (!select) return;
+    const catalog = await api("/local/models");
+    const current = select.value;
+    select.replaceChildren();
+    const items = catalog.models || [];
+    const seen = new Set();
+    for (const item of items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      const option = el("option", { value: item.id, text: item.id });
+      if (item.id === catalog.default) option.dataset.default = "true";
+      select.append(option);
+    }
+    if (current && seen.has(current)) select.value = current;
+    else if (catalog.default && seen.has(catalog.default)) select.value = catalog.default;
+  }
+
+  async function chatLoadModelState() {
+    if (!chatState.key || !state.token) return;
+    const response = await api("/local/sessions/" + encodeURIComponent(chatState.key) + "/model");
+    const select = $("#chat-model");
+    if (select && response.model) {
+      chatState.currentModel = response.model;
+      if (![...select.options].some((option) => option.value === response.model)) {
+        select.append(el("option", { value: response.model, text: response.model }));
+      }
+      select.value = response.model;
+      select.disabled = Boolean(response.busy || response.archived);
+    }
+    const note = $("#chat-model-note");
+    if (note) {
+      if (response.last_turn && response.last_turn.fallback_used) {
+        note.textContent = "fallback: " + (response.last_turn.actual_model || "unknown");
+      } else if (response.archived) {
+        note.textContent = "archived";
+      } else {
+        note.textContent = "";
+      }
+    }
+  }
+
+  async function chatSwitchModel(event) {
+    const select = event.target;
+    const model = select.value;
+    try {
+      const response = await api("/local/sessions/" + encodeURIComponent(chatState.key) + "/model", {
+        method: "POST",
+        body: JSON.stringify({ model }),
+      });
+      chatSetStatus("Model: " + (response.model || model));
+      await chatLoadModelState();
+    } catch (error) {
+      select.value = chatState.currentModel || select.value;
+      if (!error.unauthorized) chatShowError(error.message);
+    }
+  }
+
   async function chatRefresh(generation) {
     if (!chatState.key || generation !== chatState.generation) return;
     const key = chatState.key;
@@ -1556,6 +1615,8 @@
     if (messages.session_id) chatState.knownSessions.add(messages.session_id);
     if (chatState.streaming) return; // a live turn owns the DOM
     chatRenderHistory(messages.messages || []);
+    await chatLoadModels().catch(() => {});
+    await chatLoadModelState().catch(() => {});
     chatSetStatus("Connected to " + key + " · " + (chatState.feature ? "control plane" : "legacy messages"));
   }
 
@@ -2105,6 +2166,11 @@
     });
     $("#chat-stop").addEventListener("click", () => {
       chatStop().catch((error) => {
+        if (!error.unauthorized) chatShowError(error.message);
+      });
+    });
+    $("#chat-model").addEventListener("change", (event) => {
+      chatSwitchModel(event).catch((error) => {
         if (!error.unauthorized) chatShowError(error.message);
       });
     });

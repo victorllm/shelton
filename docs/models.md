@@ -131,3 +131,21 @@ gateway/telegram/webhook 会话在一个 turn 成功结束后，如果估算上�
 - 重试只在进程内生效，不持久化重试计数；重试耗尽后由 fallback/熔断接管；
 - 内置目录不会自动跟随 provider 端新增模型，需要发布更新或用
   `model.metadata` 覆盖。
+
+
+## 模型管理界面（v1.15）
+
+- Local API：
+  - `GET /local/models`：列出配置中可解析的模型；不返回密钥/headers；
+  - `GET /local/sessions/{key}/model`：当前模型、provider、source、busy、archived、model_info、最近 turn 的 actual model/fallback；
+  - `POST /local/sessions/{key}/model`：idle 时切换 active segment 模型。
+- CLI：
+  - `shelton model list [--json]`；
+  - `/model` 命令保持兼容。
+- ACP：
+  - `shelton/session/model`（get/set）返回 enriched model state；
+  - `shelton/models/list` 返回模型目录。
+- Dashboard：
+  - Chat 头部模型选择器；
+  - busy/archived 时禁用切换；
+  - fallback 显示实际模型，不修改 session model。

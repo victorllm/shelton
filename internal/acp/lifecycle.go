@@ -314,8 +314,15 @@ type acpModelParams struct {
 }
 
 type acpModelResult struct {
-	SessionID string `json:"sessionId"`
-	Model     string `json:"model"`
+	SessionID string                         `json:"sessionId"`
+	Model     string                         `json:"model"`
+	Provider  string                         `json:"provider,omitempty"`
+	Source    string                         `json:"source,omitempty"`
+	Busy      bool                           `json:"busy,omitempty"`
+	Archived  bool                           `json:"archived,omitempty"`
+	ModelInfo *localapi.ModelInfo            `json:"modelInfo,omitempty"`
+	LastTurn  *localapi.SessionModelLastTurn `json:"lastTurn,omitempty"`
+	Changed   bool                           `json:"changed,omitempty"`
 }
 
 func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any, *rpcError) {
@@ -342,7 +349,10 @@ func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any,
 		if err != nil {
 			return nil, mapLocalError(err, ref.key)
 		}
-		return acpModelResult{SessionID: request.SessionID, Model: response.Model}, nil
+		return acpModelResult{SessionID: request.SessionID, Model: response.Model,
+			Provider: response.Provider, Source: response.Source, Busy: response.Busy,
+			Archived: response.Archived, ModelInfo: response.ModelInfo,
+			LastTurn: response.LastTurn}, nil
 	case "set":
 		if strings.TrimSpace(request.Model) == "" {
 			return nil, newRPCError(codeInvalidParams, "model is required", ref.key)
@@ -353,7 +363,7 @@ func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any,
 		if err != nil {
 			return nil, mapLocalError(err, ref.key)
 		}
-		return acpModelResult{SessionID: request.SessionID, Model: response.Model}, nil
+		return acpModelResult{SessionID: request.SessionID, Model: response.Model, Changed: true}, nil
 	default:
 		return nil, newRPCError(codeInvalidParams, "action must be get or set", ref.key)
 	}
@@ -371,4 +381,14 @@ func (s *server) reloadMCP(ctx context.Context) (any, *rpcError) {
 		return nil, mapLocalError(err, "")
 	}
 	return acpMCPReloadResult{Tools: response.Tools}, nil
+}
+
+func (s *server) listModels(ctx context.Context) (any, *rpcError) {
+	catalogCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	catalog, err := s.client.ModelCatalog(catalogCtx)
+	cancel()
+	if err != nil {
+		return nil, mapLocalError(err, "")
+	}
+	return catalog, nil
 }

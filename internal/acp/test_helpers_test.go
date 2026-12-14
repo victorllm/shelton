@@ -114,6 +114,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	mux.HandleFunc("GET /local/sessions/{key}/model", fake.handleGetModel)
 	mux.HandleFunc("POST /local/sessions/{key}/model", fake.handleSetModel)
 	mux.HandleFunc("POST /local/mcp/reload", fake.handleMCPReload)
+	mux.HandleFunc("GET /local/models", fake.handleModelCatalog)
 	mux.HandleFunc("GET /local/events", fake.handleEvents)
 	mux.HandleFunc("POST /local/approvals/{id}", fake.handleApproval)
 	fake.server = httptest.NewServer(mux)
@@ -844,7 +845,9 @@ func (f *fakeAPI) handleLifecycle(action string) http.HandlerFunc {
 }
 
 func (f *fakeAPI) handleGetModel(w http.ResponseWriter, r *http.Request) {
-	writeFakeJSON(w, http.StatusOK, localapi.SessionModelResponse{Model: "local/test", SessionID: "sess-model"})
+	writeFakeJSON(w, http.StatusOK, localapi.SessionModelResponse{Model: "local/test",
+		SessionID: "sess-model", Provider: "local", Source: "session",
+		ModelInfo: &localapi.ModelInfo{ID: "local/test", Provider: "local", Model: "test", Available: true}})
 }
 
 func (f *fakeAPI) handleSetModel(w http.ResponseWriter, r *http.Request) {
@@ -858,4 +861,9 @@ func (f *fakeAPI) handleSetModel(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeAPI) handleMCPReload(w http.ResponseWriter, r *http.Request) {
 	writeFakeJSON(w, http.StatusOK, localapi.MCPReloadResponse{Tools: []string{"mcp__demo__echo"}})
+}
+
+func (f *fakeAPI) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
+	writeFakeJSON(w, http.StatusOK, localapi.ModelCatalogResponse{Default: "local/test",
+		Models: []localapi.ModelInfo{{ID: "local/test", Provider: "local", Model: "test", Available: true}}})
 }
