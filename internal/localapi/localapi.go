@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"shelton/internal/contract"
 	"shelton/internal/model"
 	"shelton/internal/session"
 )
@@ -509,19 +510,27 @@ type Options struct {
 	// data; the API inherits the same bearer authentication as every other
 	// /local route.
 	Dashboard DashboardHandler
+	// ContractSession, when set, routes session handlers through the unified
+	// internal contract. Legacy Runtime remains the fallback during v1.16.
+	ContractSession contract.SessionService
+	// ContractModel, when set, routes model catalog/state handlers through the
+	// unified internal contract.
+	ContractModel contract.ModelService
 }
 
 // Server serves the local runtime API. It is safe for concurrent use.
 type Server struct {
-	runtime       Runtime
-	commands      CommandRuntime
-	gatewayEvents GatewayEventReader
-	metrics       MetricsProvider
-	token         string
-	version       string
-	logger        *slog.Logger
-	health        HealthReporter
-	workspace     string
+	runtime         Runtime
+	commands        CommandRuntime
+	gatewayEvents   GatewayEventReader
+	metrics         MetricsProvider
+	token           string
+	version         string
+	logger          *slog.Logger
+	health          HealthReporter
+	workspace       string
+	contractSession contract.SessionService
+	contractModel   contract.ModelService
 	// gatewayEventSlots is the semaphore for SSE stream readers. It is always
 	// allocated; the route is only reachable while gatewayEvents is set.
 	gatewayEventSlots chan struct{}
@@ -547,6 +556,8 @@ func NewServer(options Options) (*Server, error) {
 		logger:            logger,
 		health:            options.Health,
 		workspace:         strings.TrimSpace(options.Workspace),
+		contractSession:   options.ContractSession,
+		contractModel:     options.ContractModel,
 		gatewayEventSlots: make(chan struct{}, maxGatewayEventStreams),
 	}
 	mux := http.NewServeMux()
@@ -918,6 +929,23 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	var submitted Submitted
 	var err error
+	if s.contractSession != nil {
+		refs := make([]string, 0, len(request.Attachments))
+		for _, part := range request.Attachments {
+			if strings.TrimSpace(part.Ref) != "" {
+				refs = append(refs, part.Ref)
+			}
+		}
+		result, cErr := s.contractSession.Submit(r.Context(), key, contract.SessionInput{
+			Text: request.Text, Queue: request.Queue, Attachments: refs,
+		})
+		if cErr != nil {
+			writeError(w, cErr)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: result.SessionID, Queued: result.Queued})
+		return
+	}
 	if len(request.Attachments) > 0 {
 		contentRuntime, ok := s.runtime.(ContentRuntime)
 		if !ok {
@@ -1069,10 +1097,25 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		maxTextBytes = value
 	}
-	messages, err := s.runtime.Messages(r.Context(), key, limit)
-	if err != nil {
-		writeError(w, err)
-		return
+	var messages Messages
+	var err error
+	if s.contractSession != nil {
+		result, cErr := s.contractSession.Messages(r.Context(), key, limit)
+		if cErr != nil {
+			writeError(w, cErr)
+			return
+		}
+		messages = Messages{Key: key, SessionID: result.SessionID, Messages: make([]Message, 0, len(result.Messages))}
+		for _, item := range result.Messages {
+			messages.Messages = append(messages.Messages, Message{ID: item.ID, Role: item.Role,
+				Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
+		}
+	} else {
+		messages, err = s.runtime.Messages(r.Context(), key, limit)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	if maxTextBytes > 0 {
 		// Copy before truncating: the runtime may return a slice that aliases
@@ -1108,6 +1151,16 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 			"session_id is required"))
 		return
 	}
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Resolve(r.Context(), identifier)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, SessionResolve{SessionID: ref.SessionID, SessionKey: ref.Key,
+			Source: ref.Source, Status: ref.Status, Active: ref.Active})
+		return
+	}
 	resolved, err := s.runtime.ResolveSession(r.Context(), identifier)
 	if err != nil {
 		writeError(w, err)
@@ -1127,6 +1180,15 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 	var request openSessionRequest
 	if err := decodeJSON(w, r, &request); err != nil {
 		writeError(w, err)
+		return
+	}
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Open(r.Context(), r.PathValue("key"), request.Workspace)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
 		return
 	}
 	status, err := s.runtime.OpenSession(r.Context(), r.PathValue("key"), request.Workspace)
@@ -1151,6 +1213,19 @@ func truncateMessageText(value string, limit int) string {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Status(r.Context(), r.PathValue("key"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if ref.Archived {
+			writeError(w, model.NewError(model.CodeConflict, "localapi.status", "conversation is archived"))
+			return
+		}
+		writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
+		return
+	}
 	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
@@ -1160,6 +1235,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	if s.contractSession != nil {
+		stopped, err := s.contractSession.Stop(r.Context(), r.PathValue("key"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
+		return
+	}
 	stopped, err := s.runtime.Interrupt(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
@@ -1395,7 +1479,53 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = encoder.Encode(value)
 }
 
+func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
+	return SessionStatus{Key: ref.Key, SessionID: ref.SessionID, ConversationID: ref.ConversationID,
+		State: ref.State, QueueMode: ref.QueueMode, Queued: ref.Queued, Model: ref.Model,
+		Workspace: ref.Workspace, Status: ref.Status, Messages: ref.MessageCount}
+}
+
+func sessionModelFromContract(state contract.ModelState) SessionModelResponse {
+	out := SessionModelResponse{Model: state.Model, SessionID: state.SessionID,
+		Provider: state.Provider, Source: state.Source, Busy: state.Busy, Archived: state.Archived}
+	if state.Info != nil {
+		out.ModelInfo = &ModelInfo{ID: state.Info.ID, Provider: state.Info.Provider,
+			Model: state.Info.Model, DisplayName: state.Info.DisplayName,
+			ContextWindow: state.Info.ContextWindow, MaxOutputTokens: state.Info.MaxOutputTokens,
+			SupportsTools: state.Info.SupportsTools, SupportsVision: state.Info.SupportsVision,
+			SupportsReasoning: state.Info.SupportsReasoning, SupportsStreaming: true,
+			Priced: state.Info.Priced, Available: state.Info.Available}
+	}
+	if state.LastTurn != nil {
+		out.LastTurn = &SessionModelLastTurn{RequestedModel: state.LastTurn.RequestedModel,
+			ActualProvider: state.LastTurn.ActualProvider, ActualModel: state.LastTurn.ActualModel,
+			FallbackUsed: state.LastTurn.FallbackUsed, CompletedAt: state.LastTurn.CompletedAt}
+	}
+	return out
+}
+
+func modelCatalogFromContract(catalog contract.ModelCatalog) ModelCatalogResponse {
+	out := ModelCatalogResponse{Default: catalog.Default, Models: make([]ModelInfo, 0, len(catalog.Models))}
+	for _, item := range catalog.Models {
+		out.Models = append(out.Models, ModelInfo{ID: item.ID, Provider: item.Provider, Model: item.Model,
+			DisplayName: item.DisplayName, ContextWindow: item.ContextWindow,
+			MaxOutputTokens: item.MaxOutputTokens, SupportsTools: item.SupportsTools,
+			SupportsVision: item.SupportsVision, SupportsReasoning: item.SupportsReasoning,
+			SupportsStreaming: true, Priced: item.Priced, Available: item.Available})
+	}
+	return out
+}
+
 func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
+	if s.contractModel != nil {
+		state, err := s.contractModel.State(r.Context(), r.PathValue("key"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sessionModelFromContract(state))
+		return
+	}
 	if stateRuntime, ok := s.runtime.(SessionModelStateRuntime); ok {
 		response, err := stateRuntime.SessionModelState(r.Context(), r.PathValue("key"))
 		if err != nil {
@@ -1414,6 +1544,15 @@ func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
+	if s.contractModel != nil {
+		catalog, err := s.contractModel.Catalog(r.Context())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, modelCatalogFromContract(catalog))
+		return
+	}
 	runtime, ok := s.runtime.(ModelCatalogRuntime)
 	if !ok {
 		writeError(w, model.NewError(model.CodeNotFound, "localapi.models", "model catalog is not supported"))
@@ -1431,6 +1570,15 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 	var request SessionModelRequest
 	if err := decodeJSON(w, r, &request); err != nil {
 		writeError(w, err)
+		return
+	}
+	if s.contractModel != nil {
+		state, err := s.contractModel.Switch(r.Context(), r.PathValue("key"), request.Model)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sessionModelFromContract(state))
 		return
 	}
 	models, ok := s.runtime.(ModelRuntime)

@@ -136,6 +136,9 @@ type Runtime struct {
 	approvals      *approval.Broker
 	approvalEvents *approvalEventRouter
 
+	contractMu    sync.Mutex
+	contractPlane *localCommandPlane
+
 	// createMu serializes session creation so concurrent requests for the same
 	// key cannot create duplicate conversations.
 	createMu sync.Mutex

@@ -151,3 +151,5 @@
 
 文档中的命令均使用 `shelton`；从源码运行时等价使用 `./bin/shelton`。示例 home
 使用 `~/.shelton`，可通过 `SHELTON_HOME` 或 `--home` 覆盖。
+
+| [deprecations.md](./deprecations.md) | v1.16 契约统一与 deprecated 路径 |

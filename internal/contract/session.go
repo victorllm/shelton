@@ -1,0 +1,82 @@
+// Package contract defines the internal service interfaces shared by every
+// Shelton entry adapter. Implementations live in internal/app; adapters in
+// localapi/acp/gateway depend only on this package.
+package contract
+
+import (
+	"context"
+	"time"
+)
+
+type SessionRef struct {
+	Key             string
+	SessionID       string
+	ConversationID  string
+	ActiveSessionID string
+	Workspace       string
+	Model           string
+	Status          string
+	Archived        bool
+	Source          string
+	ParentSessionID string
+	State           string
+	QueueMode       bool
+	Queued          int
+	MessageCount    int
+	Active          bool
+}
+
+type Submission struct {
+	Key       string
+	SessionID string
+	Queued    bool
+}
+
+type Message struct {
+	ID           string
+	Role         string
+	Text         string
+	HasToolCalls bool
+	CreatedAt    time.Time
+}
+
+type Messages struct {
+	SessionID string
+	Messages  []Message
+}
+
+type SessionInput struct {
+	Text        string
+	Queue       bool
+	Attachments []string
+}
+
+type ResumeRequest struct {
+	Key    string
+	Switch bool
+}
+
+type ForkRequest struct {
+	Key             string
+	Title           string
+	BeforeMessageID string
+}
+
+type ArchiveRequest struct {
+	Reason string
+}
+
+type SessionService interface {
+	Resolve(ctx context.Context, identifier string) (SessionRef, error)
+	Open(ctx context.Context, key, workspace string) (SessionRef, error)
+	Submit(ctx context.Context, key string, input SessionInput) (Submission, error)
+	Subscribe(ctx context.Context, key string) (EventStream, error)
+	Stop(ctx context.Context, key string) (bool, error)
+	Status(ctx context.Context, key string) (SessionRef, error)
+	Messages(ctx context.Context, identifier string, limit int) (Messages, error)
+	Compact(ctx context.Context, key string) (string, error)
+	Resume(ctx context.Context, identifier string, request ResumeRequest) (SessionRef, error)
+	Fork(ctx context.Context, identifier string, request ForkRequest) (SessionRef, error)
+	Archive(ctx context.Context, identifier string, request ArchiveRequest) (SessionRef, error)
+	Unarchive(ctx context.Context, identifier string) (SessionRef, error)
+}
