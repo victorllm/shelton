@@ -245,8 +245,10 @@ func (s *contractEventStream) Close() {
 
 func convertEvent(event model.Event) contract.Event {
 	out := contract.Event{Type: string(event.Type), SessionID: event.SessionID,
-		TurnID: event.TurnID, ToolCallID: event.ToolCallID, Text: event.Text,
-		Status: event.Status, Data: append([]byte(nil), event.Data...), CreatedAt: event.At}
+		ConversationID: event.ConversationID, TurnID: event.TurnID,
+		ToolCallID: event.ToolCallID, ToolName: event.ToolName, Text: event.Text,
+		Status: event.Status, Data: append([]byte(nil), event.Data...),
+		Usage: event.Usage, Error: event.Error, CreatedAt: event.At}
 	if len(event.Data) > 0 {
 		var payload struct {
 			ApprovalID string `json:"approval_id"`
@@ -279,7 +281,9 @@ func (s *contractCommandService) Execute(ctx context.Context, request contract.C
 	}
 	outcome := contract.CommandOutcome(response.Outcome)
 	return contract.CommandResult{Outcome: outcome, Text: response.Text,
-		Name: response.Name, Rejection: response.Rejection}, nil
+		Name: response.Name, Rejection: response.Rejection, SessionID: response.SessionID,
+		QueueMode: response.QueueMode, Queued: response.Queued, ErrorCode: response.ErrorCode,
+		RetryAfterMS: response.RetryAfterMS}, nil
 }
 
 func (r *Runtime) contractCommandPlane() (*localCommandPlane, error) {

@@ -255,6 +255,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 		Commands:        commands,
 		ContractSession: runtime.ContractSessionService(),
 		ContractModel:   runtime.ContractModelService(),
+		ContractCommand: runtime.ContractCommandService(),
 		GatewayEvents:   gatewayEvents,
 		Metrics:         metrics,
 		Token:           token,

@@ -1,6 +1,10 @@
 package contract
 
-import "time"
+import (
+	"time"
+
+	"shelton/internal/model"
+)
 
 const (
 	EventSessionStarted    = "session.started"
@@ -16,17 +20,21 @@ const (
 )
 
 type Event struct {
-	Seq        uint64
-	Type       string
-	SessionID  string
-	SessionKey string
-	TurnID     string
-	ToolCallID string
-	ApprovalID string
-	Text       string
-	Status     string
-	Data       []byte
-	CreatedAt  time.Time
+	Seq            uint64
+	Type           string
+	SessionID      string
+	SessionKey     string
+	ConversationID string
+	TurnID         string
+	ToolCallID     string
+	ToolName       string
+	ApprovalID     string
+	Text           string
+	Status         string
+	Data           []byte
+	Usage          *model.Usage
+	Error          *model.Error
+	CreatedAt      time.Time
 }
 
 // EventStream is the internal event contract. Adapters map it to SSE, ACP

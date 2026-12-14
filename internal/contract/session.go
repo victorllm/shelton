@@ -9,21 +9,23 @@ import (
 )
 
 type SessionRef struct {
-	Key             string
-	SessionID       string
-	ConversationID  string
-	ActiveSessionID string
-	Workspace       string
-	Model           string
-	Status          string
-	Archived        bool
-	Source          string
-	ParentSessionID string
-	State           string
-	QueueMode       bool
-	Queued          int
-	MessageCount    int
-	Active          bool
+	Key                 string
+	SessionID           string
+	ConversationID      string
+	ActiveSessionID     string
+	Workspace           string
+	Model               string
+	Status              string
+	Archived            bool
+	Source              string
+	ParentSessionID     string
+	State               string
+	QueueMode           bool
+	Queued              int
+	MessageCount        int
+	Active              bool
+	Created             bool
+	FollowedCompression bool
 }
 
 type Submission struct {

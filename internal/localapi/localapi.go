@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -516,6 +517,9 @@ type Options struct {
 	// ContractModel, when set, routes model catalog/state handlers through the
 	// unified internal contract.
 	ContractModel contract.ModelService
+	// ContractCommand, when set, routes the command endpoint through the
+	// unified internal command contract.
+	ContractCommand contract.CommandService
 }
 
 // Server serves the local runtime API. It is safe for concurrent use.
@@ -531,6 +535,7 @@ type Server struct {
 	workspace       string
 	contractSession contract.SessionService
 	contractModel   contract.ModelService
+	contractCommand contract.CommandService
 	// gatewayEventSlots is the semaphore for SSE stream readers. It is always
 	// allocated; the route is only reachable while gatewayEvents is set.
 	gatewayEventSlots chan struct{}
@@ -558,6 +563,7 @@ func NewServer(options Options) (*Server, error) {
 		workspace:         strings.TrimSpace(options.Workspace),
 		contractSession:   options.ContractSession,
 		contractModel:     options.ContractModel,
+		contractCommand:   options.ContractCommand,
 		gatewayEventSlots: make(chan struct{}, maxGatewayEventStreams),
 	}
 	mux := http.NewServeMux()
@@ -664,6 +670,22 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	var request commandRequest
 	if err := decodeJSON(w, r, &request); err != nil {
 		writeError(w, err)
+		return
+	}
+	if s.contractCommand != nil {
+		key := r.PathValue("key")
+		result, err := s.contractCommand.Execute(r.Context(), contract.CommandRequest{
+			Session: contract.SessionRef{Key: key}, Text: request.Text, Queue: request.Queue,
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: result.SessionID,
+			Outcome: string(result.Outcome), Name: result.Name, Text: result.Text,
+			Rejection: result.Rejection, ErrorCode: result.ErrorCode,
+			RetryAfterMS: result.RetryAfterMS, Queued: result.Queued,
+			QueueMode: result.QueueMode})
 		return
 	}
 	response, err := s.commands.Command(r.Context(), r.PathValue("key"), request.Text, request.Queue)
@@ -1290,6 +1312,15 @@ func (s *Server) handleResumeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Resume(r.Context(), r.PathValue("key"), contract.ResumeRequest{Key: request.Key, Switch: request.Switch})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
+		return
+	}
 	result, err := s.runtime.ResumeSession(r.Context(), r.PathValue("key"), request)
 	if err != nil {
 		writeError(w, err)
@@ -1302,6 +1333,16 @@ func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
 	var request SessionForkRequest
 	if err := decodeJSON(w, r, &request); err != nil {
 		writeError(w, err)
+		return
+	}
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Fork(r.Context(), r.PathValue("key"), contract.ForkRequest{
+			Key: request.Key, Title: request.Title, BeforeMessageID: request.BeforeMessageID})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
 		return
 	}
 	result, err := s.runtime.ForkSession(r.Context(), r.PathValue("key"), request)
@@ -1318,6 +1359,15 @@ func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Archive(r.Context(), r.PathValue("key"), contract.ArchiveRequest{Reason: request.Reason})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
+		return
+	}
 	result, err := s.runtime.ArchiveSession(r.Context(), r.PathValue("key"), request)
 	if err != nil {
 		writeError(w, err)
@@ -1327,6 +1377,15 @@ func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnarchiveSession(w http.ResponseWriter, r *http.Request) {
+	if s.contractSession != nil {
+		ref, err := s.contractSession.Unarchive(r.Context(), r.PathValue("key"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
+		return
+	}
 	result, err := s.runtime.UnarchiveSession(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
@@ -1368,10 +1427,21 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.NewError(model.CodeUnavailable, "localapi.events", "streaming is not supported"))
 		return
 	}
-	stream, err := s.runtime.Subscribe(r.Context(), key)
-	if err != nil {
-		writeError(w, err)
-		return
+	var stream EventStream
+	var err error
+	if s.contractSession != nil {
+		contractStream, cErr := s.contractSession.Subscribe(r.Context(), key)
+		if cErr != nil {
+			writeError(w, cErr)
+			return
+		}
+		stream = newContractLocalStream(contractStream)
+	} else {
+		stream, err = s.runtime.Subscribe(r.Context(), key)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	defer stream.Close()
 
@@ -1478,6 +1548,37 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	encoder.SetEscapeHTML(false)
 	_ = encoder.Encode(value)
 }
+
+func lifecycleResultFromRef(ref contract.SessionRef) SessionLifecycleResult {
+	return SessionLifecycleResult{ConversationID: ref.ConversationID, SessionID: ref.SessionID,
+		SessionKey: ref.Key, Created: ref.Created, FollowedCompression: ref.FollowedCompression,
+		MessageCount: ref.MessageCount, Archived: ref.Archived}
+}
+
+type contractLocalStream struct {
+	inner contract.EventStream
+	out   chan model.Event
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newContractLocalStream(inner contract.EventStream) *contractLocalStream {
+	s := &contractLocalStream{inner: inner, out: make(chan model.Event, 64), done: make(chan struct{})}
+	go func() {
+		defer close(s.out)
+		defer close(s.done)
+		for event := range inner.Events() {
+			s.out <- model.Event{Type: model.EventType(event.Type), At: event.CreatedAt,
+				SessionID: event.SessionID, ConversationID: event.ConversationID,
+				TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+				Text: event.Text, Status: event.Status, Usage: event.Usage, Error: event.Error,
+				Data: event.Data}
+		}
+	}()
+	return s
+}
+func (s *contractLocalStream) Events() <-chan model.Event { return s.out }
+func (s *contractLocalStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 
 func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
 	return SessionStatus{Key: ref.Key, SessionID: ref.SessionID, ConversationID: ref.ConversationID,

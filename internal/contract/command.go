@@ -21,10 +21,15 @@ type CommandRequest struct {
 }
 
 type CommandResult struct {
-	Outcome   CommandOutcome
-	Text      string
-	Name      string
-	Rejection string
+	Outcome      CommandOutcome
+	Text         string
+	Name         string
+	Rejection    string
+	SessionID    string
+	QueueMode    bool
+	Queued       bool
+	ErrorCode    string
+	RetryAfterMS int64
 }
 
 type CommandService interface {
