@@ -126,3 +126,31 @@ func TestPlatformMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHermesAndClaudeCompatibilityFrontmatter(t *testing.T) {
+	raw := `---
+name: compat-skill
+description: Hermes and Claude compatible skill
+allowed-tools: Read, Bash(git:*)
+license: MIT
+tags: [compat, demo]
+category: meta
+requires_toolsets: [core]
+metadata:
+  hermes:
+    requires_tools: [read_file]
+    fallback_for_toolsets: [web]
+  shelton:
+    category: meta
+---
+body
+`
+	doc, err := ParseDocument(raw)
+	if err != nil {
+		t.Fatalf("ParseDocument: %v", err)
+	}
+	meta := doc.Metadata.Metadata.Shelton
+	if meta.Category != "meta" || len(meta.Tags) != 2 || len(meta.RequiresTools) != 1 || meta.RequiresTools[0] != "read_file" || len(meta.RequiresToolsets) != 1 {
+		t.Fatalf("metadata = %+v", meta)
+	}
+}

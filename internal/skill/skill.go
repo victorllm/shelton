@@ -117,11 +117,20 @@ type Frontmatter struct {
 	Version     string        `yaml:"version"`
 	Platforms   []string      `yaml:"platforms"`
 	Metadata    MetadataBlock `yaml:"metadata"`
+	// Compatibility top-level fields used by some Hermes/Agent Skills imports.
+	Tags                []string `yaml:"tags"`
+	Category            string   `yaml:"category"`
+	RequiresTools       []string `yaml:"requires_tools"`
+	RequiresToolsets    []string `yaml:"requires_toolsets"`
+	FallbackForTools    []string `yaml:"fallback_for_tools"`
+	FallbackForToolsets []string `yaml:"fallback_for_toolsets"`
 }
 
 // MetadataBlock mirrors the nested metadata namespace used by agentskills.
 type MetadataBlock struct {
 	Shelton SheltonMetadata `yaml:"shelton"`
+	// Hermes is accepted as a compatibility alias for the same metadata block.
+	Hermes SheltonMetadata `yaml:"hermes"`
 }
 
 // SheltonMetadata holds Shelton-specific discovery and condition fields.
@@ -231,12 +240,42 @@ func normalizeFrontmatter(frontmatter *Frontmatter) {
 	frontmatter.Description = strings.TrimSpace(frontmatter.Description)
 	frontmatter.Version = strings.TrimSpace(frontmatter.Version)
 	frontmatter.Platforms = normalizeList(frontmatter.Platforms, true)
+	mergeMetadata(&frontmatter.Metadata.Shelton, SheltonMetadata{
+		Tags:                frontmatter.Tags,
+		Category:            frontmatter.Category,
+		RequiresTools:       frontmatter.RequiresTools,
+		RequiresToolsets:    frontmatter.RequiresToolsets,
+		FallbackForTools:    frontmatter.FallbackForTools,
+		FallbackForToolsets: frontmatter.FallbackForToolsets,
+	})
+	mergeMetadata(&frontmatter.Metadata.Shelton, frontmatter.Metadata.Hermes)
 	frontmatter.Metadata.Shelton.Category = strings.TrimSpace(frontmatter.Metadata.Shelton.Category)
 	frontmatter.Metadata.Shelton.Tags = normalizeList(frontmatter.Metadata.Shelton.Tags, false)
 	frontmatter.Metadata.Shelton.RequiresTools = normalizeList(frontmatter.Metadata.Shelton.RequiresTools, false)
 	frontmatter.Metadata.Shelton.RequiresToolsets = normalizeList(frontmatter.Metadata.Shelton.RequiresToolsets, false)
 	frontmatter.Metadata.Shelton.FallbackForTools = normalizeList(frontmatter.Metadata.Shelton.FallbackForTools, false)
 	frontmatter.Metadata.Shelton.FallbackForToolsets = normalizeList(frontmatter.Metadata.Shelton.FallbackForToolsets, false)
+}
+
+func mergeMetadata(dst *SheltonMetadata, src SheltonMetadata) {
+	if len(dst.Tags) == 0 {
+		dst.Tags = append([]string(nil), src.Tags...)
+	}
+	if strings.TrimSpace(dst.Category) == "" {
+		dst.Category = src.Category
+	}
+	if len(dst.RequiresTools) == 0 {
+		dst.RequiresTools = append([]string(nil), src.RequiresTools...)
+	}
+	if len(dst.RequiresToolsets) == 0 {
+		dst.RequiresToolsets = append([]string(nil), src.RequiresToolsets...)
+	}
+	if len(dst.FallbackForTools) == 0 {
+		dst.FallbackForTools = append([]string(nil), src.FallbackForTools...)
+	}
+	if len(dst.FallbackForToolsets) == 0 {
+		dst.FallbackForToolsets = append([]string(nil), src.FallbackForToolsets...)
+	}
 }
 
 func normalizeList(values []string, lower bool) []string {

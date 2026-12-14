@@ -227,3 +227,30 @@ attach、gateway 的斜杠命令路径生效。
 
 完整 Hub 语义见 [m3-skills-hub.md](./m3-skills-hub.md)；Curator 对技能的建议见
 [m3-curator.md](./m3-curator.md)。
+
+
+## Hermes / Claude Skill 兼容（v1.14）
+
+导入器除 `metadata.shelton` 外，兼容以下写法：
+
+```yaml
+metadata:
+  hermes:
+    category: meta
+    tags: [demo]
+    requires_tools: [read_file]
+    requires_toolsets: [core]
+```
+
+也接受顶层的 `tags`、`category`、`requires_tools`、`requires_toolsets`、
+`fallback_for_tools`、`fallback_for_toolsets` 作为兼容别名。
+
+优先级：
+
+```text
+metadata.shelton > metadata.hermes > 顶层兼容字段
+```
+
+Claude Code 的 `allowed-tools`、`license` 等额外字段会被接受但忽略；
+Shelton 仍使用 `requires_tools` / `requires_toolsets` 控制可见性，且所有
+技能正文与支持文件继续经过 UTF-8、注入与凭据扫描。技能脚本不会自动执行。
