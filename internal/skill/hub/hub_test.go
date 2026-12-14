@@ -722,3 +722,97 @@ func readAudit(t *testing.T, installer *Installer) []auditEvent {
 	}
 	return events
 }
+
+func TestInstallHermesMetadataSkill(t *testing.T) {
+	content := `---
+name: hermes-compat
+description: Hermes style skill metadata.
+metadata:
+  hermes:
+    category: meta
+    tags: [hermes, compat]
+    requires_toolsets: [core]
+    requires_tools: [read_file]
+---
+Use the compatible workflow.
+`
+	server := serveSkill(t, content)
+	skillsDir := t.TempDir()
+	installer := newInstaller(t, skillsDir, nil)
+	result, err := installer.Install(context.Background(), InstallRequest{Source: server.URL + "/SKILL.md"})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if result.Name != "hermes-compat" || result.Path != "meta/hermes-compat" {
+		t.Fatalf("result = %+v", result)
+	}
+	doc, err := skill.ParseDocument(readHubTestFile(t, skillsDir, result.Path, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("ParseDocument: %v", err)
+	}
+	meta := doc.Metadata.Metadata.Shelton
+	if meta.Category != "meta" || len(meta.Tags) != 2 || len(meta.RequiresTools) != 1 || len(meta.RequiresToolsets) != 1 {
+		t.Fatalf("metadata = %+v", meta)
+	}
+}
+
+func TestInstallClaudeStyleSkillWithAllowedTools(t *testing.T) {
+	content := `---
+name: claude-compat
+description: Claude Code style skill.
+allowed-tools: Read, Bash(git:*)
+license: MIT
+tags: [claude]
+category: dev
+---
+Read references/guide.md before acting.
+`
+	archive := buildArchive(t, []archiveEntry{
+		{name: "acme-repo-HEAD/skills/claude-compat/SKILL.md", body: content},
+		{name: "acme-repo-HEAD/skills/claude-compat/references/guide.md", body: "guide"},
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/acme/repo/tar.gz/HEAD" {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/gzip")
+		_, _ = writer.Write(archive)
+	}))
+	defer server.Close()
+	skillsDir := t.TempDir()
+	installer, err := New(Options{
+		SkillsDir: skillsDir, GitHubBaseURL: server.URL,
+		OfficialFS:        fstest.MapFS{"official/.keep": &fstest.MapFile{}},
+		AllowPrivateHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	result, err := installer.Install(context.Background(), InstallRequest{Source: "github:acme/repo/skills/claude-compat"})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if result.Path != "dev/claude-compat" {
+		t.Fatalf("path = %q", result.Path)
+	}
+	if strings.Join(result.Files, ",") != "SKILL.md,references/guide.md" {
+		t.Fatalf("files = %v", result.Files)
+	}
+	doc, err := skill.ParseDocument(readHubTestFile(t, skillsDir, result.Path, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("ParseDocument: %v", err)
+	}
+	if doc.Metadata.Metadata.Shelton.Category != "dev" || len(doc.Metadata.Metadata.Shelton.Tags) != 1 {
+		t.Fatalf("metadata = %+v", doc.Metadata.Metadata.Shelton)
+	}
+}
+
+func readHubTestFile(t *testing.T, skillsDir, relative, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(skillsDir, filepath.FromSlash(relative), filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(data)
+}
