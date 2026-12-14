@@ -469,6 +469,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.12.2.md](./docs/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
 | [docs/release-notes-v1.13.md](./docs/release-notes-v1.13.md) | v1.13.0 跨入口 ACP 生命周期与凭据韧性 |
 | [docs/release-notes-v1.14.md](./docs/release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
+| [docs/release-notes-v1.15.md](./docs/release-notes-v1.15.md) | v1.15.0 Model 管理体验统一 |
 | [docs/v1.12.0-release-checklist.md](./docs/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |

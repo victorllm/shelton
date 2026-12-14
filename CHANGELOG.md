@@ -17,6 +17,25 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.15.0] - 2026-12-14
+
+v1.15.0 模型管理体验统一。
+
+### Added
+
+- Local API `GET /local/models` 模型目录；
+- `GET /local/sessions/{key}/model` enriched state（provider/source/busy/archived/last_turn）；
+- ACP `shelton/models/list` 与 enriched `shelton/session/model`；
+- CLI `shelton model list [--json]`；
+- Dashboard Chat 模型选择器与 fallback 提示；
+- 浏览器模型切换测试。
+
+### Limits
+
+- 不做远程模型目录或自动模型路由；
+- fallback 不修改 session model；
+- 目录不返回密钥或 provider headers。
+
 ## [1.14.0] - 2026-12-14
 
 v1.14.0 模型、会话、Dashboard 与插件兼容。
