@@ -4,11 +4,15 @@ package main
 // for the same reason as TestWebChatBrowserSmoke: it needs local Chrome.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"testing"
+	"time"
+
+	"shelton/internal/localapi"
 )
 
 func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
@@ -239,5 +243,138 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
 	}
 	if len(report.Selected) != 1 || report.Selected[0] != "sessions" {
 		t.Errorf("selected tabs = %v, want [sessions]", report.Selected)
+	}
+}
+
+func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
+	if os.Getenv("SHELTON_WEB_BROWSER_SMOKE") != "1" {
+		t.Skip("set SHELTON_WEB_BROWSER_SMOKE=1 to run the headless Chrome acceptance")
+	}
+	chromePath := ""
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			chromePath = path
+			break
+		}
+	}
+	if chromePath == "" {
+		t.Skip("no Chrome or Chromium on PATH")
+	}
+	binary := buildE2EBinary(t)
+	home := t.TempDir()
+	workspace := t.TempDir()
+	provider := newBrowserProvider(t, false, "reply")
+	writeBrowserConfig(t, home, workspace, provider.URL, false)
+	port := browserFreePort(t)
+	listen := fmt.Sprintf("127.0.0.1:%d", port)
+	baseURL := "http://" + listen
+	process := startBrowserServe(t, binary, home, listen)
+	defer stopBrowserProcess(t, process, "lifecycle dashboard serve")
+	waitBrowserHealth(t, baseURL)
+	token := readBrowserToken(t, home)
+
+	client, err := localapi.NewTCPClient(baseURL, token)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sourceKey := "web:local:browser-life"
+	if _, err := client.Submit(ctx, sourceKey, "seed", false); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := client.SessionStatus(ctx, sourceKey); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := client.SessionStatus(ctx, sourceKey); err != nil {
+		t.Fatalf("source session: %v", err)
+	}
+
+	chrome := startBrowserCDP(t, chromePath)
+	chrome.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false,
+	})
+	chrome.navigate(baseURL + "/dashboard/")
+	forkKey := "web:local:browser-fork"
+	script := fmt.Sprintf(`
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (label, fn, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await fn()) return;
+      await sleep(100);
+    }
+    throw new Error("timeout waiting for " + label);
+  };
+  document.querySelector("#token-input").value = TOKEN;
+  document.querySelector("#token-form").requestSubmit();
+  await waitFor("token accepted", () =>
+    (document.querySelector("#conn-status").textContent || "").includes("Connected"));
+  const confirm = window.confirm;
+  window.confirm = () => true;
+  window.prompt = (msg, def) => {
+    if ((msg || "").includes("New session key")) return %q;
+    if ((msg || "").includes("Fork title")) return "Browser fork";
+    return "";
+  };
+  document.querySelector('[data-tab="sessions"]').click();
+  await waitFor("sessions tab", () => !document.querySelector("#tab-sessions").hidden);
+  const archivedBox = document.querySelector("#session-archived");
+  archivedBox.checked = true;
+  document.querySelector('[data-refresh="sessions"]').click();
+  await waitFor("session row", () => [...document.querySelectorAll("#sessions-list tr")]
+    .some((row) => (row.textContent || "").includes("web:local:browser-life")));
+  const sourceRow = [...document.querySelectorAll("#sessions-list tr")]
+    .find((row) => (row.textContent || "").includes("web:local:browser-life"));
+  sourceRow.click();
+  await waitFor("archive button", () => [...document.querySelectorAll("#session-detail button")]
+    .some((b) => b.textContent === "Archive"));
+  [...document.querySelectorAll("#session-detail button")].find((b) => b.textContent === "Archive").click();
+  await waitFor("archived row", async () => {
+    const rows = [...document.querySelectorAll("#sessions-list tr")];
+    return rows.some((row) => (row.textContent || "").includes("web:local:browser-life") &&
+      (row.textContent || "").includes("archived"));
+  });
+  const archivedRow = [...document.querySelectorAll("#sessions-list tr")]
+    .find((row) => (row.textContent || "").includes("web:local:browser-life") &&
+      (row.textContent || "").includes("archived"));
+  archivedRow.click();
+  await waitFor("unarchive button", () => [...document.querySelectorAll("#session-detail button")]
+    .some((b) => b.textContent === "Unarchive"));
+  const bannerVisible = [...document.querySelectorAll("#session-detail .banner")]
+    .some((b) => (b.textContent || "").includes("archived"));
+  [...document.querySelectorAll("#session-detail button")].find((b) => b.textContent === "Unarchive").click();
+  await waitFor("archive button restored", () => [...document.querySelectorAll("#session-detail button")]
+    .some((b) => b.textContent === "Archive"));
+  [...document.querySelectorAll("#session-detail button")].find((b) => b.textContent === "Fork").click();
+  await waitFor("fork chat key", () => location.hash.startsWith("#/chat") &&
+    document.querySelector("#chat-key").value === %q);
+  return {bannerVisible, forkKey: document.querySelector("#chat-key").value,
+    archivedChecked: archivedBox.checked};
+`, forkKey, forkKey)
+	value := chrome.evaluate(browserExpression(script, token))
+	var report struct {
+		BannerVisible   bool   `json:"bannerVisible"`
+		ForkKey         string `json:"forkKey"`
+		ArchivedChecked bool   `json:"archivedChecked"`
+	}
+	if err := json.Unmarshal(value, &report); err != nil {
+		t.Fatalf("decode lifecycle report %s: %v", value, err)
+	}
+	if !report.BannerVisible {
+		t.Error("archived banner was not visible")
+	}
+	if !report.ArchivedChecked {
+		t.Error("archived filter was not preserved")
+	}
+	if report.ForkKey != forkKey {
+		t.Errorf("fork key = %q, want %q", report.ForkKey, forkKey)
+	}
+	if exists, err := client.SessionExists(ctx, forkKey); err != nil || !exists {
+		t.Fatalf("fork session exists=%v err=%v", exists, err)
 	}
 }
