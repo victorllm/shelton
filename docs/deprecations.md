@@ -40,3 +40,19 @@ Still on legacy paths (v1.16 keeps compatibility):
 
 Differential test: `TestLocalAPIContractMatchesRuntime` compares contract-backed
 Local API responses with direct runtime calls.
+
+
+## Deprecated path metrics
+
+`/local/metrics` exposes fixed-label counters:
+
+```text
+shelton_deprecated_path_total{path="legacy_gateway_router"}
+shelton_deprecated_path_total{path="attach_legacy_fallback"}
+shelton_deprecated_path_total{path="chat_legacy_handler"}
+shelton_deprecated_path_total{path="acp_legacy_adapter"}
+```
+
+Labels are a fixed enum (no user-controlled values). Unknown labels are ignored.
+v1.16 records the legacy gateway router path; other counters remain zero until
+their adapters are migrated.

@@ -139,6 +139,9 @@ type Runtime struct {
 	contractMu    sync.Mutex
 	contractPlane *localCommandPlane
 
+	deprecatedMu    sync.Mutex
+	deprecatedPaths map[string]uint64
+
 	// createMu serializes session creation so concurrent requests for the same
 	// key cannot create duplicate conversations.
 	createMu sync.Mutex

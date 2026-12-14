@@ -199,10 +199,12 @@ func (c *metricsCollector) renderRuntime(b *strings.Builder) {
 	var stats sessionCacheStats
 	turns := turnStatusCounts{}
 	budget := agent.BudgetSnapshot{}
+	deprecated := map[string]uint64{}
 	if c.runtime != nil {
 		stats = c.runtime.sessionStats()
 		turns = c.runtime.turnCounters.snapshot()
 		budget = c.runtime.budgetCounters.Snapshot()
+		deprecated = c.runtime.deprecatedPathSnapshot()
 	}
 	overCap := 0
 	if stats.Active > stats.Limit {
@@ -238,6 +240,12 @@ func (c *metricsCollector) renderRuntime(b *strings.Builder) {
 	writeHelpType(b, "shelton_budget_exceeded_total", "counter",
 		"Budget terminations.")
 	fmt.Fprintf(b, "shelton_budget_exceeded_total %d\n", budget.Exceeded)
+
+	writeHelpType(b, "shelton_deprecated_path_total", "counter",
+		"Uses of deprecated compatibility paths.")
+	for _, path := range deprecatedPathOrder {
+		fmt.Fprintf(b, "shelton_deprecated_path_total{path=\"%s\"} %d\n", path, deprecated[path])
+	}
 }
 
 func (c *metricsCollector) renderInbox(ctx context.Context, b *strings.Builder) *oldestPendingSample {

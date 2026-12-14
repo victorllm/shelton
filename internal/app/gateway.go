@@ -219,6 +219,7 @@ func startGateway(ctx context.Context, runtime *Runtime) (*gatewayRunner, error)
 	if runtime == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway", "runtime is nil")
 	}
+	runtime.RecordDeprecatedPath(DeprecatedLegacyGatewayRouter)
 	specs, err := enabledChannelSpecs(runtime)
 	if err != nil {
 		return nil, err
