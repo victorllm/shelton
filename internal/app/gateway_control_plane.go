@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"shelton/internal/command"
+	"shelton/internal/contract"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -41,8 +42,9 @@ const (
 // them through the shared CommandService/Runtime path, and writes every final
 // reply to the durable outbox. Channels never call the Runtime directly.
 type gatewayControlPlane struct {
-	runtime *Runtime
-	plane   *localCommandPlane
+	runtime  *Runtime
+	plane    *localCommandPlane
+	sessions contract.SessionService
 
 	principals *gateway.StorePrincipalResolver
 	inbox      *gateway.InboxManager
@@ -154,6 +156,7 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 	cp := &gatewayControlPlane{
 		runtime:    runtime,
 		plane:      plane,
+		sessions:   runtime.ContractSessionService(),
 		principals: principals,
 		inbox:      inbox,
 		outbox:     outbox,
@@ -592,6 +595,21 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 	}
 }
 
+func (cp *gatewayControlPlane) submitMessage(ctx context.Context, key, text string, parts []model.ContentPart) error {
+	if cp.sessions == nil {
+		_, err := cp.runtime.SubmitContent(ctx, key, text, parts, false)
+		return err
+	}
+	refs := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part.Ref) != "" {
+			refs = append(refs, part.Ref)
+		}
+	}
+	_, err := cp.sessions.Submit(ctx, key, contract.SessionInput{Text: text, Attachments: refs})
+	return err
+}
+
 // dispatchMessage prepares attachments and submits the user message. The
 // outbox receives the eventual assistant reply through the subscription.
 func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *externalChannelSpec,
@@ -622,7 +640,7 @@ func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *extern
 			gateway.KindMessage, "Send a message or attach a file.", nil,
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
-	if _, err := cp.runtime.SubmitContent(ctx, binding.SessionKey, prepared, parts, false); err != nil {
+	if err := cp.submitMessage(ctx, binding.SessionKey, prepared, parts); err != nil {
 		message := "The agent could not accept this message: " + shortGatewayError(err)
 		return cp.replyFailure(ctx, spec, envelope, binding, message, err)
 	}
@@ -747,15 +765,24 @@ func (cp *gatewayControlPlane) ensureSubscription(envelope gateway.Envelope,
 	}
 	cp.mu.Unlock()
 
-	stream, err := cp.runtime.Subscribe(cp.ctx, binding.SessionKey)
-	if err != nil {
-		return nil, err
+	var stream gateway.EventStream
+	var err error
+	if cp.sessions != nil {
+		contractStream, cErr := cp.sessions.Subscribe(cp.ctx, binding.SessionKey)
+		if cErr != nil {
+			return nil, cErr
+		}
+		stream = newContractGatewayStream(contractStream)
+	} else {
+		stream, err = cp.runtime.Subscribe(cp.ctx, binding.SessionKey)
+		if err != nil {
+			return nil, err
+		}
 	}
 	sub := newControlPlaneSubscription(cp, binding.SessionKey, stream)
 	sub.updateIdentity(envelope.Origin, principal, binding)
-	if page, err := (gatewayRuntime{runtime: cp.runtime}).Messages(cp.ctx,
-		binding.SessionKey, controlPlaneSeedPage); err == nil {
-		sub.seed(page.Messages)
+	if page, err := cp.seedMessages(cp.ctx, binding.SessionKey); err == nil {
+		sub.seed(page)
 	} else {
 		cp.logger.Warn("could not seed gateway history",
 			observability.Component("app.gateway_control_plane"),
@@ -1461,3 +1488,45 @@ var _ gateway.InboxHandler = (*gatewayControlPlane)(nil)
 var _ gateway.OutboxSenderResolver = (*gatewayControlPlane)(nil)
 var _ gateway.OutboxSender = (*controlPlaneChannelSender)(nil)
 var _ gateway.OutboxChannelHealth = (*controlPlaneChannelSender)(nil)
+
+func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]gateway.Message, error) {
+	if cp.sessions == nil {
+		page, err := (gatewayRuntime{runtime: cp.runtime}).Messages(ctx, key, controlPlaneSeedPage)
+		return page.Messages, err
+	}
+	page, err := cp.sessions.Messages(ctx, key, controlPlaneSeedPage)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.Message, 0, len(page.Messages))
+	for _, item := range page.Messages {
+		out = append(out, gateway.Message{ID: item.ID, Role: item.Role, Text: item.Text,
+			HasToolCalls: item.HasToolCalls})
+	}
+	return out, nil
+}
+
+type contractGatewayStream struct {
+	inner contract.EventStream
+	out   chan model.Event
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newContractGatewayStream(inner contract.EventStream) *contractGatewayStream {
+	s := &contractGatewayStream{inner: inner, out: make(chan model.Event, 64), done: make(chan struct{})}
+	go func() {
+		defer close(s.out)
+		defer close(s.done)
+		for event := range inner.Events() {
+			s.out <- model.Event{Type: model.EventType(event.Type), At: event.CreatedAt,
+				SessionID: event.SessionID, ConversationID: event.ConversationID,
+				TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+				Text: event.Text, Status: event.Status, Usage: event.Usage, Error: event.Error,
+				Data: event.Data}
+		}
+	}()
+	return s
+}
+func (s *contractGatewayStream) Events() <-chan model.Event { return s.out }
+func (s *contractGatewayStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
