@@ -84,3 +84,36 @@ func TestRuntimeForkAndArchivePermission(t *testing.T) {
 	}
 	_ = model.SessionActive
 }
+
+func TestResumeAndForkPreserveSessionModel(t *testing.T) {
+	home := t.TempDir()
+	writeChatConfig(t, home, newFakeChatServer(t).URL)
+	runtime := openTestRuntime(t, home)
+	ctx := context.Background()
+	key := "cli:local:model-source"
+	if _, err := runtime.SwitchModel(ctx, key, "local/other-model"); err != nil {
+		t.Fatalf("SwitchModel: %v", err)
+	}
+	status, err := runtime.SessionStatus(ctx, key)
+	if err != nil || status.Model != "local/other-model" {
+		t.Fatalf("source status=%+v err=%v", status, err)
+	}
+	if _, err := runtime.ForkSession(ctx, status.SessionID, localapi.SessionForkRequest{Key: "cli:local:model-fork"}); err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	forkStatus, err := runtime.SessionStatus(ctx, "cli:local:model-fork")
+	if err != nil || forkStatus.Model != "local/other-model" {
+		t.Fatalf("fork status=%+v err=%v", forkStatus, err)
+	}
+	resumed, err := runtime.ResumeSession(ctx, status.SessionID, localapi.SessionResumeRequest{Key: "cli:local:model-resumed"})
+	if err != nil {
+		t.Fatalf("ResumeSession: %v", err)
+	}
+	resumedStatus, err := runtime.SessionStatus(ctx, "cli:local:model-resumed")
+	if err != nil || resumedStatus.Model != "local/other-model" {
+		t.Fatalf("resumed status=%+v err=%v resumed=%+v", resumedStatus, err, resumed)
+	}
+}
