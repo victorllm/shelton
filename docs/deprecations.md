@@ -20,3 +20,23 @@ Rules for v1.16:
 - New capabilities should be implemented against `internal/contract` first.
 - Deprecated paths should be routed through the contract where an adapter is
   already migrated.
+
+
+## v1.16 migration status
+
+Migrated to `internal/contract`:
+
+- Local API session submit/status/resolve/open/messages/stop/lifecycle;
+- Local API events stream and command endpoint;
+- Local API model catalog/state/switch;
+- gateway control plane session submit/subscribe/history seed.
+
+Still on legacy paths (v1.16 keeps compatibility):
+
+- standalone chat command/session handling;
+- attach client-side legacy command fallback;
+- legacy gateway router when `gateway.control_plane.enabled=false`;
+- older serve feature probing branches.
+
+Differential test: `TestLocalAPIContractMatchesRuntime` compares contract-backed
+Local API responses with direct runtime calls.
