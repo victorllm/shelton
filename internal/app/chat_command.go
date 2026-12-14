@@ -72,6 +72,9 @@ func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit ap
 // loop's actor/outcome channels. The handler prints user-facing, recoverable
 // errors itself; a returned error ends the REPL (cancellation or a broken
 // session actor).
+// Deprecated: standalone chat still owns this entry-local command path. Route it
+// through contract.CommandService when the chat runtime moves onto the shared
+// contract (v1.17+).
 func (c *chatRuntime) handleSlashCommand(
 	ctx context.Context,
 	line string,

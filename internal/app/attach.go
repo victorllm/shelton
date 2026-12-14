@@ -397,6 +397,9 @@ func (a *attachRuntime) handleLine(ctx context.Context, line string) (attachActi
 		return a.command(ctx, line)
 	}
 
+	// Deprecated legacy client-side command fallback used only against old
+	// servers without the control_plane feature; v1.16 keeps it for wire
+	// compatibility.
 	registry := command.Default()
 	invocation, err := registry.Parse(line)
 	if err != nil {

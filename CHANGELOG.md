@@ -17,6 +17,26 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.16.0] - 2026-12-15
+
+v1.16.0 内部契约统一（不删旧）。
+
+### Added
+
+- `internal/contract` 服务契约：SessionService / CommandService / EventStream / ModelService；
+- Local API 与 gateway control plane 契约路由；
+- `shelton_deprecated_path_total` 固定标签计数；
+- `docs/deprecations.md` 与契约/对照测试。
+
+### Changed
+
+- 旧 Runtime、旧协议和旧入口继续保留，逐步委托统一契约。
+
+### Limits
+
+- 不删除 legacy gateway/router、chat/attach fallback、ACP 旧适配；
+- 零 schema 迁移，零 wire 变化。
+
 ## [1.15.0] - 2026-12-14
 
 v1.15.0 模型管理体验统一。
