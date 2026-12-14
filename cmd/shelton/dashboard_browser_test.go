@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -376,5 +377,100 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
 	}
 	if exists, err := client.SessionExists(ctx, forkKey); err != nil || !exists {
 		t.Fatalf("fork session exists=%v err=%v", exists, err)
+	}
+}
+
+func TestDashboardModelSelectorBrowserSmoke(t *testing.T) {
+	if os.Getenv("SHELTON_WEB_BROWSER_SMOKE") != "1" {
+		t.Skip("set SHELTON_WEB_BROWSER_SMOKE=1 to run the headless Chrome acceptance")
+	}
+	chromePath := ""
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			chromePath = path
+			break
+		}
+	}
+	if chromePath == "" {
+		t.Skip("no Chrome or Chromium on PATH")
+	}
+	binary := buildE2EBinary(t)
+	home := t.TempDir()
+	workspace := t.TempDir()
+	provider := newBrowserProvider(t, false, "reply")
+	config := fmt.Sprintf(`config_version: 1
+model:
+  default: local/test-model
+  fallbacks: [local/other-model]
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+    api_key_env: E2E_API_KEY
+agent:
+  workspace: %q
+gateway:
+  control_plane:
+    enabled: false
+logging:
+  level: warn
+  format: text
+  file: '${SHELTON_HOME}/logs/shelton.log'
+`, provider.URL, workspace)
+	writeE2EFile(t, filepath.Join(home, "config.yaml"), config, 0o600)
+	writeE2EFile(t, filepath.Join(home, ".env"), "E2E_API_KEY="+e2eAPIKey+"\n", 0o600)
+	port := browserFreePort(t)
+	listen := fmt.Sprintf("127.0.0.1:%d", port)
+	baseURL := "http://" + listen
+	process := startBrowserServe(t, binary, home, listen)
+	defer stopBrowserProcess(t, process, "model dashboard serve")
+	waitBrowserHealth(t, baseURL)
+	token := readBrowserToken(t, home)
+
+	chrome := startBrowserCDP(t, chromePath)
+	chrome.navigate(baseURL + "/dashboard/")
+	script := `
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (label, fn, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await fn()) return;
+      await sleep(100);
+    }
+    throw new Error("timeout waiting for " + label);
+  };
+  document.querySelector("#token-input").value = TOKEN;
+  document.querySelector("#token-form").requestSubmit();
+  await waitFor("token accepted", () =>
+    (document.querySelector("#conn-status").textContent || "").includes("Connected"));
+  const select = document.querySelector("#chat-model");
+  await waitFor("model options", () => select && [...select.options].some((o) => o.value === "local/other-model"));
+  await waitFor("default model selected", () => select.value === "local/test-model");
+  select.value = "local/other-model";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor("model switched", () => select.value === "local/other-model" &&
+    (document.querySelector("#chat-status").textContent || "").includes("Model: local/other-model"));
+  return { value: select.value, options: [...select.options].map((o) => o.value) };
+`
+	value := chrome.evaluate(browserExpression(script, token))
+	var report struct {
+		Value   string   `json:"value"`
+		Options []string `json:"options"`
+	}
+	if err := json.Unmarshal(value, &report); err != nil {
+		t.Fatalf("decode model report %s: %v", value, err)
+	}
+	if report.Value != "local/other-model" {
+		t.Fatalf("selected model = %q", report.Value)
+	}
+	client, err := localapi.NewTCPClient(baseURL, token)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	state, err := client.SessionModel(ctx, "web:local:default")
+	if err != nil || state.Model != "local/other-model" {
+		t.Fatalf("session model state = %+v err=%v", state, err)
 	}
 }

@@ -1760,6 +1760,8 @@
       if (generation !== chatState.generation) return;
       if (messages.session_id) chatState.knownSessions.add(messages.session_id);
       chatRenderHistory(messages.messages || []);
+      await chatLoadModels().catch(() => {});
+      await chatLoadModelState().catch(() => {});
       chatState.connected = true;
       chatSetStatus("Connected to " + key + " · " + (chatState.feature ? "control plane" : "legacy messages"));
       startChatStream(generation);
