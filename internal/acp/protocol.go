@@ -26,6 +26,7 @@ type initializeResult struct {
 	AgentInfo         agentInfo         `json:"agentInfo"`
 	AgentCapabilities agentCapabilities `json:"agentCapabilities"`
 	AuthMethods       []any             `json:"authMethods"`
+	Metadata          any               `json:"_meta,omitempty"`
 }
 
 type agentInfo struct {

@@ -17,6 +17,32 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.13.0] - 2026-12-14
+
+v1.13.0 跨入口 ACP 生命周期与凭据韧性。
+
+### Added
+
+- ACP session id 支持 `sl_<base64url(key)>` / `sid_<session-id>`；
+- `session/load` 支持任意合法 Shelton 会话；
+- ACP 扩展：`shelton/session/resume|fork|archive|unarchive`；
+- ACP `initialize._meta` 广告能力；
+- TCP `serve` 默认复用合法 token 文件，新增 `--rotate-token`；
+- Local API 客户端 401 自动重读 token 文件一次；
+- `doctor` 增加 `gateway_discovery` 检查。
+
+### Changed
+
+- `attach`/ACP 的 TCP discovery 使用 `http://` base URL；
+- resume/fork 保留 model/model_config 与 workspace 校验；
+- ACP archive 后移除该 key 的 session 映射。
+
+### Limits
+
+- ACP 生命周期扩展为 Shelton 私有扩展，不是 ACP 标准方法；
+- 尚不支持 Unix + TCP 双 listener；
+- 自定义 `--token-file` 仍需显式传 token/token-file。
+
 ## [1.12.2] - 2026-12-13
 
 v1.12.2 补丁：修复 Gateway Discovery TCP URL。

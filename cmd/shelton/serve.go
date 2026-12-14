@@ -34,6 +34,7 @@ func runServe(args []string, errOut io.Writer) int {
 	socket := fs.String("socket", "", "Unix socket path override")
 	listen := fs.String("listen", "", "Listen address: unix:/path or tcp://127.0.0.1:port")
 	tokenFile := fs.String("token-file", "", "TCP bearer token file (default: <profile>/run/api.token)")
+	rotateToken := fs.Bool("rotate-token", false, "generate a new TCP bearer token instead of reusing the current one")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -51,15 +52,16 @@ func runServe(args []string, errOut io.Writer) int {
 	}
 
 	err := app.Serve(context.Background(), app.ServeOptions{
-		Home:       *home,
-		Profile:    *profile,
-		ConfigFile: *configFile,
-		Version:    version,
-		Commit:     commit,
-		Socket:     *socket,
-		Listen:     *listen,
-		TokenFile:  *tokenFile,
-		Err:        errOut,
+		Home:        *home,
+		Profile:     *profile,
+		ConfigFile:  *configFile,
+		Version:     version,
+		Commit:      commit,
+		Socket:      *socket,
+		Listen:      *listen,
+		TokenFile:   *tokenFile,
+		RotateToken: *rotateToken,
+		Err:         errOut,
 	})
 	if err != nil {
 		if model.IsCode(err, model.CodeCanceled) {
@@ -83,6 +85,7 @@ Flags:
   --socket PATH               Unix socket path override
   --listen ADDR               Listen address: unix:/path or tcp://127.0.0.1:port
   --token-file PATH           TCP bearer token file (default: <profile>/run/api.token)
+  --rotate-token              generate a new TCP bearer token instead of reusing it
   --home DIR                  Shelton home (default: $SHELTON_HOME or ~/.shelton)
   --profile NAME              Named profile (default: default)
   --config FILE               Explicit config.yaml path

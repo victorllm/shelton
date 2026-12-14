@@ -71,13 +71,21 @@ Windows 原生运行时使用回环 TCP：`--server` 加 `--token-file`（或
     "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
     "mcpCapabilities": {"http": false, "sse": false}
   },
-  "authMethods": []
+  "authMethods": [],
+  "_meta": {
+    "shelton": {
+      "sessionLifecycle": ["load", "resume", "fork", "archive", "unarchive"],
+      "sessionIdSchemes": ["acp", "sl", "sid"]
+    }
+  }
 }
 ```
 
 - 只接受 `protocolVersion: 1`；其他版本返回 `-32602`。
-- 支持 `session/load`（见 §4.1）；不支持 `session/resume`、
-  `session/set_mode`、`session/set_model` 等其他可选方法，返回 `-32601`。
+- 支持标准 `session/load`（见 §4.1）。
+- Shelton 扩展方法：`shelton/session/resume`、`shelton/session/fork`、
+  `shelton/session/archive`、`shelton/session/unarchive`（见 §4.2）。
+- 不支持 `session/set_mode`、`session/set_model` 等其他可选方法，返回 `-32601`。
 - 不使用 ACP client 的 `fs/read_text_file`、`fs/write_text_file` 或
   `terminal/*`；文件与终端工具仍由 Shelton 自己的工具层执行。
 - 不发送 JSON-RPC batch；单帧上限 1 MiB。
@@ -268,12 +276,34 @@ token、prompt 正文或工具参数。
 - 审批安全网超时为 5 分 30 秒（Broker 通常更早超时）。
 
 
-## 跨入口 Session（v1.12/M17）
+## 跨入口 Session
 
-ACP 仍使用 `acp_<32hex>` / `acp:local:<32hex>` 身份；`session/load` 只接受该
-格式，不会把 `web:local:*` 或任意 Shelton key 当作 ACP session id。
+ACP session id 支持三种形式：
 
-因此 Dashboard Chat 不能直接加载到 Paseo；可先创建 Paseo ACP session，再在
-Dashboard Chat 使用同一个 `acp:local:<hex>` key 共享。`shelton acp
---session-key` 或任意 key 的 ACP load 仍是后续扩展，需 Paseo 能传递自定义
-session id 并通过 workspace/单 writer 校验。
+```text
+acp_<32 hex>          → acp:local:<32 hex>
+sl_<base64url(key)>   → 任意合法 Shelton session key
+sid_<session-id>      → 显式 session id（只读 resolve 到 active key）
+```
+
+因此 `session/load` 可以加载 CLI/Dashboard/Telegram 创建的会话，但必须：
+
+- `cwd` 等于会话保存的 workspace；
+- 会话存在且未归档；
+- replay 仍有界（最近 100 条、每条 ≤4 KiB）。
+
+### 4.2 生命周期扩展
+
+```text
+shelton/session/resume
+shelton/session/fork
+shelton/session/archive
+shelton/session/unarchive
+```
+
+- `resume`：调用 Local API resume，绑定/切换 key，返回新的 ACP session id。
+- `fork`：从 source session fork 新 conversation，校验 cwd == source workspace。
+- `archive`：必须 `confirm: true`，归档后移除 ACP session 映射；后续 prompt 拒绝。
+- `unarchive`：恢复归档 conversation（重新 load/resume 后使用）。
+
+这些扩展不是 ACP 标准；只支持标准 ACP 的客户端只能使用 `session/load`。

@@ -107,6 +107,10 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	mux.HandleFunc("POST /local/sessions/{key}/commands", fake.handleCommand)
 	mux.HandleFunc("POST /local/sessions/{key}/messages", fake.handleSubmit)
 	mux.HandleFunc("POST /local/sessions/{key}/stop", fake.handleStop)
+	mux.HandleFunc("POST /local/sessions/{key}/resume", fake.handleLifecycle("resume"))
+	mux.HandleFunc("POST /local/sessions/{key}/fork", fake.handleLifecycle("fork"))
+	mux.HandleFunc("POST /local/sessions/{key}/archive", fake.handleLifecycle("archive"))
+	mux.HandleFunc("POST /local/sessions/{key}/unarchive", fake.handleLifecycle("unarchive"))
 	mux.HandleFunc("GET /local/events", fake.handleEvents)
 	mux.HandleFunc("POST /local/approvals/{id}", fake.handleApproval)
 	fake.server = httptest.NewServer(mux)
@@ -803,5 +807,35 @@ func requireError(t *testing.T, frame wireFrame, code int) {
 	}
 	if got, _ := frame.Error.Data["code"].(float64); int(got) != code {
 		t.Fatalf("error data code = %v, want %d", frame.Error.Data["code"], code)
+	}
+}
+
+func (f *fakeAPI) handleLifecycle(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		var request struct {
+			Key             string `json:"key"`
+			Title           string `json:"title"`
+			BeforeMessageID string `json:"before_message_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		f.mu.Lock()
+		f.order = append(f.order, action+":"+key)
+		targetKey := key
+		if action == "resume" && request.Key != "" {
+			targetKey = request.Key
+		}
+		if action == "fork" && request.Key != "" {
+			targetKey = request.Key
+		}
+		if action == "fork" || action == "resume" {
+			if f.statuses[targetKey] == "" {
+				f.statuses[targetKey] = "sess-" + action
+			}
+		}
+		f.mu.Unlock()
+		result := localapi.SessionLifecycleResult{SessionKey: targetKey, SessionID: "sess-" + action,
+			ConversationID: "conv-" + action, Archived: action == "archive"}
+		writeFakeJSON(w, http.StatusOK, result)
 	}
 }

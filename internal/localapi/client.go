@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,9 +47,45 @@ func (e *APIError) Error() string {
 
 // Client talks to a local runtime over a Unix socket or TCP.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL   string
+	token     string
+	tokenFile string
+	tokenMu   sync.RWMutex
+	http      *http.Client
+}
+
+// SetTokenFile enables one automatic token reload after a 401/403 response.
+func (c *Client) SetTokenFile(path string) {
+	if c == nil {
+		return
+	}
+	c.tokenMu.Lock()
+	c.tokenFile = strings.TrimSpace(path)
+	c.tokenMu.Unlock()
+}
+
+func (c *Client) currentToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.token
+}
+
+func (c *Client) refreshToken() bool {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if c.tokenFile == "" {
+		return false
+	}
+	data, err := os.ReadFile(c.tokenFile)
+	if err != nil {
+		return false
+	}
+	token := strings.TrimSpace(string(data))
+	if token == "" || token == c.token {
+		return false
+	}
+	c.token = token
+	return true
 }
 
 // NewUnixClient connects to the runtime's Unix domain socket. The dialer uses
@@ -356,13 +393,31 @@ func (c *Client) Subscribe(ctx context.Context, key string) (*Subscription, erro
 		return nil, fmt.Errorf("localapi: build event request: %w", err)
 	}
 	request.Header.Set("Accept", "text/event-stream")
-	if c.token != "" {
-		request.Header.Set("Authorization", "Bearer "+c.token)
+	token := c.currentToken()
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("localapi: subscribe: %w", err)
+	}
+	if response.StatusCode == http.StatusUnauthorized && c.refreshToken() {
+		_ = response.Body.Close()
+		request, err = http.NewRequestWithContext(streamCtx, http.MethodGet, c.baseURL+path, nil)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		request.Header.Set("Accept", "text/event-stream")
+		if token = c.currentToken(); token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err = c.http.Do(request)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("localapi: subscribe: %w", err)
+		}
 	}
 	if response.StatusCode != http.StatusOK {
 		defer response.Body.Close()
@@ -485,46 +540,60 @@ func decodeEvent(data []byte) (model.Event, error) {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
-	var reader io.Reader
+	var encoded []byte
 	if body != nil {
-		encoded, err := json.Marshal(body)
+		raw, err := json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("localapi: encode request: %w", err)
 		}
-		reader = bytes.NewReader(encoded)
+		encoded = raw
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
-	if err != nil {
-		return fmt.Errorf("localapi: build request: %w", err)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	if c.token != "" {
-		request.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	response, err := c.http.Do(request)
-	if err != nil {
-		return fmt.Errorf("localapi: request %s %s: %w", method, path, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return decodeAPIError(response)
-	}
-	if out == nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxJSONResponse))
+	for attempt := 0; attempt < 2; attempt++ {
+		var reader io.Reader
+		if encoded != nil {
+			reader = bytes.NewReader(encoded)
+		}
+		request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+		if err != nil {
+			return fmt.Errorf("localapi: build request: %w", err)
+		}
+		if encoded != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		if token := c.currentToken(); token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := c.http.Do(request)
+		if err != nil {
+			return fmt.Errorf("localapi: request %s %s: %w", method, path, err)
+		}
+		if response.StatusCode == http.StatusUnauthorized && attempt == 0 && c.refreshToken() {
+			_ = response.Body.Close()
+			continue
+		}
+		statusErr := error(nil)
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			statusErr = decodeAPIError(response)
+			_ = response.Body.Close()
+			return statusErr
+		}
+		if out == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxJSONResponse))
+			_ = response.Body.Close()
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse))
+		_ = response.Body.Close()
+		if err != nil {
+			return fmt.Errorf("localapi: read response: %w", err)
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("localapi: decode response: %w", err)
+		}
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse))
-	if err != nil {
-		return fmt.Errorf("localapi: read response: %w", err)
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("localapi: decode response: %w", err)
-	}
-	return nil
+	return fmt.Errorf("localapi: request %s %s: unauthorized", method, path)
 }
-
 func decodeAPIError(response *http.Response) *APIError {
 	apiErr := &APIError{StatusCode: response.StatusCode}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse))

@@ -25,11 +25,11 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 		return nil, newRPCError(codeInvalidParams, "invalid session/load params", "")
 	}
 	sessionID := strings.TrimSpace(request.SessionID)
-	sessionKey, ok := sessionKeyFromACPID(sessionID)
-	if !ok {
-		return nil, newRPCError(codeInvalidParams,
-			"sessionId must match acp_<32 lowercase hex>", "")
+	ref, rpcErr := s.resolveSessionRef(ctx, sessionID)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
+	sessionKey := ref.key
 
 	resolvedCwd, health, rpcErr := s.validateEditorRequest(ctx, sessionKey,
 		request.Cwd, request.MCPServers)

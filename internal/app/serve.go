@@ -48,6 +48,9 @@ type ServeOptions struct {
 	// TokenFile overrides the TCP token file path. Defaults to
 	// <profile>/run/api.token.
 	TokenFile string
+	// RotateToken forces generation of a new TCP bearer token even when an
+	// existing valid token file is present.
+	RotateToken bool
 	// Err defaults to the process standard error stream.
 	Err io.Writer
 }
@@ -193,7 +196,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 		return err
 	}
 
-	listener, token, tokenFile, err := openEndpoint(runtime, endpoint, options.TokenFile)
+	listener, token, tokenFile, err := openEndpoint(runtime, endpoint, options.TokenFile, options.RotateToken)
 	if err != nil {
 		return err
 	}
@@ -452,7 +455,7 @@ func socketPathFor(paths config.Paths, cfg *config.Config, override string) (str
 }
 
 // openEndpoint creates the listener and, for TCP, a random bearer token.
-func openEndpoint(runtime *Runtime, resolved endpoint, tokenFileOverride string) (net.Listener, string, string, error) {
+func openEndpoint(runtime *Runtime, resolved endpoint, tokenFileOverride string, rotate bool) (net.Listener, string, string, error) {
 	switch resolved.network {
 	case "unix":
 		listener, err := listenUnix(resolved.address)
@@ -467,18 +470,24 @@ func openEndpoint(runtime *Runtime, resolved endpoint, tokenFileOverride string)
 			return nil, "", "", model.WrapErrorf(model.CodeUnavailable, "app.serve.listen", err,
 				"%s", resolved.address)
 		}
-		token, err := randomToken()
-		if err != nil {
-			_ = listener.Close()
-			return nil, "", "", err
-		}
 		tokenFile := strings.TrimSpace(tokenFileOverride)
 		if tokenFile == "" {
 			tokenFile = filepath.Join(runtime.Paths().RunDir(), "api.token")
 		}
-		if err := writeTokenFile(tokenFile, token); err != nil {
-			_ = listener.Close()
-			return nil, "", "", err
+		token := ""
+		if !rotate {
+			token = reuseTokenFile(tokenFile)
+		}
+		if token == "" {
+			token, err = randomToken()
+			if err != nil {
+				_ = listener.Close()
+				return nil, "", "", err
+			}
+			if err := writeTokenFile(tokenFile, token); err != nil {
+				_ = listener.Close()
+				return nil, "", "", err
+			}
 		}
 		return listener, token, tokenFile, nil
 	default:
@@ -505,6 +514,24 @@ func requireLoopback(address string) error {
 			fmt.Sprintf("tcp host %q is not loopback; refusing to expose the local API", host))
 	}
 	return nil
+}
+
+// reuseTokenFile returns the token when the existing file is a private regular
+// file with a usable token. Any unsafe or malformed file is ignored and will be
+// replaced by a newly generated token.
+func reuseTokenFile(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return ""
+	}
+	if info.Size() > 4096 {
+		return ""
+	}
+	token, err := readTokenFile(path)
+	if err != nil || len(token) < 16 {
+		return ""
+	}
+	return token
 }
 
 func randomToken() (string, error) {

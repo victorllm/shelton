@@ -432,3 +432,57 @@ func TestSessionKeyFromACPID(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionLoadArbitraryKey(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.features = []string{localapi.FeatureControlPlane}
+	key := "web:local:cross-entry"
+	fake.statuses[key] = "sess-cross"
+	h := newHarness(t, fake)
+	id := sessionIDForKey(key)
+	if !strings.HasPrefix(id, "sl_") {
+		t.Fatalf("session id = %q", id)
+	}
+	requestID := sendLoad(h, id, fake.workspace)
+	frame, _ := h.readResponse(requestID, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("load failed: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	if _, _, ok := parseSessionRef(id); !ok {
+		t.Fatal("sl_ id did not parse")
+	}
+}
+
+func TestSessionLifecycleExtensions(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.features = []string{localapi.FeatureControlPlane}
+	sourceKey := "web:local:source"
+	fake.statuses[sourceKey] = "sess-source"
+	h := newHarness(t, fake)
+	sourceID := sessionIDForKey(sourceKey)
+
+	forkKey := "acp:local:forktarget"
+	forkID := h.sendRequest("shelton/session/fork", map[string]any{
+		"sourceSessionId": sourceID, "sessionKey": forkKey, "cwd": fake.workspace,
+	})
+	forkFrame, _ := h.readResponse(forkID, testTimeout)
+	if forkFrame.Error != nil {
+		t.Fatalf("fork failed: %d %s", forkFrame.Error.Code, forkFrame.Error.Message)
+	}
+
+	archiveID := h.sendRequest("shelton/session/archive", map[string]any{
+		"sessionId": sourceID, "confirm": true, "reason": "done",
+	})
+	archiveFrame, _ := h.readResponse(archiveID, testTimeout)
+	if archiveFrame.Error != nil {
+		t.Fatalf("archive failed: %d %s", archiveFrame.Error.Code, archiveFrame.Error.Message)
+	}
+
+	unarchiveID := h.sendRequest("shelton/session/unarchive", map[string]any{"sessionId": sourceID})
+	unarchiveFrame, _ := h.readResponse(unarchiveID, testTimeout)
+	if unarchiveFrame.Error != nil {
+		t.Fatalf("unarchive failed: %d %s", unarchiveFrame.Error.Code, unarchiveFrame.Error.Message)
+	}
+}

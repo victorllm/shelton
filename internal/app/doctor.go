@@ -150,6 +150,7 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		checkMigrations(snapshot, add)
 	}
 	checkLock(paths, add)
+	checkGatewayDiscovery(paths, add)
 	checkDisk(paths, add, options.diskFree)
 	auditFile := filepath.Join(paths.LogsDir(), "audit.jsonl")
 	if configValid && res != nil && res.Config != nil &&
@@ -764,4 +765,17 @@ func humanBytes(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+func checkGatewayDiscovery(paths config.Paths, add func(string, string, string)) {
+	network, address, found, err := readGatewayEndpoint(paths)
+	if err != nil {
+		add("gateway_discovery", DoctorWarn, "invalid discovery file: "+err.Error())
+		return
+	}
+	if !found {
+		add("gateway_discovery", DoctorOK, "no active discovery file")
+		return
+	}
+	add("gateway_discovery", DoctorOK, network+":"+address)
 }

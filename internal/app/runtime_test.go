@@ -369,7 +369,7 @@ func TestTCPEndpointRequiresTokenAndWritesTokenFile(t *testing.T) {
 	runtime := openTestRuntime(t, home)
 
 	tokenFile := filepath.Join(t.TempDir(), "api.token")
-	listener, token, written, err := openEndpoint(runtime, endpoint{network: "tcp", address: "127.0.0.1:0"}, tokenFile)
+	listener, token, written, err := openEndpoint(runtime, endpoint{network: "tcp", address: "127.0.0.1:0"}, tokenFile, false)
 	if err != nil {
 		t.Fatalf("openEndpoint() error = %v", err)
 	}
@@ -509,5 +509,34 @@ func TestRuntimeSessionExistsIsReadOnly(t *testing.T) {
 	}
 	if !exists {
 		t.Fatalf("SessionExists(created) = false")
+	}
+}
+
+func TestTCPTokenReusedUntilRotated(t *testing.T) {
+	home := t.TempDir()
+	fake := newFakeChatServer(t)
+	writeChatConfig(t, home, fake.URL)
+	runtime := openTestRuntime(t, home)
+	tokenFile := filepath.Join(t.TempDir(), "api.token")
+	l1, t1, _, err := openEndpoint(runtime, endpoint{network: "tcp", address: "127.0.0.1:0"}, tokenFile, false)
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	defer l1.Close()
+	l2, t2, _, err := openEndpoint(runtime, endpoint{network: "tcp", address: "127.0.0.1:0"}, tokenFile, false)
+	if err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	defer l2.Close()
+	if t1 != t2 {
+		t.Fatalf("token changed across restart: %q != %q", t1, t2)
+	}
+	l3, t3, _, err := openEndpoint(runtime, endpoint{network: "tcp", address: "127.0.0.1:0"}, tokenFile, true)
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	defer l3.Close()
+	if t3 == t1 {
+		t.Fatal("rotate did not generate a new token")
 	}
 }

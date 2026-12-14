@@ -238,8 +238,9 @@ func attachClient(options AttachOptions, res *config.Result) (*localapi.Client, 
 	}
 	if strings.TrimSpace(options.ServerURL) != "" {
 		token := strings.TrimSpace(options.Token)
+		tokenFile := strings.TrimSpace(options.TokenFile)
+		usedTokenFile := ""
 		if token == "" {
-			tokenFile := strings.TrimSpace(options.TokenFile)
 			if tokenFile == "" {
 				tokenFile = filepath.Join(res.Paths.RunDir(), "api.token")
 			}
@@ -249,10 +250,14 @@ func attachClient(options AttachOptions, res *config.Result) (*localapi.Client, 
 					"read TCP token from %s or pass --token", tokenFile)
 			}
 			token = loaded
+			usedTokenFile = tokenFile
 		}
 		client, err := localapi.NewTCPClient(options.ServerURL, token)
 		if err != nil {
 			return nil, "", model.WrapError(model.CodeInvalidInput, "app.attach", err)
+		}
+		if usedTokenFile != "" {
+			client.SetTokenFile(usedTokenFile)
 		}
 		return client, options.ServerURL, nil
 	}

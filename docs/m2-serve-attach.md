@@ -37,12 +37,13 @@ shelton serve [flags]
 | `--socket PATH` | Unix socket 路径覆盖；默认 `<profile>/run/shelton.sock` |
 | `--listen ADDR` | `unix:/path` 或 `tcp://127.0.0.1:PORT`；与 `--socket` 互斥 |
 | `--token-file PATH` | TCP token 文件；默认 `<profile>/run/api.token` |
+| `--rotate-token` | 显式轮换 TCP token；默认复用已有的合法 token 文件 |
 
 默认行为：
 
 - 创建 `<profile>/run/`（`0700`），Unix socket 权限 `0600`；启动前只清理**已死**的同路径 socket，拒绝覆盖仍在监听的实例。
 - 监听建立后原子写入 `<profile>/run/gateway.endpoint`（`0600`），内容只有一行 `unix:/absolute/path` 或 `tcp://127.0.0.1:PORT`；正常退出删除，崩溃残留由下一次启动覆盖。该文件不包含 token、profile、版本或能力信息。
-- TCP 仅接受 `127.0.0.1`、`::1` 和 `localhost`；启动时生成 32 字节随机 token，以 `0600` 写入 token 文件，不打印到 stdout/stderr/日志。
+- TCP 仅接受 `127.0.0.1`、`::1` 和 `localhost`；启动时复用已有的合法 token 文件（普通文件、`0600`、长度 ≥16），否则生成 32 字节随机 token 并以 `0600` 写入；`--rotate-token` 强制轮换。token 不打印到 stdout/stderr/日志。
 - `SIGINT`/`SIGTERM` 触发优雅退出：停止 HTTP 服务、关闭 SSE、取消活动 turn、关闭 SQLite、释放 profile 锁。
 - 同名 profile 的第二个 `serve` 会因运行时锁失败退出。
 
@@ -72,6 +73,7 @@ shelton attach [flags]
 - 订阅当前 session key 的事件流，渲染 `model.delta` 文本、工具进度、错误与审批请求。
 - 输入普通文本即提交；`/new` 通过 API 新建会话并重新订阅。
 - 断线后按 200ms → 5s 指数退避重连；会话由服务端 binding 保持，attach 本身不保存历史。
+- 读取 token 文件时遇到 401 会自动重新读取 token 文件并重试一次，适配 serve 重启后的 token 轮换。
 - 支持命令：`/help`、`/new`、`/stop`、`/status`、`/queue [msg]`、`/approve [id] [once|session|always|confirm]`、`/deny [id]`、`/exit`，以及 `/<skill> [args]`。
 - 控制面开启（`gateway.control_plane.enabled=true`，v1.1 起默认）时，attach 还支持：`/compact`（仅 idle，经 Runtime Actor 压缩并跟随新 session 段）、`/skills`（只读技能索引）、`/skills reload`（仅 idle，重建 prompt 快照）、`/memory`（只读 MEMORY/USER 用量与条目）与 `/model [name]`（无参数显示当前模型；切换仅 idle，下一轮生效）。这些命令与 standalone chat 输出一致，复用 `POST /local/sessions/{key}/commands` 与 `CommandResponse.text`，不新增端点或事件。
 - `/resume` 只作为 `attach --resume <session-id>` 启动参数；`--session` 与 `--resume` 互斥。resolve 端点只读，serve 不可达或返回 404/409 时 attach 退出 1，不创建新会话，attach 自身仍不打开 SQLite。控制面关闭时 attach 退回 v1.0 客户端命令路径，`/compact`、`/skills`、`/skills reload`、`/memory`、`/model` 会被客户端拒绝并提示需要控制面；未知非技能斜杠会转交运行时展开技能。
