@@ -136,6 +136,16 @@ const FeatureAttachments = "attachments"
 // FeatureQueue advertises the read-only durable queue endpoint.
 const FeatureQueue = "queue"
 
+// MCPRuntime is the optional MCP reload surface.
+type MCPRuntime interface {
+	ReloadMCP(ctx context.Context) ([]string, error)
+}
+
+// MCPReloadResponse reports reloaded tool names.
+type MCPReloadResponse struct {
+	Tools []string `json:"tools"`
+}
+
 // ModelRuntime is the optional model switching surface.
 type ModelRuntime interface {
 	SwitchModel(ctx context.Context, key, modelSpec string) (string, error)
@@ -513,6 +523,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/unarchive", server.handleUnarchiveSession)
 	mux.HandleFunc("GET /local/sessions/{key}/model", server.handleGetModel)
 	mux.HandleFunc("POST /local/sessions/{key}/model", server.handleSetModel)
+	mux.HandleFunc("POST /local/mcp/reload", server.handleMCPReload)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
@@ -1362,4 +1373,18 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionModelResponse{Model: modelSpec})
+}
+
+func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
+	runtime, ok := s.runtime.(MCPRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.mcp", "MCP reload is not supported"))
+		return
+	}
+	tools, err := runtime.ReloadMCP(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, MCPReloadResponse{Tools: tools})
 }

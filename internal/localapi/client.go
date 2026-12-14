@@ -631,3 +631,10 @@ func (c *Client) SwitchModel(ctx context.Context, key, modelSpec string) (Sessio
 	err := c.doJSON(ctx, http.MethodPost, sessionPath(key, "/model"), SessionModelRequest{Model: modelSpec}, &response)
 	return response, err
 }
+
+// ReloadMCP refreshes MCP tools and returns the imported tool names.
+func (c *Client) ReloadMCP(ctx context.Context) (MCPReloadResponse, error) {
+	var response MCPReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/local/mcp/reload", struct{}{}, &response)
+	return response, err
+}

@@ -526,3 +526,21 @@ func toolContextError(operation string, err error) error {
 	}
 	return model.WrapErrorf(model.CodeCanceled, operation, err, "tool call was canceled")
 }
+
+// UnregisterToolsetPrefix removes registered tools whose toolset starts with
+// prefix. It is used before re-registering a reloaded external toolset.
+func (r *Registry) UnregisterToolsetPrefix(prefix string) int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	removed := 0
+	for name, item := range r.tools {
+		if strings.HasPrefix(item.toolset, prefix) {
+			delete(r.tools, name)
+			removed++
+		}
+	}
+	return removed
+}

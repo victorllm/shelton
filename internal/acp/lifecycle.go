@@ -358,3 +358,17 @@ func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any,
 		return nil, newRPCError(codeInvalidParams, "action must be get or set", ref.key)
 	}
 }
+
+type acpMCPReloadResult struct {
+	Tools []string `json:"tools"`
+}
+
+func (s *server) reloadMCP(ctx context.Context) (any, *rpcError) {
+	reloadCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	response, err := s.client.ReloadMCP(reloadCtx)
+	cancel()
+	if err != nil {
+		return nil, mapLocalError(err, "")
+	}
+	return acpMCPReloadResult{Tools: response.Tools}, nil
+}

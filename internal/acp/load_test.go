@@ -509,3 +509,17 @@ func TestSessionModelExtension(t *testing.T) {
 		t.Fatalf("set result = %s err=%v", setFrame.Result, err)
 	}
 }
+
+func TestMCPReloadExtension(t *testing.T) {
+	fake := newFakeAPI(t)
+	h := newHarness(t, fake)
+	id := h.sendRequest("shelton/mcp/reload", map[string]any{})
+	frame, _ := h.readResponse(id, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("mcp reload: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	var result acpMCPReloadResult
+	if err := json.Unmarshal(frame.Result, &result); err != nil || len(result.Tools) != 1 {
+		t.Fatalf("result = %s err=%v", frame.Result, err)
+	}
+}

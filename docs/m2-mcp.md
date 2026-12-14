@@ -168,3 +168,12 @@ go test -race ./internal/mcp ./internal/approval ./internal/app -count=1
 - Windows 只杀 server 直接进程，不保证杀死其子进程树；Unix 使用进程组。
 - MCP server 的 stderr 不进入模型上下文，也不写入普通日志正文；诊断需要单独运行 server。
 - 没有 `shelton mcp` 管理 CLI；配置、重启与观察日志是当前的管理方式。
+
+
+## MCP 工具刷新（v1.14）
+
+- `Manager.Reload(ctx)` 重新对已配置 server 执行 `tools/list`，原子替换内存中的 MCP 工具集合；
+- `Runtime.ReloadMCP(ctx)` 刷新默认及非默认 workspace 的冻结工具快照；运行中或排队中的 session 会返回 conflict；
+- Local API：`POST /local/mcp/reload`，返回 `{"tools":["mcp__server__tool"]}`；
+- ACP 扩展：`shelton/mcp/reload`；
+- 原有审批、schema 归一化、注入扫描和结果不可信 envelope 规则不变。

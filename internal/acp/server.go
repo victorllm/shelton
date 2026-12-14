@@ -302,6 +302,8 @@ func (s *server) execute(ctx context.Context, method string, params json.RawMess
 		return s.unarchiveSession(ctx, params)
 	case "shelton/session/model":
 		return s.sessionModel(ctx, params)
+	case "shelton/mcp/reload":
+		return s.reloadMCP(ctx)
 	case "session/prompt":
 		return s.prompt(ctx, params)
 	case "session/cancel":
@@ -528,6 +530,7 @@ func (s *server) initialize(params json.RawMessage) (any, *rpcError) {
 		Metadata: map[string]any{"shelton": map[string]any{
 			"sessionLifecycle": []string{"load", "resume", "fork", "archive", "unarchive"},
 			"sessionModel":     true,
+			"mcpReload":        true,
 			"sessionIdSchemes": []string{"acp", "sl", "sid"},
 		}},
 	}, nil

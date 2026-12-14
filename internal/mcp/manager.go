@@ -138,7 +138,6 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -149,17 +148,62 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("mcp: manager is already started")
 	}
 	m.started = true
+	m.mu.Unlock()
+	discovered, err := m.discover(ctx)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.tools = discovered
+	m.mu.Unlock()
+	return nil
+}
+
+// Reload re-runs tools/list against every configured server and atomically
+// replaces the discovered tool set. Existing client connections are reused.
+func (m *Manager) Reload(ctx context.Context) ([]string, error) {
+	if m == nil {
+		return nil, fmt.Errorf("mcp: manager is nil")
+	}
+	if ctx == nil {
+		return nil, fmt.Errorf("mcp: context is nil")
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("mcp: manager is closed")
+	}
+	if !m.started {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("mcp: manager is not started")
+	}
+	m.mu.Unlock()
+	discovered, err := m.discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.tools = discovered
+	m.mu.Unlock()
+	return m.ToolNames(), nil
+}
+
+func (m *Manager) discover(ctx context.Context) ([]managedTool, error) {
+	m.mu.Lock()
 	names := make([]string, 0, len(m.clients))
 	for name := range m.clients {
 		names = append(names, name)
 	}
+	clients := make(map[string]*Client, len(m.clients))
+	for name, client := range m.clients {
+		clients[name] = client
+	}
 	m.mu.Unlock()
 	sort.Strings(names)
-
 	var discovered []managedTool
 	for _, name := range names {
 		server := m.serverConfig(name)
-		client := m.clients[name]
+		client := clients[name]
 		tools, err := client.ListTools(ctx)
 		if err != nil {
 			m.logger.Warn("MCP server tools were not imported",
@@ -167,19 +211,14 @@ func (m *Manager) Start(ctx context.Context) error {
 				slog.String("server", name),
 				observability.Err(err))
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
 			continue
 		}
 		discovered = append(discovered, m.prepareTools(server, client, tools)...)
 	}
-
-	m.mu.Lock()
-	m.tools = discovered
-	m.mu.Unlock()
-	return nil
+	return discovered, nil
 }
-
 func (m *Manager) serverConfig(name string) ServerConfig {
 	for _, server := range m.options.Servers {
 		if strings.TrimSpace(server.Name) == name {

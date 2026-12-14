@@ -586,3 +586,14 @@ func TestConcurrentCallsShareOneServer(t *testing.T) {
 		t.Fatalf("concurrent call failed: %s", message)
 	}
 }
+
+func TestManagerReloadRefreshesToolSet(t *testing.T) {
+	manager, _ := testManager(t, "basic", nil)
+	names, err := manager.Reload(context.Background())
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if len(names) == 0 || names[0] != "mcp__basic__big" {
+		t.Fatalf("names = %v", names)
+	}
+}

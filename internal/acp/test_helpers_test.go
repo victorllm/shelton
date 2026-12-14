@@ -113,6 +113,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	mux.HandleFunc("POST /local/sessions/{key}/unarchive", fake.handleLifecycle("unarchive"))
 	mux.HandleFunc("GET /local/sessions/{key}/model", fake.handleGetModel)
 	mux.HandleFunc("POST /local/sessions/{key}/model", fake.handleSetModel)
+	mux.HandleFunc("POST /local/mcp/reload", fake.handleMCPReload)
 	mux.HandleFunc("GET /local/events", fake.handleEvents)
 	mux.HandleFunc("POST /local/approvals/{id}", fake.handleApproval)
 	fake.server = httptest.NewServer(mux)
@@ -853,4 +854,8 @@ func (f *fakeAPI) handleSetModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeFakeJSON(w, http.StatusOK, localapi.SessionModelResponse{Model: request.Model})
+}
+
+func (f *fakeAPI) handleMCPReload(w http.ResponseWriter, r *http.Request) {
+	writeFakeJSON(w, http.StatusOK, localapi.MCPReloadResponse{Tools: []string{"mcp__demo__echo"}})
 }
