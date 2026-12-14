@@ -98,6 +98,7 @@
 | [release-notes-v1.12.1.md](./release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
 | [release-notes-v1.12.2.md](./release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
 | [release-notes-v1.13.md](./release-notes-v1.13.md) | v1.13.0 跨入口 ACP 生命周期与凭据韧性 |
+| [release-notes-v1.14.md](./release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
 | [v1.12.0-release-checklist.md](./v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |

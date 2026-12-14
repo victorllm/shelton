@@ -17,6 +17,30 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.14.0] - 2026-12-14
+
+v1.14.0 模型、会话、Dashboard 与插件兼容。
+
+### Added
+
+- Local API model 查询/切换与 MCP reload；
+- ACP `shelton/session/model` 与 `shelton/mcp/reload`；
+- Dashboard `Show archived`、Unarchive、Fork before-message；
+- Hermes/Claude skill 元数据兼容；
+- MCP `Reload` 与跨入口工具刷新。
+
+### Changed
+
+- resume/fork 保留 session model；
+- Dashboard 支持 archived 会话视图与原位恢复；
+- ACP 跨入口生命周期扩展与测试覆盖。
+
+### Limits
+
+- ACP 扩展为 Shelton 私有扩展；
+- 无 Unix + TCP 双 listener；
+- MCP reload 要求所有 resident session idle。
+
 ## [1.13.0] - 2026-12-14
 
 v1.13.0 跨入口 ACP 生命周期与凭据韧性。
