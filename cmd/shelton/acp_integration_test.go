@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -429,5 +430,137 @@ logging:
 	}
 	if code, waitErr := waitCrashProcess(t, serve); waitErr != nil || code != 0 {
 		t.Fatalf("serve exit = code %d err %v; stderr: %s", code, waitErr, serve.stderr.String())
+	}
+}
+
+func TestACPMultiEntrySessionLifecycleEndToEnd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the end-to-end test uses a Unix socket")
+	}
+	home := t.TempDir()
+	workspace := t.TempDir()
+	socketDir, err := os.MkdirTemp("", "shelton-acp-multi-")
+	if err != nil {
+		t.Fatalf("socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "api.sock")
+
+	provider := newE2EChatServer(t)
+	config := fmt.Sprintf(`config_version: 1
+agent:
+  workspace: %q
+model:
+  default: local/test-model
+providers:
+  local:
+    type: openai_chat
+    base_url: %q
+    api_key_env: E2E_API_KEY
+logging:
+  level: info
+  format: text
+  file: '${SHELTON_HOME}/logs/shelton.log'
+`, workspace, provider.URL)
+	writeE2EFile(t, filepath.Join(home, "config.yaml"), config, 0o600)
+	writeE2EFile(t, filepath.Join(home, ".env"), "E2E_API_KEY="+e2eAPIKey+"\n", 0o600)
+
+	binary := buildE2EBinary(t)
+	serve := startCrashServe(t, binary, home, socket)
+	defer func() {
+		_ = serve.cmd.Process.Signal(syscall.SIGTERM)
+		_, _ = waitCrashProcess(t, serve)
+	}()
+	client := waitForCrashHealth(t, socket)
+
+	// Simulate a CLI/Web entry creating a conversation through Local API.
+	sourceKey := "web:local:cross-entry"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.Submit(ctx, sourceKey, "hello from the other entry", false); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		messages, err := client.Messages(ctx, sourceKey, 20)
+		if err != nil {
+			t.Fatalf("Messages: %v", err)
+		}
+		found := false
+		for _, message := range messages.Messages {
+			if message.Role == "assistant" && strings.Contains(message.Text, "reply-") {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("source turn did not finish: %+v", messages)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	acp := startACPProcess(t, binary, home, socket)
+	acp.request(t, 1, "initialize", map[string]any{"protocolVersion": 1})
+	if frame, _ := acp.response(t, 1, 20*time.Second); frame.Error != nil {
+		t.Fatalf("initialize: %+v", frame.Error)
+	}
+	sourceID := "sl_" + base64.RawURLEncoding.EncodeToString([]byte(sourceKey))
+	acp.request(t, 2, "session/load", map[string]any{
+		"sessionId": sourceID, "cwd": workspace, "mcpServers": []any{},
+	})
+	loadFrame, notifications := acp.response(t, 2, 20*time.Second)
+	if loadFrame.Error != nil {
+		t.Fatalf("session/load: %+v stderr=%s", loadFrame.Error, acp.stderr.String())
+	}
+	replayed := false
+	for _, frame := range notifications {
+		if frame.Method == "session/update" && strings.Contains(string(frame.Params), "hello from the other entry") {
+			replayed = true
+		}
+	}
+	if !replayed {
+		t.Fatalf("load replay did not include source prompt: %+v", notifications)
+	}
+
+	forkKey := "web:local:acp-fork"
+	acp.request(t, 3, "shelton/session/fork", map[string]any{
+		"sourceSessionId": sourceID, "sessionKey": forkKey, "title": "ACP branch", "cwd": workspace,
+	})
+	forkFrame, _ := acp.response(t, 3, 20*time.Second)
+	if forkFrame.Error != nil {
+		t.Fatalf("fork: %+v stderr=%s", forkFrame.Error, acp.stderr.String())
+	}
+	var forked struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(forkFrame.Result, &forked); err != nil || forked.SessionID == "" {
+		t.Fatalf("fork result=%s err=%v", forkFrame.Result, err)
+	}
+	exists, err := client.SessionExists(ctx, forkKey)
+	if err != nil || !exists {
+		t.Fatalf("fork key exists=%v err=%v", exists, err)
+	}
+
+	acp.request(t, 4, "shelton/session/archive", map[string]any{
+		"sessionId": forked.SessionID, "confirm": true, "reason": "e2e",
+	})
+	if frame, _ := acp.response(t, 4, 20*time.Second); frame.Error != nil {
+		t.Fatalf("archive: %+v", frame.Error)
+	}
+	if _, err := client.SessionStatus(ctx, forkKey); err == nil {
+		t.Fatal("archived session status unexpectedly succeeded")
+	}
+	acp.request(t, 5, "shelton/session/unarchive", map[string]any{"sessionId": forked.SessionID})
+	if frame, _ := acp.response(t, 5, 20*time.Second); frame.Error != nil {
+		t.Fatalf("unarchive: %+v", frame.Error)
+	}
+	if _, err := client.SessionStatus(ctx, forkKey); err != nil {
+		t.Fatalf("status after unarchive: %v", err)
+	}
+	if err := acp.shutdown(); err != nil {
+		t.Fatalf("acp shutdown: %v", err)
 	}
 }
