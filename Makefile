@@ -22,7 +22,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(DATE)
 
-.PHONY: all fmt fmt-check vet test test-race lint build check run clean mvp-demo m3-gate m4-gate m6-gate m7-gate m8-gate m9-gate m10-gate m11-gate m12-gate m13-gate m14-gate m15-gate soak release release-sign release-smoke deploy-smoke upgrade-smoke docker
+.PHONY: all fmt fmt-check vet test test-race lint build check docs-check run clean mvp-demo m3-gate m4-gate m6-gate m7-gate m8-gate m9-gate m10-gate m11-gate m12-gate m13-gate m14-gate m15-gate soak release release-sign release-smoke deploy-smoke upgrade-smoke docker
 
 all: check
 
@@ -58,6 +58,9 @@ build:
 	CGO_ENABLED=0 $(GO) build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
 
 check: fmt-check vet test test-race build
+
+docs-check:
+	bash scripts/check-docs.sh
 
 mvp-demo:
 	bash scripts/mvp-demo.sh

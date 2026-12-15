@@ -421,13 +421,13 @@
   是显式 opt-out。
 - v1.0.0 升级已用 `make upgrade-smoke` 验证配置、`.env` 与记忆保留；跨大版本
   升级和降级仍需先备份，未做自动化兼容性保证。
-- v1.2 零迁移（schema 仍 v5），`TestM6VersionInterop` 已验证 v1.1 二进制可读
+- v1.2 零迁移（当时 schema 为 v5），`TestM6VersionInterop` 已验证 v1.1 二进制可读
   v1.2 profile；但 v1.1 使用严格 YAML 解码，应用回滚前必须移除 v1.2 专属键
   `server.session_cache_size` / `server.session_idle_timeout_seconds`。
-- v1.5 零迁移（schema 仍 v5），但新增 `web.*` 与 `mcp.servers.<name>` 的
+- v1.5 零迁移（当时 schema 为 v5），但新增 `web.*` 与 `mcp.servers.<name>` 的
   `transport/url/headers` 键；v1.4 二进制使用严格 YAML 解码，回滚前必须
   删除这些键（或使用不含新键的配置）。v1.5 数据本身可被 v1.4 读取。
-- v1.6 零迁移（schema 仍 v5），但新增 `model.metadata`、Provider
+- v1.6 零迁移（当时 schema 为 v5），但新增 `model.metadata`、Provider
   `timeout_seconds/stream_idle_timeout_seconds/retry`，且
   `context.gateway_threshold=0` 变为合法；v1.5 严格 YAML 回滚前必须删除/
   恢复这些键。上下文估算不是精确 tokenizer，`session show` 的百分比只用于
@@ -440,7 +440,7 @@
   数据库（回滚需 v1.7 备份）。durable queue 的 `queued` 可恢复，`dispatched`
   不重放；重启时未决审批标记 interrupted，不自动批准。standalone chat、
   cron/subagent 未接入 durable queue，子 Agent 预算树仍未实现。
-- v1.7 附件（M11）：附件库仍为文件目录、schema v5；支持 PNG/JPEG/GIF、
+- v1.7 附件（M11）：附件库为文件目录、当时 schema 为 v5；支持 PNG/JPEG/GIF、
   UTF-8 文本与可选中文本层 PDF；OCR、图片型 PDF、音频/视频、远程 URL 不在
   范围；自动 retention 与 EXIF/GPS 剥离已实现（JPEG/PNG 重编码，可能改变
   压缩质量；retention 只清理未被消息引用的 blob）。含 image `ref` 的消息在

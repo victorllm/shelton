@@ -166,7 +166,7 @@ Windows 原生冒烟若在 CI 中失败，先修复回归；确认属于已知�
 ## 7. 发布检查清单
 
 v1.0.0 的完整清单与发布日步骤见
-[v1-release-checklist.md](./v1-release-checklist.md)。通用门禁：
+[v1-release-checklist.md](./archive/reports/v1-release-checklist.md)。通用门禁：
 
 - [ ] 干净 checkout，tag 已创建并推送。
 - [ ] `make check` 通过；`make release-smoke` 在目标平台通过。
