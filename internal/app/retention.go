@@ -31,9 +31,10 @@ const (
 // never block turns or stop the runtime. It never touches messages, usage,
 // sessions, memories or gateway queues.
 type retentionJanitor struct {
-	store  *sqlite.Store
-	audit  *auditSink
-	logger *slog.Logger
+	runtime *Runtime
+	store   *sqlite.Store
+	audit   *auditSink
+	logger  *slog.Logger
 
 	artifactsDir     string
 	artifactTTL      time.Duration
@@ -53,9 +54,10 @@ type retentionJanitor struct {
 }
 
 type retentionJanitorOptions struct {
-	Store  *sqlite.Store
-	Audit  *auditSink
-	Logger *slog.Logger
+	Runtime *Runtime
+	Store   *sqlite.Store
+	Audit   *auditSink
+	Logger  *slog.Logger
 
 	ArtifactsDir     string
 	ArtifactTTLDays  int
@@ -97,6 +99,7 @@ func newRetentionJanitor(options retentionJanitorOptions) *retentionJanitor {
 		artifactTTL = time.Duration(options.ArtifactTTLDays) * 24 * time.Hour
 	}
 	return &retentionJanitor{
+		runtime:          options.Runtime,
 		store:            options.Store,
 		audit:            options.Audit,
 		logger:           logger,
@@ -119,6 +122,7 @@ func newRuntimeRetentionJanitor(runtime *Runtime) *retentionJanitor {
 		return nil
 	}
 	return newRetentionJanitor(retentionJanitorOptions{
+		Runtime:         runtime,
 		Store:           runtime.store,
 		Audit:           runtime.audit,
 		Logger:          runtime.logger,
@@ -209,11 +213,39 @@ func (j *retentionJanitor) runOnce(ctx context.Context) {
 	j.runPasses(ctx)
 }
 
+func (j *retentionJanitor) liveArtifactTTL() time.Duration {
+	ttl := j.artifactTTL
+	if j.runtime != nil {
+		if settings := j.runtime.settings(); settings != nil && settings.Config != nil {
+			ttl = time.Duration(settings.Config.Context.ArtifactTTLDays) * 24 * time.Hour
+		}
+	}
+	return ttl
+}
+
+func (j *retentionJanitor) liveKeepDays() (int, int) {
+	auditDays, cronDays := j.auditKeepDays, j.cronRunKeepDays
+	if j.runtime != nil {
+		if settings := j.runtime.settings(); settings != nil && settings.Config != nil {
+			auditDays = settings.Config.Logging.AuditRetentionDays
+			cronDays = settings.Config.Cron.RunRetentionDays
+			if auditDays <= 0 {
+				auditDays = defaultAuditRetentionDays
+			}
+			if cronDays <= 0 {
+				cronDays = defaultCronRunRetentionDays
+			}
+		}
+	}
+	return auditDays, cronDays
+}
+
 func (j *retentionJanitor) runArtifacts(ctx context.Context, now time.Time) {
-	if j == nil || j.artifactTTL <= 0 || j.artifactsDir == "" {
+	ttl := j.liveArtifactTTL()
+	if j == nil || ttl <= 0 || j.artifactsDir == "" {
 		return
 	}
-	deleted, failed, err := pruneArtifacts(ctx, j.artifactsDir, now.Add(-j.artifactTTL))
+	deleted, failed, err := pruneArtifacts(ctx, j.artifactsDir, now.Add(-ttl))
 	if deleted == 0 && failed == 0 && err == nil {
 		return
 	}
@@ -237,8 +269,9 @@ func (j *retentionJanitor) runDaily(ctx context.Context, now time.Time) {
 	if j == nil {
 		return
 	}
-	auditDeleted, auditErr := observability.PruneAuditLogs(j.auditFile, j.auditKeepDays, now)
-	cronDeleted, cronErr := j.pruneCronRuns(ctx, now)
+	auditDays, cronDays := j.liveKeepDays()
+	auditDeleted, auditErr := observability.PruneAuditLogs(j.auditFile, auditDays, now)
+	cronDeleted, cronErr := j.pruneCronRunsWithDays(ctx, now, cronDays)
 	failed := auditErr != nil || cronErr != nil
 	if auditDeleted == 0 && cronDeleted == 0 && !failed {
 		return
@@ -266,10 +299,15 @@ func (j *retentionJanitor) runDaily(ctx context.Context, now time.Time) {
 // newest run. The loop stops at the first error so the next daily pass can
 // retry from a consistent state.
 func (j *retentionJanitor) pruneCronRuns(ctx context.Context, now time.Time) (int, error) {
-	if j.store == nil || j.cronRunKeepDays <= 0 {
+	_, cronDays := j.liveKeepDays()
+	return j.pruneCronRunsWithDays(ctx, now, cronDays)
+}
+
+func (j *retentionJanitor) pruneCronRunsWithDays(ctx context.Context, now time.Time, keepDays int) (int, error) {
+	if j.store == nil || keepDays <= 0 {
 		return 0, nil
 	}
-	cutoff := now.UTC().AddDate(0, 0, -j.cronRunKeepDays)
+	cutoff := now.UTC().AddDate(0, 0, -keepDays)
 	total := 0
 	for {
 		deleted, err := j.store.PruneCronRuns(ctx, cutoff, retentionBatchSize)

@@ -59,10 +59,14 @@ func controlPlaneLimitsFrom(cfg config.ControlPlaneLimits) controlPlaneLimits {
 // controlPlaneLimits returns the runtime's effective limits. A runtime under
 // construction in tests may not have a config yet; that resolves to defaults.
 func (r *Runtime) controlPlaneLimits() controlPlaneLimits {
-	if r == nil || r.cfg == nil {
+	if r == nil {
 		return controlPlaneLimitsFrom(config.ControlPlaneLimits{})
 	}
-	return controlPlaneLimitsFrom(r.cfg.Gateway.ControlPlane.Limits)
+	settings := r.settings()
+	if settings == nil || settings.Config == nil {
+		return controlPlaneLimitsFrom(config.ControlPlaneLimits{})
+	}
+	return controlPlaneLimitsFrom(settings.Config.Gateway.ControlPlane.Limits)
 }
 
 // limiterOptions returns the gateway limiter options for these limits.
