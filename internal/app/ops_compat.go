@@ -82,7 +82,8 @@ func doctorDiagnostic(check DoctorCheck) observability.DiagnosticCheck {
 	return ops.DoctorDiagnostic(check)
 }
 func healthDiagnostic(check localapi.HealthCheck) observability.DiagnosticCheck {
-	return ops.HealthDiagnostic(check)
+	return observability.DiagnosticCheck{Name: check.Name, Scope: observability.ScopeRuntime,
+		Status: observability.NormalizeHealthStatus(check.Status), Detail: check.Detail}
 }
 
 type UsageCLIOptions = ops.UsageCLIOptions

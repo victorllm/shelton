@@ -1,13 +1,9 @@
 package app
 
 import (
-	"context"
-
 	"shelton/internal/app/gatewaycp"
 	"shelton/internal/config"
-	"shelton/internal/gateway"
 	"shelton/internal/gateway/platform/webhook"
-	"shelton/internal/localapi"
 )
 
 const gatewayInboxDir = gatewaycp.GatewayInboxDir
@@ -23,10 +19,4 @@ func writeGatewayEndpoint(paths config.Paths, ep endpoint) error {
 func removeGatewayEndpoint(paths config.Paths) { gatewaycp.RemoveEndpoint(paths) }
 func readGatewayEndpoint(paths config.Paths) (network, address string, found bool, err error) {
 	return gatewaycp.ReadEndpoint(paths)
-}
-
-type localGatewayEventReader struct{ cursor *gateway.EventCursor }
-
-func (r localGatewayEventReader) Read(ctx context.Context, cursor, sessionKey string, limit int) (localapi.GatewayEventPage, error) {
-	return gatewaycp.NewEventReader(r.cursor).Read(ctx, cursor, sessionKey, limit)
 }

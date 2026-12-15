@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/contract"
 	"shelton/internal/ctxmgr"
-	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/prompt"
@@ -227,12 +227,12 @@ func WriteSessionDeletedAudit(auditFile string, plan model.SessionDeletePlan) {
 
 // SessionQueueCLI reads durable queue summaries over a read-only connection.
 // It works while serve is running and never returns message text.
-func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, limit int) (localapi.QueueStatus, error) {
+func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, limit int) (contract.QueueStatus, error) {
 	if strings.TrimSpace(key) == "" {
-		return localapi.QueueStatus{}, model.NewError(model.CodeInvalidInput, "app.session.queue", "session key is empty")
+		return contract.QueueStatus{}, model.NewError(model.CodeInvalidInput, "app.session.queue", "session key is empty")
 	}
 	if err := session.ValidateKey(key); err != nil {
-		return localapi.QueueStatus{}, model.WrapError(model.CodeInvalidInput, "app.session.queue", err)
+		return contract.QueueStatus{}, model.WrapError(model.CodeInvalidInput, "app.session.queue", err)
 	}
 	if limit <= 0 {
 		limit = 100
@@ -240,7 +240,7 @@ func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string,
 	if limit > 1000 {
 		limit = 1000
 	}
-	var status localapi.QueueStatus
+	var status contract.QueueStatus
 	err := WithReadOnlySessionStore(ctx, options, func(ctx context.Context, store *sqlite.Store) error {
 		messages, err := store.ListQueuedSessionMessages(ctx, key, limit)
 		if err != nil {
@@ -250,9 +250,9 @@ func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string,
 		if err != nil {
 			return err
 		}
-		status = localapi.QueueStatus{Key: key, Queued: depth}
+		status = contract.QueueStatus{Key: key, Queued: depth}
 		for _, message := range messages {
-			status.Items = append(status.Items, localapi.QueueItem{
+			status.Items = append(status.Items, contract.QueueItem{
 				ID: message.ID, Source: message.Source, CreatedAt: message.CreatedAt,
 				AttachmentCount: len(message.Attachments), TextBytes: len(message.Text),
 			})

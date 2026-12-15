@@ -90,3 +90,19 @@ type SessionService interface {
 	Archive(ctx context.Context, identifier string, request ArchiveRequest) (SessionRef, error)
 	Unarchive(ctx context.Context, identifier string) (SessionRef, error)
 }
+
+// QueueItem is one durable queued-message summary shared by CLI and API adapters.
+type QueueItem struct {
+	ID              string
+	Source          string
+	CreatedAt       time.Time
+	AttachmentCount int
+	TextBytes       int
+}
+
+// QueueStatus is the read-only durable queue view for one session key.
+type QueueStatus struct {
+	Key    string
+	Queued int
+	Items  []QueueItem
+}

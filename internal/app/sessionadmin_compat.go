@@ -37,7 +37,18 @@ func writeSessionDeletedAudit(auditFile string, plan model.SessionDeletePlan) {
 	sessionadmin.WriteSessionDeletedAudit(auditFile, plan)
 }
 func SessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, limit int) (localapi.QueueStatus, error) {
-	return sessionadmin.SessionQueueCLI(ctx, options, key, limit)
+	status, err := sessionadmin.SessionQueueCLI(ctx, options, key, limit)
+	if err != nil {
+		return localapi.QueueStatus{}, err
+	}
+	out := localapi.QueueStatus{Key: status.Key, Queued: status.Queued}
+	for _, item := range status.Items {
+		out.Items = append(out.Items, localapi.QueueItem{
+			ID: item.ID, Source: item.Source, CreatedAt: item.CreatedAt,
+			AttachmentCount: item.AttachmentCount, TextBytes: item.TextBytes,
+		})
+	}
+	return out, nil
 }
 func CancelSessionQueueCLI(ctx context.Context, options SessionCLIOptions, key string, confirm bool) (int, error) {
 	return sessionadmin.CancelSessionQueueCLI(ctx, options, key, confirm)
