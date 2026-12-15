@@ -9,34 +9,12 @@ import (
 	"time"
 )
 
-type sessionCacheStats struct {
-	Active    int
-	Limit     int
-	Evictions uint64
-	OverCap   bool
-}
-
-func effectiveSessionCacheSize(value int) int {
-	if value <= 0 {
-		return defaultSessionCacheSize
-	}
-	return value
-}
-
-func effectiveSessionIdleTimeout(seconds int) time.Duration {
-	if seconds <= 0 {
-		return defaultSessionIdleTimeout
-	}
-	return time.Duration(seconds) * time.Second
-}
-
 func (r *Runtime) sessionLimitLocked() int {
 	if r.sessionCacheSize <= 0 {
 		return defaultSessionCacheSize
 	}
 	return r.sessionCacheSize
 }
-
 func (r *Runtime) sessionIdleLocked() time.Duration {
 	if r.sessionIdleTimeout <= 0 {
 		return defaultSessionIdleTimeout

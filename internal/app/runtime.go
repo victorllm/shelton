@@ -40,27 +40,9 @@ const (
 	// runtimeCuratorTimeout bounds one background review, including the
 	// auxiliary model call.
 	runtimeCuratorTimeout = 2 * time.Minute
-	// defaultSessionCacheSize is the design default for resident session
-	// actors. It is a soft cap: protected sessions may exceed it.
-	defaultSessionCacheSize = 128
-	// defaultSessionIdleTimeout is the design default idle eviction age.
-	defaultSessionIdleTimeout = 45 * time.Minute
 	// sessionReapInterval is how often the idle reaper scans the cache.
 	sessionReapInterval = time.Minute
 )
-
-// RuntimeOptions configures the resident runtime. Home, Profile and
-// ConfigFile follow config.LoadAndValidate precedence.
-type RuntimeOptions struct {
-	Home       string
-	Profile    string
-	ConfigFile string
-	// Version is recorded in the profile lock for diagnostics.
-	Version string
-	// CuratorReviewDelay overrides the idle review debounce; zero uses
-	// curator.DefaultReviewDelay. Tests use a short value.
-	CuratorReviewDelay time.Duration
-}
 
 // Runtime is the resident Shelton runtime: one process per profile that owns
 // SQLite, the agent runners, session actors, approvals and the local API's
