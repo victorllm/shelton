@@ -41,7 +41,7 @@
   这些条件同时成立时可能短暂超过软上限（`/healthz` 报 `over_cap=true`）。
   淘汰后再次访问会从 SQLite 恢复同一 conversation/session 与历史。M4 实测的
   每 key 约 3 个 goroutine、100 key 约 +9 MiB 仍可作为容量规划参考。详见
-  [m4-perf-report.md](./m4-perf-report.md)。
+  [m4-perf-report.md](./archive/reports/m4-perf-report.md)。
 - v1.8 起 Runtime CLI/attach、Web chat、ACP 的本地 actor 排队消息写入
   `session_queue`；正常关闭保留 `queued`，崩溃后恢复。`dispatched` 不重放，
   标记 `interrupted`。standalone `shelton chat` 的 actorless 顺序模式、cron

@@ -128,11 +128,11 @@
 | 文档 | 内容 |
 |---|---|
 | [m1-demo.md](./m1-demo.md) | M1 可重复 demo 与安全语料 |
-| [m2-mvp-demo.md](./m2-mvp-demo.md) | M2 真实二进制 MVP demo |
-| [m2-soak-report.md](./m2-soak-report.md) | Soak 方法、10 分钟结果与 72h 门禁 |
-| [m3-gate-report.md](./m3-gate-report.md) | M3 集成门禁、测量与验收映射 |
-| [m4-perf-report.md](./m4-perf-report.md) | M4-04 性能基线、故障演练与已知限制 |
-| [m6-gate-report.md](./m6-gate-report.md) | M6/v1.2 集成 demo、零迁移、回归与门禁结果 |
+| [m2-mvp-demo.md](./archive/reports/m2-mvp-demo.md) | M2 真实二进制 MVP demo |
+| [m2-soak-report.md](./archive/reports/m2-soak-report.md) | Soak 方法、10 分钟结果与 72h 门禁 |
+| [m3-gate-report.md](./archive/reports/m3-gate-report.md) | M3 集成门禁、测量与验收映射 |
+| [m4-perf-report.md](./archive/reports/m4-perf-report.md) | M4-04 性能基线、故障演练与已知限制 |
+| [m6-gate-report.md](./archive/reports/m6-gate-report.md) | M6/v1.2 集成 demo、零迁移、回归与门禁结果 |
 | [m2-cron.md](./m2-cron.md) | Cron 详细配置、调度语义与限制 |
 | [m2-subagent.md](./m2-subagent.md) | 子 Agent 隔离、结果回传与取消 |
 | [m2-telegram-gateway.md](./m2-telegram-gateway.md) | Telegram 详细配置与验收 |

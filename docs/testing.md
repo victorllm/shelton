@@ -57,7 +57,7 @@ make soak
 
 这些 demo 不需要真实 API key。`make m3-gate` 在无 Docker daemon 时使用 fake
 docker CLI；真实容器集成测试会 skip。`make m4-gate` 的结果与方法记录在
-[m4-perf-report.md](./m4-perf-report.md)；真实二进制测试通过
+[m4-perf-report.md](./archive/reports/m4-perf-report.md)；真实二进制测试通过
 `SHELTON_M4_GATE=1` opt-in（`make check` 保持快速），Windows 上 skip。
 
 ## 3. 分层测试
@@ -298,7 +298,7 @@ terminal 工具审批、`session/cancel`、以及 `doctor`/`backup`/`restore` �
 schema v5 零迁移。`scripts/m6-gate.sh` 在有 `v1.1.0` tag 时构建 v1.1 二进制并
 运行 `TestM6VersionInterop`，验证 v1.1 可对 v1.2 profile 执行 `doctor` 与
 `session search`；无 tag 时明确 SKIPPED。详见
-[m6-gate-report.md](./m6-gate-report.md)。
+[m6-gate-report.md](./archive/reports/m6-gate-report.md)。
 
 ### 3.12 M7 集成门禁与零迁移
 

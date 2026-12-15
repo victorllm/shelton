@@ -436,8 +436,8 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m3-skills-hub.md](./docs/m3-skills-hub.md) | Hub 导入、lock、审计 |
 | [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md) | Telegram 验收 |
 | [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md) | Webhook 签名与状态码 |
-| [docs/m3-gate-report.md](./docs/m3-gate-report.md) | M3 门禁方法与结果 |
-| [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
+| [docs/m3-gate-report.md](./docs/archive/reports/m3-gate-report.md) | M3 门禁方法与结果 |
+| [docs/m4-perf-report.md](./docs/archive/reports/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
 | [docs/release-notes-v1.0.0.md](./docs/archive/release-notes/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
 | [docs/release-notes-v1.1.0.md](./docs/archive/release-notes/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
 | [docs/release-notes-v1.9.md](./docs/archive/release-notes/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
@@ -484,7 +484,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
 | [docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
-| [docs/m6-gate-report.md](./docs/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
+| [docs/m6-gate-report.md](./docs/archive/reports/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
 
