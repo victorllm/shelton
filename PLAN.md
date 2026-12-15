@@ -16,7 +16,7 @@
 
 ## v1.26 隐藏 session segment/binding
 
-计划与任务清单：`docs/v1.26-plan.md`。
+计划与任务清单：`docs/archive/plans/v1.26-plan.md`。
 
 - [x] v1.26-00 公开字段盘点与设计
 - [x] v1.26-01 stable SessionRef 与 root-session resolver
@@ -34,7 +34,7 @@
 
 ## v1.27 清理与公开契约收口
 
-计划与任务清单：`docs/v1.27-plan.md`。
+计划与任务清单：`docs/archive/plans/v1.27-plan.md`。
 
 - [x] v1.27-00 Local API 强制 contract，删除 handler 旧分支
 - [x] v1.27-01 public session DTO 与内部 session state 分离

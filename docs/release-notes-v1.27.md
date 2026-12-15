@@ -16,7 +16,7 @@
 
 - Local API SSE 不再在订阅时缓存单个 public session id，而是按事件输出稳定 ID，且不输出 `conversation_id`；
 - 文档版本基线、发布历史、公开/管理/内部字段可见性口径统一；
-- 文档新增 `docs/v1.27-plan.md`，`v1.26-11` 明确为 deferred。
+- 文档新增 `docs/archive/plans/v1.27-plan.md`，`v1.26-11` 明确为 deferred。
 
 ## Limits
 

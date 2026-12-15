@@ -28,7 +28,7 @@ v1.27.0 公开契约收紧、Local API 强制 contract 与 SSE 稳定事件 ID�
 - `contract.SessionRef` 移除旧 segment/binding 字段；
 - SSE 每个事件携带所属会话稳定公开 ID（支持 `/new`、resume、压缩）；
 - `testutil` 公开 JSON 字段白名单测试与 contract 字段边界守卫；
-- `docs/v1.27-plan.md` 与公开/内部可见性文档口径。
+- `docs/archive/plans/v1.27-plan.md` 与公开/内部可见性文档口径。
 
 ### Changed
 
