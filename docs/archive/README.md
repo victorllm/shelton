@@ -1,11 +1,9 @@
 # Documentation Archive
 
-Historical milestone plans, reports and release notes are archived here so the
-current docs describe current behavior.
+Historical release notes, milestone reports, plans and design records are
+archived here. They do not describe current behavior; see the top-level docs.
 
+- `release-notes/`: historical version release notes.
+- `reports/`: completed milestone gate/performance/soak reports.
 - `plans/`: completed version plans.
-- Old milestone reports remain linked from `docs/README.md` until their
-  references are migrated.
-
-Current architecture and operational behavior live in `README.md`, `ARCH.md`,
-`design.md`, `PLAN.md`, and top-level `docs/*.md`.
+- `design/`: historical design/plan snapshots.
