@@ -408,10 +408,20 @@ func TestRuntimeDeleteSessionSharedConversation(t *testing.T) {
 	}
 	other.conversationID = status.ConversationID
 
-	_, err = runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{DryRun: true})
-	requireErrorCode(t, err, model.CodeConflict)
-	if !strings.Contains(err.Error(), otherKey) {
-		t.Fatalf("dry-run shared delete error = %v", err)
+	// stream.Close only stops the client loop; the server may observe the
+	// disconnect a moment later. Retry the short conflict window until the
+	// delete reaches the shared-conversation precondition.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err = runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{DryRun: true})
+		requireErrorCode(t, err, model.CodeConflict)
+		if strings.Contains(err.Error(), otherKey) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dry-run shared delete error = %v, want shared conversation %q", err, otherKey)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	_, err = runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{Confirm: true})
 	requireErrorCode(t, err, model.CodeConflict)
