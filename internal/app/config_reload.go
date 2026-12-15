@@ -8,6 +8,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
+	"shelton/internal/observability"
 )
 
 // ReloadConfig reloads config.yaml/.env, classifies the diff and applies only
@@ -50,8 +51,15 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 	}
 	// Only hot operational fields are swapped. Sessions, tools, listener and
 	// security policy remain untouched.
+	level, levelErr := observability.ParseLevel(loaded.Config.Logging.Level)
+	if levelErr != nil {
+		return result, model.WrapError(model.CodeInvalidInput, "app.config_reload", levelErr)
+	}
 	r.publishSettings(&RuntimeSettings{Config: loaded.Config,
 		Revision: current.Revision + 1, LoadedAt: time.Now().UTC()})
+	if r.leveler != nil {
+		r.leveler.Set(level)
+	}
 	r.configReloadOK.Add(1)
 	return result, nil
 }

@@ -12,6 +12,7 @@ import (
 // LoggerOptions controls logger construction.
 type LoggerOptions struct {
 	Level     string
+	Leveler   slog.Leveler
 	Format    string
 	File      string
 	Writer    io.Writer
@@ -53,8 +54,12 @@ func NewLogger(opts LoggerOptions) (*slog.Logger, io.Closer, error) {
 		closer = file
 	}
 
+	handlerLevel := slog.Leveler(level)
+	if opts.Leveler != nil {
+		handlerLevel = opts.Leveler
+	}
 	handlerOpts := &slog.HandlerOptions{
-		Level:     level,
+		Level:     handlerLevel,
 		AddSource: opts.AddSource,
 	}
 	var handler slog.Handler

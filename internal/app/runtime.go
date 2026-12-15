@@ -86,6 +86,7 @@ type Runtime struct {
 	// uses the default workspace.
 	toolSet   *tool.Set
 	snapshots *tool.SnapshotStore
+	leveler   *observability.DynamicLeveler
 	memories  *memorystore.Manager
 	skills    *skillstore.Manager
 	tools     *chatTools
@@ -216,10 +217,16 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		}
 	}()
 
+	initialLevel, err := observability.ParseLevel(cfg.Logging.Level)
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
+	}
+	leveler := observability.NewDynamicLeveler(initialLevel)
 	logger, logClose, err := observability.NewLogger(observability.LoggerOptions{
-		Level:  cfg.Logging.Level,
-		Format: cfg.Logging.Format,
-		File:   cfg.Logging.File,
+		Level:   cfg.Logging.Level,
+		Leveler: leveler,
+		Format:  cfg.Logging.Format,
+		File:    cfg.Logging.File,
 	})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime", err)
@@ -427,6 +434,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		store:              store,
 		router:             router,
 		toolSet:            availableTools,
+		leveler:            leveler,
 		snapshots:          tool.NewSnapshotStore(8),
 		memories:           memories,
 		skills:             skills,
