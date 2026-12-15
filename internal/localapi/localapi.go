@@ -576,6 +576,15 @@ func NewServer(options Options) (*Server, error) {
 	if options.Runtime == nil {
 		return nil, errors.New("localapi: runtime is nil")
 	}
+	if options.ContractSession == nil {
+		options.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
+	}
+	if options.ContractModel == nil {
+		options.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
+	}
+	if options.ContractCommand == nil && options.Commands != nil {
+		options.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
+	}
 	logger := options.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -1611,7 +1620,11 @@ func (s *contractLocalStream) Events() <-chan model.Event { return s.out }
 func (s *contractLocalStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 
 func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
-	return SessionStatus{Key: ref.Key, SessionID: ref.SessionID, ConversationID: ref.ConversationID,
+	pending := make([]PendingApproval, 0, len(ref.PendingApprovals))
+	for _, item := range ref.PendingApprovals {
+		pending = append(pending, PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
+	}
+	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: ref.SessionID, ConversationID: ref.ConversationID,
 		State: ref.State, QueueMode: ref.QueueMode, Queued: ref.Queued, Model: ref.Model,
 		Workspace: ref.Workspace, Status: ref.Status, Messages: ref.MessageCount}
 }

@@ -127,6 +127,14 @@ func (s contractSessionService) Status(ctx context.Context, key string) (contrac
 	return ref, nil
 }
 
+func pendingContractFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {
+	out := make([]contract.PendingApproval, 0, len(items))
+	for _, item := range items {
+		out = append(out, contract.PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
+	}
+	return out
+}
+
 func (s contractSessionService) Messages(ctx context.Context, identifier string, limit int) (contract.Messages, error) {
 	page, err := s.runtime.Messages(ctx, identifier, limit)
 	if err != nil {

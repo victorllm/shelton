@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+type PendingApproval struct {
+	ID, ToolName, Command string
+}
+
 type SessionRef struct {
 	Key                 string
 	SessionID           string
@@ -24,6 +28,7 @@ type SessionRef struct {
 	Queued              int
 	MessageCount        int
 	Active              bool
+	PendingApprovals    []PendingApproval
 	Created             bool
 	FollowedCompression bool
 }
