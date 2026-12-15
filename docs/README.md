@@ -1,8 +1,8 @@
 # Shelton 文档
 
-> 当前版本：v1.26.0（2026-12-15，schema v8，零迁移）。
-> 最新发布：稳定会话身份（隐藏 session segment/binding），包含 v1.25 兼容逻辑边界收口。
-> 版本历史见 [CHANGELOG.md](../CHANGELOG.md)、[release-notes-v1.26.md](./release-notes-v1.26.md)
+> 当前版本：v1.27.0（2026-12-15，schema v8，零迁移）。
+> 最新发布：公开契约收紧（Local API 强制 contract、public DTO 与内部状态分离、SSE 稳定事件 ID）。
+> 版本历史见 [CHANGELOG.md](../CHANGELOG.md)、[release-notes-v1.27.md](./release-notes-v1.27.md)
 > 与 [docs/archive](./archive/README.md)。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
@@ -101,6 +101,7 @@
 | [release-notes-v1.23.md](./release-notes-v1.23.md) | v1.23.0 snapshot/config 版本进入审计 |
 | [release-notes-v1.25.md](./release-notes-v1.25.md) | v1.25.0 兼容逻辑边界收口 |
 | [release-notes-v1.26.md](./release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |
+| [release-notes-v1.27.md](./release-notes-v1.27.md) | v1.27.0 公开契约与 SSE 会话身份收口 |
 | [v1.12.0-release-checklist.md](./archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |

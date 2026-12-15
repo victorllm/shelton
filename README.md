@@ -10,13 +10,14 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**v1.26.0 已发布**（2026-12-15；schema v8，零迁移）。本版本隐藏
-session segment/binding，并在所有公开入口统一稳定会话 ID；同时包含 v1.25 的
-兼容逻辑边界收口。主要能力包括：本地优先运行时、ACP/Web/Dashboard/attach、
-Gateway 控制面、工具快照、配置热更新、审计版本、诊断/metrics 与稳定会话生命周期。
+当前状态：**v1.27.0 已发布**（2026-12-15；schema v8，零迁移）。本版本完成公开
+契约收紧：Local API 强制 contract、public DTO 与内部 session state 分离、SSE 每
+事件稳定会话 ID，并包含 v1.26 的稳定会话身份与 v1.25 兼容边界收口。主要能力包括：
+本地优先运行时、ACP/Web/Dashboard/attach、Gateway 控制面、工具快照、配置热更新、
+审计版本、诊断/metrics 与稳定会话生命周期。
 
 完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
-[docs/release-notes-v1.26.md](./docs/release-notes-v1.26.md) 与
+[docs/release-notes-v1.27.md](./docs/release-notes-v1.27.md) 与
 [docs/archive/README.md](./docs/archive/README.md)。
 
 ## 能做什么
@@ -430,6 +431,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.23.md](./docs/release-notes-v1.23.md) | v1.23.0 snapshot/config 版本进入审计 |
 | [docs/release-notes-v1.25.md](./docs/release-notes-v1.25.md) | v1.25.0 兼容逻辑边界收口 |
 | [docs/release-notes-v1.26.md](./docs/release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |
+| [docs/release-notes-v1.27.md](./docs/release-notes-v1.27.md) | v1.27.0 公开契约与 SSE 会话身份收口 |
 | [docs/v1.12.0-release-checklist.md](./docs/archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |

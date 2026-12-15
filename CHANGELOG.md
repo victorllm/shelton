@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.27.0] - 2026-12-15
+
+v1.27.0 公开契约收紧、Local API 强制 contract 与 SSE 稳定事件 ID。
+
+### Added
+
+- Local API handler 只走 contract adapters，删除旧 runtime fallback；
+- public session DTO 与内部 `app.sessionState` 分离；
+- `contract.SessionRef` 移除旧 segment/binding 字段；
+- SSE 每个事件携带所属会话稳定公开 ID（支持 `/new`、resume、压缩）；
+- `testutil` 公开 JSON 字段白名单测试与 contract 字段边界守卫；
+- `docs/v1.27-plan.md` 与公开/内部可见性文档口径。
+
+### Changed
+
+- Local API SSE 按事件映射稳定 ID，不再缓存订阅时单个 ID；
+- 文档版本基线与发布历史治理。
+
+### Limits
+
+- 零迁移，schema 仍 v8；`v1.26-11` schema 简化 deferred；
+- 搜索/审计管理输出仍保留内部 ID（文档已明确）。
+
 ## [1.26.0] - 2026-12-15
 
 v1.26.0 隐藏 session segment/binding，公开稳定 session id。
