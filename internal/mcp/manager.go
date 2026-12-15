@@ -59,11 +59,12 @@ type Manager struct {
 	options ManagerOptions
 	logger  *slog.Logger
 
-	mu      sync.Mutex
-	clients map[string]*Client
-	tools   []managedTool
-	started bool
-	closed  bool
+	mu       sync.Mutex
+	clients  map[string]*Client
+	tools    []managedTool
+	started  bool
+	closed   bool
+	reloadMu sync.Mutex
 }
 
 type managedTool struct {
@@ -162,30 +163,107 @@ func (m *Manager) Start(ctx context.Context) error {
 // Reload re-runs tools/list against every configured server and atomically
 // replaces the discovered tool set. Existing client connections are reused.
 func (m *Manager) Reload(ctx context.Context) ([]string, error) {
+	result, err := m.ReloadDetailed(ctx)
+	if err != nil {
+		return result.Tools, err
+	}
+	return result.Tools, nil
+}
+
+type ServerReloadResult struct {
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	ToolCount    int    `json:"tool_count"`
+	ErrorSummary string `json:"error_summary,omitempty"`
+}
+
+type ReloadResult struct {
+	Tools    []string
+	Servers  []ServerReloadResult
+	Warnings []string
+}
+
+// ReloadDetailed refreshes tools while preserving last-known-good tools for
+// servers that fail. It errors only when every configured server fails.
+func (m *Manager) ReloadDetailed(ctx context.Context) (ReloadResult, error) {
 	if m == nil {
-		return nil, fmt.Errorf("mcp: manager is nil")
+		return ReloadResult{}, fmt.Errorf("mcp: manager is nil")
 	}
 	if ctx == nil {
-		return nil, fmt.Errorf("mcp: context is nil")
+		return ReloadResult{}, fmt.Errorf("mcp: context is nil")
 	}
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("mcp: manager is closed")
+		return ReloadResult{}, fmt.Errorf("mcp: manager is closed")
 	}
 	if !m.started {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("mcp: manager is not started")
+		return ReloadResult{}, fmt.Errorf("mcp: manager is not started")
+	}
+	previous := append([]managedTool(nil), m.tools...)
+	names := make([]string, 0, len(m.clients))
+	for name := range m.clients {
+		names = append(names, name)
 	}
 	m.mu.Unlock()
-	discovered, err := m.discover(ctx)
-	if err != nil {
-		return nil, err
+	sort.Strings(names)
+	var discovered []managedTool
+	var servers []ServerReloadResult
+	var warnings []string
+	failed := 0
+	for _, name := range names {
+		server := m.serverConfig(name)
+		client := m.clients[name]
+		tools, err := client.ListTools(ctx)
+		if err != nil {
+			failed++
+			summary := observability.RedactString(err.Error())
+			if len(summary) > 300 {
+				summary = summary[:300] + "..."
+			}
+			servers = append(servers, ServerReloadResult{Name: name, Status: "failed", ErrorSummary: summary})
+			warnings = append(warnings, "mcp server "+name+" failed; retaining last-known-good tools")
+			prefix := "mcp__" + name + "__"
+			kept := 0
+			for _, item := range previous {
+				if strings.HasPrefix(item.name, prefix) {
+					discovered = append(discovered, item)
+					kept++
+				}
+			}
+			if kept > 0 {
+				servers[len(servers)-1].Status = "stale"
+				servers[len(servers)-1].ToolCount = kept
+			}
+			if ctx.Err() != nil {
+				return ReloadResult{}, ctx.Err()
+			}
+			continue
+		}
+		prepared := m.prepareTools(server, client, tools)
+		discovered = append(discovered, prepared...)
+		servers = append(servers, ServerReloadResult{Name: name, Status: "ok", ToolCount: len(prepared)})
+	}
+	if len(servers) > 0 && failed == len(servers) {
+		return ReloadResult{Tools: sortedToolNames(previous), Servers: servers, Warnings: warnings},
+			fmt.Errorf("mcp: all configured servers failed to reload")
 	}
 	m.mu.Lock()
 	m.tools = discovered
 	m.mu.Unlock()
-	return m.ToolNames(), nil
+	return ReloadResult{Tools: sortedToolNames(discovered), Servers: servers, Warnings: warnings}, nil
+}
+
+func sortedToolNames(tools []managedTool) []string {
+	names := make([]string, 0, len(tools))
+	for _, item := range tools {
+		names = append(names, item.name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func (m *Manager) discover(ctx context.Context) ([]managedTool, error) {
