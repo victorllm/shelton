@@ -10,3 +10,13 @@ func TestNormalizeHealthStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticRegistry(t *testing.T) {
+	r := DefaultDiagnosticRegistry()
+	if list := r.List(ScopeRuntime); len(list) == 0 {
+		t.Fatal("runtime checks missing")
+	}
+	if err := r.Register(DiagnosticDefinition{Name: "mcp"}); err == nil {
+		t.Fatal("duplicate check accepted")
+	}
+}
