@@ -59,7 +59,7 @@ shelton attach [flags]
 | `--profile NAME` | 命名 profile |
 | `--config PATH` | 覆盖 `config.yaml` |
 | `--session KEY` | session key 或本地用户名；默认 `cli:local:default` |
-| `--resume ID` | 按 session id 恢复；经 serve 的只读 resolve 端点解析 key，与 `--session` 互斥 |
+| `--resume ID` | 按稳定 session id 恢复（兼容旧 segment id、key、conversation id）；经 serve 的只读 resolve 端点解析 key，与 `--session` 互斥 |
 | `--socket PATH` | Unix socket 路径覆盖 |
 | `--server URL` | TCP 本地 API 基址；与 `--socket` 互斥 |
 
@@ -84,7 +84,7 @@ shelton attach [flags]
 
 - 默认用户：`cli:local:default`。
 - 不同 `--session` 用户互不共享 Actor、事件流与历史。
-- attach 退出或运行时重启后，用同一 key 重连即可继续会话；压缩产生子段时 Runtime 会跟随 active segment 并重定向 binding。
+- attach 退出或运行时重启后，用同一 key 重连即可继续会话；压缩产生内部子段时 Runtime 会跟随 active segment 并重定向内部 binding，但公开 `session_id` 不变。
 
 ## 3. 本地 API
 
@@ -93,11 +93,11 @@ Base URL：Unix socket 下为 `http://unix`；TCP 下为 `http://127.0.0.1:PORT`
 | Method | Path | 说明 |
 |---|---|---|
 | `GET` | `/local/health` | `{"status":"ok","version":"..."}`；Unix 模式无 token，TCP 模式同样需要 bearer |
-| `GET` | `/local/events?session=<key>` | SSE 事件流；`session` 必填 |
+| `GET` | `/local/events?session=<key|stable-id>` | SSE 事件流；接受 session key 或稳定 session id（内部解析到 key）；事件 `session_id` 始终是稳定 ID |
 | `POST` | `/local/sessions/<key>/messages` | `{"text":"...","queue":false}`；返回 `key`、`session_id`、`queued` |
 | `GET` | `/local/sessions/<key>/messages?limit=N` | 最近 N 条消息（默认 20，上限 200），含 `has_tool_calls` |
 | `GET` | `/local/sessions/<key>` | 状态：`state`、`queue_mode`、`queued`、`model`、`status`、`messages`、`pending_approvals` |
-| `GET` | `/local/sessions/resolve?session_id=<id>` | 只读解析 session id → `{session_id, session_key, source, status, active}`；跟随压缩后的 active 段；400/404/409 |
+| `GET` | `/local/sessions/resolve?session_id=<id>` | 只读解析稳定 ID / 旧 segment id / key / conversation id → `{session_id(稳定), session_key, source, status, active}`；内部跟随压缩后的 active 段；400/404/409 |
 | `POST` | `/local/sessions/<key>/stop` | 取消当前 turn；返回是否确有运行中 turn |
 | `POST` | `/local/sessions/<key>/new` | 关闭并重建 Actor；返回新 `session_id` |
 | `POST` | `/local/sessions/<key>/delete` | `{"confirm":true,"dry_run":false}`；在线级联删除，dry-run 免 confirm；有在途工作时 409，删除期间同 key 请求返回 `session_deleting` |
@@ -127,6 +127,7 @@ data: {"type":"turn.finished","status":"completed",...}
 - 每条事件为 `event: <type>` + `data: <model.Event JSON>`，事件之间空行。
 - 连接后先发 `: connected`；空闲期间每 15 秒发送 `: ping` 心跳，便于客户端探测断线。
 - 事件类型包括 `turn.started`、`model.delta`、`tool.started`/`tool.finished`、`approval.requested`/`approval.resolved`、`context.compressed`、`turn.finished`、`session.error`。
+- 公共响应（status/submit/messages/lifecycle/SSE/model/command）中的 `session_id` 是稳定公开 ID；内部 `conversation_id`、`active_session_id`、`parent_session_id` 不再出现在 JSON 中（旧字段仅内部 Go 结构保留）。
 - 客户端断开不会取消 turn；重连后从当前时刻继续接收，历史由 `GET .../messages` 补齐。
 
 ### 3.2 curl 示例
@@ -162,7 +163,7 @@ curl -N -H "Authorization: Bearer $TOKEN" \
 
 ## 5. 恢复与重连
 
-- Runtime 启动时从 `session_bindings` 解析每个 key 的 active session；若该段已因压缩结束，则沿 `parent_session_id` 跟随到 active 子段并重定 binding。
+- Runtime 启动时从 `session_bindings` 解析每个 key 的 active session；若该段已因压缩结束，则沿内部 segment 关系跟随到 active 子段并重定 binding；对外仍返回该 conversation 的稳定 root session id。
 - 每个 turn 结束后刷新 binding，因此正常运行中退出/重启不会丢失已落盘消息。
 - attach 检测到 SSE 结束或请求失败时重连；重连成功后刷新 `session_id`、`queue_mode`、running/queued 状态，并同步消息列表。
 - 测试 `TestAttachReconnectsAfterRuntimeRestart` 覆盖：首轮对话 → 停 serve → attach 显示 `reconnecting` → 重启 serve → `reconnected` → session id 不变、历史保留 → 第二轮对话成功。

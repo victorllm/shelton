@@ -851,6 +851,37 @@ func TestServerSSEFramesEvents(t *testing.T) {
 	_ = response.Body.Close()
 }
 
+func TestEventsAcceptStableSessionIdentifier(t *testing.T) {
+	runtime := newFakeRuntime()
+	runtime.resolve = localapi.SessionResolve{
+		SessionID: "sess-stable", SessionKey: "cli:local:test",
+	}
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response, err := http.Get(httpServer.URL + "/local/events?session=sess-stable")
+	if err != nil {
+		t.Fatalf("subscribe by stable id: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", response.StatusCode)
+	}
+	reader := bufio.NewReader(response.Body)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatalf("read preamble: %v", err)
+	}
+	stream := runtime.lastStream(t)
+	if stream.key != "cli:local:test" {
+		t.Fatalf("subscribed key = %q, want binding key cli:local:test", stream.key)
+	}
+	stream.finish()
+}
+
 func TestSessionResponsesHideInternalFields(t *testing.T) {
 	runtime := newFakeRuntime()
 	runtime.status.ConversationID = "conv-internal"

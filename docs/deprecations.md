@@ -56,3 +56,19 @@ shelton_deprecated_path_total{path="acp_legacy_adapter"}
 Labels are a fixed enum (no user-controlled values). Unknown labels are ignored.
 v1.16 records the legacy gateway router path; other counters remain zero until
 their adapters are migrated.
+
+## v1.26 session identity hiding
+
+Public surfaces expose a stable `session_id` (the conversation root segment id)
+that survives compression and resume. Internal segment/binding fields are no
+longer serialized:
+
+- Local API `SessionStatus` / lifecycle: `conversation_id`, `active_session_id`;
+- ACP `shelton/session/fork`: `conversationId`;
+- CLI `session list/show` JSON: `conversation_id`, `parent_session_id`,
+  `session_keys`, segment lineage, bindings;
+- Dashboard sessions: `conversation_id`, `session_key`.
+
+Legacy inputs remain accepted by the resolvers: old segment ids, conversation
+ids, session binding keys, and ACP `acp_/sl_/sid_` ids. No schema migration is
+required.

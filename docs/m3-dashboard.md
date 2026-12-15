@@ -24,7 +24,7 @@ cat "${SHELTON_HOME:-$HOME/.shelton}/run/api.token"
 | 页面 | 内容 | 数据来源 |
 |---|---|---|
 | Overview | 总体健康、最近用量 | `/healthz`、`/local/dashboard/usage` |
-| Sessions | 会话列表（优先显示 v1.4 自动标题，回退旧 title/会话 id）；点开查看最近的 transcript、token/成本、绑定 key；绑定中的会话可实时跟随 SSE | `store.ListSessions`、`store.RecentMessages`、`/local/events` |
+| Sessions | 每个 conversation 一行，显示稳定 session id（优先 v1.4 自动标题，回退 title/id）；点开查看最近 transcript、token/成本；绑定中的会话可实时跟随 SSE | `store.ListSessions`、`store.RecentMessages`、`/local/events` |
 | Memory | `MEMORY.md` 与 `USER.md` 的条目、字符上限与百分比 | memory manager |
 | Skills | 已发现技能、类别、版本、来源、只读标记与标签 | skill manager |
 | Cron | 任务、下一次/上次运行、最近状态；确认后暂停/恢复/立即运行，并查看最近运行 | cron service |
@@ -93,7 +93,7 @@ Dashboard 是固定应用外壳，不是把所有页面纵向堆在一个长文�
 
 ## 实时事件
 
-会话详情页对当前仍被 `session_bindings` 指向的会话启动 `/local/events?session=<key>` 订阅。由于浏览器 `EventSource` 不能设置 `Authorization` 头，前端使用 `fetch` 读取 SSE 流并手动解析 `event:` / `data:` 帧。可实时看到 `model.delta` 文本、工具开始/结束与 turn 结束；turn 结束后自动重新加载 transcript。历史（已结束或被压缩的）会话不提供实时流，只显示持久化消息。
+会话详情页对仍绑定 key 的会话（API 以 `live:true` 标记，不暴露 key）使用稳定 session id 启动 `/local/events?session=<稳定 id>` 订阅，服务端内部解析到 key。由于浏览器 `EventSource` 不能设置 `Authorization` 头，前端使用 `fetch` 读取 SSE 流并手动解析 `event:` / `data:` 帧。可实时看到 `model.delta` 文本、工具开始/结束与 turn 结束；turn 结束后自动重新加载 transcript。未绑定或已归档的会话不提供实时流，只显示持久化消息。Dashboard JSON 不再输出 `conversation_id`、`session_key` 等内部绑定字段。
 
 ## 测试与验证
 

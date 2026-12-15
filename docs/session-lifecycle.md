@@ -17,14 +17,15 @@ shelton session delete (--session <session-id|session-key> | --conversation <id>
 
 通用 flag：`--home DIR`、`--profile NAME`、`--config FILE`。
 
-`list` 默认 20 条、上限 200，按开始时间从新到旧。每条输出 session id、
-conversation id、kind、source、model、状态、消息数、token 总数、估算成本、
-起止时间、标题与绑定 key；不读取、不输出消息正文。
+`list` 默认 20 条、上限 200，按最近活动时间从新到旧，每个 conversation
+只输出一行稳定会话视图（v1.26 起）。`session id` 是稳定公开 ID（conversation
+的 root session 段），压缩/续写不会改变；不再输出 conversation id、绑定 key、
+内部 segment id；不读取、不输出消息正文。
 
-`show` 接受 session 段 id 或 `session_bindings` 中的绑定 key。输出同一组
-元数据，外加 conversation 信息（kind/title/workspace/parent）、按 conversation
-汇总的 usage、全部绑定、压缩血缘（同一 conversation 的所有 session 段）与
-相关子 Agent job 的状态。`*` 标记当前解析到的段。不打印 transcript。
+`show` 接受稳定 session id、旧 session 段 id、`session_bindings` 中的引用 key
+或旧 conversation id（只读解析）。输出稳定会话元数据与 conversation
+kind/title/workspace、按 conversation 汇总的 usage 与相关子 Agent job 状态；
+内部绑定与压缩血缘不再出现在文本或 JSON 输出中。不打印 transcript。
 
 ### 自动会话标题（v1.4/M8-05）
 
@@ -150,14 +151,17 @@ binding key，不支持 `--conversation`。
 
 ## 5. 兼容与限制
 
-- 零迁移：schema 仍为 v5，v1.2.x 二进制可继续打开同一数据库；删除只修改
-  既有表。
+- 零迁移：schema 仍为 v8；删除与稳定 ID 视图都不新增表/列，旧二进制与旧
+  数据库可继续互开。
 - 只支持一次删除一个 conversation；没有“清空所有会话”或按时间批量删除。
 - `show` 不打印 transcript；查看消息请用 `session search` 或 attach/Dashboard。
 - 审计写入是 best-effort：删除已提交后，若审计目录不可写，数据仍已删除，
   只会有告警缺失。
 - `list`/`show`/`search` 使用只读连接，不受 `serve` 影响；离线 `delete` 需要
   独占锁，在线 `--online` 需要 serve 可达。
+- 稳定 ID 规则：conversation 的 root session id 永不因压缩/resume 变化；
+  fork 创建新 conversation 因而得到新稳定 ID；旧 segment id / key / conversation
+  id 继续可作为输入解析。
 - 在线删除要求会话当前 idle；长时间运行的 turn、排队消息或在线事件流需要先
   停止/断开。ACP/Web chat/attach 断开后子进程或 SSE 仍可能短暂占用会话。
 

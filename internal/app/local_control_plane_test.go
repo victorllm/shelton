@@ -746,6 +746,18 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	if compacted.SessionID == actorID {
 		t.Errorf("public session id = %q, must not expose active segment", compacted.SessionID)
 	}
+	// Legacy segment identifiers resolve to the same stable public id.
+	resolved, err := runtime.ResolveSession(ctx, actorID)
+	if err != nil {
+		t.Fatalf("ResolveSession(legacy segment) error = %v", err)
+	}
+	if resolved.SessionID != before || resolved.SessionKey != key {
+		t.Errorf("ResolveSession(legacy segment) = %+v, want stable %q key %q",
+			resolved, before, key)
+	}
+	if stable, err := runtime.store.PublicSessionID(ctx, actorID); err != nil || stable != before {
+		t.Errorf("PublicSessionID(legacy segment) = %q, %v, want %q", stable, err, before)
+	}
 	binding, err := runtime.store.Binding(ctx, key)
 	if err != nil {
 		t.Fatalf("Binding() error = %v", err)

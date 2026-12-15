@@ -18,17 +18,17 @@
 
 计划与任务清单：`docs/v1.26-plan.md`。
 
-- [ ] v1.26-00 公开字段盘点与设计
-- [ ] v1.26-01 stable SessionRef 与 root-session resolver
-- [ ] v1.26-02 统一 legacy 标识符解析
-- [ ] v1.26-03 SessionService 生命周期稳定 ID
-- [ ] v1.26-04 Local API 隐藏内部字段
-- [ ] v1.26-05 ACP 稳定 ID 边界
-- [ ] v1.26-06 CLI/attach 隐藏内部显示
-- [ ] v1.26-07 Dashboard 隐藏内部字段
-- [ ] v1.26-08 gateway binding 内部化
-- [ ] v1.26-09 Store/Repository 收口
-- [ ] v1.26-10 兼容测试、文档与 gate
+- [x] v1.26-00 公开字段盘点与设计
+- [x] v1.26-01 stable SessionRef 与 root-session resolver
+- [x] v1.26-02 统一 legacy 标识符解析
+- [x] v1.26-03 SessionService 生命周期稳定 ID
+- [x] v1.26-04 Local API 隐藏内部字段
+- [x] v1.26-05 ACP 稳定 ID 边界
+- [x] v1.26-06 CLI/attach 隐藏内部显示
+- [x] v1.26-07 Dashboard 隐藏内部字段
+- [x] v1.26-08 gateway binding 内部化
+- [x] v1.26-09 Store/Repository 收口
+- [x] v1.26-10 兼容测试、文档与 gate
 
 ## 门禁
 

@@ -184,8 +184,8 @@ ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即�
   `attach --resume`，不直接重绑当前 ACP session。
 - 斜杠命令带图片附件时返回 `-32601`，不会上传图片或进入模型。
 - 提交前先订阅 `GET /local/events?session=<key>`，因此 `turn.started` 不会
-  丢失。只转发当前 turn 与当前 ACP session 已知 runtime session id 的事件
-  （上下文压缩会切换到新的 child session id）。
+  丢失。只转发当前 turn 与当前 ACP session 已知 runtime session id 的事件；
+  Local API SSE 已把 `session_id` 归一为稳定公开 ID，上下文压缩不会改变它。
 
 ### 5.1 流式映射
 
@@ -285,8 +285,12 @@ ACP session id 支持三种形式：
 ```text
 acp_<32 hex>          → acp:local:<32 hex>
 sl_<base64url(key)>   → 任意合法 Shelton session key
-sid_<session-id>      → 显式 session id（只读 resolve 到 active key）
+sid_<session-id>      → 稳定 session id / 旧 segment id / conversation id（只读 resolve 到 key）
 ```
+
+ACP 对外 session id 由 key 派生，因此压缩或 resume 不改变；`session/load`、
+`resume`、`fork` 返回的 id 稳定。v1.26 起 `shelton/session/fork` 响应不再包含
+`conversationId`，内部 conversation 字段不暴露给编辑器。
 
 因此 `session/load` 可以加载 CLI/Dashboard/Telegram 创建的会话，但必须：
 
@@ -303,7 +307,7 @@ shelton/session/archive
 shelton/session/unarchive
 ```
 
-- `resume`：调用 Local API resume，绑定/切换 key，返回新的 ACP session id。
+- `resume`：调用 Local API resume，绑定/切换 key；返回按 key 派生的稳定 ACP session id（旧 `acp_/sl_/sid_` 输入兼容）。
 - `fork`：从 source session fork 新 conversation，校验 cwd == source workspace。
 - `archive`：必须 `confirm: true`，归档后移除 ACP session 映射；后续 prompt 拒绝。
 - `unarchive`：恢复归档 conversation（重新 load/resume 后使用）。
