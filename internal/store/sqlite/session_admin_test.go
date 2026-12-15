@@ -327,6 +327,36 @@ func TestActiveSegmentHelper(t *testing.T) {
 	}
 }
 
+func TestStableSessionIDForEvent(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	seedAdminSession(t, store, "conv-event", "sess-event-root", model.ConversationCLI,
+		model.SourceCLI, adminStarted(1), "")
+	updateSessionStatus(t, store, "sess-event-root", model.SessionEnded)
+	seedAdminSession(t, store, "conv-event", "sess-event-child", model.ConversationCLI,
+		model.SourceCLI, adminStarted(2), "sess-event-root")
+
+	cases := []struct{ sessionID, conversationID, want string }{
+		{"sess-event-root", "", "sess-event-root"},
+		{"sess-event-child", "", "sess-event-root"},
+		{"sess-event-child", "conv-event", "sess-event-root"},
+		{"", "conv-event", "sess-event-root"},
+	}
+	for _, tc := range cases {
+		got, err := store.StableSessionIDForEvent(ctx, tc.sessionID, tc.conversationID)
+		if err != nil || got != tc.want {
+			t.Fatalf("StableSessionIDForEvent(%q,%q) = %q,%v want %q",
+				tc.sessionID, tc.conversationID, got, err, tc.want)
+		}
+	}
+	if _, err := store.StableSessionIDForSession(ctx, "sess-missing"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("missing session error = %v, want not found", err)
+	}
+	if _, err := store.StableSessionIDForEvent(ctx, "", ""); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("empty event id error = %v, want invalid input", err)
+	}
+}
+
 func TestSetSessionModelOnlyOnActiveSegment(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

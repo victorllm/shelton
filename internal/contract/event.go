@@ -20,8 +20,11 @@ const (
 )
 
 type Event struct {
-	Seq            uint64
-	Type           string
+	Seq  uint64
+	Type string
+	// ID is the stable public session id derived from the event's conversation.
+	// SessionID remains the internal segment id used by gateway delivery.
+	ID             string
 	SessionID      string
 	SessionKey     string
 	ConversationID string

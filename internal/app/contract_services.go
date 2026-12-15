@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"shelton/internal/contract"
 	"shelton/internal/localapi"
@@ -87,7 +88,16 @@ func (s contractSessionService) Subscribe(ctx context.Context, key string) (cont
 	if err != nil {
 		return nil, err
 	}
-	return newContractEventStream(stream), nil
+	resolve := func(event model.Event) string {
+		queryCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		id, err := s.runtime.store.StableSessionIDForEvent(queryCtx, event.SessionID, event.ConversationID)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+	return newContractEventStream(stream, resolve), nil
 }
 
 func (s contractSessionService) Stop(ctx context.Context, key string) (bool, error) {
@@ -257,16 +267,18 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 
 // contractEventStream adapts the existing SSE event stream to contract.Event.
 type contractEventStream struct {
-	inner localapi.EventStream
-	out   chan contract.Event
-	done  chan struct{}
-	once  sync.Once
-	errMu sync.Mutex
-	err   error
+	inner   localapi.EventStream
+	out     chan contract.Event
+	done    chan struct{}
+	once    sync.Once
+	errMu   sync.Mutex
+	err     error
+	resolve func(model.Event) string
 }
 
-func newContractEventStream(inner localapi.EventStream) *contractEventStream {
-	stream := &contractEventStream{inner: inner, out: make(chan contract.Event, 64), done: make(chan struct{})}
+func newContractEventStream(inner localapi.EventStream, resolve func(model.Event) string) *contractEventStream {
+	stream := &contractEventStream{inner: inner, out: make(chan contract.Event, 64),
+		done: make(chan struct{}), resolve: resolve}
 	go stream.copy()
 	return stream
 }
@@ -274,8 +286,19 @@ func newContractEventStream(inner localapi.EventStream) *contractEventStream {
 func (s *contractEventStream) copy() {
 	defer close(s.out)
 	defer close(s.done)
+	cache := make(map[string]string)
 	for event := range s.inner.Events() {
-		s.out <- convertEvent(event)
+		converted := convertEvent(event)
+		if s.resolve != nil && (event.SessionID != "" || event.ConversationID != "") {
+			cacheKey := event.SessionID + "\x00" + event.ConversationID
+			if id, ok := cache[cacheKey]; ok {
+				converted.ID = id
+			} else if id := s.resolve(event); id != "" {
+				cache[cacheKey] = id
+				converted.ID = id
+			}
+		}
+		s.out <- converted
 	}
 }
 

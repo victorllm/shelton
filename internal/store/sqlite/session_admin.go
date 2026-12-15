@@ -252,6 +252,36 @@ func (s *Store) PublicSessionID(ctx context.Context, identifier string) (string,
 	return s.StableSessionID(ctx, conversationID)
 }
 
+// StableSessionIDForSession resolves a session segment id (active, historical,
+// compressed or archived) to its conversation's stable public id. It is used to
+// tag live events independently of which binding or segment is currently active.
+func (s *Store) StableSessionIDForSession(ctx context.Context, sessionID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", model.NewError(model.CodeInvalidInput,
+			"store.stable_session_for_session", "session id is empty")
+	}
+	var conversationID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT conversation_id FROM sessions WHERE id = ?`, sessionID).Scan(&conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", notFound("store.stable_session_for_session", "session", sessionID)
+	}
+	if err != nil {
+		return "", classifyError("store.stable_session_for_session", err)
+	}
+	return s.StableSessionID(ctx, conversationID)
+}
+
+// StableSessionIDForEvent resolves the stable public id for an event that may
+// carry either a conversation id or only an internal segment id.
+func (s *Store) StableSessionIDForEvent(ctx context.Context, sessionID, conversationID string) (string, error) {
+	if strings.TrimSpace(conversationID) != "" {
+		return s.StableSessionID(ctx, conversationID)
+	}
+	return s.StableSessionIDForSession(ctx, sessionID)
+}
+
 // ActiveSegment returns the conversation's current active (or attachable
 // interrupted) segment for any accepted session identifier. Internal callers
 // use it without touching the sessions/session_bindings tables directly.

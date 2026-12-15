@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1369,8 +1368,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	stream := newContractLocalStream(contractStream)
-	defer stream.Close()
+	defer contractStream.Close()
 	publicSessionID := key
 	if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil &&
 		strings.TrimSpace(resolved.ID) != "" {
@@ -1390,7 +1388,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
-	events := stream.Events()
+	events := contractStream.Events()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1399,14 +1397,36 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			// Public SSE carries the stable session id only. Segment and
-			// binding internals stay inside the runtime.
-			event.SessionID = publicSessionID
-			event.ConversationID = ""
-			data, err := json.Marshal(event)
+			// Public SSE carries each event's stable session id. Events
+			// without an id (for example approval.resolved) fall back to the
+			// key's current stable id. Segment/binding internals never leave
+			// the runtime.
+			sessionID := strings.TrimSpace(event.ID)
+			if sessionID == "" {
+				if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil &&
+					strings.TrimSpace(resolved.ID) != "" {
+					sessionID = resolved.ID
+				} else {
+					sessionID = publicSessionID
+				}
+			}
+			publicEvent := model.Event{
+				Type:       model.EventType(event.Type),
+				At:         event.CreatedAt,
+				SessionID:  sessionID,
+				TurnID:     event.TurnID,
+				ToolCallID: event.ToolCallID,
+				ToolName:   event.ToolName,
+				Text:       event.Text,
+				Status:     event.Status,
+				Usage:      event.Usage,
+				Error:      event.Error,
+				Data:       event.Data,
+			}
+			data, err := json.Marshal(publicEvent)
 			if err != nil {
 				s.logger.Warn("encode local API event",
-					slog.String("event_type", string(event.Type)),
+					slog.String("event_type", event.Type),
 					slog.String("error", err.Error()))
 				continue
 			}
@@ -1490,31 +1510,6 @@ func lifecycleResultFromRef(ref contract.SessionRef) SessionLifecycleResult {
 		SessionKey: ref.Key, Created: ref.Created, FollowedCompression: ref.FollowedCompression,
 		MessageCount: ref.MessageCount, Archived: ref.Archived}
 }
-
-type contractLocalStream struct {
-	inner contract.EventStream
-	out   chan model.Event
-	done  chan struct{}
-	once  sync.Once
-}
-
-func newContractLocalStream(inner contract.EventStream) *contractLocalStream {
-	s := &contractLocalStream{inner: inner, out: make(chan model.Event, 64), done: make(chan struct{})}
-	go func() {
-		defer close(s.out)
-		defer close(s.done)
-		for event := range inner.Events() {
-			s.out <- model.Event{Type: model.EventType(event.Type), At: event.CreatedAt,
-				SessionID: event.SessionID, ConversationID: event.ConversationID,
-				TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
-				Text: event.Text, Status: event.Status, Usage: event.Usage, Error: event.Error,
-				Data: event.Data}
-		}
-	}()
-	return s
-}
-func (s *contractLocalStream) Events() <-chan model.Event { return s.out }
-func (s *contractLocalStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 
 func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
 	pending := make([]PendingApproval, 0, len(ref.PendingApprovals))

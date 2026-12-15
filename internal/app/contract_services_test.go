@@ -31,6 +31,7 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 		t.Fatalf("Submit: %v", err)
 	}
 	finished := false
+	finishedEventID := ""
 	deadline := time.After(10 * time.Second)
 	for !finished {
 		select {
@@ -40,10 +41,14 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 			}
 			if event.Type == contract.EventTurnFinished {
 				finished = true
+				finishedEventID = event.ID
 			}
 		case <-deadline:
 			t.Fatal("timed out waiting for turn.finished")
 		}
+	}
+	if finishedEventID != ref.ID {
+		t.Fatalf("event stable id = %q, want %q", finishedEventID, ref.ID)
 	}
 	status, err := sessions.Status(ctx, key)
 	if err != nil || status.ID != ref.ID {

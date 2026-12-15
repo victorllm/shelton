@@ -1975,7 +1975,10 @@ func TestAttachmentUploadAndContentSubmit(t *testing.T) {
 	}
 }
 
-type stubContractSession struct{ ref contract.SessionRef }
+type stubContractSession struct {
+	ref    contract.SessionRef
+	stream contract.EventStream
+}
 
 func (s stubContractSession) Resolve(context.Context, string) (contract.SessionRef, error) {
 	return s.ref, nil
@@ -1987,6 +1990,9 @@ func (s stubContractSession) Submit(context.Context, string, contract.SessionInp
 	return contract.Submission{Key: s.ref.Key, ID: s.ref.ID}, nil
 }
 func (s stubContractSession) Subscribe(context.Context, string) (contract.EventStream, error) {
+	if s.stream != nil {
+		return s.stream, nil
+	}
 	return nil, fmt.Errorf("unused")
 }
 func (s stubContractSession) Stop(context.Context, string) (bool, error) { return false, nil }
@@ -2029,6 +2035,84 @@ type stubContractCommand struct{}
 
 func (stubContractCommand) Execute(context.Context, contract.CommandRequest) (contract.CommandResult, error) {
 	return contract.CommandResult{Outcome: contract.CommandHandled, ID: "sess-command"}, nil
+}
+
+type testContractStream struct {
+	events chan contract.Event
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newTestContractStream() *testContractStream {
+	return &testContractStream{events: make(chan contract.Event, 4), closed: make(chan struct{})}
+}
+func (s *testContractStream) Events() <-chan contract.Event { return s.events }
+func (s *testContractStream) Close()                        { s.once.Do(func() { close(s.closed); close(s.events) }) }
+func (s *testContractStream) Err() error                    { return nil }
+
+func TestEventsUsePerEventStableSessionID(t *testing.T) {
+	stream := newTestContractStream()
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: newFakeRuntime(),
+		ContractSession: stubContractSession{
+			ref:    contract.SessionRef{ID: "sess-initial", Key: "cli:local:test"},
+			stream: stream,
+		},
+		ContractModel: stubContractModel{},
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response, err := http.Get(httpServer.URL + "/local/events?session=cli:local:test")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatalf("read preamble: %v", err)
+	}
+
+	stream.events <- contract.Event{Type: contract.EventTurnStarted, ID: "sess-one",
+		SessionID: "segment-one", TurnID: "turn-1", CreatedAt: time.Now().UTC()}
+	stream.events <- contract.Event{Type: contract.EventTurnFinished, ID: "sess-two",
+		SessionID: "segment-two", TurnID: "turn-2", CreatedAt: time.Now().UTC()}
+
+	readData := func() map[string]any {
+		t.Helper()
+		var dataLine string
+		for i := 0; i < 4; i++ {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read SSE: %v", err)
+			}
+			if strings.HasPrefix(line, "data:") {
+				dataLine = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if dataLine != "" {
+					break
+				}
+			}
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(dataLine), &body); err != nil {
+			t.Fatalf("decode event %q: %v", dataLine, err)
+		}
+		return body
+	}
+	first := readData()
+	second := readData()
+	if first["session_id"] != "sess-one" || second["session_id"] != "sess-two" {
+		t.Fatalf("event ids = %v, %v; want sess-one, sess-two", first["session_id"], second["session_id"])
+	}
+	for _, body := range []map[string]any{first, second} {
+		if _, ok := body["conversation_id"]; ok {
+			t.Fatalf("event exposes conversation_id: %+v", body)
+		}
+	}
+	stream.Close()
 }
 
 func TestServerUsesContractAdaptersOverRuntimeFallback(t *testing.T) {
