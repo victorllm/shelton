@@ -5,29 +5,22 @@ import (
 	"strings"
 
 	"shelton/internal/config"
+	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
-
-// ConfigReloadResult reports which configuration fields were applied or why a
-// reload was rejected.
-type ConfigReloadResult struct {
-	Applied         []string `json:"applied,omitempty"`
-	RestartRequired []string `json:"restart_required,omitempty"`
-	Forbidden       []string `json:"forbidden,omitempty"`
-}
 
 // ReloadConfig reloads config.yaml/.env, classifies the diff and applies only
 // hot-reloadable operational fields. Any restart/forbidden change rejects the
 // entire reload without touching the running configuration.
-func (r *Runtime) ReloadConfig(ctx context.Context) (ConfigReloadResult, error) {
+func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadResponse, error) {
 	if r == nil || r.cfg == nil {
-		return ConfigReloadResult{}, model.NewError(model.CodeInternal, "app.config_reload", "runtime is not configured")
+		return localapi.ConfigReloadResponse{}, model.NewError(model.CodeInternal, "app.config_reload", "runtime is not configured")
 	}
 	if ctx == nil {
-		return ConfigReloadResult{}, model.NewError(model.CodeInvalidInput, "app.config_reload", "context is nil")
+		return localapi.ConfigReloadResponse{}, model.NewError(model.CodeInvalidInput, "app.config_reload", "context is nil")
 	}
 	if err := ctx.Err(); err != nil {
-		return ConfigReloadResult{}, model.WrapError(model.CodeCanceled, "app.config_reload", err)
+		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeCanceled, "app.config_reload", err)
 	}
 	r.contractMu.Lock()
 	defer r.contractMu.Unlock()
@@ -35,10 +28,10 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (ConfigReloadResult, error) 
 		Home: r.paths.BaseHome, Profile: r.paths.Profile,
 	})
 	if err != nil {
-		return ConfigReloadResult{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
+		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
 	}
 	plan := config.ClassifyChanges(r.cfg, loaded.Config)
-	result := ConfigReloadResult{Applied: append([]string(nil), plan.Hot...),
+	result := localapi.ConfigReloadResponse{Applied: append([]string(nil), plan.Hot...),
 		RestartRequired: append([]string(nil), plan.RestartRequired...),
 		Forbidden:       append([]string(nil), plan.Forbidden...)}
 	if !plan.CanApply() {

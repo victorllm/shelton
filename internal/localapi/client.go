@@ -645,3 +645,10 @@ func (c *Client) ModelCatalog(ctx context.Context) (ModelCatalogResponse, error)
 	err := c.doJSON(ctx, http.MethodGet, "/local/models", nil, &response)
 	return response, err
 }
+
+// ReloadConfig requests a hot configuration reload from the resident runtime.
+func (c *Client) ReloadConfig(ctx context.Context) (ConfigReloadResponse, error) {
+	var response ConfigReloadResponse
+	err := c.doJSON(ctx, http.MethodPost, "/local/config/reload", struct{}{}, &response)
+	return response, err
+}

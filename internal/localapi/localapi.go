@@ -205,6 +205,18 @@ type MCPReloadDetailedRuntime interface {
 	ReloadMCPDetailed(ctx context.Context) (MCPReloadResponse, error)
 }
 
+// ConfigReloadRuntime is the optional hot-reload surface.
+type ConfigReloadRuntime interface {
+	ReloadConfig(ctx context.Context) (ConfigReloadResponse, error)
+}
+
+// ConfigReloadResponse reports applied and rejected configuration fields.
+type ConfigReloadResponse struct {
+	Applied         []string `json:"applied,omitempty"`
+	RestartRequired []string `json:"restart_required,omitempty"`
+	Forbidden       []string `json:"forbidden,omitempty"`
+}
+
 // ModelRuntime is the optional model switching surface.
 type ModelRuntime interface {
 	SwitchModel(ctx context.Context, key, modelSpec string) (string, error)
@@ -605,6 +617,7 @@ func NewServer(options Options) (*Server, error) {
 	mux.HandleFunc("POST /local/sessions/{key}/model", server.handleSetModel)
 	mux.HandleFunc("POST /local/mcp/reload", server.handleMCPReload)
 	mux.HandleFunc("GET /local/models", server.handleModelCatalog)
+	mux.HandleFunc("POST /local/config/reload", server.handleConfigReload)
 	mux.HandleFunc("POST /local/sessions/{key}/commands", server.handleCommand)
 	mux.HandleFunc("GET /local/gateway/events", server.handleGatewayEvents)
 	mux.HandleFunc("GET /local/gateway/events/stream", server.handleGatewayEventStream)
@@ -1732,4 +1745,18 @@ func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, MCPReloadResponse{Tools: tools})
+}
+
+func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
+	runtime, ok := s.runtime.(ConfigReloadRuntime)
+	if !ok {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.config", "config reload is not supported"))
+		return
+	}
+	result, err := runtime.ReloadConfig(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
