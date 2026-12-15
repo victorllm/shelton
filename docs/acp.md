@@ -291,7 +291,8 @@ sid_<session-id>      → 稳定 session id / 旧 segment id / conversation id�
 
 ACP 对外 session id 由 key 派生，因此压缩或 resume 不改变；`session/load`、
 `resume`、`fork` 返回的 id 稳定。v1.26 起 `shelton/session/fork` 响应不再包含
-`conversationId`，内部 conversation 字段不暴露给编辑器。
+`conversationId`，内部 conversation 字段不暴露给编辑器；公共字段白名单见
+[architecture-contracts.md](./architecture-contracts.md)。
 
 因此 `session/load` 可以加载 CLI/Dashboard/Telegram 创建的会话，但必须：
 

@@ -164,7 +164,8 @@ binding key，不支持 `--conversation`。
   id 继续可作为输入解析。
 - 管理/审计输出例外：`session delete` 的 plan/审计 JSON 与 `session search --json`
   仍保留内部 conversation/session 段 id 用于级联删除与检索追溯；默认用户视图
-  与 `session list/show` 不再输出这些字段。
+  与 `session list/show` 不再输出这些字段。完整分级与字段白名单见
+  [architecture-contracts.md](./architecture-contracts.md)。
 - 在线删除要求会话当前 idle；长时间运行的 turn、排队消息或在线事件流需要先
   停止/断开。ACP/Web chat/attach 断开后子进程或 SSE 仍可能短暂占用会话。
 

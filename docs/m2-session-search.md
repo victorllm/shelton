@@ -13,7 +13,7 @@
 - 支持 `before`/`after` 时间范围、`source` 来源、`session_id` 会话段过滤。
 - 结果按消息 id 从新到旧返回；每条命中可带同 session 内前后文窗口。
 - 返回真实 `model.Message`，不做摘要；`session_search` 不调用模型。
-- 搜索 JSON 属于管理/检索输出：命中中的 `session_id` 是内部 session 段 id，`conversation_id` 是内部 conversation id；公共入口的稳定会话 ID 见 `session list/show` 与 Local API。
+- 搜索 JSON 属于管理/检索输出：命中中的 `session_id` 是内部 session 段 id，`conversation_id` 是内部 conversation id；公共入口的稳定会话 ID 见 `session list/show` 与 Local API。字段可见性完整规则见 [architecture-contracts.md](./architecture-contracts.md)。
 - 不透明 `scroll` 游标支持向更旧（`next_scroll`）或更新（`prev_scroll`）翻页。
 - 每个 profile 使用独立数据库；查询不会读取其他 profile。
 

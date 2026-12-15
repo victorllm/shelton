@@ -93,7 +93,7 @@ Dashboard 是固定应用外壳，不是把所有页面纵向堆在一个长文�
 
 ## 实时事件
 
-会话详情页对仍绑定 key 的会话（API 以 `live:true` 标记，不暴露 key）使用稳定 session id 启动 `/local/events?session=<稳定 id>` 订阅，服务端内部解析到 key。由于浏览器 `EventSource` 不能设置 `Authorization` 头，前端使用 `fetch` 读取 SSE 流并手动解析 `event:` / `data:` 帧。可实时看到 `model.delta` 文本、工具开始/结束与 turn 结束；turn 结束后自动重新加载 transcript。未绑定或已归档的会话不提供实时流，只显示持久化消息。Dashboard JSON 不再输出 `conversation_id`、`session_key` 等内部绑定字段。
+会话详情页对仍绑定 key 的会话（API 以 `live:true` 标记，不暴露 key）使用稳定 session id 启动 `/local/events?session=<稳定 id>` 订阅，服务端内部解析到 key。由于浏览器 `EventSource` 不能设置 `Authorization` 头，前端使用 `fetch` 读取 SSE 流并手动解析 `event:` / `data:` 帧。可实时看到 `model.delta` 文本、工具开始/结束与 turn 结束；turn 结束后自动重新加载 transcript。未绑定或已归档的会话不提供实时流，只显示持久化消息。Dashboard JSON 不再输出 `conversation_id`、`session_key` 等内部绑定字段；完整字段白名单见 [architecture-contracts.md](./architecture-contracts.md)。
 
 ## 测试与验证
 

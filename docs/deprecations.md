@@ -75,18 +75,15 @@ required.
 
 ### Visibility scope
 
-The field hiding applies to user-facing/public surfaces. Administrative and
-audit outputs intentionally retain internal ids for traceability:
+The field hiding applies to user-facing/public surfaces; the full canonical
+matrix and field whitelist are in [architecture-contracts.md](./architecture-contracts.md).
 
-| Surface | Internal ids | Reason |
-|---|---|---|
-| Local API status/submit/messages/lifecycle/SSE/model/command | hidden | public protocol |
-| ACP lifecycle responses | hidden (`conversationId` removed) | editor protocol |
-| CLI `session list/show` default and JSON | hidden | user-facing view |
-| Dashboard sessions/detail JSON | hidden | browser view |
-| `session search --json` / `session_search` tool results | retained (`session_id` segment, `conversation_id`) | admin/read-only retrieval granularity |
-| audit JSONL / `tool_audit` / delete plan / doctor diagnostics | retained | admin/audit traceability |
+Summary:
 
-`session search` remains segment-granular internally; use `session list/show`
-for the stable session view. See `docs/architecture-contracts.md` for the full
-visibility table.
+- Public user output (Local API, SSE, ACP, default CLI text, Dashboard JSON)
+  hides internal segment/binding fields and uses stable `session_id`.
+- Administrative/audit outputs (`session search --json`, audit JSONL,
+  `tool_audit`, delete plan, doctor diagnostics) intentionally retain internal
+  segment/conversation ids for traceability and retrieval granularity.
+- Legacy inputs (old segment ids, conversation ids, binding keys, ACP
+  `acp_/sl_/sid_`) remain accepted by boundary resolvers.
