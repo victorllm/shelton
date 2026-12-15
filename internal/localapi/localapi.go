@@ -215,6 +215,7 @@ type ConfigReloadResponse struct {
 	Applied         []string `json:"applied,omitempty"`
 	RestartRequired []string `json:"restart_required,omitempty"`
 	Forbidden       []string `json:"forbidden,omitempty"`
+	Revision        uint64   `json:"revision,omitempty"`
 }
 
 // ModelRuntime is the optional model switching surface.

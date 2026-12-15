@@ -17,6 +17,22 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.20.0] - 2026-12-15
+
+v1.20.0 配置热更新并发安全与真实 Apply。
+
+### Added
+
+- 配置字段 Registry 完整分类；
+- 不可变 RuntimeSettings atomic snapshot；
+- 动态 Logger level；
+- retention/health thresholds 读取 live settings；
+- `.env` 变化拒绝、revision 响应、reload metrics。
+
+### Limits
+
+- 无文件 watcher；不热更新 provider/model/MCP/listener/安全策略。
+
 ## [1.19.0] - 2026-12-15
 
 v1.19.0 配置、运维与文档收口。
