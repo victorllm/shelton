@@ -62,50 +62,20 @@ check: fmt-check vet test test-race build
 mvp-demo:
 	bash scripts/mvp-demo.sh
 
-m3-gate:
-	bash scripts/m3-gate.sh
 
-m4-gate:
-	bash scripts/m4-gate.sh
 
-m6-gate:
-	bash scripts/m6-gate.sh
 
-m7-gate:
-	bash scripts/m7-gate.sh
 
-m8-gate:
-	bash scripts/m8-gate.sh
 
-m9-gate:
-	bash scripts/m9-gate.sh
 
-m10-gate:
-	bash scripts/m10-gate.sh
 
-m11-gate:
-	bash scripts/m11-gate.sh
 
-m12-gate:
-	bash scripts/m12-gate.sh
 
-m13-gate:
-	bash scripts/m13-gate.sh
 
-m14-gate:
-	bash scripts/m14-gate.sh
 
-m15-gate:
-	bash scripts/m15-gate.sh
 
-m17-gate:
-	bash scripts/m17-gate.sh
 
-v117-gate:
-	bash scripts/v117-gate.sh
 
-v118-gate:
-	bash scripts/v118-gate.sh
 
 gate:
 	bash scripts/gate.sh
