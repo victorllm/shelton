@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"fmt"
@@ -67,7 +67,7 @@ func ageIdentities(path string) ([]age.Identity, error) {
 	return identities, nil
 }
 
-func isAgeEncrypted(path string) (bool, error) {
+func IsAgeEncrypted(path string) (bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return false, err

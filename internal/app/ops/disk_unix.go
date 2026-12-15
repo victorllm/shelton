@@ -1,12 +1,12 @@
 //go:build unix
 
-package app
+package ops
 
 import "syscall"
 
-// diskFreeBytes returns the free bytes available to unprivileged users on the
+// DiskFreeBytes returns the free bytes available to unprivileged users on the
 // filesystem containing path.
-func diskFreeBytes(path string) (int64, error) {
+func DiskFreeBytes(path string) (int64, error) {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(path, &stat); err != nil {
 		return 0, err

@@ -1,6 +1,6 @@
 //go:build unix
 
-package app
+package ops
 
 import (
 	"errors"
@@ -11,9 +11,9 @@ import (
 	"shelton/internal/config"
 )
 
-// acquireProfileLock takes a non-blocking exclusive flock on the profile's
+// AcquireProfileLock takes a non-blocking exclusive flock on the profile's
 // runtime lock file. The open file description holds the lock until Close.
-func acquireProfileLock(paths config.Paths, version string) (*profileLock, error) {
+func AcquireProfileLock(paths config.Paths, version string) (*ProfileLock, error) {
 	path := paths.LockFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, lockError("app.lock", path, err)
@@ -30,7 +30,7 @@ func acquireProfileLock(paths config.Paths, version string) (*profileLock, error
 		return nil, lockError("app.lock", path, err)
 	}
 
-	lock := &profileLock{file: file, path: path}
+	lock := &ProfileLock{file: file, path: path}
 	if err := lock.writeLockInfo(version); err != nil {
 		_ = lock.Close()
 		return nil, err

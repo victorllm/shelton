@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"archive/tar"
@@ -23,7 +23,7 @@ import (
 // standard tools and restore them without a running Shelton instance. The
 // format is versioned; restore refuses unknown versions.
 const (
-	backupFormatVersion   = 1
+	BackupFormatVersion   = 1
 	backupManifestName    = "manifest.json"
 	backupDatabaseName    = "state.db"
 	backupMaxEntries      = 100000
@@ -123,7 +123,7 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 	if err := paths.EnsureDirs(); err != nil {
 		return BackupResult{}, model.WrapError(model.CodeInternal, "app.backup", err)
 	}
-	lock, err := acquireProfileLock(paths, options.Version)
+	lock, err := AcquireProfileLock(paths, options.Version)
 	if err != nil {
 		return BackupResult{}, err
 	}
@@ -192,7 +192,7 @@ func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error)
 	}
 
 	manifest := BackupManifest{
-		FormatVersion:  backupFormatVersion,
+		FormatVersion:  BackupFormatVersion,
 		CreatedAt:      created.Format(time.RFC3339),
 		Profile:        paths.Profile,
 		SheltonVersion: options.Version,
@@ -288,7 +288,7 @@ func RestoreCLI(ctx context.Context, options RestoreOptions) (RestoreResult, err
 	if err := paths.EnsureDirs(); err != nil {
 		return RestoreResult{}, model.WrapError(model.CodeInternal, "app.restore", err)
 	}
-	lock, err := acquireProfileLock(paths, options.Version)
+	lock, err := AcquireProfileLock(paths, options.Version)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -302,7 +302,7 @@ func RestoreCLI(ctx context.Context, options RestoreOptions) (RestoreResult, err
 	defer func() { _ = os.RemoveAll(staging) }()
 
 	var manifest BackupManifest
-	encrypted, err := isAgeEncrypted(from)
+	encrypted, err := IsAgeEncrypted(from)
 	if err != nil {
 		return RestoreResult{}, model.WrapError(model.CodeStore, "app.restore", err)
 	}
@@ -334,7 +334,7 @@ func RestoreCLI(ctx context.Context, options RestoreOptions) (RestoreResult, err
 			return RestoreResult{}, err
 		}
 	}
-	if manifest.FormatVersion != backupFormatVersion {
+	if manifest.FormatVersion != BackupFormatVersion {
 		return RestoreResult{}, model.NewError(model.CodeInvalidInput, "app.restore",
 			fmt.Sprintf("unsupported backup format version %d", manifest.FormatVersion))
 	}

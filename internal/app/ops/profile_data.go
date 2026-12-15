@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"context"
@@ -102,7 +102,7 @@ func ProfileExportCLI(ctx context.Context, options ProfileExportOptions) (Profil
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return ProfileExportResult{}, model.WrapError(model.CodeStore, "app.profile.export", err)
 	}
-	lock, err := acquireProfileLock(paths, options.Version)
+	lock, err := AcquireProfileLock(paths, options.Version)
 	if err != nil {
 		return ProfileExportResult{}, err
 	}
@@ -181,7 +181,7 @@ func ProfileEraseCLI(ctx context.Context, options ProfileEraseOptions) (ProfileE
 	if err != nil {
 		return ProfileEraseResult{}, model.WrapError(model.CodeStore, "app.profile.erase", err)
 	}
-	lock, err := acquireProfileLock(paths, options.Version)
+	lock, err := AcquireProfileLock(paths, options.Version)
 	if err != nil {
 		return ProfileEraseResult{}, err
 	}

@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func AttachmentPrune(ctx context.Context, options AttachmentPruneOptions) (Attac
 	if err := res.Paths.EnsureDirs(); err != nil {
 		return AttachmentPruneResult{}, err
 	}
-	lock, err := acquireProfileLock(res.Paths, options.Version)
+	lock, err := AcquireProfileLock(res.Paths, options.Version)
 	if err != nil {
 		return AttachmentPruneResult{}, err
 	}

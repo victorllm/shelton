@@ -28,8 +28,8 @@ func TestProfileLockExcludesSecondHolder(t *testing.T) {
 	if !model.IsCode(err, model.CodeConflict) {
 		t.Fatalf("second acquire = %v, want conflict", err)
 	}
-	if want := filepath.Join(home, "run", "runtime.lock"); first.path != want {
-		t.Fatalf("lock path = %q, want %q", first.path, want)
+	if want := filepath.Join(home, "run", "runtime.lock"); first.Path() != want {
+		t.Fatalf("lock path = %q, want %q", first.Path(), want)
 	}
 
 	if err := first.Close(); err != nil {

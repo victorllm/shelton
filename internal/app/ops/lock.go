@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"encoding/json"
@@ -12,21 +12,29 @@ import (
 // profileLock is the exclusive per-profile runtime lock described in
 // design.md §18.5. The underlying file handle is what makes the lock
 // process-scoped: closing it (including on process exit) releases the lock.
-type profileLock struct {
+type ProfileLock struct {
 	file *os.File
 	path string
 }
 
-type lockInfo struct {
+type LockInfo struct {
 	PID       int    `json:"pid"`
 	StartedAt string `json:"started_at"`
 	Version   string `json:"version,omitempty"`
 }
 
+// Path reports the lock file path (used by diagnostics and tests).
+func (l *ProfileLock) Path() string {
+	if l == nil {
+		return ""
+	}
+	return l.path
+}
+
 // Close releases the runtime lock. Closing the descriptor releases an flock on
 // Unix and the exclusive handle on Windows, so no platform-specific unlock is
 // required.
-func (l *profileLock) Close() error {
+func (l *ProfileLock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
@@ -40,8 +48,8 @@ func (l *profileLock) Close() error {
 
 // writeLockInfo records the holder so a competing process can report who owns
 // the profile. A failed write does not invalidate the lock itself.
-func (l *profileLock) writeLockInfo(version string) error {
-	data, err := json.Marshal(lockInfo{
+func (l *ProfileLock) writeLockInfo(version string) error {
+	data, err := json.Marshal(LockInfo{
 		PID:       os.Getpid(),
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		Version:   version,
@@ -70,7 +78,7 @@ func lockConflictError(path string) error {
 		"use `shelton attach` to connect to it or stop it before starting another runtime"
 	data, err := os.ReadFile(path)
 	if err == nil {
-		var info lockInfo
+		var info LockInfo
 		if json.Unmarshal(data, &info) == nil && info.PID > 0 {
 			message = "profile is already served by pid " + strconv.Itoa(info.PID)
 			if info.StartedAt != "" {
