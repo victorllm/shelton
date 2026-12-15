@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.28.0（2026-12-15，schema v8，零迁移）。
-> 最新发布：文档治理与一致性门禁（事实来源、导航重构、字段可见性收口、`make docs-check` 纳入 gate/CI）。
+> 当前版本：v1.29.0（2026-12-16，schema v8，零迁移）。
+> 最新发布：`internal/app` 模块化拆解（子包抽离、`runtime.go` 拆分、子包依赖边界守卫）。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.29.md](./release-notes-v1.29.md) | v1.29.0 internal/app 模块化拆解 |
 | [release-notes-v1.28.md](./release-notes-v1.28.md) | v1.28.0 文档治理与一致性门禁 |
 | [release-notes-v1.27.md](./release-notes-v1.27.md) | v1.27.0 公开契约与 SSE 会话身份收口 |
 | [release-notes-v1.26.md](./release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |

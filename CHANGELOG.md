@@ -17,6 +17,26 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.29.0] - 2026-12-16
+
+v1.29.0 internal/app 模块化拆解。
+
+### Added
+
+- `internal/app/ops`、`sessionadmin`、`sessiontitles`、`gatewaycp`、`chatrt`、`localplane`、`agentops`、`kernel` 子包；
+- `runtime.go` 按职责拆分为 cache/curator/events/lifecycle/session/submit 文件；
+- `internal/app` 子包不得反向 import 的边界守卫。
+
+### Changed
+
+- 原 app 公开 API 保留薄包装，入口协议与行为不变；
+- 工具、检查点、执行环境、MCP、workspace、session 管理、审计/诊断等逻辑迁移到对应子包。
+
+### Limits
+
+- 渐进式拆分；Runtime 强耦合入口/控制面实现仍暂留 internal/app；
+- 零迁移，schema 仍 v8；无外部协议变化。
+
 ## [1.28.0] - 2026-12-15
 
 v1.28.0 文档治理与一致性门禁。
