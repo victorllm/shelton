@@ -83,11 +83,12 @@ type Runtime struct {
 	attachments *attachment.Store
 	// toolSet is the frozen tool snapshot shared by every session runner that
 	// uses the default workspace.
-	toolSet  *tool.Set
-	memories *memorystore.Manager
-	skills   *skillstore.Manager
-	tools    *chatTools
-	mcp      *mcpclient.Manager
+	toolSet   *tool.Set
+	snapshots *tool.SnapshotStore
+	memories  *memorystore.Manager
+	skills    *skillstore.Manager
+	tools     *chatTools
+	mcp       *mcpclient.Manager
 	// workspaces enforces the per-session workspace allowlist. Sessions bound
 	// to a non-default workspace get their own tool stack (environment,
 	// checkpoints, process manager and registry) while sharing the
@@ -421,6 +422,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		store:              store,
 		router:             router,
 		toolSet:            availableTools,
+		snapshots:          tool.NewSnapshotStore(8),
 		memories:           memories,
 		skills:             skills,
 		tools:              composed,
@@ -462,6 +464,9 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
 	}
 	ok = true
+	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
+		return nil, err
+	}
 	return runtime, nil
 }
 

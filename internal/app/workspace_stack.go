@@ -97,6 +97,12 @@ func (r *Runtime) buildWorkspaceStack(ctx context.Context, workspace string) (*w
 		built.Close()
 		return nil, err
 	}
+	if r.snapshots != nil {
+		if _, err := r.publishToolSnapshot(workspace, built, set); err != nil {
+			built.Close()
+			return nil, err
+		}
+	}
 	return &workspaceStack{workspace: workspace, tools: built, set: set}, nil
 }
 
