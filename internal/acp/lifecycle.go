@@ -174,9 +174,10 @@ type acpForkParams struct {
 }
 
 type acpForkResult struct {
-	SessionID      string `json:"sessionId"`
-	SessionKey     string `json:"sessionKey"`
-	ConversationID string `json:"conversationId"`
+	SessionID  string `json:"sessionId"`
+	SessionKey string `json:"sessionKey"`
+	// ConversationID is internal and must not be exposed to editors.
+	ConversationID string `json:"-"`
 	Workspace      string `json:"workspace"`
 	Messages       int    `json:"messages"`
 }
@@ -237,7 +238,7 @@ func (s *server) forkSession(ctx context.Context, params json.RawMessage) (any, 
 		return nil, newRPCError(codeServerUnavailable, "the editor connection closed", request.SessionKey)
 	}
 	return acpForkResult{SessionID: acpID, SessionKey: request.SessionKey,
-		ConversationID: result.ConversationID, Workspace: workspace, Messages: result.MessageCount}, nil
+		Workspace: workspace, Messages: result.MessageCount}, nil
 }
 
 type acpArchiveParams struct {

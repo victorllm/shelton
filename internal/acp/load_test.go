@@ -471,6 +471,16 @@ func TestSessionLifecycleExtensions(t *testing.T) {
 	if forkFrame.Error != nil {
 		t.Fatalf("fork failed: %d %s", forkFrame.Error.Code, forkFrame.Error.Message)
 	}
+	var forkBody map[string]any
+	if err := json.Unmarshal(forkFrame.Result, &forkBody); err != nil {
+		t.Fatalf("decode fork result: %v", err)
+	}
+	if _, ok := forkBody["conversationId"]; ok {
+		t.Fatalf("fork result exposes conversationId: %s", forkFrame.Result)
+	}
+	if forkBody["sessionId"] == "" || forkBody["sessionKey"] != forkKey {
+		t.Fatalf("fork result = %s", forkFrame.Result)
+	}
 
 	archiveID := h.sendRequest("shelton/session/archive", map[string]any{
 		"sessionId": sourceID, "confirm": true, "reason": "done",
@@ -541,15 +551,17 @@ func TestModelsListExtension(t *testing.T) {
 func TestSessionIDCompatibilityMatrix(t *testing.T) {
 	key := "web:local:compat"
 	sl := sessionIDForKey(key)
-	cases := []struct{ id, wantKey string }{
-		{sl, key},
-		{"acp_0123456789abcdef0123456789abcdef", "acp:local:0123456789abcdef0123456789abcdef"},
-		{"sid_sess-123", ""},
+	cases := []struct{ id, wantIdentifier, wantKey string }{
+		{sl, key, key},
+		{"acp_0123456789abcdef0123456789abcdef", "acp:local:0123456789abcdef0123456789abcdef",
+			"acp:local:0123456789abcdef0123456789abcdef"},
+		{"sid_sess-123", "sess-123", ""},
 	}
 	for _, tc := range cases {
-		_, gotKey, ok := parseSessionRef(tc.id)
-		if !ok || gotKey != tc.wantKey {
-			t.Fatalf("parseSessionRef(%q) key=%q ok=%v", tc.id, gotKey, ok)
+		gotIdentifier, gotKey, ok := parseSessionRef(tc.id)
+		if !ok || gotKey != tc.wantKey || gotIdentifier != tc.wantIdentifier {
+			t.Fatalf("parseSessionRef(%q) = %q, %q, %v; want %q, %q",
+				tc.id, gotIdentifier, gotKey, ok, tc.wantIdentifier, tc.wantKey)
 		}
 	}
 	if _, _, ok := parseSessionRef("../../etc"); ok {
