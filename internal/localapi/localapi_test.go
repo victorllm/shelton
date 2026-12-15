@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"shelton/internal/contract"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
@@ -1973,6 +1974,121 @@ func TestAttachmentUploadAndContentSubmit(t *testing.T) {
 	}
 	if len(runtime.parts) != 1 || len(runtime.parts[0]) != 1 || runtime.parts[0][0].Ref != part.Ref {
 		t.Fatalf("submitted parts = %+v", runtime.parts)
+	}
+}
+
+type stubContractSession struct{ ref contract.SessionRef }
+
+func (s stubContractSession) Resolve(context.Context, string) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Open(context.Context, string, string) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Submit(context.Context, string, contract.SessionInput) (contract.Submission, error) {
+	return contract.Submission{Key: s.ref.Key, ID: s.ref.ID}, nil
+}
+func (s stubContractSession) Subscribe(context.Context, string) (contract.EventStream, error) {
+	return nil, fmt.Errorf("unused")
+}
+func (s stubContractSession) Stop(context.Context, string) (bool, error) { return false, nil }
+func (s stubContractSession) Status(context.Context, string) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Messages(context.Context, string, int) (contract.Messages, error) {
+	return contract.Messages{ID: s.ref.ID, SessionID: s.ref.ID}, nil
+}
+func (s stubContractSession) MessagesForSession(context.Context, string, int) (contract.Messages, error) {
+	return contract.Messages{ID: s.ref.ID, SessionID: s.ref.ID}, nil
+}
+func (s stubContractSession) Compact(context.Context, string) (string, error) { return "", nil }
+func (s stubContractSession) Resume(context.Context, string, contract.ResumeRequest) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Fork(context.Context, string, contract.ForkRequest) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Archive(context.Context, string, contract.ArchiveRequest) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+func (s stubContractSession) Unarchive(context.Context, string) (contract.SessionRef, error) {
+	return s.ref, nil
+}
+
+type stubContractModel struct{}
+
+func (stubContractModel) Catalog(context.Context) (contract.ModelCatalog, error) {
+	return contract.ModelCatalog{Default: "contract/model"}, nil
+}
+func (stubContractModel) State(context.Context, string) (contract.ModelState, error) {
+	return contract.ModelState{Model: "contract/state", SessionID: "sess-contract"}, nil
+}
+func (stubContractModel) Switch(context.Context, string, string) (contract.ModelState, error) {
+	return contract.ModelState{Model: "contract/switched", SessionID: "sess-contract"}, nil
+}
+
+type stubContractCommand struct{}
+
+func (stubContractCommand) Execute(context.Context, contract.CommandRequest) (contract.CommandResult, error) {
+	return contract.CommandResult{Outcome: contract.CommandHandled, ID: "sess-command"}, nil
+}
+
+func TestServerUsesContractAdaptersOverRuntimeFallback(t *testing.T) {
+	runtime := newFakeRuntime()
+	runtime.status.SessionID = "sess-runtime"
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime: runtime,
+		ContractSession: stubContractSession{ref: contract.SessionRef{
+			ID: "sess-contract", Key: "cli:local:test", Status: "active",
+		}},
+		ContractModel:   stubContractModel{},
+		ContractCommand: stubContractCommand{},
+		Commands:        &fakeCommandRuntime{response: localapi.CommandResponse{Outcome: localapi.CommandOutcomeHandled, Text: "runtime fallback"}},
+	})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response, err := http.Get(httpServer.URL + "/local/sessions/cli:local:test")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	defer response.Body.Close()
+	var status localapi.SessionStatus
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status.SessionID != "sess-contract" {
+		t.Fatalf("status session = %q, want contract adapter value", status.SessionID)
+	}
+
+	response, err = http.Get(httpServer.URL + "/local/sessions/cli:local:test/model")
+	if err != nil {
+		t.Fatalf("model: %v", err)
+	}
+	defer response.Body.Close()
+	var modelState localapi.SessionModelResponse
+	if err := json.NewDecoder(response.Body).Decode(&modelState); err != nil {
+		t.Fatalf("decode model: %v", err)
+	}
+	if modelState.Model != "contract/state" || modelState.SessionID != "sess-contract" {
+		t.Fatalf("model state = %+v, want contract adapter value", modelState)
+	}
+
+	response, err = http.Post(httpServer.URL+"/local/sessions/cli:local:test/commands",
+		"application/json", strings.NewReader(`{"text":"/status"}`))
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	defer response.Body.Close()
+	var command localapi.CommandResponse
+	if err := json.NewDecoder(response.Body).Decode(&command); err != nil {
+		t.Fatalf("decode command: %v", err)
+	}
+	if command.SessionID != "sess-command" {
+		t.Fatalf("command session = %q, want contract adapter value", command.SessionID)
 	}
 }
 

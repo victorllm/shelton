@@ -719,32 +719,28 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractCommand != nil {
-		key := r.PathValue("key")
-		result, err := s.contractCommand.Execute(r.Context(), contract.CommandRequest{
-			Session: contract.SessionRef{Key: key}, Text: request.Text, Queue: request.Queue,
-		})
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		publicID := result.ID
-		if publicID == "" {
-			publicID = result.SessionID
-		}
-		writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: publicID,
-			Outcome: string(result.Outcome), Name: result.Name, Text: result.Text,
-			Rejection: result.Rejection, ErrorCode: result.ErrorCode,
-			RetryAfterMS: result.RetryAfterMS, Queued: result.Queued,
-			QueueMode: result.QueueMode})
+	if s.contractCommand == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.commands",
+			"command control plane is not enabled"))
 		return
 	}
-	response, err := s.commands.Command(r.Context(), r.PathValue("key"), request.Text, request.Queue)
+	key := r.PathValue("key")
+	result, err := s.contractCommand.Execute(r.Context(), contract.CommandRequest{
+		Session: contract.SessionRef{Key: key}, Text: request.Text, Queue: request.Queue,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	publicID := result.ID
+	if publicID == "" {
+		publicID = result.SessionID
+	}
+	writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: publicID,
+		Outcome: string(result.Outcome), Name: result.Name, Text: result.Text,
+		Rejection: result.Rejection, ErrorCode: result.ErrorCode,
+		RetryAfterMS: result.RetryAfterMS, Queued: result.Queued,
+		QueueMode: result.QueueMode})
 }
 
 // handleGatewayEvents returns one bounded page of the gateway observation
@@ -1000,45 +996,24 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	var submitted Submitted
-	var err error
-	if s.contractSession != nil {
-		refs := make([]string, 0, len(request.Attachments))
-		for _, part := range request.Attachments {
-			if strings.TrimSpace(part.Ref) != "" {
-				refs = append(refs, part.Ref)
-			}
+	refs := make([]string, 0, len(request.Attachments))
+	for _, part := range request.Attachments {
+		if strings.TrimSpace(part.Ref) != "" {
+			refs = append(refs, part.Ref)
 		}
-		result, cErr := s.contractSession.Submit(r.Context(), key, contract.SessionInput{
-			Text: request.Text, Queue: request.Queue, Attachments: refs,
-		})
-		if cErr != nil {
-			writeError(w, cErr)
-			return
-		}
-		publicID := result.ID
-		if publicID == "" {
-			publicID = result.SessionID
-		}
-		writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: publicID, Queued: result.Queued})
-		return
 	}
-	if len(request.Attachments) > 0 {
-		contentRuntime, ok := s.runtime.(ContentRuntime)
-		if !ok {
-			writeError(w, model.NewError(model.CodeInvalidInput, "localapi.submit",
-				"this runtime does not support attachments"))
-			return
-		}
-		submitted, err = contentRuntime.SubmitContent(r.Context(), key, request.Text, request.Attachments, request.Queue)
-	} else {
-		submitted, err = s.runtime.Submit(r.Context(), key, request.Text, request.Queue)
-	}
+	result, err := s.contractSession.Submit(r.Context(), key, contract.SessionInput{
+		Text: request.Text, Queue: request.Queue, Attachments: refs,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, submitted)
+	publicID := result.ID
+	if publicID == "" {
+		publicID = result.SessionID
+	}
+	writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: publicID, Queued: result.Queued})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
@@ -1174,29 +1149,19 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		maxTextBytes = value
 	}
-	var messages Messages
-	var err error
-	if s.contractSession != nil {
-		result, cErr := s.contractSession.Messages(r.Context(), key, limit)
-		if cErr != nil {
-			writeError(w, cErr)
-			return
-		}
-		publicID := result.ID
-		if publicID == "" {
-			publicID = result.SessionID
-		}
-		messages = Messages{Key: key, SessionID: publicID, Messages: make([]Message, 0, len(result.Messages))}
-		for _, item := range result.Messages {
-			messages.Messages = append(messages.Messages, Message{ID: item.ID, Role: item.Role,
-				Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
-		}
-	} else {
-		messages, err = s.runtime.Messages(r.Context(), key, limit)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
+	result, err := s.contractSession.Messages(r.Context(), key, limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	publicID := result.ID
+	if publicID == "" {
+		publicID = result.SessionID
+	}
+	messages := Messages{Key: key, SessionID: publicID, Messages: make([]Message, 0, len(result.Messages))}
+	for _, item := range result.Messages {
+		messages.Messages = append(messages.Messages, Message{ID: item.ID, Role: item.Role,
+			Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
 	}
 	if maxTextBytes > 0 {
 		// Copy before truncating: the runtime may return a slice that aliases
@@ -1232,22 +1197,17 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 			"session_id is required"))
 		return
 	}
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Resolve(r.Context(), identifier)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, SessionResolve{SessionID: ref.SessionID, SessionKey: ref.Key,
-			Source: ref.Source, Status: ref.Status, Active: ref.Active})
-		return
-	}
-	resolved, err := s.runtime.ResolveSession(r.Context(), identifier)
+	ref, err := s.contractSession.Resolve(r.Context(), identifier)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resolved)
+	publicID := ref.ID
+	if publicID == "" {
+		publicID = ref.SessionID
+	}
+	writeJSON(w, http.StatusOK, SessionResolve{SessionID: publicID, SessionKey: ref.Key,
+		Source: ref.Source, Status: ref.Status, Active: ref.Active})
 }
 
 type openSessionRequest struct {
@@ -1263,21 +1223,12 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Open(r.Context(), r.PathValue("key"), request.Workspace)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
-		return
-	}
-	status, err := s.runtime.OpenSession(r.Context(), r.PathValue("key"), request.Workspace)
+	ref, err := s.contractSession.Open(r.Context(), r.PathValue("key"), request.Workspace)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, status)
+	writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
 }
 
 // truncateMessageText cuts value to at most limit bytes without splitting a
@@ -1294,38 +1245,20 @@ func truncateMessageText(value string, limit int) string {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Status(r.Context(), r.PathValue("key"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		if ref.Archived {
-			writeError(w, model.NewError(model.CodeConflict, "localapi.status", "conversation is archived"))
-			return
-		}
-		writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
-		return
-	}
-	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
+	ref, err := s.contractSession.Status(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, status)
+	if ref.Archived {
+		writeError(w, model.NewError(model.CodeConflict, "localapi.status", "conversation is archived"))
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionStatusFromRef(ref))
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
-	if s.contractSession != nil {
-		stopped, err := s.contractSession.Stop(r.Context(), r.PathValue("key"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
-		return
-	}
-	stopped, err := s.runtime.Interrupt(r.Context(), r.PathValue("key"))
+	stopped, err := s.contractSession.Stop(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1371,21 +1304,12 @@ func (s *Server) handleResumeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Resume(r.Context(), r.PathValue("key"), contract.ResumeRequest{Key: request.Key, Switch: request.Switch})
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
-		return
-	}
-	result, err := s.runtime.ResumeSession(r.Context(), r.PathValue("key"), request)
+	ref, err := s.contractSession.Resume(r.Context(), r.PathValue("key"), contract.ResumeRequest{Key: request.Key, Switch: request.Switch})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
 }
 
 func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
@@ -1394,22 +1318,13 @@ func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Fork(r.Context(), r.PathValue("key"), contract.ForkRequest{
-			Key: request.Key, Title: request.Title, BeforeMessageID: request.BeforeMessageID})
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
-		return
-	}
-	result, err := s.runtime.ForkSession(r.Context(), r.PathValue("key"), request)
+	ref, err := s.contractSession.Fork(r.Context(), r.PathValue("key"), contract.ForkRequest{
+		Key: request.Key, Title: request.Title, BeforeMessageID: request.BeforeMessageID})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
 }
 
 func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
@@ -1418,39 +1333,21 @@ func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Archive(r.Context(), r.PathValue("key"), contract.ArchiveRequest{Reason: request.Reason})
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
-		return
-	}
-	result, err := s.runtime.ArchiveSession(r.Context(), r.PathValue("key"), request)
+	ref, err := s.contractSession.Archive(r.Context(), r.PathValue("key"), contract.ArchiveRequest{Reason: request.Reason})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
 }
 
 func (s *Server) handleUnarchiveSession(w http.ResponseWriter, r *http.Request) {
-	if s.contractSession != nil {
-		ref, err := s.contractSession.Unarchive(r.Context(), r.PathValue("key"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
-		return
-	}
-	result, err := s.runtime.UnarchiveSession(r.Context(), r.PathValue("key"))
+	ref, err := s.contractSession.Unarchive(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, lifecycleResultFromRef(ref))
 }
 
 type approvalRequest struct {
@@ -1488,31 +1385,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	// Accept a stable session id, legacy segment id or binding key. Streaming
 	// itself is keyed by the session's binding key inside the runtime.
-	if resolved, resolveErr := s.runtime.ResolveSession(r.Context(), key); resolveErr == nil &&
-		strings.TrimSpace(resolved.SessionKey) != "" {
-		key = resolved.SessionKey
+	if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil &&
+		strings.TrimSpace(resolved.Key) != "" {
+		key = resolved.Key
 	}
-	var stream EventStream
-	var err error
-	if s.contractSession != nil {
-		contractStream, cErr := s.contractSession.Subscribe(r.Context(), key)
-		if cErr != nil {
-			writeError(w, cErr)
-			return
-		}
-		stream = newContractLocalStream(contractStream)
-	} else {
-		stream, err = s.runtime.Subscribe(r.Context(), key)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
+	contractStream, err := s.contractSession.Subscribe(r.Context(), key)
+	if err != nil {
+		writeError(w, err)
+		return
 	}
+	stream := newContractLocalStream(contractStream)
 	defer stream.Close()
 	publicSessionID := key
-	if resolved, resolveErr := s.runtime.ResolveSession(r.Context(), key); resolveErr == nil &&
-		strings.TrimSpace(resolved.SessionID) != "" {
-		publicSessionID = resolved.SessionID
+	if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil {
+		if resolved.ID != "" {
+			publicSessionID = resolved.ID
+		} else if strings.TrimSpace(resolved.SessionID) != "" {
+			publicSessionID = resolved.SessionID
+		}
 	}
 
 	headers := w.Header()
@@ -1709,53 +1599,21 @@ func modelCatalogFromContract(catalog contract.ModelCatalog) ModelCatalogRespons
 }
 
 func (s *Server) handleGetModel(w http.ResponseWriter, r *http.Request) {
-	if s.contractModel != nil {
-		state, err := s.contractModel.State(r.Context(), r.PathValue("key"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, sessionModelFromContract(state))
-		return
-	}
-	if stateRuntime, ok := s.runtime.(SessionModelStateRuntime); ok {
-		response, err := stateRuntime.SessionModelState(r.Context(), r.PathValue("key"))
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, response)
-		return
-	}
-	status, err := s.runtime.SessionStatus(r.Context(), r.PathValue("key"))
+	state, err := s.contractModel.State(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, SessionModelResponse{Model: status.Model, SessionID: status.SessionID})
+	writeJSON(w, http.StatusOK, sessionModelFromContract(state))
 }
 
 func (s *Server) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
-	if s.contractModel != nil {
-		catalog, err := s.contractModel.Catalog(r.Context())
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, modelCatalogFromContract(catalog))
-		return
-	}
-	runtime, ok := s.runtime.(ModelCatalogRuntime)
-	if !ok {
-		writeError(w, model.NewError(model.CodeNotFound, "localapi.models", "model catalog is not supported"))
-		return
-	}
-	catalog, err := runtime.ModelCatalog(r.Context())
+	catalog, err := s.contractModel.Catalog(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, catalog)
+	writeJSON(w, http.StatusOK, modelCatalogFromContract(catalog))
 }
 
 func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
@@ -1764,26 +1622,12 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if s.contractModel != nil {
-		state, err := s.contractModel.Switch(r.Context(), r.PathValue("key"), request.Model)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, sessionModelFromContract(state))
-		return
-	}
-	models, ok := s.runtime.(ModelRuntime)
-	if !ok {
-		writeError(w, model.NewError(model.CodeNotFound, "localapi.model", "model switching is not supported"))
-		return
-	}
-	modelSpec, err := models.SwitchModel(r.Context(), r.PathValue("key"), request.Model)
+	state, err := s.contractModel.Switch(r.Context(), r.PathValue("key"), request.Model)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, SessionModelResponse{Model: modelSpec})
+	writeJSON(w, http.StatusOK, sessionModelFromContract(state))
 }
 
 func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
