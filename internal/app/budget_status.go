@@ -12,10 +12,7 @@ import (
 type BudgetStatus struct {
 	Key string `json:"key"`
 	// SessionID is the stable public session id.
-	SessionID string `json:"session_id"`
-	// ActiveSessionID and ConversationID are internal and never serialized.
-	ActiveSessionID   string                    `json:"-"`
-	ConversationID    string                    `json:"-"`
+	SessionID         string                    `json:"session_id"`
 	LastTurnStatus    string                    `json:"last_turn_status,omitempty"`
 	LastTurnAt        time.Time                 `json:"last_turn_at,omitempty"`
 	LastTurnUsage     model.Usage               `json:"last_turn_usage"`
@@ -34,21 +31,22 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 		return BudgetStatus{}, err
 	}
 	status := BudgetStatus{Key: managed.key}
+	conversationID := managed.conversationID
+	activeSessionID := ""
 	managed.mu.Lock()
-	status.ActiveSessionID = managed.current
-	status.ConversationID = managed.conversationID
+	activeSessionID = managed.current
 	status.LastTurnStatus = managed.lastTurnStatus
 	status.LastTurnAt = managed.lastTurnAt
 	status.LastTurnUsage = managed.lastTurnUsage
 	managed.mu.Unlock()
-	if status.ActiveSessionID == "" {
-		status.ActiveSessionID = managed.actor.SessionID()
+	if activeSessionID == "" {
+		activeSessionID = managed.actor.SessionID()
 	}
-	status.SessionID, err = r.store.StableSessionID(ctx, status.ConversationID)
+	status.SessionID, err = r.store.StableSessionID(ctx, conversationID)
 	if err != nil {
 		return BudgetStatus{}, err
 	}
-	status.ConversationUsage, err = r.store.ConversationUsage(ctx, status.ConversationID)
+	status.ConversationUsage, err = r.store.ConversationUsage(ctx, conversationID)
 	if err != nil {
 		return BudgetStatus{}, err
 	}
@@ -58,7 +56,7 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 	}
 	status.TokensDisabled = status.MaxTokensPerTurn == 0
 	status.CostDisabled = status.MaxCostPerSession == 0
-	if detail, showErr := r.store.ShowSession(ctx, status.ActiveSessionID); showErr == nil {
+	if detail, showErr := r.store.ShowSession(ctx, activeSessionID); showErr == nil {
 		if fillErr := fillSessionContext(ctx, r.store, &detail); fillErr == nil {
 			status.Context = detail.Context
 		}

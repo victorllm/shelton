@@ -382,6 +382,12 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
+	binding, err := host.store.Binding(ctx, status.Key)
+	if err != nil {
+		t.Fatalf("Binding() error = %v", err)
+	}
+	conversationID := binding.ConversationID
+	activeSegmentID := binding.ActiveSessionID
 	executor := &blockingSubagentExecutor{started: make(chan struct{}, 1)}
 	manager, err := subagent.NewManager(subagent.Options{
 		Store:         host.store,
@@ -398,8 +404,8 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	})
 
 	submission, err := manager.Delegate(ctx, subagent.Request{
-		ParentConversationID: status.ConversationID,
-		ParentSessionID:      status.SessionID,
+		ParentConversationID: conversationID,
+		ParentSessionID:      activeSegmentID,
 		Tasks:                []subagent.Task{{Goal: "wait for cancellation"}},
 	})
 	if err != nil {
@@ -414,7 +420,7 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	<-executor.started
 
 	actor, err := session.New(session.Options{
-		SessionID: status.SessionID,
+		SessionID: activeSegmentID,
 		Key:       status.Key,
 		Runner:    idleRunner{},
 	})
@@ -424,11 +430,11 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	events := agentevent.NewBus(agentevent.Options{Buffer: 1})
 	managed := &runtimeSession{
 		key:            status.Key,
-		conversationID: status.ConversationID,
+		conversationID: conversationID,
 		actor:          actor,
 		events:         events,
-		sessionIDs:     map[string]struct{}{status.SessionID: {}},
-		current:        status.SessionID,
+		sessionIDs:     map[string]struct{}{activeSegmentID: {}},
+		current:        activeSegmentID,
 		lastUsed:       time.Now(),
 	}
 	defer func() {
@@ -442,9 +448,9 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	if probe.evictableLocked(managed, nil) {
 		t.Fatal("session with an unfinished subagent batch is evictable")
 	}
-	manager.CancelParent(status.ConversationID)
+	manager.CancelParent(conversationID)
 	waitCacheCondition(t, "the subagent batch to finish", 5*time.Second, func() bool {
-		return !manager.HasUnfinishedForParent(status.ConversationID)
+		return !manager.HasUnfinishedForParent(conversationID)
 	})
 	if !probe.evictableLocked(managed, nil) {
 		t.Fatal("idle session without child batches should be evictable")

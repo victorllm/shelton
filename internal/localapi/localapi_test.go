@@ -187,7 +187,7 @@ func (f *fakeRuntime) ResumeSession(_ context.Context, identifier string,
 	request localapi.SessionResumeRequest,
 ) (localapi.SessionLifecycleResult, error) {
 	return localapi.SessionLifecycleResult{
-		ConversationID: "conv-1", SessionID: "sess-2", SessionKey: request.Key,
+		SessionID: "sess-2", SessionKey: request.Key,
 		Created: true, FollowedCompression: false,
 	}, nil
 }
@@ -196,7 +196,7 @@ func (f *fakeRuntime) ForkSession(_ context.Context, identifier string,
 	request localapi.SessionForkRequest,
 ) (localapi.SessionLifecycleResult, error) {
 	return localapi.SessionLifecycleResult{
-		ConversationID: "conv-fork", SessionID: "sess-fork", SessionKey: request.Key,
+		SessionID: "sess-fork", SessionKey: request.Key,
 		MessageCount: 2,
 	}, nil
 }
@@ -885,8 +885,6 @@ func TestEventsAcceptStableSessionIdentifier(t *testing.T) {
 
 func TestSessionResponsesHideInternalFields(t *testing.T) {
 	runtime := newFakeRuntime()
-	runtime.status.ConversationID = "conv-internal"
-	runtime.status.ActiveSessionID = "sess-internal-active"
 	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)

@@ -30,54 +30,47 @@ func (r *Runtime) ContractModelService() contract.ModelService {
 type contractSessionService struct{ runtime *Runtime }
 
 func (s contractSessionService) Resolve(ctx context.Context, identifier string) (contract.SessionRef, error) {
-	resolved, err := s.runtime.ResolveSession(ctx, identifier)
+	state, err := s.runtime.resolveSessionState(ctx, identifier)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	activeID := resolved.ActiveSessionID
-	if activeID == "" {
-		activeID = resolved.SessionID
+	return contractRefFromState(state), nil
+}
+
+func contractRefFromState(state sessionState) contract.SessionRef {
+	return contract.SessionRef{
+		ID:                  state.ID,
+		Key:                 state.Key,
+		SessionID:           state.ActiveSegmentID,
+		ActiveSessionID:     state.ActiveSegmentID,
+		ConversationID:      state.ConversationID,
+		ParentSessionID:     state.ParentSegmentID,
+		Workspace:           state.Workspace,
+		Model:               state.Model,
+		Status:              state.Status,
+		Source:              state.Source,
+		Archived:            state.Archived,
+		State:               state.State,
+		QueueMode:           state.QueueMode,
+		Queued:              state.Queued,
+		MessageCount:        state.MessageCount,
+		Active:              state.Active,
+		PendingApprovals:    pendingContractFromLocal(state.PendingApprovals),
+		Created:             state.Created,
+		FollowedCompression: state.FollowedCompression,
 	}
-	ref := contract.SessionRef{ID: resolved.SessionID, Key: resolved.SessionKey,
-		SessionID: activeID, ActiveSessionID: activeID,
-		ConversationID: resolved.ConversationID,
-		Source:         resolved.Source, Status: resolved.Status, Active: resolved.Active}
-	if stored, err := s.runtime.store.GetSession(ctx, activeID); err == nil {
-		ref.ConversationID = stored.ConversationID
-		ref.Model = stored.Model
-		ref.ParentSessionID = stored.ParentSessionID
-	}
-	if binding, err := s.runtime.store.Binding(ctx, resolved.SessionKey); err == nil {
-		if ref.ConversationID == "" {
-			ref.ConversationID = binding.ConversationID
-		}
-		if stored, err := s.runtime.store.GetSession(ctx, binding.ActiveSessionID); err == nil && ref.Model == "" {
-			ref.Model = stored.Model
-		}
-	}
-	if conversation, err := s.runtime.store.GetConversation(ctx, ref.ConversationID); err == nil {
-		ref.Archived = conversation.ArchivedAt != nil
-		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
-			ref.Workspace = ws
-		}
-	}
-	return ref, nil
 }
 
 func (s contractSessionService) Open(ctx context.Context, key, workspace string) (contract.SessionRef, error) {
-	status, err := s.runtime.OpenSession(ctx, key, workspace)
+	if _, err := s.runtime.OpenSession(ctx, key, workspace); err != nil {
+		return contract.SessionRef{}, err
+	}
+	state, err := s.runtime.activeSessionState(ctx, key)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	stableID, err := s.runtime.store.StableSessionID(ctx, status.ConversationID)
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	return contract.SessionRef{ID: stableID, Key: status.Key, SessionID: status.SessionID,
-		ActiveSessionID: status.SessionID, ConversationID: status.ConversationID,
-		Workspace: status.Workspace, Model: status.Model, Status: status.Status,
-		State: status.State, QueueMode: status.QueueMode, Queued: status.Queued,
-		MessageCount: status.Messages, Active: true}, nil
+	state.Active = true
+	return contractRefFromState(state), nil
 }
 
 func (s contractSessionService) Submit(ctx context.Context, key string, input contract.SessionInput) (contract.Submission, error) {
@@ -89,11 +82,7 @@ func (s contractSessionService) Submit(ctx context.Context, key string, input co
 	if err != nil {
 		return contract.Submission{}, err
 	}
-	stableID := submitted.SessionID
-	if resolved, resolveErr := s.runtime.ResolveSession(ctx, key); resolveErr == nil {
-		stableID = resolved.SessionID
-	}
-	return contract.Submission{Key: submitted.Key, ID: stableID,
+	return contract.Submission{Key: submitted.Key, ID: submitted.SessionID,
 		SessionID: submitted.SessionID, Queued: submitted.Queued}, nil
 }
 
@@ -110,36 +99,25 @@ func (s contractSessionService) Stop(ctx context.Context, key string) (bool, err
 }
 
 func (s contractSessionService) Status(ctx context.Context, key string) (contract.SessionRef, error) {
-	status, err := s.runtime.SessionStatus(ctx, key)
-	if err == nil {
-		stableID, stableErr := s.runtime.store.StableSessionID(ctx, status.ConversationID)
-		if stableErr != nil {
-			return contract.SessionRef{}, stableErr
-		}
-		ref := contract.SessionRef{ID: stableID, Key: status.Key, SessionID: status.SessionID,
-			ActiveSessionID: status.SessionID, ConversationID: status.ConversationID,
-			Workspace: status.Workspace, Model: status.Model, Status: status.Status,
-			State: status.State, QueueMode: status.QueueMode, Queued: status.Queued,
-			MessageCount: status.Messages, Active: true}
-		if conversation, convErr := s.runtime.store.GetConversation(ctx, status.ConversationID); convErr == nil {
-			ref.Archived = conversation.ArchivedAt != nil
-		}
-		return ref, nil
+	state, stateErr := s.runtime.activeSessionState(ctx, key)
+	if stateErr == nil {
+		return contractRefFromState(state), nil
 	}
 	binding, bindErr := s.runtime.store.Binding(ctx, key)
 	if bindErr != nil {
-		return contract.SessionRef{}, err
+		return contract.SessionRef{}, stateErr
 	}
 	stored, sessionErr := s.runtime.store.GetSession(ctx, binding.ActiveSessionID)
 	if sessionErr != nil {
-		return contract.SessionRef{}, err
+		return contract.SessionRef{}, stateErr
 	}
 	stableID, stableErr := s.runtime.store.StableSessionID(ctx, stored.ConversationID)
 	if stableErr != nil {
 		return contract.SessionRef{}, stableErr
 	}
 	ref := contract.SessionRef{ID: stableID, Key: key, SessionID: stored.ID, ActiveSessionID: stored.ID,
-		ConversationID: stored.ConversationID, Model: stored.Model, Status: string(stored.Status)}
+		ConversationID: stored.ConversationID, Model: stored.Model, Status: string(stored.Status),
+		Source: string(stored.Source)}
 	if conversation, convErr := s.runtime.store.GetConversation(ctx, stored.ConversationID); convErr == nil {
 		ref.Archived = conversation.ArchivedAt != nil
 		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
@@ -162,11 +140,7 @@ func (s contractSessionService) Messages(ctx context.Context, identifier string,
 	if err != nil {
 		return contract.Messages{}, err
 	}
-	stableID := page.SessionID
-	if resolved, resolveErr := s.runtime.ResolveSession(ctx, identifier); resolveErr == nil {
-		stableID = resolved.SessionID
-	}
-	out := contract.Messages{ID: stableID, SessionID: page.SessionID,
+	out := contract.Messages{ID: page.SessionID, SessionID: page.SessionID,
 		Messages: make([]contract.Message, 0, len(page.Messages))}
 	for _, item := range page.Messages {
 		out.Messages = append(out.Messages, contract.Message{ID: item.ID, Role: item.Role,
@@ -228,7 +202,7 @@ func (s contractSessionService) Resume(ctx context.Context, identifier string, r
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, result.ConversationID), nil
+	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
 }
 
 func (s contractSessionService) Fork(ctx context.Context, identifier string, request contract.ForkRequest) (contract.SessionRef, error) {
@@ -236,7 +210,7 @@ func (s contractSessionService) Fork(ctx context.Context, identifier string, req
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, result.ConversationID), nil
+	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
 }
 
 func (s contractSessionService) Archive(ctx context.Context, identifier string, request contract.ArchiveRequest) (contract.SessionRef, error) {
@@ -244,7 +218,7 @@ func (s contractSessionService) Archive(ctx context.Context, identifier string, 
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	ref := s.refForKey(ctx, result.SessionKey, result.SessionID, result.ConversationID)
+	ref := s.refForKey(ctx, result.SessionKey, result.SessionID, "")
 	ref.Archived = true
 	return ref, nil
 }
@@ -254,10 +228,11 @@ func (s contractSessionService) Unarchive(ctx context.Context, identifier string
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, result.ConversationID), nil
+	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
 }
 
 func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, conversationID string) contract.SessionRef {
+	publicID := sessionID
 	ref := contract.SessionRef{Key: key, SessionID: sessionID, ActiveSessionID: sessionID, ConversationID: conversationID}
 	if key != "" {
 		if binding, err := s.runtime.store.Binding(ctx, key); err == nil {
@@ -266,9 +241,7 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 			}
 			if stored, err := s.runtime.store.GetSession(ctx, binding.ActiveSessionID); err == nil {
 				ref.Model = stored.Model
-				if ref.SessionID == "" {
-					ref.SessionID, ref.ActiveSessionID = stored.ID, stored.ID
-				}
+				ref.SessionID, ref.ActiveSessionID = stored.ID, stored.ID
 			}
 		}
 	}
@@ -278,11 +251,14 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 			ref.Workspace = ws
 		}
 	}
-	ref.ID = ref.SessionID
+	ref.ID = publicID
 	if ref.ConversationID != "" {
 		if stableID, err := s.runtime.store.StableSessionID(ctx, ref.ConversationID); err == nil {
 			ref.ID = stableID
 		}
+	}
+	if ref.ID == "" {
+		ref.ID = ref.SessionID
 	}
 	return ref
 }
@@ -350,7 +326,7 @@ func (s *contractCommandService) Execute(ctx context.Context, request contract.C
 	}
 	key := request.Session.Key
 	if key == "" {
-		key = request.Session.ActiveSessionID
+		key = request.Session.ID
 	}
 	response, err := s.plane.Command(ctx, key, request.Text, request.Queue)
 	if err != nil {
@@ -358,12 +334,12 @@ func (s *contractCommandService) Execute(ctx context.Context, request contract.C
 	}
 	outcome := contract.CommandOutcome(response.Outcome)
 	stableID := response.SessionID
-	if resolved, resolveErr := s.runtime.ResolveSession(ctx, key); resolveErr == nil {
-		stableID = resolved.SessionID
+	if stableID == "" && key != "" {
+		stableID, _ = s.runtime.store.PublicSessionID(ctx, key)
 	}
 	return contract.CommandResult{Outcome: outcome, Text: response.Text,
 		Name: response.Name, Rejection: response.Rejection, ID: stableID,
-		SessionID: response.SessionID, QueueMode: response.QueueMode, Queued: response.Queued,
+		SessionID: stableID, QueueMode: response.QueueMode, Queued: response.Queued,
 		ErrorCode: response.ErrorCode, RetryAfterMS: response.RetryAfterMS}, nil
 }
 

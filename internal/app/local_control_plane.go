@@ -434,9 +434,9 @@ func (p *localCommandPlane) handleSession(ctx context.Context, request gateway.C
 		return "", err
 	}
 	contextInfo := ""
-	activeID := status.ActiveSessionID
-	if activeID == "" {
-		activeID = status.SessionID
+	activeID := status.SessionID
+	if managed := p.runtime.lookupSession(request.Binding.SessionKey); managed != nil {
+		activeID = managed.actor.SessionID()
 	}
 	if detail, showErr := p.runtime.store.ShowSession(ctx, activeID); showErr == nil {
 		if fillErr := fillSessionContext(ctx, p.runtime.store, &detail); fillErr == nil && detail.Context != nil {

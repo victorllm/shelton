@@ -97,9 +97,9 @@ func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.S
 	activeSessionID := ""
 	if statusErr == nil {
 		response.SessionID = status.SessionID
-		activeSessionID = status.ActiveSessionID
-		if activeSessionID == "" {
-			activeSessionID = status.SessionID
+		activeSessionID = status.SessionID
+		if segment, segErr := r.store.ActiveSegment(ctx, key); segErr == nil {
+			activeSessionID = segment.ID
 		}
 		response.Model = status.Model
 		response.Busy = status.State != "idle" || status.Queued > 0

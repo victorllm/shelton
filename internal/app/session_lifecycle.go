@@ -53,8 +53,7 @@ func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
 		return localapi.SessionLifecycleResult{}, err
 	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: resumed.ConversationID, SessionID: publicID,
-		SessionKey: resumed.SessionKey, Created: resumed.Created,
+		SessionID: publicID, SessionKey: resumed.SessionKey, Created: resumed.Created,
 		FollowedCompression: resumed.FollowedCompression,
 	}, nil
 }
@@ -110,8 +109,7 @@ func (r *Runtime) ForkSession(ctx context.Context, identifier string,
 		return localapi.SessionLifecycleResult{}, err
 	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: forked.ConversationID, SessionID: publicID,
-		SessionKey: forked.SessionKey, MessageCount: forked.MessageCount,
+		SessionID: publicID, SessionKey: forked.SessionKey, MessageCount: forked.MessageCount,
 	}, nil
 }
 
@@ -148,7 +146,7 @@ func (r *Runtime) ArchiveSession(ctx context.Context, identifier string,
 		return localapi.SessionLifecycleResult{}, err
 	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: conversationID, SessionID: publicID, SessionKey: key, Archived: true,
+		SessionID: publicID, SessionKey: key, Archived: true,
 	}, nil
 }
 
@@ -175,7 +173,7 @@ func (r *Runtime) UnarchiveSession(ctx context.Context, identifier string) (loca
 		stableID = id
 	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: conversationID, SessionID: stableID, SessionKey: key, Archived: false,
+		SessionID: stableID, SessionKey: key, Archived: false,
 	}, nil
 }
 

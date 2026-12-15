@@ -57,12 +57,12 @@ func TestRuntimeDeleteSessionDryRunCascadeAndFreshConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
-	internalStatus, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	internalStatus, err := runtime.activeSessionState(ctx, runtimeTestKey)
 	if err != nil {
-		t.Fatalf("runtime SessionStatus() error = %v", err)
+		t.Fatalf("runtime activeSessionState() error = %v", err)
 	}
 	oldSessionID, oldConversationID := status.SessionID, internalStatus.ConversationID
-	if oldSessionID == "" || oldConversationID == "" || status.ConversationID != "" {
+	if oldSessionID == "" || oldConversationID == "" {
 		t.Fatalf("status = %+v internal = %+v", status, internalStatus)
 	}
 
@@ -172,9 +172,15 @@ func TestRuntimeDeleteSessionDryRunCascadeAndFreshConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() after recreate error = %v", err)
 	}
-	if fresh.ConversationID == oldConversationID || fresh.SessionID == oldSessionID {
-		t.Fatalf("session was not recreated: old=%s/%s new=%s/%s",
-			oldSessionID, oldConversationID, fresh.SessionID, fresh.ConversationID)
+	if fresh.SessionID == oldSessionID {
+		t.Fatalf("session was not recreated: old=%s new=%s", oldSessionID, fresh.SessionID)
+	}
+	freshState, err := runtime.activeSessionState(ctx, runtimeTestKey)
+	if err != nil {
+		t.Fatalf("activeSessionState() after recreate error = %v", err)
+	}
+	if freshState.ConversationID == oldConversationID {
+		t.Fatalf("conversation was not recreated: %s", freshState.ConversationID)
 	}
 }
 
@@ -217,11 +223,11 @@ func TestRuntimeDeleteSessionRejectsLiveWork(t *testing.T) {
 		t.Fatalf("subscriber delete error = %v", err)
 	}
 	stream.Close()
-
-	status, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	expectedState, err := runtime.activeSessionState(ctx, runtimeTestKey)
 	if err != nil {
-		t.Fatalf("SessionStatus() error = %v", err)
+		t.Fatalf("activeSessionState() error = %v", err)
 	}
+
 	now := time.Now().UTC()
 	inbox, _, err := runtime.store.CreateGatewayInbox(ctx, model.GatewayInbox{
 		ID:             "gwi_" + strings.Repeat("a", 32),
@@ -276,7 +282,7 @@ func TestRuntimeDeleteSessionRejectsLiveWork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteSession() after clearing preconditions error = %v", err)
 	}
-	if !plan.Deleted || plan.TargetConversationID != status.ConversationID {
+	if !plan.Deleted || plan.TargetConversationID != expectedState.ConversationID {
 		t.Fatalf("delete plan = %+v", plan)
 	}
 	if plan.Counts.GatewayInbox != 1 {
@@ -390,9 +396,9 @@ func TestRuntimeDeleteSessionSharedConversation(t *testing.T) {
 	waitTurnFinished(t, stream, 10*time.Second)
 	waitSessionIdle(t, client, runtimeTestKey)
 	stream.Close()
-	status, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	status, err := runtime.activeSessionState(ctx, runtimeTestKey)
 	if err != nil {
-		t.Fatalf("SessionStatus() error = %v", err)
+		t.Fatalf("activeSessionState() error = %v", err)
 	}
 
 	const otherKey = "cli:local:other"
@@ -440,9 +446,9 @@ func TestSessionDeleteOnlineApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
-	internalStatus, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	internalStatus, err := runtime.activeSessionState(ctx, runtimeTestKey)
 	if err != nil {
-		t.Fatalf("runtime SessionStatus() error = %v", err)
+		t.Fatalf("runtime activeSessionState() error = %v", err)
 	}
 
 	options := SessionDeleteOnlineOptions{

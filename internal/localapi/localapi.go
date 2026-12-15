@@ -364,14 +364,10 @@ type SessionStatus struct {
 	Key string `json:"key"`
 	// SessionID is the stable public session id.
 	SessionID string `json:"session_id"`
-	// ActiveSessionID is the internal active segment and is never serialized.
-	ActiveSessionID string `json:"-"`
-	// ConversationID is retained for internal callers and never serialized.
-	ConversationID string `json:"-"`
-	State          string `json:"state"`
-	QueueMode      bool   `json:"queue_mode"`
-	Queued         int    `json:"queued"`
-	Model          string `json:"model"`
+	State     string `json:"state"`
+	QueueMode bool   `json:"queue_mode"`
+	Queued    int    `json:"queued"`
+	Model     string `json:"model"`
 	// Workspace is the canonical working directory this session's tools run
 	// in. ACP uses it to verify the editor's cwd and to restore it on load.
 	Workspace        string            `json:"workspace,omitempty"`
@@ -383,14 +379,11 @@ type SessionStatus struct {
 // SessionResolve is the attachable view of a session id or key. SessionID is
 // the conversation's current active segment after compression.
 type SessionResolve struct {
-	SessionID string `json:"session_id"` // stable public session id
-	// ActiveSessionID is internal to runtime callers and never serialized.
-	ActiveSessionID string `json:"-"`
-	ConversationID  string `json:"-"`
-	SessionKey      string `json:"session_key"`
-	Source          string `json:"source"`
-	Status          string `json:"status"`
-	Active          bool   `json:"active"`
+	SessionID  string `json:"session_id"` // stable public session id
+	SessionKey string `json:"session_key"`
+	Source     string `json:"source"`
+	Status     string `json:"status"`
+	Active     bool   `json:"active"`
 }
 
 // Message is one displayable conversation message. Tool traffic is omitted by
@@ -435,8 +428,6 @@ type SessionArchiveRequest struct {
 
 // SessionLifecycleResult is shared by resume/fork/archive/unarchive.
 type SessionLifecycleResult struct {
-	// ConversationID is internal and never serialized.
-	ConversationID      string `json:"-"`
 	SessionID           string `json:"session_id,omitempty"`
 	SessionKey          string `json:"session_key,omitempty"`
 	Created             bool   `json:"created,omitempty"`
@@ -1518,7 +1509,7 @@ func lifecycleResultFromRef(ref contract.SessionRef) SessionLifecycleResult {
 	if publicID == "" {
 		publicID = ref.SessionID
 	}
-	return SessionLifecycleResult{ConversationID: ref.ConversationID, SessionID: publicID,
+	return SessionLifecycleResult{SessionID: publicID,
 		SessionKey: ref.Key, Created: ref.Created, FollowedCompression: ref.FollowedCompression,
 		MessageCount: ref.MessageCount, Archived: ref.Archived}
 }
@@ -1557,12 +1548,7 @@ func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
 	if publicID == "" {
 		publicID = ref.SessionID
 	}
-	activeID := ref.ActiveSessionID
-	if activeID == "" {
-		activeID = ref.SessionID
-	}
 	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: publicID,
-		ActiveSessionID: activeID, ConversationID: ref.ConversationID,
 		State: ref.State, QueueMode: ref.QueueMode, Queued: ref.Queued, Model: ref.Model,
 		Workspace: ref.Workspace, Status: ref.Status, Messages: ref.MessageCount}
 }

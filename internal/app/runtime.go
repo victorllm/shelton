@@ -1038,34 +1038,22 @@ func mapApprovalError(err error) error {
 
 // SessionStatus implements localapi.Runtime.
 func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.SessionStatus, error) {
-	managed, err := r.session(ctx, key)
+	state, err := r.activeSessionState(ctx, key)
 	if err != nil {
 		return localapi.SessionStatus{}, err
 	}
-	sessionID := managed.actor.SessionID()
-	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
-	if err != nil {
-		return localapi.SessionStatus{}, err
-	}
-	status := localapi.SessionStatus{
-		Key:             managed.key,
-		SessionID:       publicID,
-		ActiveSessionID: sessionID,
-		ConversationID:  managed.conversationID,
-		State:           string(managed.actor.State()),
-		QueueMode:       managed.actor.QueueMode(),
-		Queued:          managed.actor.Pending(),
-		Model:           managed.currentModel(),
-		Workspace:       managed.workspace,
-	}
-	stored, err := r.store.GetSession(ctx, sessionID)
-	if err != nil {
-		return localapi.SessionStatus{}, err
-	}
-	status.Status = string(stored.Status)
-	status.Messages = stored.MessageCount
-	status.PendingApprovals = managed.pendingApprovals(r.approvals.Pending())
-	return status, nil
+	return localapi.SessionStatus{
+		Key:              state.Key,
+		SessionID:        state.ID,
+		State:            state.State,
+		QueueMode:        state.QueueMode,
+		Queued:           state.Queued,
+		Model:            state.Model,
+		Workspace:        state.Workspace,
+		Status:           state.Status,
+		Messages:         state.MessageCount,
+		PendingApprovals: state.PendingApprovals,
+	}, nil
 }
 
 // SwitchModel rebuilds the session runner with modelSpec while the actor is
@@ -1262,13 +1250,11 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 		return localapi.SessionResolve{}, err
 	}
 	return localapi.SessionResolve{
-		SessionID:       resolved.StableSessionID,
-		ActiveSessionID: resolved.SessionID,
-		ConversationID:  resolved.ConversationID,
-		SessionKey:      resolved.SessionKey,
-		Source:          string(resolved.Source),
-		Status:          string(resolved.Status),
-		Active:          resolved.Active,
+		SessionID:  resolved.StableSessionID,
+		SessionKey: resolved.SessionKey,
+		Source:     string(resolved.Source),
+		Status:     string(resolved.Status),
+		Active:     resolved.Active,
 	}, nil
 }
 

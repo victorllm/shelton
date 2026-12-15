@@ -839,7 +839,7 @@ func (f *fakeAPI) handleLifecycle(action string) http.HandlerFunc {
 		}
 		f.mu.Unlock()
 		result := localapi.SessionLifecycleResult{SessionKey: targetKey, SessionID: "sess-" + action,
-			ConversationID: "conv-" + action, Archived: action == "archive"}
+			Archived: action == "archive"}
 		writeFakeJSON(w, http.StatusOK, result)
 	}
 }

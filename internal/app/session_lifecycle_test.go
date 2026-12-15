@@ -72,7 +72,7 @@ func TestRuntimeForkAndArchivePermission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
-	if forked.SessionID == "" || forked.ConversationID == "" {
+	if forked.SessionID == "" {
 		t.Fatalf("fork result = %+v", forked)
 	}
 	forkStatus, err := runtime.SessionStatus(ctx, "cli:local:fork-target")

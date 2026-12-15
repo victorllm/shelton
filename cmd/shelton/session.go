@@ -281,13 +281,14 @@ func printLifecycle(out, errOut io.Writer, result localapi.SessionLifecycleResul
 	}
 	switch action {
 	case "resumed":
-		fmt.Fprintf(out, "resumed conversation=%s session=%s key=%s followed_compression=%t\n",
-			result.ConversationID, result.SessionID, result.SessionKey, result.FollowedCompression)
+		fmt.Fprintf(out, "resumed session=%s key=%s followed_compression=%t\n",
+			result.SessionID, result.SessionKey, result.FollowedCompression)
 	case "forked":
-		fmt.Fprintf(out, "forked conversation=%s session=%s key=%s messages=%d\n",
-			result.ConversationID, result.SessionID, result.SessionKey, result.MessageCount)
+		fmt.Fprintf(out, "forked session=%s key=%s messages=%d\n",
+			result.SessionID, result.SessionKey, result.MessageCount)
 	case "archived":
-		fmt.Fprintf(out, "archived conversation=%s\n", result.ConversationID)
+		fmt.Fprintf(out, "archived session=%s key=%s\n",
+			result.SessionID, result.SessionKey)
 	default:
 		fmt.Fprintf(out, "%s session=%s key=%s\n", action, result.SessionID, result.SessionKey)
 	}

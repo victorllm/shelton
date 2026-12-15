@@ -39,8 +39,7 @@ func TestLocalAPIContractMatchesRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime SessionStatus: %v", err)
 	}
-	if opened.SessionID != direct.SessionID || opened.Key != direct.Key ||
-		opened.ConversationID != "" || opened.ActiveSessionID != "" {
+	if opened.SessionID != direct.SessionID || opened.Key != direct.Key {
 		t.Fatalf("contract status = %+v, runtime = %+v", opened, direct)
 	}
 	state, err := client.SessionModel(ctx, key)
