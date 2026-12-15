@@ -72,7 +72,7 @@ func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input con
 			if err != nil {
 				return contract.Submission{}, err
 			}
-			return contract.Submission{Key: r.Key, SessionID: r.SessionID, Queued: r.Queued}, nil
+			return contract.Submission{Key: r.Key, ID: r.SessionID, SessionID: r.SessionID, Queued: r.Queued}, nil
 		}
 		return contract.Submission{}, model.NewError(model.CodeInvalidInput, "localapi.contract", "runtime does not support attachments")
 	}
@@ -80,7 +80,7 @@ func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input con
 	if err != nil {
 		return contract.Submission{}, err
 	}
-	return contract.Submission{Key: r.Key, SessionID: r.SessionID, Queued: r.Queued}, nil
+	return contract.Submission{Key: r.Key, ID: r.SessionID, SessionID: r.SessionID, Queued: r.Queued}, nil
 }
 func (a runtimeSessionAdapter) Subscribe(ctx context.Context, key string) (contract.EventStream, error) {
 	s, err := a.runtime.Subscribe(ctx, key)
@@ -104,7 +104,8 @@ func (a runtimeSessionAdapter) Messages(ctx context.Context, id string, limit in
 	if err != nil {
 		return contract.Messages{}, err
 	}
-	out := contract.Messages{SessionID: page.SessionID, Messages: make([]contract.Message, 0, len(page.Messages))}
+	out := contract.Messages{ID: page.SessionID, SessionID: page.SessionID,
+		Messages: make([]contract.Message, 0, len(page.Messages))}
 	for _, m := range page.Messages {
 		out.Messages = append(out.Messages, contract.Message{ID: m.ID, Role: m.Role, Text: m.Text, HasToolCalls: m.HasToolCalls, CreatedAt: m.CreatedAt})
 	}

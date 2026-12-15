@@ -40,7 +40,10 @@ type SessionRef struct {
 }
 
 type Submission struct {
-	Key       string
+	Key string
+	// ID is the stable public session id.
+	ID string
+	// SessionID is the legacy active-segment id retained for internal callers.
 	SessionID string
 	Queued    bool
 }
@@ -54,6 +57,9 @@ type Message struct {
 }
 
 type Messages struct {
+	// ID is the stable public session id.
+	ID string
+	// SessionID is the legacy active-segment id retained for internal callers.
 	SessionID string
 	Messages  []Message
 }

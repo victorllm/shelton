@@ -21,10 +21,13 @@ type CommandRequest struct {
 }
 
 type CommandResult struct {
-	Outcome      CommandOutcome
-	Text         string
-	Name         string
-	Rejection    string
+	Outcome   CommandOutcome
+	Text      string
+	Name      string
+	Rejection string
+	// ID is the stable public session id.
+	ID string
+	// SessionID is the legacy active-segment id retained for internal callers.
 	SessionID    string
 	QueueMode    bool
 	Queued       bool

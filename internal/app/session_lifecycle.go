@@ -154,7 +154,17 @@ func (r *Runtime) UnarchiveSession(ctx context.Context, identifier string) (loca
 	if err := r.store.UnarchiveConversation(ctx, identifier); err != nil {
 		return localapi.SessionLifecycleResult{}, err
 	}
-	return localapi.SessionLifecycleResult{Archived: false}, nil
+	conversationID, sessionID, key, resolveErr := resolveRuntimeConversation(ctx, r.store, identifier)
+	if resolveErr != nil {
+		return localapi.SessionLifecycleResult{Archived: false}, nil
+	}
+	stableID := sessionID
+	if id, stableErr := r.store.StableSessionID(ctx, conversationID); stableErr == nil {
+		stableID = id
+	}
+	return localapi.SessionLifecycleResult{
+		ConversationID: conversationID, SessionID: stableID, SessionKey: key, Archived: false,
+	}, nil
 }
 
 func (r *Runtime) checkLifecycleKeyIdle(key string) error {
@@ -241,6 +251,12 @@ func resolveRuntimeConversation(ctx context.Context, store *sqlite.Store, identi
 	binding, bindErr := store.Binding(ctx, identifier)
 	if bindErr == nil {
 		return binding.ConversationID, binding.ActiveSessionID, identifier, nil
+	}
+	if conversation, convErr := store.GetConversation(ctx, identifier); convErr == nil {
+		sessionID, stableErr := store.StableSessionID(ctx, conversation.ID)
+		if stableErr == nil {
+			return conversation.ID, sessionID, "", nil
+		}
 	}
 	return "", "", "", err
 }

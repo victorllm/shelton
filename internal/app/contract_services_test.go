@@ -19,8 +19,11 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 	key := "cli:local:contract"
 
 	ref, err := sessions.Open(ctx, key, "")
-	if err != nil || ref.Key != key || ref.SessionID == "" {
+	if err != nil || ref.Key != key || ref.ID == "" || ref.SessionID == "" {
 		t.Fatalf("Open = %+v err=%v", ref, err)
+	}
+	if ref.ID != ref.SessionID {
+		t.Fatalf("Open ID = %q, session = %q, want same initial root", ref.ID, ref.SessionID)
 	}
 	stream, err := sessions.Subscribe(ctx, key)
 	if err != nil {
@@ -46,8 +49,8 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 		}
 	}
 	status, err := sessions.Status(ctx, key)
-	if err != nil || status.SessionID == "" {
-		t.Fatalf("Status = %+v err=%v", status, err)
+	if err != nil || status.ID != ref.ID || status.SessionID == "" {
+		t.Fatalf("Status = %+v err=%v, want ID %q", status, err, ref.ID)
 	}
 	messages, err := sessions.Messages(ctx, key, 20)
 	if err != nil || len(messages.Messages) == 0 {
@@ -65,17 +68,21 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	forked, err := sessions.Fork(ctx, status.SessionID, contract.ForkRequest{Key: "cli:local:contract-fork"})
-	if err != nil || forked.Key != "cli:local:contract-fork" {
+	forked, err := sessions.Fork(ctx, status.ID, contract.ForkRequest{Key: "cli:local:contract-fork"})
+	if err != nil || forked.Key != "cli:local:contract-fork" || forked.ID == "" || forked.ID == status.ID {
 		t.Fatalf("Fork = %+v err=%v", forked, err)
 	}
-	archived, err := sessions.Archive(ctx, forked.SessionID, contract.ArchiveRequest{Reason: "test"})
-	if err != nil || !archived.Archived {
+	archived, err := sessions.Archive(ctx, forked.ID, contract.ArchiveRequest{Reason: "test"})
+	if err != nil || !archived.Archived || archived.ID != forked.ID {
 		t.Fatalf("Archive = %+v err=%v", archived, err)
 	}
-	unarchived, err := sessions.Unarchive(ctx, forked.SessionID)
-	if err != nil || unarchived.Archived {
+	unarchived, err := sessions.Unarchive(ctx, forked.ID)
+	if err != nil || unarchived.Archived || unarchived.ID != forked.ID {
 		t.Fatalf("Unarchive = %+v err=%v", unarchived, err)
+	}
+	resumed, err := sessions.Resume(ctx, status.ID, contract.ResumeRequest{Key: "cli:local:contract-resumed", Switch: false})
+	if err != nil || resumed.ID != status.ID || resumed.Key != "cli:local:contract-resumed" {
+		t.Fatalf("Resume = %+v err=%v, want stable ID %q", resumed, err, status.ID)
 	}
 
 	models := runtime.ContractModelService()
