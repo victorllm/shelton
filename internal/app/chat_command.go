@@ -88,89 +88,16 @@ func (c *chatRuntime) handleSlashCommand(
 		(trimmed == "/attach" || strings.HasPrefix(trimmed, "/attach ")) {
 		return c.commandAttach(ctx, trimmed)
 	}
-	if c.commands == nil {
-		return commandResult{action: commandNotCommand}, nil
+	if c.controlPlane == nil {
+		return commandResult{}, model.NewError(model.CodeUnavailable, "app.chat.control_plane",
+			"standalone chat requires the gateway control plane")
 	}
-	if c.controlPlane != nil {
-		return c.handleControlPlaneCommand(ctx, line, &chatCommandEnv{
-			actor:         actor,
-			renderer:      renderer,
-			switchSession: switchSession,
-			restartActor:  restartActor,
-		})
-	}
-	invocation, err := c.commands.Parse(line)
-	if err != nil {
-		var unknown *command.UnknownCommandError
-		var ambiguous *command.AmbiguousCommandError
-		switch {
-		case errors.Is(err, command.ErrNotCommand):
-			return commandResult{action: commandNotCommand}, nil
-		case errors.As(err, &ambiguous):
-			names := make([]string, len(ambiguous.Candidates))
-			for i, name := range ambiguous.Candidates {
-				names[i] = "/" + string(name)
-			}
-			fmt.Fprintf(c.errOut, "ambiguous command %q; matches %s\n",
-				"/"+ambiguous.Prefix, strings.Join(names, ", "))
-			return commandResult{action: commandHandled}, nil
-		case errors.As(err, &unknown):
-			expanded, found, expandErr := c.expandSkillCommand(ctx, line)
-			if expandErr != nil {
-				return commandResult{}, c.printCommandError(ctx, expandErr)
-			}
-			if found {
-				return commandResult{action: commandSubmit, text: expanded}, nil
-			}
-			name := "/" + unknown.Name
-			if unknown.Name == "" {
-				name = "/"
-			}
-			fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", name)
-			return commandResult{action: commandHandled}, nil
-		default:
-			fmt.Fprintf(c.errOut, "error: %v\n", err)
-			return commandResult{action: commandHandled}, nil
-		}
-	}
-
-	if actor != nil && invocation.Spec.Policy == command.PolicyIdleOnly &&
-		(actor.State() != session.StateIdle || actor.Pending() > 0) {
-		fmt.Fprintf(c.errOut, "error: /%s is only available while idle; use /stop first\n", invocation.Name)
-		return commandResult{action: commandHandled}, nil
-	}
-
-	switch invocation.Name {
-	case command.NameExit:
-		return commandResult{action: commandExit}, nil
-	case command.NameHelp:
-		writeHelp(c.out)
-	case command.NameStop:
-		c.commandStop(ctx, actor)
-	case command.NameQueue:
-		return c.commandQueue(ctx, invocation, actor)
-	case command.NameStatus:
-		c.commandStatus(ctx, actor, renderer)
-	case command.NameModel:
-		return c.commandModel(ctx, invocation, restartActor)
-	case command.NameApprove:
-		c.commandApprove(ctx, invocation)
-	case command.NameDeny:
-		c.commandDeny(invocation)
-	case command.NameSkills:
-		return c.commandSkills(ctx, invocation, actor)
-	case command.NameMemory:
-		c.commandMemory()
-	case command.NameCompact:
-		return c.commandCompact(ctx, actor)
-	case command.NameResume:
-		return c.commandResume(ctx, invocation, switchSession)
-	case command.NameNew:
-		return c.commandNew(ctx, invocation, switchSession)
-	default:
-		fmt.Fprintf(c.errOut, "unknown command %q; use /help\n", "/"+string(invocation.Name))
-	}
-	return commandResult{action: commandHandled}, nil
+	return c.handleControlPlaneCommand(ctx, line, &chatCommandEnv{
+		actor:         actor,
+		renderer:      renderer,
+		switchSession: switchSession,
+		restartActor:  restartActor,
+	})
 }
 
 // printCommandError reports a recoverable command error and preserves context

@@ -392,13 +392,11 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		maxCostPerSession: cfg.Agent.MaxCostPerSessionUSD,
 		workspace:         cfg.Agent.Workspace,
 	}
-	if cfg.Gateway.ControlPlane.Enabled {
-		plane, err := newChatCommandPlane(runtime, cfg.Gateway.ControlPlane.Limits)
-		if err != nil {
-			return result, model.WrapError(model.CodeInternal, "app.chat.control_plane", err)
-		}
-		runtime.controlPlane = plane
+	plane, err := newChatCommandPlane(runtime, cfg.Gateway.ControlPlane.Limits)
+	if err != nil {
+		return result, model.WrapError(model.CodeInternal, "app.chat.control_plane", err)
 	}
+	runtime.controlPlane = plane
 
 	if err := runtime.importAttachmentPaths(ctx, opts.Images, opts.Files); err != nil {
 		return result, err
