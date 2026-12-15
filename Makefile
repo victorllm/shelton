@@ -104,6 +104,9 @@ m17-gate:
 v117-gate:
 	bash scripts/v117-gate.sh
 
+v118-gate:
+	bash scripts/v118-gate.sh
+
 release:
 	bash scripts/release.sh --version "$(VERSION)" --commit "$(COMMIT)" --date "$(DATE)"
 

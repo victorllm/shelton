@@ -17,6 +17,31 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.18.0] - 2026-12-15
+
+v1.18.0 工具快照与技能兼容边界。
+
+### Added
+
+- 版本化不可变 `ToolSnapshot` / `SnapshotStore`；
+- Runtime 按 workspace 发布 snapshot，Session 在 turn 边界切换；
+- MCP ReloadDetailed per-server 状态与 last-known-good；
+- Runtime ReloadMCP 非阻塞 snapshot 发布；
+- Local API/ACP reload 响应 version/servers/warnings；
+- `internal/skill/importer` Hermes/Claude 归一化与双重扫描；
+- `make v118-gate`。
+
+### Changed
+
+- 核心 skill parser 只接受 canonical schema；
+- manager/hub 加载兼容格式前先 normalize。
+
+### Limits
+
+- snapshot 仅内存态；
+- 不做 per-session MCP；
+- 零 schema 迁移，零外部协议破坏。
+
 ## [1.17.0] - 2026-12-15
 
 v1.17.0 删除 legacy gateway 与重复命令路径。
