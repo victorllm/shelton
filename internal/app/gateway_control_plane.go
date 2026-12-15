@@ -902,10 +902,13 @@ func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscri
 	sessionID := strings.TrimSpace(event.SessionID)
 	var page gateway.Messages
 	var err error
+	if cp.sessions == nil {
+		return false
+	}
 	if sessionID != "" {
-		page, err = gatewayRuntime{runtime: cp.runtime}.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage)
+		page, err = contractMessagesToGateway(cp.sessions.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage))
 	} else {
-		page, err = gatewayRuntime{runtime: cp.runtime}.Messages(cp.ctx, sub.key, controlPlaneMessagePage)
+		page, err = contractMessagesToGateway(cp.sessions.Messages(cp.ctx, sub.key, controlPlaneMessagePage))
 	}
 	if err != nil {
 		cp.logger.Warn("could not read the finished turn",
@@ -1491,8 +1494,7 @@ var _ gateway.OutboxChannelHealth = (*controlPlaneChannelSender)(nil)
 
 func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]gateway.Message, error) {
 	if cp.sessions == nil {
-		page, err := (gatewayRuntime{runtime: cp.runtime}).Messages(ctx, key, controlPlaneSeedPage)
-		return page.Messages, err
+		return nil, model.NewError(model.CodeInternal, "app.gateway_control_plane", "session contract is nil")
 	}
 	page, err := cp.sessions.Messages(ctx, key, controlPlaneSeedPage)
 	if err != nil {
@@ -1502,6 +1504,18 @@ func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]
 	for _, item := range page.Messages {
 		out = append(out, gateway.Message{ID: item.ID, Role: item.Role, Text: item.Text,
 			HasToolCalls: item.HasToolCalls})
+	}
+	return out, nil
+}
+
+func contractMessagesToGateway(page contract.Messages, err error) (gateway.Messages, error) {
+	if err != nil {
+		return gateway.Messages{}, err
+	}
+	out := gateway.Messages{SessionID: page.SessionID, Messages: make([]gateway.Message, 0, len(page.Messages))}
+	for _, item := range page.Messages {
+		out.Messages = append(out.Messages, gateway.Message{ID: item.ID, Role: item.Role,
+			Text: item.Text, HasToolCalls: item.HasToolCalls})
 	}
 	return out, nil
 }

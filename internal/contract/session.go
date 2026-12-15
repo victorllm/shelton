@@ -76,6 +76,7 @@ type SessionService interface {
 	Stop(ctx context.Context, key string) (bool, error)
 	Status(ctx context.Context, key string) (SessionRef, error)
 	Messages(ctx context.Context, identifier string, limit int) (Messages, error)
+	MessagesForSession(ctx context.Context, sessionID string, limit int) (Messages, error)
 	Compact(ctx context.Context, key string) (string, error)
 	Resume(ctx context.Context, identifier string, request ResumeRequest) (SessionRef, error)
 	Fork(ctx context.Context, identifier string, request ForkRequest) (SessionRef, error)

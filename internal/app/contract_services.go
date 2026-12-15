@@ -140,6 +140,35 @@ func (s contractSessionService) Messages(ctx context.Context, identifier string,
 	return out, nil
 }
 
+func (s contractSessionService) MessagesForSession(ctx context.Context, sessionID string, limit int) (contract.Messages, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return contract.Messages{}, model.NewError(model.CodeInvalidInput, "app.contract.messages", "session id is empty")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	history, err := s.runtime.store.Messages(ctx, sessionID)
+	if err != nil {
+		return contract.Messages{}, err
+	}
+	out := contract.Messages{SessionID: sessionID, Messages: make([]contract.Message, 0, len(history))}
+	for _, message := range history {
+		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
+			continue
+		}
+		out.Messages = append(out.Messages, contract.Message{ID: message.ID, Role: string(message.Role),
+			Text: message.Text(), HasToolCalls: message.HasToolCalls(), CreatedAt: message.CreatedAt})
+	}
+	if len(out.Messages) > limit {
+		out.Messages = out.Messages[len(out.Messages)-limit:]
+	}
+	return out, nil
+}
+
 func (s contractSessionService) Compact(ctx context.Context, key string) (string, error) {
 	commands, err := s.runtime.contractCommandPlane()
 	if err != nil {

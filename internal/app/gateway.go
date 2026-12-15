@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +9,6 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/gateway"
 	"shelton/internal/gateway/platform/webhook"
-	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
 
@@ -19,139 +17,6 @@ const (
 	// inside the workspace lets the agent read downloads with its file tools.
 	gatewayInboxDir = ".shelton/gateway-inbox"
 )
-
-// gatewayRuntime adapts *Runtime to the gateway's consumer interface. The
-// gateway never opens the database or the provider router directly.
-type gatewayRuntime struct {
-	runtime *Runtime
-}
-
-func (g gatewayRuntime) Submit(ctx context.Context, key, text string, queue bool) (gateway.Submitted, error) {
-	submitted, err := g.runtime.Submit(ctx, key, text, queue)
-	return gateway.Submitted{SessionID: submitted.SessionID, Queued: submitted.Queued}, err
-}
-
-func (g gatewayRuntime) SubmitContent(ctx context.Context, key, text string,
-	attachments []model.ContentPart, queue bool,
-) (gateway.Submitted, error) {
-	submitted, err := g.runtime.SubmitContent(ctx, key, text, attachments, queue)
-	return gateway.Submitted{SessionID: submitted.SessionID, Queued: submitted.Queued}, err
-}
-
-func (g gatewayRuntime) Subscribe(ctx context.Context, key string) (gateway.EventStream, error) {
-	return g.runtime.Subscribe(ctx, key)
-}
-
-func (g gatewayRuntime) Interrupt(ctx context.Context, key string) (bool, error) {
-	return g.runtime.Interrupt(ctx, key)
-}
-
-func (g gatewayRuntime) NewSession(ctx context.Context, key string) (string, error) {
-	return g.runtime.NewSession(ctx, key)
-}
-
-func (g gatewayRuntime) SessionStatus(ctx context.Context, key string) (gateway.SessionStatus, error) {
-	status, err := g.runtime.SessionStatus(ctx, key)
-	if err != nil {
-		return gateway.SessionStatus{}, err
-	}
-	pending := make([]gateway.PendingApproval, 0, len(status.PendingApprovals))
-	for _, item := range status.PendingApprovals {
-		pending = append(pending, gateway.PendingApproval{
-			ID:       item.ID,
-			ToolName: item.ToolName,
-			Command:  item.Command,
-		})
-	}
-	return gateway.SessionStatus{
-		SessionID:        status.SessionID,
-		ConversationID:   status.ConversationID,
-		State:            status.State,
-		Status:           status.Status,
-		Model:            status.Model,
-		QueueMode:        status.QueueMode,
-		Queued:           status.Queued,
-		Messages:         status.Messages,
-		PendingApprovals: pending,
-	}, nil
-}
-
-func (g gatewayRuntime) ResolveApproval(ctx context.Context, id, decision string) (gateway.ApprovalResult, error) {
-	result, err := g.runtime.ResolveApproval(ctx, id, decision)
-	return gateway.ApprovalResult{
-		ApprovalID:           result.ApprovalID,
-		Decision:             result.Decision,
-		ConfirmationRequired: result.ConfirmationRequired,
-	}, err
-}
-
-func (g gatewayRuntime) Messages(ctx context.Context, key string, limit int) (gateway.Messages, error) {
-	page, err := g.runtime.Messages(ctx, key, limit)
-	if err != nil {
-		return gateway.Messages{}, err
-	}
-	return toGatewayMessages(page), nil
-}
-
-func (g gatewayRuntime) MessagesForSession(ctx context.Context, sessionID string, limit int) (gateway.Messages, error) {
-	if err := ctx.Err(); err != nil {
-		return gateway.Messages{}, model.WrapError(model.CodeCanceled, "app.gateway.messages", err)
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return gateway.Messages{}, model.NewError(model.CodeInvalidInput, "app.gateway.messages",
-			"session id is empty")
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	history, err := g.runtime.store.Messages(ctx, sessionID)
-	if err != nil {
-		return gateway.Messages{}, err
-	}
-	page := localapi.Messages{SessionID: sessionID}
-	for _, message := range history {
-		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
-			continue
-		}
-		page.Messages = append(page.Messages, localapi.Message{
-			ID:           message.ID,
-			Role:         string(message.Role),
-			Text:         message.Text(),
-			HasToolCalls: message.HasToolCalls(),
-		})
-	}
-	if len(page.Messages) > limit {
-		page.Messages = page.Messages[len(page.Messages)-limit:]
-	}
-	return toGatewayMessages(page), nil
-}
-
-func toGatewayMessages(page localapi.Messages) gateway.Messages {
-	messages := make([]gateway.Message, 0, len(page.Messages))
-	for _, message := range page.Messages {
-		messages = append(messages, gateway.Message{
-			ID:           message.ID,
-			Role:         message.Role,
-			Text:         message.Text,
-			HasToolCalls: message.HasToolCalls,
-		})
-	}
-	return gateway.Messages{SessionID: page.SessionID, Messages: messages}
-}
-
-func (g gatewayRuntime) SkillCommand(ctx context.Context, name, args string) (string, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return "", false, model.WrapError(model.CodeCanceled, "app.gateway.skill", err)
-	}
-	if g.runtime.skills == nil {
-		return "", false, nil
-	}
-	return g.runtime.skills.Command(name, args)
-}
 
 func webhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) {
 	converted := make([]webhook.Route, 0, len(routes))
@@ -208,5 +73,3 @@ func secureInboxDir(workspace string) (string, error) {
 	}
 	return resolvedInbox, nil
 }
-
-var _ gateway.Runtime = gatewayRuntime{}

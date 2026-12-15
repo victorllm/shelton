@@ -471,6 +471,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.14.md](./docs/release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
 | [docs/release-notes-v1.15.md](./docs/release-notes-v1.15.md) | v1.15.0 Model 管理体验统一 |
 | [docs/release-notes-v1.16.md](./docs/release-notes-v1.16.md) | v1.16.0 内部契约统一（不删旧） |
+| [docs/release-notes-v1.17.md](./docs/release-notes-v1.17.md) | v1.17.0 删除 legacy gateway 与重复命令路径 |
 | [docs/v1.12.0-release-checklist.md](./docs/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |

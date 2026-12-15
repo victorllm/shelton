@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.17.0] - 2026-12-15
+
+v1.17.0 删除 legacy gateway 与重复命令路径。
+
+### Removed
+
+- legacy gateway router / gatewayRunner / gatewayRuntime；
+- `gateway.control_plane.enabled=false` 支持（配置校验拒绝）；
+- standalone chat 与 attach 的重复 legacy slash 命令分支；
+- legacy gateway/rollback/disabled tests。
+
+### Changed
+
+- serve 始终使用 gateway control plane；
+- standalone chat 始终使用 embedded command plane；
+- attach 其余命令经 Local API command contract；
+- gateway control plane 历史读取经 `contract.SessionService`。
+
+### Limits
+
+- 零 schema 迁移；旧数据保留；
+- 旧版客户端需支持 command contract。
+
 ## [1.16.0] - 2026-12-15
 
 v1.16.0 内部契约统一（不删旧）。
