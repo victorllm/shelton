@@ -16,6 +16,7 @@ import (
 
 	"shelton/internal/security"
 	"shelton/internal/skill"
+	"shelton/internal/skill/importer"
 )
 
 var (
@@ -62,7 +63,16 @@ func (i *Installer) installQuarantined(ctx context.Context, spec sourceSpec, req
 	if err != nil {
 		return InstallResult{}, err
 	}
-	document, err := skill.ParseDocument(string(raw))
+	normalized, err := importer.Normalize(raw)
+	if err != nil {
+		code := skill.CodeInvalidContent
+		if strings.Contains(err.Error(), "rejected") {
+			code = skill.CodeRejected
+		}
+		return InstallResult{}, &Error{Code: code, Message: err.Error()}
+	}
+	canonicalRaw := normalized.CanonicalRaw
+	document, err := skill.ParseDocument(string(canonicalRaw))
 	if err != nil {
 		return InstallResult{}, err
 	}

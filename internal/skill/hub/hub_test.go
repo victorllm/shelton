@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"shelton/internal/skill"
+	"shelton/internal/skill/importer"
 )
 
 func skillDocument(name, category, body string) string {
@@ -746,7 +747,11 @@ Use the compatible workflow.
 	if result.Name != "hermes-compat" || result.Path != "meta/hermes-compat" {
 		t.Fatalf("result = %+v", result)
 	}
-	doc, err := skill.ParseDocument(readHubTestFile(t, skillsDir, result.Path, "SKILL.md"))
+	normalized, err := importer.Normalize([]byte(readHubTestFile(t, skillsDir, result.Path, "SKILL.md")))
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	doc, err := skill.ParseDocument(string(normalized.CanonicalRaw))
 	if err != nil {
 		t.Fatalf("ParseDocument: %v", err)
 	}
@@ -799,7 +804,11 @@ Read references/guide.md before acting.
 	if strings.Join(result.Files, ",") != "SKILL.md,references/guide.md" {
 		t.Fatalf("files = %v", result.Files)
 	}
-	doc, err := skill.ParseDocument(readHubTestFile(t, skillsDir, result.Path, "SKILL.md"))
+	normalized, err := importer.Normalize([]byte(readHubTestFile(t, skillsDir, result.Path, "SKILL.md")))
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	doc, err := skill.ParseDocument(string(normalized.CanonicalRaw))
 	if err != nil {
 		t.Fatalf("ParseDocument: %v", err)
 	}

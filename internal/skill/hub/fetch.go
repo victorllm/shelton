@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"shelton/internal/skill"
+	"shelton/internal/skill/importer"
 )
 
 const (
@@ -255,7 +256,11 @@ func (i *Installer) resolveOfficial(spec sourceSpec) (string, error) {
 		if err != nil {
 			return nil
 		}
-		document, err := skill.ParseDocument(string(data))
+		normalized, normErr := importer.Normalize(data)
+		if normErr != nil {
+			return normErr
+		}
+		document, err := skill.ParseDocument(string(normalized.CanonicalRaw))
 		if err != nil {
 			return nil
 		}

@@ -13,6 +13,7 @@ import (
 	"shelton/internal/ctxmgr"
 	"shelton/internal/model"
 	"shelton/internal/security"
+	"shelton/internal/skill/importer"
 )
 
 const (
@@ -476,7 +477,11 @@ func loadRecord(root skillRoot, dir string) (skillRecord, error) {
 	if err != nil {
 		return skillRecord{}, &Error{Code: CodeIO, Message: "read SKILL.md", Err: err}
 	}
-	document, err := ParseDocument(string(data))
+	normalized, err := importer.Normalize(data)
+	if err != nil {
+		return skillRecord{}, &Error{Code: CodeInvalidContent, Message: err.Error()}
+	}
+	document, err := ParseDocument(string(normalized.CanonicalRaw))
 	if err != nil {
 		return skillRecord{}, err
 	}
