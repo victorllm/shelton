@@ -1,4 +1,4 @@
-package app
+package agentops
 
 import (
 	"errors"
@@ -17,7 +17,7 @@ import (
 // configured workspace roots; the default agent.workspace is always allowed.
 // This is the security boundary that keeps an editor-supplied cwd from
 // escaping the operator's configured filesystem scope.
-type workspacePolicy struct {
+type WorkspacePolicy struct {
 	defaultWorkspace string
 	roots            []string
 }
@@ -26,25 +26,25 @@ type workspacePolicy struct {
 // Missing paths are tolerated at startup (the execution environment reports
 // the failure when the workspace is actually used), but symlinks that do
 // resolve are collapsed so containment checks compare real paths.
-func newWorkspacePolicy(cfg *config.Config) (*workspacePolicy, error) {
+func NewWorkspacePolicy(cfg *config.Config) (*WorkspacePolicy, error) {
 	if cfg == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.workspace", "configuration is nil")
 	}
-	defaultWorkspace, err := canonicalLenient(cfg.Agent.Workspace)
+	defaultWorkspace, err := CanonicalLenient(cfg.Agent.Workspace)
 	if err != nil {
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.workspace", err,
 			"agent.workspace %q", cfg.Agent.Workspace)
 	}
-	policy := &workspacePolicy{defaultWorkspace: defaultWorkspace}
-	seen := map[string]bool{pathKey(defaultWorkspace): true}
+	policy := &WorkspacePolicy{defaultWorkspace: defaultWorkspace}
+	seen := map[string]bool{PathKey(defaultWorkspace): true}
 	policy.roots = append(policy.roots, defaultWorkspace)
 	for _, raw := range cfg.Agent.WorkspaceRoots {
-		root, err := canonicalLenient(raw)
+		root, err := CanonicalLenient(raw)
 		if err != nil {
 			return nil, model.WrapErrorf(model.CodeInvalidInput, "app.workspace", err,
 				"agent.workspace_roots entry %q", raw)
 		}
-		key := pathKey(root)
+		key := PathKey(root)
 		if seen[key] {
 			continue
 		}
@@ -55,7 +55,7 @@ func newWorkspacePolicy(cfg *config.Config) (*workspacePolicy, error) {
 }
 
 // Default returns the canonical default workspace.
-func (p *workspacePolicy) Default() string {
+func (p *WorkspacePolicy) Default() string {
 	if p == nil {
 		return ""
 	}
@@ -65,7 +65,7 @@ func (p *workspacePolicy) Default() string {
 // Resolve canonicalizes requested and checks it against the allowlist. An
 // empty request selects the default workspace. The requested directory must
 // exist and be a directory; subdirectories of an allowed root are allowed.
-func (p *workspacePolicy) Resolve(requested string) (string, error) {
+func (p *WorkspacePolicy) Resolve(requested string) (string, error) {
 	if p == nil {
 		return "", model.NewError(model.CodeInvalidInput, "app.workspace", "workspace policy is not configured")
 	}
@@ -73,13 +73,13 @@ func (p *workspacePolicy) Resolve(requested string) (string, error) {
 	if requested == "" {
 		return p.defaultWorkspace, nil
 	}
-	resolved, err := canonicalExistingDir(requested)
+	resolved, err := CanonicalExistingDir(requested)
 	if err != nil {
 		return "", model.NewError(model.CodeInvalidInput, "app.workspace",
 			fmt.Sprintf("workspace %q is not an existing absolute directory", requested))
 	}
 	for _, root := range p.roots {
-		if pathWithin(root, resolved) {
+		if PathWithin(root, resolved) {
 			return resolved, nil
 		}
 	}
@@ -90,7 +90,7 @@ func (p *workspacePolicy) Resolve(requested string) (string, error) {
 // canonicalExistingDir resolves symlinks and verifies the target is a
 // directory. Relative paths are rejected: a session cwd must be absolute so
 // it can be persisted and reopened from a different process cwd.
-func canonicalExistingDir(value string) (string, error) {
+func CanonicalExistingDir(value string) (string, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(value))
 	if !filepath.IsAbs(cleaned) {
 		return "", errors.New("path is not absolute")
@@ -116,7 +116,7 @@ func canonicalExistingDir(value string) (string, error) {
 // canonicalLenient resolves symlinks when possible and falls back to a clean
 // absolute path, so policy construction does not fail before the workspace is
 // first used.
-func canonicalLenient(value string) (string, error) {
+func CanonicalLenient(value string) (string, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(value))
 	if cleaned == "" || cleaned == "." {
 		cleaned = "."
@@ -139,8 +139,8 @@ func canonicalLenient(value string) (string, error) {
 }
 
 // pathWithin reports whether target is root or nested inside it.
-func pathWithin(root, target string) bool {
-	if pathKey(root) == pathKey(target) {
+func PathWithin(root, target string) bool {
+	if PathKey(root) == PathKey(target) {
 		return true
 	}
 	rel, err := filepath.Rel(root, target)
@@ -153,13 +153,13 @@ func pathWithin(root, target string) bool {
 
 // sameWorkspace compares two canonical workspace paths using the same rules as
 // containment checks.
-func sameWorkspace(a, b string) bool {
-	return pathKey(filepath.Clean(strings.TrimSpace(a))) == pathKey(filepath.Clean(strings.TrimSpace(b)))
+func SameWorkspace(a, b string) bool {
+	return PathKey(filepath.Clean(strings.TrimSpace(a))) == PathKey(filepath.Clean(strings.TrimSpace(b)))
 }
 
 // pathKey normalizes a canonical path for comparisons. Windows filesystems are
 // case-insensitive, so containment and equality fold case there.
-func pathKey(value string) string {
+func PathKey(value string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(value)
 	}

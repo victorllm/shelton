@@ -1,4 +1,4 @@
-package app
+package agentops
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 // A server that fails to start is logged and skipped; MCP is optional and must
 // never prevent the agent from running. The manager is nil when no server is
 // enabled.
-func setupMCP(ctx context.Context, cfg *config.Config,
+func SetupMCP(ctx context.Context, cfg *config.Config,
 	profileEnv map[string]string, version string, logger *slog.Logger) (*mcpclient.Manager, error) {
 	if cfg == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.mcp", "configuration is nil")
