@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strings"
+	"time"
 
 	"shelton/internal/config"
 	"shelton/internal/localapi"
@@ -31,7 +32,8 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		r.configReloadError.Add(1)
 		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
 	}
-	plan := config.ClassifyChanges(r.cfg, loaded.Config)
+	current := r.settings()
+	plan := config.ClassifyChanges(current.Config, loaded.Config)
 	result := localapi.ConfigReloadResponse{Applied: append([]string(nil), plan.Hot...),
 		RestartRequired: append([]string(nil), plan.RestartRequired...),
 		Forbidden:       append([]string(nil), plan.Forbidden...)}
@@ -48,7 +50,8 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 	}
 	// Only hot operational fields are swapped. Sessions, tools, listener and
 	// security policy remain untouched.
-	r.cfg = loaded.Config
+	r.publishSettings(&RuntimeSettings{Config: loaded.Config,
+		Revision: current.Revision + 1, LoadedAt: time.Now().UTC()})
 	r.configReloadOK.Add(1)
 	return result, nil
 }

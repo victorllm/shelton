@@ -72,12 +72,13 @@ type RuntimeOptions struct {
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
-	cfg    *config.Config
-	paths  config.Paths
-	env    map[string]string
-	logger *slog.Logger
-	store  *sqlite.Store
-	router *provider.Router
+	cfg         *config.Config
+	settingsPtr atomic.Pointer[RuntimeSettings]
+	paths       config.Paths
+	env         map[string]string
+	logger      *slog.Logger
+	store       *sqlite.Store
+	router      *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
 	attachments *attachment.Store
@@ -471,6 +472,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
 	}
+	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Revision: 1, LoadedAt: time.Now().UTC()})
 	return runtime, nil
 }
 
