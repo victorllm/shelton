@@ -242,6 +242,31 @@ func (c *metricsCollector) renderRuntime(b *strings.Builder) {
 	fmt.Fprintf(b, "shelton_budget_exceeded_total %d\n", budget.Exceeded)
 
 	if c.runtime != nil {
+		revision := uint64(0)
+		if settings := c.runtime.settings(); settings != nil {
+			revision = settings.Revision
+		}
+		writeHelpType(b, "shelton_config_revision", "gauge", "Active configuration revision.")
+		fmt.Fprintf(b, "shelton_config_revision %d\n", revision)
+		version := uint64(0)
+		stale := map[string]int{}
+		if snapshot := c.runtime.ToolSnapshot(c.runtime.defaultWorkspace); snapshot != nil {
+			version = snapshot.Version
+			for name, server := range snapshot.MCPServers {
+				if server.Status == "stale" || server.Status == "failed" {
+					stale[name] = 1
+				}
+			}
+		}
+		writeHelpType(b, "shelton_tool_snapshot_version", "gauge", "Current tool snapshot version.")
+		fmt.Fprintf(b, "shelton_tool_snapshot_version %d\n", version)
+		writeHelpType(b, "shelton_mcp_server_stale", "gauge", "MCP server stale/failed state.")
+		for name, value := range stale {
+			fmt.Fprintf(b, "shelton_mcp_server_stale{server=\"%s\"} %d\n", escapeLabel(name), value)
+		}
+	}
+
+	if c.runtime != nil {
 		writeHelpType(b, "shelton_config_reload_total", "counter", "Configuration reload outcomes.")
 		fmt.Fprintf(b, "shelton_config_reload_total{result=\"ok\"} %d\n", c.runtime.configReloadOK.Load())
 		fmt.Fprintf(b, "shelton_config_reload_total{result=\"rejected\"} %d\n", c.runtime.configReloadRejected.Load())
