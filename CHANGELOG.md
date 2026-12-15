@@ -17,6 +17,23 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.19.0] - 2026-12-15
+
+v1.19.0 配置、运维与文档收口。
+
+### Added
+
+- 配置热更新分类与原子 reload；
+- `/local/config/reload` / `shelton config reload`；
+- 诊断状态词汇、doctor MCP 检查、config reload metrics；
+- 统一 `make gate` / `make gate-full`；
+- `docs/archive/` 与单 listener ADR。
+
+### Limits
+
+- 不做文件 watcher 和 Unix+TCP 双 listener；
+- 零 schema 迁移。
+
 ## [1.18.0] - 2026-12-15
 
 v1.18.0 工具快照与技能兼容边界。

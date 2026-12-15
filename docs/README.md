@@ -103,6 +103,7 @@
 | [release-notes-v1.16.md](./release-notes-v1.16.md) | v1.16.0 内部契约统一（不删旧） |
 | [release-notes-v1.17.md](./release-notes-v1.17.md) | v1.17.0 删除 legacy gateway 与重复命令路径 |
 | [release-notes-v1.18.md](./release-notes-v1.18.md) | v1.18.0 工具快照与技能兼容边界 |
+| [release-notes-v1.19.md](./release-notes-v1.19.md) | v1.19.0 配置、运维与文档收口 |
 | [v1.12.0-release-checklist.md](./v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
