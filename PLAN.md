@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.20.0（2026-12-15，tag v1.20.0）。schema v7；零迁移。
+当前版本基线：v1.25.0（2026-12-15，tag v1.25.0）。schema v8；零迁移。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -13,6 +13,22 @@
 - [x] v1.21-05 文档索引与链接清理
 - [x] v1.21-06 精简 CLAUDE.md / PLAN.md
 - [x] v1.21-07 验证与发布 v1.21.0
+
+## v1.26 隐藏 session segment/binding
+
+计划与任务清单：`docs/v1.26-plan.md`。
+
+- [ ] v1.26-00 公开字段盘点与设计
+- [ ] v1.26-01 stable SessionRef 与 root-session resolver
+- [ ] v1.26-02 统一 legacy 标识符解析
+- [ ] v1.26-03 SessionService 生命周期稳定 ID
+- [ ] v1.26-04 Local API 隐藏内部字段
+- [ ] v1.26-05 ACP 稳定 ID 边界
+- [ ] v1.26-06 CLI/attach 隐藏内部显示
+- [ ] v1.26-07 Dashboard 隐藏内部字段
+- [ ] v1.26-08 gateway binding 内部化
+- [ ] v1.26-09 Store/Repository 收口
+- [ ] v1.26-10 兼容测试、文档与 gate
 
 ## 门禁
 
