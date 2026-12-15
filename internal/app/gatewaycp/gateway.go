@@ -1,4 +1,4 @@
-package app
+package gatewaycp
 
 import (
 	"fmt"
@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	// gatewayInboxDir is the workspace-relative attachment inbox. Keeping it
+	// GatewayInboxDir is the workspace-relative attachment inbox. Keeping it
 	// inside the workspace lets the agent read downloads with its file tools.
-	gatewayInboxDir = ".shelton/gateway-inbox"
+	GatewayInboxDir = ".shelton/gateway-inbox"
 )
 
-func webhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) {
+func WebhookRoutes(routes []config.WebhookRouteConfig) ([]webhook.Route, error) {
 	converted := make([]webhook.Route, 0, len(routes))
 	for _, route := range routes {
 		routesChatType := routesChatTypeOrDefault(route.ChatType)
@@ -49,12 +49,12 @@ func routesChatTypeOrDefault(value string) gateway.ChatType {
 
 // secureInboxDir creates the workspace attachment inbox and refuses a path
 // that resolves outside the workspace (for example a planted symlink).
-func secureInboxDir(workspace string) (string, error) {
+func SecureInboxDir(workspace string) (string, error) {
 	resolvedWorkspace, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
 		return "", model.WrapError(model.CodeInvalidInput, "app.gateway.inbox", err)
 	}
-	inbox := filepath.Join(resolvedWorkspace, filepath.FromSlash(gatewayInboxDir))
+	inbox := filepath.Join(resolvedWorkspace, filepath.FromSlash(GatewayInboxDir))
 	if err := os.MkdirAll(inbox, 0o700); err != nil {
 		return "", model.WrapError(model.CodeInternal, "app.gateway.inbox", err)
 	}

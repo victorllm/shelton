@@ -1,4 +1,4 @@
-package app
+package gatewaycp
 
 import (
 	"errors"
@@ -14,19 +14,25 @@ import (
 
 const gatewayEndpointMaxBytes = 512
 
+// Endpoint is one validated local listener endpoint.
+type Endpoint struct {
+	Network string
+	Address string
+}
+
 // writeGatewayEndpoint atomically records the active listener. The file is
 // intentionally one line and contains no credentials.
-func writeGatewayEndpoint(paths config.Paths, ep endpoint) error {
+func WriteEndpoint(paths config.Paths, ep Endpoint) error {
 	path := paths.GatewayEndpointFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return model.WrapError(model.CodeInternal, "app.gateway_endpoint", err)
 	}
 	value := ""
-	switch ep.network {
+	switch ep.Network {
 	case "unix":
-		value = "unix:" + ep.address
+		value = "unix:" + ep.Address
 	case "tcp":
-		value = "tcp://" + ep.address
+		value = "tcp://" + ep.Address
 	default:
 		return model.NewError(model.CodeInternal, "app.gateway_endpoint", "unsupported endpoint")
 	}
@@ -57,13 +63,13 @@ func writeGatewayEndpoint(paths config.Paths, ep endpoint) error {
 	return nil
 }
 
-func removeGatewayEndpoint(paths config.Paths) {
+func RemoveEndpoint(paths config.Paths) {
 	_ = os.Remove(paths.GatewayEndpointFile())
 }
 
 // readGatewayEndpoint returns the discovered transport. Missing files are not
 // an error; malformed or unsafe files are rejected.
-func readGatewayEndpoint(paths config.Paths) (network, address string, found bool, err error) {
+func ReadEndpoint(paths config.Paths) (network, address string, found bool, err error) {
 	path := paths.GatewayEndpointFile()
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {

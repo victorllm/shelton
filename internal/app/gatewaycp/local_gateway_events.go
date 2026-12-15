@@ -1,4 +1,4 @@
-package app
+package gatewaycp
 
 import (
 	"context"
@@ -13,14 +13,16 @@ import (
 // (design.md §27.5) and maps gateway error codes to model errors the transport
 // already maps to HTTP statuses. No payload, principal or queue id can cross
 // this boundary.
-type localGatewayEventReader struct {
-	cursor *gateway.EventCursor
+type EventReader struct {
+	Cursor *gateway.EventCursor
 }
 
-var _ localapi.GatewayEventReader = localGatewayEventReader{}
+var _ localapi.GatewayEventReader = EventReader{}
 
-func (r localGatewayEventReader) Read(ctx context.Context, cursor, sessionKey string, limit int) (localapi.GatewayEventPage, error) {
-	page, err := r.cursor.Read(ctx, cursor, sessionKey, limit)
+func NewEventReader(cursor *gateway.EventCursor) EventReader { return EventReader{Cursor: cursor} }
+
+func (r EventReader) Read(ctx context.Context, cursor, sessionKey string, limit int) (localapi.GatewayEventPage, error) {
+	page, err := r.Cursor.Read(ctx, cursor, sessionKey, limit)
 	if err != nil {
 		return localapi.GatewayEventPage{}, mapLocalGatewayEventError(err)
 	}
