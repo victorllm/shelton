@@ -192,7 +192,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	}
 
 	now := time.Now().UTC()
-	conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "", workspace)
+	conversationID, sessionID, err := r.createConversation(ctx, r.config().Model.Default, now, "", workspace)
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +204,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default, workspace)
+	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.config().Model.Default, workspace)
 	if err != nil {
 		return "", err
 	}
@@ -371,7 +371,7 @@ func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorks
 			workspace = r.defaultWorkspace
 		}
 		now := time.Now().UTC()
-		conversationID, sessionID, err := r.createConversation(ctx, r.cfg.Model.Default, now, "", workspace)
+		conversationID, sessionID, err := r.createConversation(ctx, r.config().Model.Default, now, "", workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -383,7 +383,7 @@ func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorks
 		}); err != nil {
 			return nil, err
 		}
-		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.cfg.Model.Default, workspace)
+		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.config().Model.Default, workspace)
 	}
 
 	conversation, err := r.store.GetConversation(ctx, binding.ConversationID)
@@ -408,7 +408,7 @@ func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorks
 	}
 	modelSpec := strings.TrimSpace(active.Model)
 	if modelSpec == "" {
-		modelSpec = r.cfg.Model.Default
+		modelSpec = r.config().Model.Default
 	}
 	return r.newRuntimeSession(ctx, key, binding.ConversationID, active.ID, modelSpec, workspace)
 }
@@ -492,7 +492,7 @@ func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Bindi
 		ConversationID:  binding.ConversationID,
 		ParentSessionID: parentID,
 		Source:          model.SourceCLI,
-		Model:           r.cfg.Model.Default,
+		Model:           r.config().Model.Default,
 		Status:          model.SessionActive,
 		StartedAt:       now,
 	}
@@ -602,7 +602,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		SessionID:        sessionID,
 		Key:              key,
 		Runner:           runner,
-		QueueWhenRunning: r.cfg.Agent.InterruptBehavior == "queue",
+		QueueWhenRunning: r.config().Agent.InterruptBehavior == "queue",
 		Logger:           r.logger,
 		QueueStore:       queueStore,
 	})
@@ -643,14 +643,14 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 	if err != nil {
 		return nil, err
 	}
-	summaryTarget, err := factory.AuxiliaryTarget(r.router, r.cfg.Auxiliary["compression"])
+	summaryTarget, err := factory.AuxiliaryTarget(r.router, r.config().Auxiliary["compression"])
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
 	}
-	temperature := r.cfg.Model.Temperature
+	temperature := r.config().Model.Temperature
 	return agent.NewRunner(r.store, target, agent.Options{
-		MaxIterations: r.cfg.Agent.MaxIterations,
-		MaxTokens:     r.cfg.Model.MaxOutputTokens,
+		MaxIterations: r.config().Agent.MaxIterations,
+		MaxTokens:     r.config().Model.MaxOutputTokens,
 		Temperature:   &temperature,
 		Logger:        r.logger,
 		EventSink:     &auditEventSink{next: sink, audit: r.audit},
@@ -661,15 +661,15 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 		Notices:       r.subagents,
 		Attachments:   attachmentResolver{store: r.attachments},
 
-		ProtectLastN:           r.cfg.Context.ProtectLastN,
-		PreflightThreshold:     r.cfg.Context.PreflightThreshold,
-		MicroCompactChars:      r.cfg.Context.MicroCompactChars,
+		ProtectLastN:           r.config().Context.ProtectLastN,
+		PreflightThreshold:     r.config().Context.PreflightThreshold,
+		MicroCompactChars:      r.config().Context.MicroCompactChars,
 		ArtifactsDir:           r.paths.ArtifactsDir(),
 		Tools:                  tools,
 		ToolAudit:              r.audit,
 		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       r.cfg.Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: r.cfg.Agent.MaxCostPerSessionUSD,
+		MaxTokensPerTurn:       r.config().Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: r.config().Agent.MaxCostPerSessionUSD,
 		ConversationUsage:      r.store,
 		BudgetCounters:         r.budgetCounters,
 		Metrics:                r.metrics,

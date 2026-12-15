@@ -321,7 +321,7 @@ func dashboardCronJob(job model.CronJob) dashboard.CronJobInfo {
 // copied; literal API keys and provider key environment values never leave
 // the config package.
 func (r *Runtime) DashboardConfig(ctx context.Context) (dashboard.ConfigInfo, error) {
-	cfg := r.cfg
+	cfg := r.config()
 	if cfg == nil {
 		return dashboard.ConfigInfo{}, model.NewError(model.CodeUnavailable, "app.dashboard.config",
 			"configuration is unavailable")
@@ -461,8 +461,8 @@ func (r *Runtime) DashboardAudit(ctx context.Context, limit int) ([]observabilit
 // configured base path for custom non-daily writers.
 func (r *Runtime) dashboardAuditPath() string {
 	base := ""
-	if r.cfg != nil {
-		base = strings.TrimSpace(r.cfg.Logging.AuditFile)
+	if r.config() != nil {
+		base = strings.TrimSpace(r.config().Logging.AuditFile)
 	}
 	if base == "" {
 		base = filepath.Join(r.paths.LogsDir(), "audit.jsonl")

@@ -89,7 +89,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// first. While the control-plane flag is off there is no durable work to
 	// recover and the legacy path is untouched.
 	var recovery *gatewayRecoveryRuntime
-	if runtime.cfg.Gateway.ControlPlane.Enabled {
+	if runtime.config().Gateway.ControlPlane.Enabled {
 		recovery, err = startGatewayRecovery(ctx, runtime)
 		if err != nil {
 			return model.WrapError(model.CodeUnavailable, "app.serve.recovery", err)
@@ -130,7 +130,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// recovered results can send immediately. While the flag is off the legacy
 	// gateway deliverer stays authoritative and no outbox worker runs.
 	var outbox *outboxRuntime
-	if runtime.cfg.Gateway.ControlPlane.Enabled {
+	if runtime.config().Gateway.ControlPlane.Enabled {
 		var senders gateway.OutboxSenderResolver
 		senders = controlPlane
 		outbox, err = startOutbox(ctx, runtime, senders)
@@ -147,7 +147,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// The scheduler starts after the gateway so cron delivery targets are
 	// available, and stops before it on shutdown.
 	var deliverer cron.Deliverer
-	if runtime.cfg.Gateway.ControlPlane.Enabled && runtime.cfg.Cron.Enabled {
+	if runtime.config().Gateway.ControlPlane.Enabled && runtime.config().Cron.Enabled {
 		internal, err := newCronInternalDeliverer(runtime)
 		if err != nil {
 			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
@@ -218,10 +218,10 @@ func Serve(parent context.Context, options ServeOptions) error {
 	metrics := newMetricsCollector(metricsOptions{
 		runtime:    runtime,
 		store:      runtime.store,
-		gateway:    runtime.cfg.Gateway.ControlPlane.Enabled,
+		gateway:    runtime.config().Gateway.ControlPlane.Enabled,
 		channels:   channels,
 		limiter:    limiter,
-		cron:       runtime.cfg.Cron.Enabled,
+		cron:       runtime.config().Cron.Enabled,
 		version:    options.Version,
 		commit:     options.Commit,
 		histograms: runtime.metrics,
@@ -237,11 +237,11 @@ func Serve(parent context.Context, options ServeOptions) error {
 		Token:           token,
 		Version:         options.Version,
 		Logger:          runtime.Logger(),
-		Workspace:       localHealthWorkspace(runtime.cfg),
+		Workspace:       localHealthWorkspace(runtime.config()),
 		Health: healthReporter{
 			runtime:          runtime,
 			scheduler:        scheduler,
-			controlPlane:     runtime.cfg.Gateway.ControlPlane.Enabled,
+			controlPlane:     runtime.config().Gateway.ControlPlane.Enabled,
 			controlPlaneLive: controlPlane,
 			outbox:           outbox,
 			recovery:         recovery,

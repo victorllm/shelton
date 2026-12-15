@@ -77,7 +77,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, key string,
 	for _, sessionID := range plan.SessionIDs {
 		r.approvals.ClearSession(sessionID)
 	}
-	writeSessionDeletedAudit(r.cfg.Logging.AuditFile, plan)
+	writeSessionDeletedAudit(r.config().Logging.AuditFile, plan)
 
 	finished = true
 	r.finishSessionDelete(key, managed)

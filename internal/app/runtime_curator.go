@@ -109,8 +109,8 @@ func (r *Runtime) runCuratorReview(parent context.Context) {
 // scheduleBackgroundCompact starts at most one detached post-turn compaction
 // for a gateway session. It never blocks the actor outcome loop.
 func (r *Runtime) scheduleBackgroundCompact(managed *runtimeSession) {
-	if managed == nil || r.cfg == nil || r.cfg.Context.GatewayThreshold <= 0 ||
-		r.cfg.Context.GatewayThreshold >= 1 {
+	if managed == nil || r.config() == nil || r.config().Context.GatewayThreshold <= 0 ||
+		r.config().Context.GatewayThreshold >= 1 {
 		return
 	}
 	if !managed.backgroundCompacting.CompareAndSwap(false, true) {
@@ -167,7 +167,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	should, estimate, err := managed.runner.ShouldCompactAt(ctx, sessionID, r.cfg.Context.GatewayThreshold)
+	should, estimate, err := managed.runner.ShouldCompactAt(ctx, sessionID, r.config().Context.GatewayThreshold)
 	if err != nil {
 		r.logger.Warn("background compaction estimate failed",
 			observability.Component("app.runtime"),

@@ -16,7 +16,7 @@ func (r *Runtime) ModelCatalog(ctx context.Context) (localapi.ModelCatalogRespon
 	if err := ctx.Err(); err != nil {
 		return localapi.ModelCatalogResponse{}, model.WrapError(model.CodeCanceled, "app.model_catalog", err)
 	}
-	if r == nil || r.cfg == nil || r.router == nil {
+	if r == nil || r.config() == nil || r.router == nil {
 		return localapi.ModelCatalogResponse{}, model.NewError(model.CodeInternal, "app.model_catalog", "runtime is not configured")
 	}
 	specs := make(map[string]bool)
@@ -25,18 +25,18 @@ func (r *Runtime) ModelCatalog(ctx context.Context) (localapi.ModelCatalogRespon
 			specs[spec] = true
 		}
 	}
-	defaultSpec := strings.TrimSpace(r.cfg.Model.Default)
+	defaultSpec := strings.TrimSpace(r.config().Model.Default)
 	add(defaultSpec)
-	for _, spec := range r.cfg.Model.Fallbacks {
+	for _, spec := range r.config().Model.Fallbacks {
 		add(spec)
 	}
-	for spec := range r.cfg.Model.Metadata {
+	for spec := range r.config().Model.Metadata {
 		add(spec)
 	}
-	for spec := range r.cfg.Model.Pricing {
+	for spec := range r.config().Model.Pricing {
 		add(spec)
 	}
-	for _, aux := range r.cfg.Auxiliary {
+	for _, aux := range r.config().Auxiliary {
 		add(aux.Model)
 		for _, spec := range aux.Fallbacks {
 			add(spec)
@@ -123,8 +123,8 @@ func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.S
 			response.Archived = conversation.ArchivedAt != nil
 		}
 	}
-	if strings.TrimSpace(response.Model) == "" && r.cfg != nil {
-		response.Model = strings.TrimSpace(r.cfg.Model.Default)
+	if strings.TrimSpace(response.Model) == "" && r.config() != nil {
+		response.Model = strings.TrimSpace(r.config().Model.Default)
 		response.Source = "default"
 	}
 	info := r.modelInfoForSpec(response.Model)

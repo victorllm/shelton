@@ -50,9 +50,9 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 	if err != nil {
 		return BudgetStatus{}, err
 	}
-	if r.cfg != nil {
-		status.MaxTokensPerTurn = r.cfg.Agent.MaxTokensPerTurn
-		status.MaxCostPerSession = r.cfg.Agent.MaxCostPerSessionUSD
+	if r.config() != nil {
+		status.MaxTokensPerTurn = r.config().Agent.MaxTokensPerTurn
+		status.MaxCostPerSession = r.config().Agent.MaxCostPerSessionUSD
 	}
 	status.TokensDisabled = status.MaxTokensPerTurn == 0
 	status.CostDisabled = status.MaxCostPerSession == 0

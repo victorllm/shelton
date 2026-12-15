@@ -34,11 +34,11 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 			"message text is empty")
 	}
 	if len(attachments) > 0 {
-		if r.cfg != nil && !r.cfg.Attachments.Enabled {
+		if r.config() != nil && !r.config().Attachments.Enabled {
 			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 				"attachments are disabled")
 		}
-		if len(attachments) > effectiveAttachmentMaxPerMessage(r.cfg) {
+		if len(attachments) > effectiveAttachmentMaxPerMessage(r.config()) {
 			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 				"too many attachments")
 		}

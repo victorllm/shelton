@@ -45,7 +45,7 @@ func (i gatewayAttachmentImporter) ImportAttachment(ctx context.Context, data []
 	if i.runtime == nil || i.runtime.attachments == nil {
 		return model.ContentPart{}, model.NewError(model.CodeUnavailable, "app.attachment", "attachments are not available")
 	}
-	if i.runtime.cfg != nil && !i.runtime.cfg.Attachments.Enabled {
+	if i.runtime.config() != nil && !i.runtime.config().Attachments.Enabled {
 		return model.ContentPart{}, model.NewError(model.CodeInvalidInput, "app.attachment", "attachments are disabled")
 	}
 	part, err := i.runtime.attachments.ImportBytes(ctx, data, name, mimeType, source)
@@ -94,7 +94,7 @@ func (r *Runtime) ImportAttachment(ctx context.Context, key, name, mimeType stri
 	if r.attachments == nil {
 		return model.ContentPart{}, model.NewError(model.CodeUnavailable, "app.attachment", "attachments are not available")
 	}
-	if r.cfg != nil && !r.cfg.Attachments.Enabled {
+	if r.config() != nil && !r.config().Attachments.Enabled {
 		return model.ContentPart{}, model.NewError(model.CodeInvalidInput, "app.attachment", "attachments are disabled")
 	}
 	if err := session.ValidateKey(key); err != nil {

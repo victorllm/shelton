@@ -16,7 +16,7 @@ import (
 // hot-reloadable operational fields. Any restart/forbidden change rejects the
 // entire reload without touching the running configuration.
 func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadResponse, error) {
-	if r == nil || r.cfg == nil {
+	if r == nil || r.config() == nil {
 		return localapi.ConfigReloadResponse{}, model.NewError(model.CodeInternal, "app.config_reload", "runtime is not configured")
 	}
 	if ctx == nil {

@@ -49,10 +49,8 @@ const (
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
-	cfg         *config.Config
 	settingsPtr atomic.Pointer[RuntimeSettings]
 	paths       config.Paths
-	env         map[string]string
 	logger      *slog.Logger
 	store       *sqlite.Store
 	router      *provider.Router
@@ -401,12 +399,10 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 
 	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
 	runtime := &Runtime{
-		cfg:                cfg,
 		attachments:        attachmentStore,
 		backgroundCtx:      backgroundCtx,
 		backgroundCancel:   backgroundCancel,
 		paths:              res.Paths,
-		env:                res.Env,
 		logger:             logger,
 		store:              store,
 		router:             router,
@@ -441,6 +437,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		sessionCacheSize:   effectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 		sessionIdleTimeout: effectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds),
 	}
+	now := time.Now().UTC()
+	runtime.settingsPtr.Store(&RuntimeSettings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
 	runtime.titles = newTitleGenerator(titleGeneratorOptions{
 		Store:      store,
 		Target:     titleTarget,
@@ -457,13 +455,18 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Env: runtime.env, Revision: 1, StartedAt: now, LoadedAt: now})
 	return runtime, nil
 }
 
 // Config returns the effective configuration. Callers must not mutate it.
-func (r *Runtime) Config() *config.Config { return r.cfg }
+func (r *Runtime) Config() *config.Config { return r.config() }
+
+func (r *Runtime) config() *config.Config {
+	if settings := r.settings(); settings != nil {
+		return settings.Config
+	}
+	return nil
+}
 
 // Paths returns the resolved profile paths.
 func (r *Runtime) Paths() config.Paths { return r.paths }

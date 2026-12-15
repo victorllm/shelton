@@ -51,7 +51,7 @@ type externalChannelSpec struct {
 func newTelegramChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 	cfg := runtime.Config()
 	tokenEnv := strings.TrimSpace(cfg.Gateway.Telegram.TokenEnv)
-	token := strings.TrimSpace(runtime.env[tokenEnv])
+	token := strings.TrimSpace(runtime.settings().Env[tokenEnv])
 	if token == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway",
 			"gateway.telegram is enabled but "+tokenEnv+" is empty; set it in the profile .env")
@@ -140,7 +140,7 @@ func newWebhookChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
 			"gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
 	}
-	secret := runtime.env[secretEnv]
+	secret := runtime.settings().Env[secretEnv]
 	if strings.TrimSpace(secret) == "" || len(secret) < webhook.MinSecretBytes {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
 			"gateway.webhook is enabled but "+secretEnv+" is missing or shorter than "+

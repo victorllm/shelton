@@ -127,10 +127,10 @@ func newRuntimeRetentionJanitor(runtime *Runtime) *retentionJanitor {
 		Audit:           runtime.audit,
 		Logger:          runtime.logger,
 		ArtifactsDir:    runtime.paths.ArtifactsDir(),
-		ArtifactTTLDays: runtime.cfg.Context.ArtifactTTLDays,
-		AuditFile:       runtime.cfg.Logging.AuditFile,
-		AuditKeepDays:   runtime.cfg.Logging.AuditRetentionDays,
-		CronRunKeepDays: runtime.cfg.Cron.RunRetentionDays,
+		ArtifactTTLDays: runtime.config().Context.ArtifactTTLDays,
+		AuditFile:       runtime.config().Logging.AuditFile,
+		AuditKeepDays:   runtime.config().Logging.AuditRetentionDays,
+		CronRunKeepDays: runtime.config().Cron.RunRetentionDays,
 	})
 }
 

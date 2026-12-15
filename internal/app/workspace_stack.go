@@ -79,8 +79,8 @@ func (r *Runtime) acquireWorkspaceStack(ctx context.Context, workspace string) (
 // buildWorkspaceStack builds a complete tool stack rooted at workspace. It
 // shares the process-wide MCP manager with the default stack.
 func (r *Runtime) buildWorkspaceStack(ctx context.Context, workspace string) (*workspaceStack, error) {
-	built, err := newChatTools(ctx, r.cfg, r.paths, r.memories, r.approvals, r.cronService, r.store,
-		r.env, r.version, r.logger, chatToolsConfig{
+	built, err := newChatTools(ctx, r.config(), r.paths, r.memories, r.approvals, r.cronService, r.store,
+		r.settings().Env, r.version, r.logger, chatToolsConfig{
 			workspace: workspace,
 			sharedMCP: true,
 			mcp:       r.mcp,

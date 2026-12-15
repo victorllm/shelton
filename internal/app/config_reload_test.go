@@ -27,7 +27,7 @@ func TestRuntimeReloadConfigHotAndRejected(t *testing.T) {
 		t.Fatalf("reload result=%+v err=%v", result, err)
 	}
 	if runtime.settings().Config.Logging.Level != "debug" {
-		t.Fatalf("level=%q", runtime.cfg.Logging.Level)
+		t.Fatalf("level=%q", runtime.Config().Logging.Level)
 	}
 	write("logging:\n  level: debug\nserver:\n  session_cache_size: 64\n")
 	result, err = runtime.ReloadConfig(ctx)

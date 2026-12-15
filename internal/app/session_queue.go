@@ -112,8 +112,8 @@ func (r *Runtime) recoverSessionQueue(ctx context.Context) error {
 			slog.Int("count", interrupted))
 	}
 	retention := 30
-	if r.cfg != nil && r.cfg.Agent.QueueRetentionDays > 0 {
-		retention = r.cfg.Agent.QueueRetentionDays
+	if r.config() != nil && r.config().Agent.QueueRetentionDays > 0 {
+		retention = r.config().Agent.QueueRetentionDays
 	}
 	if _, err := r.store.PruneSessionQueue(ctx, time.Now().UTC().AddDate(0, 0, -retention)); err != nil {
 		return err

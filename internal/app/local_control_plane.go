@@ -67,7 +67,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
 	}
-	workspace := strings.TrimSpace(runtime.cfg.Agent.Workspace)
+	workspace := strings.TrimSpace(runtime.config().Agent.Workspace)
 	bindings, err := gateway.NewStoreBindingResolver(gateway.StoreBindingResolverOptions{
 		Store: runtime.store,
 		Policy: func(_ gateway.Principal, origin gateway.Origin) (gateway.BindingPolicy, error) {
@@ -329,7 +329,7 @@ func (p *localCommandPlane) handleLogs(ctx context.Context, request gateway.Comm
 		}
 		limit = parsed
 	}
-	path := runtimeLogPath(p.runtime.paths.HomeDir, p.runtime.cfg.Logging.File)
+	path := runtimeLogPath(p.runtime.paths.HomeDir, p.runtime.config().Logging.File)
 	lines, err := readLogTail(path, limit)
 	if err != nil {
 		return "logs unavailable: " + err.Error(), nil
