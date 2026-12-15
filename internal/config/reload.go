@@ -83,15 +83,24 @@ func diffConfig(old, new reflect.Value, prefix string, out *[]ConfigChange) {
 		if reflect.DeepEqual(old.Interface(), new.Interface()) {
 			return
 		}
-		class := ClassRestart
+		class := defaultFieldRegistry.Class(prefix)
 		reason := "restart required"
-		if hotConfigPaths[prefix] {
-			class = ClassHot
+		if class == ClassHot {
 			reason = "safe operational setting"
-		} else if prefix == "Approvals" || len(prefix) > len("Approvals.") && prefix[:len("Approvals.")] == "Approvals." {
+		} else if class == ClassForbidden {
+			reason = "forbidden online change"
+		}
+		if !defaultFieldRegistry.Knows(prefix) {
 			class = ClassForbidden
-			reason = "approval policy cannot change online"
+			reason = "unclassified field cannot change online"
 		}
 		*out = append(*out, ConfigChange{Path: prefix, Class: class, Reason: reason})
 	}
+}
+
+func knownFieldPath(path string) bool {
+	if _, ok := defaultFieldRegistry.specs[path]; ok {
+		return true
+	}
+	return false
 }
