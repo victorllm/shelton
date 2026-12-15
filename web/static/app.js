@@ -633,7 +633,7 @@
       formatDate(session.started_at),
       el("div", {},
         el("div", { class: "cell-title", text: session.conversation_title || session.id }),
-        el("div", { class: "cell-sub", text: session.id + (session.session_key ? " · " + session.session_key : "") })),
+        el("div", { class: "cell-sub", text: session.id })),
       session.conversation_kind || "—",
       session.source || "—",
       session.model || "—",
@@ -747,7 +747,7 @@
   }
 
   function renderMessages(messages) {
-    if (!messages || messages.length === 0) return empty("No messages in this session segment.");
+    if (!messages || messages.length === 0) return empty("No messages in this session.");
     const list = el("div", { class: "stack" });
     for (const message of messages) {
       list.append(messageArticle(message));
@@ -780,7 +780,7 @@
         el("div", { class: "detail-actions" },
           el("button", {
             type: "button", class: "button small", text: "Resume",
-            onclick: () => resumeSessionFromDashboard(detail.id, detail.session_key),
+            onclick: () => resumeSessionFromDashboard(detail.id, ""),
           }),
           el("button", {
             type: "button", class: "button ghost small", text: "Fork",
@@ -826,7 +826,7 @@
         text: "This conversation is archived. Unarchive it to continue chatting." }));
     }
     parts.push(overview);
-    if (detail.session_key) {
+    if (detail.live) {
       parts.push(el("div", { class: "live", id: "live-box" },
         el("div", { class: "meta" },
           el("span", { class: "badge good", text: "live" }),
@@ -838,7 +838,7 @@
     }
     parts.push(card("Transcript", renderMessages(detail.messages)));
     target.replaceChildren(...parts);
-    if (detail.session_key) startLive(detail.session_key);
+    if (detail.live) startLive(detail.id);
   }
 
   function stopLive() {
@@ -1511,7 +1511,7 @@
         chatApprovalResolved(event);
         break;
       case "context.compressed":
-        chatNotice(event.text || "Context compacted; continuing in a new session segment.");
+        chatNotice(event.text || "Context compacted.");
         break;
       case "turn.finished":
         chatFinishTurn(event, generation);

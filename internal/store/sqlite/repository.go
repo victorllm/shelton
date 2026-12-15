@@ -342,10 +342,16 @@ func (s *Store) listSessions(ctx context.Context, limit int, includeArchived boo
 		       c.kind, c.title, c.metadata, c.archived_at IS NOT NULL,
 		       (SELECT b.session_key FROM session_bindings b
 		        WHERE b.active_session_id = s.id
-		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1)
+		        ORDER BY b.updated_at DESC, b.session_key ASC LIMIT 1),
+		       (SELECT r.id FROM sessions r
+		        WHERE r.conversation_id = s.conversation_id
+		        ORDER BY r.started_at ASC, r.rowid ASC LIMIT 1)
 		FROM sessions s
 		JOIN conversations c ON c.id = s.conversation_id
 		`+archivedWhere+`
+		  AND s.id = (SELECT l.id FROM sessions l
+		              WHERE l.conversation_id = s.conversation_id
+		              ORDER BY l.started_at DESC, l.id DESC LIMIT 1)
 		ORDER BY s.started_at DESC, s.id DESC
 		LIMIT ?`, limit)
 	if err != nil {
@@ -361,14 +367,18 @@ func (s *Store) listSessions(ctx context.Context, limit int, includeArchived boo
 			metadata sql.NullString
 			key      sql.NullString
 			archived bool
+			stableID sql.NullString
 		)
-		session, err := scanSessionWith(rows, &kind, &title, &metadata, &archived, &key)
+		session, err := scanSessionWith(rows, &kind, &title, &metadata, &archived, &key, &stableID)
 		if err != nil {
 			return nil, classifyError("store.list_sessions", err)
 		}
 		decoded, err := unmarshalStringMap(metadata)
 		if err != nil {
 			return nil, err
+		}
+		if stableID.Valid && stableID.String != "" {
+			session.ID = stableID.String
 		}
 		items = append(items, SessionListItem{
 			Session:           session,

@@ -264,8 +264,8 @@ func TestListSessionsWithBindingAndLimits(t *testing.T) {
 		t.Fatalf("ListSessions() returned %d items, want 1", len(items))
 	}
 	item := items[0]
-	if item.Session.ID != "sess-new" {
-		t.Errorf("newest session = %q, want sess-new", item.Session.ID)
+	if item.Session.ID != "sess-old" {
+		t.Errorf("stable session = %q, want root sess-old", item.Session.ID)
 	}
 	if item.ConversationTitle != "Test conversation" || item.ConversationKind != model.ConversationCLI {
 		t.Errorf("conversation join = %+v", item)

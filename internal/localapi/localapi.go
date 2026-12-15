@@ -1486,6 +1486,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.NewError(model.CodeUnavailable, "localapi.events", "streaming is not supported"))
 		return
 	}
+	// Accept a stable session id, legacy segment id or binding key. Streaming
+	// itself is keyed by the session's binding key inside the runtime.
+	if resolved, resolveErr := s.runtime.ResolveSession(r.Context(), key); resolveErr == nil &&
+		strings.TrimSpace(resolved.SessionKey) != "" {
+		key = resolved.SessionKey
+	}
 	var stream EventStream
 	var err error
 	if s.contractSession != nil {

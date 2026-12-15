@@ -514,14 +514,13 @@ func TestM8GateDemo(t *testing.T) {
 	var rows []struct {
 		ID                string `json:"id"`
 		ConversationTitle string `json:"conversation_title"`
-		SessionKey        string `json:"session_key"`
 	}
 	if err := json.Unmarshal(dashboardBody, &rows); err != nil {
 		t.Fatalf("decode dashboard sessions: %v\n%s", err, dashboardBody)
 	}
 	dashboardTitle := ""
 	for _, row := range rows {
-		if row.SessionKey == m8Key || row.ID == mainSession.ID {
+		if row.ID == mainSession.ID {
 			dashboardTitle = row.ConversationTitle
 		}
 	}

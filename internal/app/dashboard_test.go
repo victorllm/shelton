@@ -180,10 +180,23 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 	if bytes.Contains(payload, []byte("queued text must not leak")) {
 		t.Error("queue payload leaked message text")
 	}
+	if !sessions[0].Live {
+		t.Errorf("live capability = %v, want true", sessions[0].Live)
+	}
+	for _, hidden := range []string{"conversation_id", "session_key"} {
+		if bytes.Contains(payload, []byte(`"`+hidden+`"`)) {
+			t.Errorf("sessions payload exposes %s: %s", hidden, payload)
+		}
+	}
 
 	status, payload = dashboardFetch(t, server, http.MethodGet, "/local/dashboard/sessions/sess-dashboard", dashboardTestToken, "", nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET session detail status = %d body=%s", status, payload)
+	}
+	for _, hidden := range []string{"conversation_id", "session_key"} {
+		if bytes.Contains(payload, []byte(`"`+hidden+`"`)) {
+			t.Errorf("session detail exposes %s: %s", hidden, payload)
+		}
 	}
 	detail := decodeDashboard[dashboard.SessionDetail](t, payload)
 	if len(detail.Messages) != 2 {

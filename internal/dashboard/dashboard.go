@@ -69,11 +69,15 @@ type QueueInfo struct {
 }
 
 type SessionInfo struct {
-	ID                string      `json:"id"`
-	ConversationID    string      `json:"conversation_id"`
+	// ID is the stable public session id.
+	ID string `json:"id"`
+	// ConversationID and SessionKey are internal binding details and are
+	// never serialized. Live reports whether a keyed session can stream live.
+	ConversationID    string      `json:"-"`
 	ConversationKind  string      `json:"conversation_kind"`
 	ConversationTitle string      `json:"conversation_title,omitempty"`
-	SessionKey        string      `json:"session_key,omitempty"`
+	SessionKey        string      `json:"-"`
+	Live              bool        `json:"live,omitempty"`
 	Archived          bool        `json:"archived,omitempty"`
 	Source            string      `json:"source"`
 	Model             string      `json:"model,omitempty"`

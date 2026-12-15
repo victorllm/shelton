@@ -56,6 +56,7 @@ func (r *Runtime) dashboardSessions(ctx context.Context, limit int, includeArchi
 			ConversationKind:  string(item.ConversationKind),
 			ConversationTitle: dashboardText(item.ConversationTitle, dashboardTextRunes),
 			SessionKey:        item.SessionKey,
+			Live:              item.SessionKey != "",
 			Source:            string(item.Session.Source),
 			Model:             item.Session.Model,
 			Status:            string(item.Session.Status),
@@ -87,7 +88,15 @@ func (r *Runtime) dashboardQueue(ctx context.Context, key string) dashboard.Queu
 
 // DashboardSession implements dashboard.Data.
 func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit int) (dashboard.SessionDetail, error) {
-	stored, err := r.store.GetSession(ctx, sessionID)
+	shown, err := r.store.ShowSession(ctx, sessionID)
+	if err != nil {
+		return dashboard.SessionDetail{}, err
+	}
+	activeID := shown.ActiveSessionID
+	if activeID == "" {
+		activeID = shown.Session.ID
+	}
+	stored, err := r.store.GetSession(ctx, activeID)
 	if err != nil {
 		return dashboard.SessionDetail{}, err
 	}
@@ -137,12 +146,13 @@ func (r *Runtime) DashboardSession(ctx context.Context, sessionID string, limit 
 	}
 	return dashboard.SessionDetail{
 		SessionInfo: dashboard.SessionInfo{
-			ID:                stored.ID,
+			ID:                shown.Session.ID,
 			Archived:          archived,
 			ConversationID:    stored.ConversationID,
 			ConversationKind:  kind,
 			ConversationTitle: dashboardText(title, dashboardTextRunes),
 			SessionKey:        key,
+			Live:              key != "",
 			Source:            string(stored.Source),
 			Model:             stored.Model,
 			Status:            string(stored.Status),
