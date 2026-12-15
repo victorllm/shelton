@@ -31,6 +31,20 @@
 - [x] v1.26-10 兼容测试、文档与 gate
 - [ ] v1.26-11 schema 简化（deferred；非 v1.26.0 范围）
 
+
+## v1.27 清理与公开契约收口
+
+计划与任务清单：`docs/v1.27-plan.md`。
+
+- [x] v1.27-00 Local API 强制 contract，删除 handler 旧分支
+- [x] v1.27-01 public session DTO 与内部 session state 分离
+- [x] v1.27-02 移除 contract 旧 segment/binding 字段
+- [x] v1.27-03 SSE /new/resume 事件稳定 ID
+- [x] v1.27-04 文档版本治理
+- [x] v1.27-05 文档公开字段可见性口径统一
+- [x] v1.27-06 公开 JSON 字段白名单测试
+- [x] v1.27-07 最终验证与回归收口
+
 ## 门禁
 
 - 每个提交：`make check`
