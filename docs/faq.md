@@ -79,8 +79,8 @@ chat`。最短路径是 release 安装 + `.env` 中设置 `OPENAI_API_KEY`。
 ### 会话太长会怎样？
 
 Runner 在每次模型调用前估算 token；超过阈值会压缩为结构化摘要，并创建新的
-session segment。旧消息保留在 SQLite/FTS 中，不删除。`--resume` 会自动跟随
-active 子段。
+内部 session segment。旧消息保留在 SQLite/FTS 中，不删除。公开 session id
+保持不变；`--resume` 会自动跟随内部 active 子段。
 
 ### 能恢复删除的会话吗？
 
@@ -99,26 +99,30 @@ Shelton 自身不会自动 commit/push。模型可能通过 `terminal` 执行 `g
 
 ### 支持语音/图片吗？
 
-Telegram 入站支持 photo/document/audio/video，但附件只会下载到 workspace 的
-`.shelton/gateway-inbox`，并以不可信文本注释（文件名、大小、路径）交给模型；
-不会作为原生图片/音频内容块传给模型，`read_file` 也拒绝二进制文件。因此当前
-没有视觉/语音理解能力。出站不支持语音发送和消息编辑。Webhook 只接受文本 JSON，
-不接收附件。
+支持图片（PNG/JPEG/GIF）、UTF-8 文本和可选中文本层 PDF 附件，覆盖 CLI/Web/
+Telegram/ACP；附件先落本机 profile 附件库再按不可信内容进入请求，支持视觉的
+模型会收到图片内容块，其他模型按能力降级。不支持 OCR、音频/视频、SVG/HTML、
+远程 URL 附件或图片生成/编辑。Telegram 入站媒体与 Webhook 文本限制详见
+[attachments.md](./attachments.md) 与对应 gateway 文档。
 
 ### 有 Web UI 吗？
 
-有只读 Dashboard（会话、记忆、技能、cron、配置、日志、用量、健康），数据 API
-需要本地 bearer token。唯一写操作是 cron pause/resume/run。它不是多用户控制台。
+有 Dashboard（会话、记忆、技能、cron、配置、日志、用量、健康）和 Chat 面板，
+数据 API 需要本地 bearer token。Dashboard 支持 cron pause/resume/run 以及会话
+Resume/Fork/Archive/Unarchive 确认操作；Chat 通过 Local API 对话。它不是多用户
+控制台。
 
 ### 支持 MCP 吗？
 
-支持 stdio MCP server 的 tools 能力。不支持远程 MCP、resources/prompts、
-热刷新工具列表。MCP server 是任意可执行程序，只运行可信 server。
+支持 stdio 与 Streamable HTTP MCP server 的 tools 能力；v1.18+ 支持 MCP 工具
+快照，v1.20+ 支持 `/local/mcp/reload` 不重启刷新工具列表。不支持旧 HTTP+SSE、
+resources/prompts、采样或 OAuth；MCP server 是任意可执行程序，只运行可信 server。
 
 ### 支持 ACP 吗？
 
-当前版本没有 ACP 入口。架构讨论见 [Agent.md](../Agent.md) 和
-[design.md](../design.md)；不要按已实现功能使用。
+支持。`shelton acp` 提供 ACP v1 stdio 编辑器桥，自 v1.2.2 起支持
+`session/load` 与 per-session workspace，并提供 resume/fork/archive/unarchive、
+model 和 MCP reload 扩展。详见 [acp.md](./acp.md)。
 
 ## 数据与成本
 

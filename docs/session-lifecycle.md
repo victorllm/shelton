@@ -37,7 +37,7 @@ kind/title/workspace、按 conversation 汇总的 usage 与相关子 Agent job �
   安全扫描时回退到首条用户消息首行的确定性标题。
 - cron 与 subagent 会话不生成标题；已有标题（metadata 或旧列）永不覆盖。
 - 每个 conversation 同时最多一个生成任务；模型输出清洗为单行、最多 40 rune。
-- 标题写入 `conversations.metadata["title"]`（零迁移，schema 仍为 v5），
+- 标题写入 `conversations.metadata["title"]`（零迁移；当前 schema v8），
   `list`/`show` 与 Dashboard 优先展示它；没有 metadata 标题时回退到旧
   `conversations.title` 列。v1.3 二进制忽略该 metadata。
 - 辅助调用产生的 usage 记入该会话，与实际服务的 provider/model 定价一致；

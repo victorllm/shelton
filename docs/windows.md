@@ -1,9 +1,8 @@
 # Windows 支持与限制
 
-> 适用版本：M4-01（2026-12-02）；M6-05（2026-12-03）修复配置样例的 Windows
-> 路径插值并恢复 CI 原生冒烟。Windows 构建为“尽力支持”（best effort）；
-> 完整功能的推荐运行方式是 WSL2。跨平台构建与发布流程见
-> [`release.md`](./release.md)。
+> 状态：当前平台文档（Windows 支持自 M4/M6 起；当前版本 v1.27.0，schema v8）。
+> Windows 构建为“尽力支持”（best effort）；完整功能的推荐运行方式是 WSL2。
+> 跨平台构建与发布流程见 [`release.md`](./release.md)。
 
 ## 1. 支持范围
 

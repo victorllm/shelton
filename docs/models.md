@@ -1,8 +1,8 @@
 # 模型目录、超时、重试与上下文可见性
 
-> 适用版本：v1.6（M10）。零迁移，schema 仍为 v5。本文描述默认行为；配置
-> 键的完整列表见 [configuration.md](./configuration.md)，provider 适配器见
-> [providers.md](./providers.md)。
+> 状态：当前功能文档（自 v1.6/M10 引入；当前版本 v1.27.0，schema v8）。本文
+> 描述默认行为；配置键的完整列表见 [configuration.md](./configuration.md)，
+> provider 适配器见 [providers.md](./providers.md)。
 
 ## 1. 模型目录与 `model.metadata`
 

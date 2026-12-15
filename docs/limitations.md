@@ -1,11 +1,9 @@
 # 已知限制
 
-> 本页对应当前版本 v1.26.0（2026-12-15，schema v8，零迁移）；
+> 本页对应当前版本 v1.27.0（2026-12-15，schema v8，零迁移）。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为，不要按设计文档中的未来
 > 能力使用。版本历史见 [CHANGELOG.md](../CHANGELOG.md) 与
 > [docs/archive](./archive/README.md)。
-> 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
-> 能力使用。
 
 ## 1. 范围与平台
 
@@ -105,13 +103,14 @@
 
 ### 2.2 Web chat shell
 
-- 纯文本渲染；不渲染 Markdown，不支持图片/附件上传或富文本。
+- 支持文本与附件上传、安全 Markdown 子集渲染；不支持富文本编辑器、原始 HTML、
+  图片/外部嵌入渲染。
 - 历史固定最多 100 条；同一页面只跟随一个 session key，没有多会话标签。
-- 审批只提供 once/session/deny；不提供两步 `always`/`confirm`。
-- 仍属 v1.0 本地同步边界：不写 `gateway_inbox`/`gateway_outbox`，不参与外部
-  渠道的持久重试；见 design.md §26.18.9。
+- 审批提供 once/session/deny/always/confirm；不提供多用户权限。
+- 通过 Local API 工作，不直接写 `gateway_inbox`/`gateway_outbox`（v1.8+ 队列
+  由 runtime 处理）；外部渠道能力仍以对应 gateway 文档为准。
 - SSE 帧只作实时提示；断线重连或 turn 结束后重拉历史，中间帧不逐条补齐。
-- 需要回环 TCP（浏览器无法使用 Unix socket）；没有浏览器视觉回归测试。
+- 需要回环 TCP（浏览器无法使用 Unix socket）；浏览器交互由 smoke 测试覆盖。
 
 ## 3. Provider
 
@@ -331,7 +330,8 @@
   版本只记日志。
 - HTTP 不支持 OAuth；认证只能通过配置 header。`tools/call` 不自动重试会话
   失效。
-- 新增/删除工具需重启。
+- `mcp reload` / `/local/mcp/reload` 可刷新工具快照；MCP server 配置变更仍建议
+  重启或显式 reload。
 - 环境隔离只传安全基线 + 显式 `env` + `PWD`，不是沙箱。
 - MCP server 是任意可执行程序，必须保证来源可信。
 - 非法/超长名称、未闭合 schema、命中注入扫描的工具被跳过。
@@ -433,10 +433,9 @@
   恢复这些键。上下文估算不是精确 tokenizer，`session show` 的百分比只用于
   趋势判断。
 - v1.12 引入迁移 0007，schema 升至 v7；v1.11.3 及更早二进制不能直接读取
-  v1.12 数据库（回滚需 v1.11.3 备份）。Dashboard 尚未提供 archived filter/
-  Unarchive 按钮，需用 `shelton session list --include-archived` 与
-  `session unarchive`。ACP/Paseo 仍只支持 `acp:local:<hex>`，不能直接加载
-  任意 Shelton session key；Fork 复制 transcript，不复制 usage/审批/队列。
+  v1.12 数据库（回滚需 v1.11.3 备份）。后续版本已补 Dashboard archived filter/
+  Unarchive 操作、ACP `sl_/sid_` 与生命周期扩展；Fork 复制 transcript，不复制
+  usage/审批/队列。
 - v1.8 首次引入迁移 0006，schema 升至 v6；v1.7 二进制不能直接读取 v1.8
   数据库（回滚需 v1.7 备份）。durable queue 的 `queued` 可恢复，`dispatched`
   不重放；重启时未决审批标记 interrupted，不自动批准。standalone chat、

@@ -1,7 +1,8 @@
 # Web chat shell
 
-> 适用版本：v1.2 开发版（M6-03）。浏览器聊天面板位于既有 Dashboard 静态外壳
-> 内，只通过 Local API 与运行中的 `shelton serve` 通信。
+> 状态：当前功能文档（自 v1.2/M6-03 引入；当前版本 v1.27.0）。浏览器聊天面板
+> 位于既有 Dashboard 静态外壳内，只通过 Local API 与运行中的 `shelton serve`
+> 通信。
 
 ## 1. 它是什么
 

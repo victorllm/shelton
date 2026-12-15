@@ -1,7 +1,11 @@
 # 测试与验收
 
-> 所有自动化测试只使用临时 home、临时 workspace、本地 fake provider 和
-> `httptest`，不访问真实模型、真实 Telegram、真实 SSH 或用户目录。
+> 当前版本：v1.27.0（schema v8，零迁移）。所有自动化测试只使用临时 home、
+> 临时 workspace、本地 fake provider 和 `httptest`，不访问真实模型、真实
+> Telegram、真实 SSH 或用户目录。
+>
+> 3.11 起的历史 milestone 小节保留当时发布时的 schema/gate 记录；当前基线以
+> 本页开头的 schema v8 和 `PLAN.md` 为准。
 
 ## 1. 质量门禁
 
@@ -282,7 +286,7 @@ SSE 跟随（`/local/gateway/events/stream`）单独覆盖：首帧回放与 `re
 时处理函数返回、控制面关闭 404、真实 store 上回放/跟随/裁剪 reset 与投影
 脱敏。
 
-### 3.11 M6 集成门禁与零迁移
+### 3.11 历史 milestone：M6 集成门禁与零迁移（当时 schema v5）
 
 ```bash
 make gate
