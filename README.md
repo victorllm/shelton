@@ -477,6 +477,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.20.md](./docs/release-notes-v1.20.md) | v1.20.0 配置热更新并发安全与真实 Apply |
 | [docs/release-notes-v1.21.md](./docs/release-notes-v1.21.md) | v1.21.0 文档与旧 gate 归档 |
 | [docs/release-notes-v1.22.md](./docs/release-notes-v1.22.md) | v1.22.0 诊断、指标与 gate 收口 |
+| [docs/release-notes-v1.23.md](./docs/release-notes-v1.23.md) | v1.23.0 snapshot/config 版本进入审计 |
 | [docs/v1.12.0-release-checklist.md](./docs/archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |

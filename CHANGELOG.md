@@ -17,6 +17,17 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.23.0] - 2026-12-15
+
+v1.23.0 snapshot/config 版本进入审计。
+
+### Added
+
+- ToolAuditRecord / AuditEvent / JSONL 审计版本字段；
+- Runner turn 版本上下文；
+- migration 0008 tool_audit 版本列；
+- audit query 返回版本字段。
+
 ## [1.22.0] - 2026-12-15
 
 v1.22.0 诊断、指标与 gate 收口。
