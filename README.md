@@ -341,119 +341,57 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 
 ## 文档
 
-### 入门与参考
+完整分类索引见 [docs/README.md](./docs/README.md)；历史发布说明、计划与报告见
+[docs/archive/README.md](./docs/archive/README.md)。
+
+### 快速开始与使用
 
 | 文档 | 内容 |
 |---|---|
-| [docs/getting-started.md](./docs/getting-started.md) | 安装、provider、首次对话、serve/attach、验收清单 |
-| [docs/configuration.md](./docs/configuration.md) | 全部配置节、默认值、环境变量、常见错误 |
-| [docs/providers.md](./docs/providers.md) | 模型解析、端点、密钥池、fallback、定价 |
-| [docs/models.md](./docs/models.md) | 模型目录/元数据、超时/重试、doctor 诊断、上下文估算与后台压缩 |
-| [docs/attachments.md](./docs/attachments.md) | 图片/文本附件、CLI/Telegram/Web/ACP 入口、限额、存储与回滚 |
-| [docs/durable-automation.md](./docs/durable-automation.md) | durable queue、重启恢复、at-most-once 与 schema v6 |
-| [docs/security-governance.md](./docs/security-governance.md) | 审批策略、审计查询、age 加密备份与安全诊断 |
-| [docs/tools.md](./docs/tools.md) | 工具参数、工具集/预设、审批、执行环境、MCP |
-| [docs/web.md](./docs/web.md) | Web 工具、NetGuard SSRF 底线、搜索 provider、审计与限制 |
-| [docs/memory.md](./docs/memory.md) | 记忆格式、工具、冻结、容量、Curator |
-| [docs/skills.md](./docs/skills.md) | 技能格式、发现、调用、Hub、bundles |
-| [docs/automation.md](./docs/automation.md) | cron 与子 Agent |
-| [docs/gateways.md](./docs/gateways.md) | Telegram/Webhook 配置、授权、签名 |
-| [docs/acp.md](./docs/acp.md) | ACP v1 编辑器桥、workspace、审批与限制 |
-| [docs/security.md](./docs/security.md) | 威胁模型、审批、路径、密钥、gateway、备份 |
-| [docs/troubleshooting.md](./docs/troubleshooting.md) | 锁、DB、provider、gateway、权限、环境 |
+| [docs/getting-started.md](./docs/getting-started.md) | 安装、配置 provider、首次对话、serve/attach |
+| [docs/configuration.md](./docs/configuration.md) | `config.yaml` / `.env` / profile 完整配置 |
+| [docs/providers.md](./docs/providers.md) | Provider 适配器、fallback、key pool |
+| [docs/models.md](./docs/models.md) | 模型目录、元数据、超时重试、上下文估算 |
+| [docs/deploy.md](./docs/deploy.md) | systemd/launchd/Compose、升级、备份恢复 |
+| [docs/update.md](./docs/update.md) | 检查更新、回滚与 Paseo 重载 |
+| [docs/troubleshooting.md](./docs/troubleshooting.md) | 锁、数据库、provider、gateway、权限 |
 | [docs/faq.md](./docs/faq.md) | 常见问题与设计取舍 |
-| [docs/migration.md](./docs/migration.md) | 从 Hermes/Claude Code 迁移 |
-| [docs/limitations.md](./docs/limitations.md) | 已知限制与发布前门禁 |
+| [docs/migration.md](./docs/migration.md) | 从 Hermes / Claude Code 迁移 |
+| [docs/limitations.md](./docs/limitations.md) | 当前版本限制与发布门禁 |
 
-### 运维与深入
+### 接口、架构与子系统
 
 | 文档 | 内容 |
 |---|---|
-| [docs/deploy.md](./docs/deploy.md) | install.sh、systemd/launchd/Compose、升级、备份恢复 |
-| [docs/release.md](./docs/release.md) | 五平台归档、签名、Docker、CI |
-| [docs/windows.md](./docs/windows.md) | Windows 限制与 WSL2 |
-| [docs/m2-serve-attach.md](./docs/m2-serve-attach.md) | serve/attach、本地 API、崩溃恢复 |
-| [docs/m3-dashboard.md](./docs/m3-dashboard.md) | Dashboard 页面、token、CSRF |
-| [docs/web-chat.md](./docs/web-chat.md) | Dashboard Chat 面板、session key、控制面/降级、审批、浏览器验收 |
-| [docs/m2-observability.md](./docs/m2-observability.md) | usage、定价、审计、doctor、healthz、`/local/metrics` |
-| [docs/m3-checkpoint.md](./docs/m3-checkpoint.md) | 快照、回滚、配额、排除 |
-| [docs/m3-curator.md](./docs/m3-curator.md) | 记忆/技能建议与回滚 |
-| [docs/m2-session-search.md](./docs/m2-session-search.md) | 检索语法、过滤、游标 |
-| [docs/m2-mcp.md](./docs/m2-mcp.md) | MCP 配置（stdio/Streamable HTTP）、env/header、审批、限制 |
-| [docs/m3-docker-backend.md](./docs/m3-docker-backend.md) | Docker 加固与限制 |
-| [docs/m3-ssh-backend.md](./docs/m3-ssh-backend.md) | SSH 配置与错误分类 |
-| [docs/m3-anthropic-adapter.md](./docs/m3-anthropic-adapter.md) | Anthropic 重放、缓存断点 |
-| [docs/m3-responses-fallback.md](./docs/m3-responses-fallback.md) | Responses、fallback、key pool |
-| [docs/m3-skills-hub.md](./docs/m3-skills-hub.md) | Hub 导入、lock、审计 |
-| [docs/m2-telegram-gateway.md](./docs/m2-telegram-gateway.md) | Telegram 验收 |
-| [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md) | Webhook 签名与状态码 |
-| [docs/m3-gate-report.md](./docs/archive/reports/m3-gate-report.md) | M3 门禁方法与结果 |
-| [docs/m4-perf-report.md](./docs/archive/reports/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
-| [docs/release-notes-v1.0.0.md](./docs/archive/release-notes/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
-| [docs/release-notes-v1.1.0.md](./docs/archive/release-notes/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
-| [docs/release-notes-v1.9.md](./docs/archive/release-notes/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
-| [docs/release-notes-v1.10.md](./docs/archive/release-notes/release-notes-v1.10.md) | v1.10 可观测性与自动化收尾发布说明 |
-| [docs/release-notes-v1.11.md](./docs/archive/release-notes/release-notes-v1.11.md) | v1.11.0 CLI 与 Paseo 交互增强发布说明 |
-| [docs/release-notes-v1.11.1.md](./docs/archive/release-notes/release-notes-v1.11.1.md) | v1.11.1 ACP 命令发现修复说明 |
-| [docs/release-notes-v1.8.md](./docs/archive/release-notes/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
-| [docs/release-notes-v1.7.md](./docs/archive/release-notes/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
-| [docs/release-notes-v1.6.md](./docs/archive/release-notes/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
-| [docs/release-notes-v1.5.md](./docs/archive/release-notes/release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
-| [docs/release-notes-v1.4.md](./docs/archive/release-notes/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
-| [docs/release-notes-v1.3.md](./docs/archive/release-notes/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
-| [docs/release-notes-v1.2.2.md](./docs/archive/release-notes/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
-| [docs/release-notes-v1.2.1.md](./docs/archive/release-notes/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
-| [docs/release-notes-v1.2.0.md](./docs/archive/release-notes/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
-| [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
-| [docs/v1.1-release-checklist.md](./docs/archive/reports/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
-| [docs/v1.2-release-checklist.md](./docs/archive/reports/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
-| [docs/v1.2.2-release-checklist.md](./docs/archive/reports/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
-| [docs/v1.5-release-checklist.md](./docs/archive/reports/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.9-release-checklist.md](./docs/archive/reports/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
-| [docs/v1.10-release-checklist.md](./docs/archive/reports/v1.10-release-checklist.md) | v1.10 门禁与发布结果 |
-| [docs/v1.11-release-checklist.md](./docs/archive/reports/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
-| [docs/v1.11.1-release-checklist.md](./docs/archive/reports/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
-| [docs/v1.11.2-release-checklist.md](./docs/archive/reports/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
-| [docs/v1.11.3-release-checklist.md](./docs/archive/reports/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
-| [docs/release-notes-v1.12.md](./docs/archive/release-notes/release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
-| [docs/release-notes-v1.12.1.md](./docs/archive/release-notes/release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
-| [docs/release-notes-v1.12.2.md](./docs/archive/release-notes/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
-| [docs/release-notes-v1.13.md](./docs/archive/release-notes/release-notes-v1.13.md) | v1.13.0 跨入口 ACP 生命周期与凭据韧性 |
-| [docs/release-notes-v1.14.md](./docs/archive/release-notes/release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
-| [docs/release-notes-v1.15.md](./docs/archive/release-notes/release-notes-v1.15.md) | v1.15.0 Model 管理体验统一 |
-| [docs/release-notes-v1.16.md](./docs/archive/release-notes/release-notes-v1.16.md) | v1.16.0 内部契约统一（不删旧） |
-| [docs/release-notes-v1.17.md](./docs/archive/release-notes/release-notes-v1.17.md) | v1.17.0 删除 legacy gateway 与重复命令路径 |
-| [docs/release-notes-v1.18.md](./docs/release-notes-v1.18.md) | v1.18.0 工具快照与技能兼容边界 |
-| [docs/release-notes-v1.19.md](./docs/release-notes-v1.19.md) | v1.19.0 配置、运维与文档收口 |
-| [docs/release-notes-v1.20.md](./docs/release-notes-v1.20.md) | v1.20.0 配置热更新并发安全与真实 Apply |
-| [docs/release-notes-v1.21.md](./docs/release-notes-v1.21.md) | v1.21.0 文档与旧 gate 归档 |
-| [docs/release-notes-v1.22.md](./docs/release-notes-v1.22.md) | v1.22.0 诊断、指标与 gate 收口 |
-| [docs/release-notes-v1.23.md](./docs/release-notes-v1.23.md) | v1.23.0 snapshot/config 版本进入审计 |
-| [docs/release-notes-v1.25.md](./docs/release-notes-v1.25.md) | v1.25.0 兼容逻辑边界收口 |
-| [docs/release-notes-v1.26.md](./docs/release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |
-| [docs/release-notes-v1.27.md](./docs/release-notes-v1.27.md) | v1.27.0 公开契约与 SSE 会话身份收口 |
-| [docs/v1.12.0-release-checklist.md](./docs/archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
-| [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
-| [docs/release-notes-v1.11.2.md](./docs/archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
-| [docs/release-notes-v1.11.3.md](./docs/archive/release-notes/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明 |
-| [docs/v1.8-release-checklist.md](./docs/archive/reports/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
-| [docs/v1.7-release-checklist.md](./docs/archive/reports/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
-| [docs/v1.6-release-checklist.md](./docs/archive/reports/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
-| [docs/v1.4-release-checklist.md](./docs/archive/reports/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.3-release-checklist.md](./docs/archive/reports/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
-| [docs/m6-gate-report.md](./docs/archive/reports/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
+| [docs/architecture-contracts.md](./docs/architecture-contracts.md) | 架构边界、public/admin/internal 字段可见性 |
+| [docs/m2-serve-attach.md](./docs/m2-serve-attach.md) | 常驻运行时、Local API、attach、崩溃恢复 |
+| [docs/session-lifecycle.md](./docs/session-lifecycle.md) | 稳定会话 ID、list/show/delete、resume/fork/archive |
+| [docs/acp.md](./docs/acp.md) | ACP v1 编辑器桥与生命周期扩展 |
+| [docs/web-chat.md](./docs/web-chat.md) | Web chat 面板与控制面 |
+| [docs/m3-dashboard.md](./docs/m3-dashboard.md) | Dashboard 页面、API、认证与操作边界 |
+| [docs/m2-observability.md](./docs/m2-observability.md) | usage、审计、healthz、metrics、doctor |
+| [docs/m2-session-search.md](./docs/m2-session-search.md) | 会话检索与游标 |
+| [docs/gateways.md](./docs/gateways.md) | Telegram/Webhook 控制面、配对与投递 |
+| [docs/tools.md](./docs/tools.md) | 工具、审批、执行后端、artifacts |
+| [docs/attachments.md](./docs/attachments.md) | 图片/文本/PDF 附件 |
+| [docs/m2-mcp.md](./docs/m2-mcp.md) | MCP stdio / Streamable HTTP、隔离与审批 |
+| [docs/security.md](./docs/security.md) | 威胁模型、审批、路径、密钥与备份 |
+
+### 开发、发布与归档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/development.md](./docs/development.md) | 开发环境、依赖规则、扩展点 |
+| [docs/testing.md](./docs/testing.md) | 测试矩阵、demo、soak 与门禁 |
+| [docs/release.md](./docs/release.md) | 发布构建、归档、签名、Docker 与 CI |
+| [docs/deprecations.md](./docs/deprecations.md) | 兼容/弃用路径与可见性范围 |
+| [docs/doc-governance.md](./docs/doc-governance.md) | 文档治理基线、事实来源与检查规则 |
+| [CHANGELOG.md](./CHANGELOG.md) | 版本变更时间线 |
+| [PLAN.md](./PLAN.md) | 当前任务与基线 |
+| [docs/release-notes-v1.27.md](./docs/release-notes-v1.27.md) | 最新版本发布说明 |
+| [docs/README.md](./docs/README.md) | 完整文档索引 |
+| [docs/archive/README.md](./docs/archive/README.md) | 历史版本、计划、报告与设计归档 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
-| [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
-
-### 开发
-
-| 文档 | 内容 |
-|---|---|
-| [docs/development.md](./docs/development.md) | 环境、包结构、依赖规则、加工具/provider、迁移 |
-| [docs/testing.md](./docs/testing.md) | 测试矩阵、demo、soak、发布前门禁 |
-| [design.md](./design.md) | 架构、数据模型、安全模型、取舍（唯一事实来源） |
-| [PLAN.md](./PLAN.md) | 任务状态与验收标准 |
-| [docs/README.md](./docs/README.md) | 按读者/主题整理的文档索引 |
 
 ## 安全默认值
 
