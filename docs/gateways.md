@@ -58,7 +58,7 @@ v1.0 的请求/响应协议与低延迟，同时统一了身份、命令、审�
 **升级与回滚**：v1.0 → v1.1 只新增 0005 五表，不修改既有表；升级前用
 `shelton backup` 备份。把开关设回 `false` 并重启即可恢复 v1.0 路径，已持久化
 的 inbox/outbox 行保留；重新开启后继续处理。回滚不降级数据库 schema。演练
-步骤与验收见 [v1.1-release-checklist.md](./v1.1-release-checklist.md)。
+步骤与验收见 [v1.1-release-checklist.md](./archive/reports/v1.1-release-checklist.md)。
 
 **未实现**：ACP、Web 入口和新的消息平台不在 v1.1 范围内；Dashboard 仍只通过
 Local API 读取，不直接打开 SQLite。

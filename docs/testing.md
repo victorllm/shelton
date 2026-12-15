@@ -36,11 +36,11 @@ make mvp-demo
 
 # M3 集成门禁：fake docker CLI、fallback、缓存成本、Dashboard、技能导入、
 # checkpoint、压缩估算
-make m3-gate
+make gate
 
 # M4 性能与故障演练：冷启动、RSS、100 会话、并行工具、provider/gateway/
 # 数据库故障、SQLITE_FULL、kill -9、benchmark、60s soak（约 90 秒）
-make m4-gate
+make gate
 
 # 当前平台版本注入 + 最小对话
 make release-smoke
@@ -55,8 +55,8 @@ UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke
 make soak
 ```
 
-这些 demo 不需要真实 API key。`make m3-gate` 在无 Docker daemon 时使用 fake
-docker CLI；真实容器集成测试会 skip。`make m4-gate` 的结果与方法记录在
+这些 demo 不需要真实 API key。`make gate` 在无 Docker daemon 时使用 fake
+docker CLI；真实容器集成测试会 skip。`make gate` 的结果与方法记录在
 [m4-perf-report.md](./archive/reports/m4-perf-report.md)；真实二进制测试通过
 `SHELTON_M4_GATE=1` opt-in（`make check` 保持快速），Windows 上 skip。
 
@@ -84,30 +84,30 @@ go test ./cmd/shelton -run TestM3 -count=1 -v
 SHELTON_M4_GATE=1 go test ./cmd/shelton -run '^TestM4' -count=1 -v
 
 # M6/v1.2 集成门禁：真实 serve + fake provider（ACP/Web/游标/LRU/零迁移）
-make m6-gate
+make gate
 
 # M7/v1.3 集成门禁：预算/指标/会话删除/零迁移 + v1.2.2 互开
-make m7-gate
+make gate
 
 # M8/v1.4 集成门禁：在线检索/命令面/在线删除/SSE/标题 + v1.3 互开
-make m8-gate
+make gate
 
 # M9/v1.5 集成门禁：Web 搜索/SSRF/MCP HTTP/审计 + v1.4 互开
-make m9-gate
+make gate
 
 # M10/v1.6 集成门禁：模型元数据/超时重试/doctor + v1.5 互开
-make m10-gate
+make gate
 
 # M11/v1.7 集成门禁：附件/视觉能力/CLI + v1.6 互开
-make m11-gate
+make gate
 
 # M12/v1.8 集成门禁：durable queue/迁移 0006/schema 6
-make m12-gate
+make gate
 
 # M13/v1.9 集成门禁：审批策略/审计/age 加密备份
-make m13-gate
-make m14-gate
-make m15-gate
+make gate
+make gate
+make gate
 
 # ACP 编辑器桥：真实 serve + 真实 acp 子进程 + fake provider
 go test ./cmd/shelton -run TestACPStdioBridgeEndToEnd -count=1 -v
@@ -285,7 +285,7 @@ SSE 跟随（`/local/gateway/events/stream`）单独覆盖：首帧回放与 `re
 ### 3.11 M6 集成门禁与零迁移
 
 ```bash
-make m6-gate
+make gate
 # 只跑 demo：
 go test ./cmd/shelton -run '^TestM6GateDemo$' -count=1 -v -timeout 20m
 ```
@@ -303,7 +303,7 @@ schema v5 零迁移。`scripts/m6-gate.sh` 在有 `v1.1.0` tag 时构建 v1.1 �
 ### 3.12 M7 集成门禁与零迁移
 
 ```bash
-make m7-gate
+make gate
 # 只跑 demo：
 go test ./cmd/shelton -run '^TestM7GateDemo$' -count=1 -v -timeout 20m
 ```
@@ -322,7 +322,7 @@ go test ./cmd/shelton -run '^TestM7GateDemo$' -count=1 -v -timeout 20m
 `scripts/m7-gate.sh` 在有 `v1.2.2` tag 时构建该版本二进制并运行
 `TestM7VersionInterop`：v1.2.2 对 v1.3 profile 执行 `doctor`（schema 5）、
 `session search` 与 `backup`，当前二进制再 `restore` 并复核消息可见；无 tag
-时明确 SKIPPED。详见 [v1.3-release-checklist.md](./v1.3-release-checklist.md)。
+时明确 SKIPPED。详见 [v1.3-release-checklist.md](./archive/reports/v1.3-release-checklist.md)。
 
 ### 3.13 自动会话标题与零迁移
 
@@ -343,7 +343,7 @@ schema（仍 v5），旧 `conversations.title` 列不被覆盖，且
 ### 3.14 M8 集成门禁与零迁移
 
 ```bash
-make m8-gate
+make gate
 # 只跑 demo：
 go test ./cmd/shelton -run '^TestM8GateDemo$' -count=1 -v -timeout 20m
 ```
@@ -367,12 +367,12 @@ Gateway 事件 SSE 验证匿名 401、回放、REST 游标续接、实时跟随�
 `TestM8VersionInterop`：v1.3 对 v1.4 profile 执行 `doctor`（schema 5）、
 `session search`、`session list` 与 `backup`，当前二进制再 `restore` 并
 复核消息可见；无 tag 时明确 SKIPPED。详见
-[v1.4-release-checklist.md](./v1.4-release-checklist.md)。
+[v1.4-release-checklist.md](./archive/reports/v1.4-release-checklist.md)。
 
 ### 3.15 M9 集成门禁与零迁移
 
 ```bash
-make m9-gate
+make gate
 # 只跑 demo：
 go test ./cmd/shelton -run '^TestM9GateDemo$' -count=1 -v -timeout 10m
 ```
@@ -385,7 +385,7 @@ go test ./cmd/shelton -run '^TestM9GateDemo$' -count=1 -v -timeout 10m
 标题或 MCP header 密钥，`doctor` 报告 schema 5。`TestM9VersionInterop` 用
 `v1.4.0` 二进制在删除 `web`/MCP transport 键的配置下执行 `doctor`、
 `session search` 与 `backup`，再由 v1.5 `restore`。无 `v1.4.0` tag 时
-`make m9-gate` 明确 SKIPPED；真实公网抓取不在自动化范围内。
+`make gate` 明确 SKIPPED；真实公网抓取不在自动化范围内。
 
 ## 4. 真实依赖验收
 
@@ -393,21 +393,21 @@ go test ./cmd/shelton -run '^TestM9GateDemo$' -count=1 -v -timeout 10m
 
 | 测试 | 启用方式 |
 |---|---|
-| Docker 容器 | 需要 `docker` CLI + daemon + 镜像；`make m3-gate` 会自动跑 |
+| Docker 容器 | 需要 `docker` CLI + daemon + 镜像；`make gate` 会自动跑 |
 | SSH | `SHELTON_SSH_TEST_*`（host/port/user/key/known_hosts/workspace） |
 | Telegram | 需要真实 bot token，手工按 [m2-telegram-gateway.md](./m2-telegram-gateway.md) 验收 |
 | 真实模型 | 自备 provider key，手动 `chat`/`doctor --connectivity` |
-| M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make m4-gate`；Windows skip |
-| M6/v1.2 集成门禁 | `make m6-gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
-| M7/v1.3 集成门禁 | `make m7-gate`；v1.2.2 互开子项需要本地 `v1.2.2` tag，否则 SKIPPED |
-| M8/v1.4 集成门禁 | `make m8-gate`；v1.3 互开子项需要本地 `v1.3.0` tag，否则 SKIPPED |
-| M9/v1.5 集成门禁 | `make m9-gate`；v1.4 互开子项需要本地 `v1.4.0` tag，否则 SKIPPED；真实公网抓取仍需手工 |
-| M10/v1.6 集成门禁 | `make m10-gate`；v1.5 互开子项需要本地 `v1.5.0` tag，否则 SKIPPED；真实 thinking provider 仍需手工 |
-| M11/v1.7 集成门禁 | `make m11-gate`；v1.6 互开子项需要本地 `v1.6.0` tag，否则 SKIPPED；真实视觉 provider、Telegram/ACP 手工验收仍需执行 |
-| M12/v1.8 集成门禁 | `make m12-gate`；覆盖迁移 0006、queue 生命周期/恢复、CLI 队列与 schema 6；v1.7 回滚需备份 |
-| M13/v1.9 集成门禁 | `make m13-gate
-make m14-gate
-make m15-gate`；审批策略、审计查询/导出、age 加密备份与 doctor security |
+| M4 真实二进制演练 | `SHELTON_M4_GATE=1` 或 `make gate`；Windows skip |
+| M6/v1.2 集成门禁 | `make gate`；v1.1 互开子项需要本地 `v1.1.0` tag，否则 SKIPPED |
+| M7/v1.3 集成门禁 | `make gate`；v1.2.2 互开子项需要本地 `v1.2.2` tag，否则 SKIPPED |
+| M8/v1.4 集成门禁 | `make gate`；v1.3 互开子项需要本地 `v1.3.0` tag，否则 SKIPPED |
+| M9/v1.5 集成门禁 | `make gate`；v1.4 互开子项需要本地 `v1.4.0` tag，否则 SKIPPED；真实公网抓取仍需手工 |
+| M10/v1.6 集成门禁 | `make gate`；v1.5 互开子项需要本地 `v1.5.0` tag，否则 SKIPPED；真实 thinking provider 仍需手工 |
+| M11/v1.7 集成门禁 | `make gate`；v1.6 互开子项需要本地 `v1.6.0` tag，否则 SKIPPED；真实视觉 provider、Telegram/ACP 手工验收仍需执行 |
+| M12/v1.8 集成门禁 | `make gate`；覆盖迁移 0006、queue 生命周期/恢复、CLI 队列与 schema 6；v1.7 回滚需备份 |
+| M13/v1.9 集成门禁 | `make gate
+make gate
+make gate`；审批策略、审计查询/导出、age 加密备份与 doctor security |
 | Web chat 浏览器验收 | `SHELTON_WEB_BROWSER_SMOKE=1`，需要 Chrome/Chromium；本机通过 |
 | Windows 发布冒烟 | CI `windows-latest` 运行 `TestReleaseSmoke`（必过）；本机用 `internal/config` 的 Windows home 测试验证路径插值 |
 | 升级 | `UPGRADE_SMOKE_NEW_VERSION=v1.0.0 make upgrade-smoke` |
@@ -488,7 +488,7 @@ JSON 报告。仓库只记录 10 分钟缩放结果；72h 需发布前复跑。
 ## M17 会话恢复/分支/归档
 
 ```bash
-make m17-gate
+make gate
 ```
 
 覆盖 Store Resume/Fork/Archive、Runtime lifecycle、Local API 与 Dashboard 静态测试、schema 迁移与构建。

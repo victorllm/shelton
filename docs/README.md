@@ -43,19 +43,19 @@
 | [release-notes-v1.2.2.md](./archive/release-notes/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
 | [release-notes-v1.2.1.md](./archive/release-notes/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复与发布门禁 |
 | [release-notes-v1.2.0.md](./archive/release-notes/release-notes-v1.2.0.md) | v1.2.0 ACP/Web/事件游标/LRU、升级/回滚与已知限制 |
-| [v1.1-release-checklist.md](./v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
-| [v1.2-release-checklist.md](./v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
-| [v1.2.2-release-checklist.md](./v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
-| [v1.5-release-checklist.md](./v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [v1.9-release-checklist.md](./v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
-| [v1.10-release-checklist.md](./v1.10-release-checklist.md) | v1.10.0 门禁与发布结果 |
-| [v1.11-release-checklist.md](./v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
-| [v1.11.1-release-checklist.md](./v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
-| [v1.8-release-checklist.md](./v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
-| [v1.7-release-checklist.md](./v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
-| [v1.6-release-checklist.md](./v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
-| [v1.4-release-checklist.md](./v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
-| [v1.3-release-checklist.md](./v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
+| [v1.1-release-checklist.md](./archive/reports/v1.1-release-checklist.md) | v1.1.0 本地门禁、演练与发布日步骤 |
+| [v1.2-release-checklist.md](./archive/reports/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
+| [v1.2.2-release-checklist.md](./archive/reports/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [v1.5-release-checklist.md](./archive/reports/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [v1.9-release-checklist.md](./archive/reports/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
+| [v1.10-release-checklist.md](./archive/reports/v1.10-release-checklist.md) | v1.10.0 门禁与发布结果 |
+| [v1.11-release-checklist.md](./archive/reports/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
+| [v1.11.1-release-checklist.md](./archive/reports/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
+| [v1.8-release-checklist.md](./archive/reports/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
+| [v1.7-release-checklist.md](./archive/reports/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
+| [v1.6-release-checklist.md](./archive/reports/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
+| [v1.4-release-checklist.md](./archive/reports/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
+| [v1.3-release-checklist.md](./archive/reports/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 
 ## 2. 使用手册
 
@@ -91,9 +91,9 @@
 | [deploy.md](./deploy.md) | 安装、systemd/launchd/Compose、升级、备份/恢复 |
 | [update.md](./update.md) | 检查、升级、回滚与 Paseo Agent 重载 |
 | [release-notes-v1.11.2.md](./archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
-| [v1.11.2-release-checklist.md](./v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
+| [v1.11.2-release-checklist.md](./archive/reports/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
 | [release-notes-v1.11.3.md](./archive/release-notes/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明 |
-| [v1.11.3-release-checklist.md](./v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
+| [v1.11.3-release-checklist.md](./archive/reports/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
 | [release-notes-v1.12.md](./archive/release-notes/release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
 | [release-notes-v1.12.1.md](./archive/release-notes/release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
 | [release-notes-v1.12.2.md](./archive/release-notes/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
@@ -105,7 +105,7 @@
 | [release-notes-v1.18.md](./release-notes-v1.18.md) | v1.18.0 工具快照与技能兼容边界 |
 | [release-notes-v1.19.md](./release-notes-v1.19.md) | v1.19.0 配置、运维与文档收口 |
 | [release-notes-v1.20.md](./release-notes-v1.20.md) | v1.20.0 配置热更新并发安全与真实 Apply |
-| [v1.12.0-release-checklist.md](./v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
+| [v1.12.0-release-checklist.md](./archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |
 | [windows.md](./windows.md) | Windows 原生限制与 WSL2 验收 |
@@ -160,3 +160,9 @@
 | [deprecations.md](./deprecations.md) | v1.16 契约统一与 deprecated 路径 |
 
 | [ADR 0001: single listener](./adr/0001-single-listener.md) | v1.19 单 listener 决策 |
+
+## 历史归档
+
+已完成版本的发布说明、历史报告、plan 和发布检查清单位于
+[docs/archive](./archive/README.md)。历史 milestone gate 脚本位于
+`scripts/archive/gates/`；当前只推荐 `make check` / `make gate` / `make gate-full`。

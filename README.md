@@ -66,7 +66,7 @@ gateway 事件 SSE 支持回放、跟随与 reset；CLI 会话首次成功 turn 
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，
 见 [docs/limitations.md](./docs/limitations.md)、
 [docs/release-notes-v1.4.md](./docs/archive/release-notes/release-notes-v1.4.md) 与
-[docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md)
+[docs/v1.4-release-checklist.md](./docs/archive/reports/v1.4-release-checklist.md)
 （历史版本见 [docs/release-notes-v1.3.md](./docs/archive/release-notes/release-notes-v1.3.md)）。
 
 ## 能做什么
@@ -454,16 +454,16 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.2.1.md](./docs/archive/release-notes/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
 | [docs/release-notes-v1.2.0.md](./docs/archive/release-notes/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
-| [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
-| [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
-| [docs/v1.2.2-release-checklist.md](./docs/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
-| [docs/v1.5-release-checklist.md](./docs/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.9-release-checklist.md](./docs/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
-| [docs/v1.10-release-checklist.md](./docs/v1.10-release-checklist.md) | v1.10 门禁与发布结果 |
-| [docs/v1.11-release-checklist.md](./docs/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
-| [docs/v1.11.1-release-checklist.md](./docs/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
-| [docs/v1.11.2-release-checklist.md](./docs/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
-| [docs/v1.11.3-release-checklist.md](./docs/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
+| [docs/v1.1-release-checklist.md](./docs/archive/reports/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
+| [docs/v1.2-release-checklist.md](./docs/archive/reports/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
+| [docs/v1.2.2-release-checklist.md](./docs/archive/reports/v1.2.2-release-checklist.md) | v1.2.2 本机门禁、升级/部署演练与发布日步骤 |
+| [docs/v1.5-release-checklist.md](./docs/archive/reports/v1.5-release-checklist.md) | v1.5.0 本机门禁、发布材料与发布日步骤 |
+| [docs/v1.9-release-checklist.md](./docs/archive/reports/v1.9-release-checklist.md) | v1.9.0 安全治理门禁与发布结果 |
+| [docs/v1.10-release-checklist.md](./docs/archive/reports/v1.10-release-checklist.md) | v1.10 门禁与发布结果 |
+| [docs/v1.11-release-checklist.md](./docs/archive/reports/v1.11-release-checklist.md) | v1.11.0 门禁与发布结果 |
+| [docs/v1.11.1-release-checklist.md](./docs/archive/reports/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
+| [docs/v1.11.2-release-checklist.md](./docs/archive/reports/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
+| [docs/v1.11.3-release-checklist.md](./docs/archive/reports/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
 | [docs/release-notes-v1.12.md](./docs/archive/release-notes/release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
 | [docs/release-notes-v1.12.1.md](./docs/archive/release-notes/release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
 | [docs/release-notes-v1.12.2.md](./docs/archive/release-notes/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
@@ -475,15 +475,15 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/release-notes-v1.18.md](./docs/release-notes-v1.18.md) | v1.18.0 工具快照与技能兼容边界 |
 | [docs/release-notes-v1.19.md](./docs/release-notes-v1.19.md) | v1.19.0 配置、运维与文档收口 |
 | [docs/release-notes-v1.20.md](./docs/release-notes-v1.20.md) | v1.20.0 配置热更新并发安全与真实 Apply |
-| [docs/v1.12.0-release-checklist.md](./docs/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
+| [docs/v1.12.0-release-checklist.md](./docs/archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
 | [docs/release-notes-v1.11.2.md](./docs/archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
 | [docs/release-notes-v1.11.3.md](./docs/archive/release-notes/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明 |
-| [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
-| [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
-| [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
-| [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
-| [docs/v1.3-release-checklist.md](./docs/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
+| [docs/v1.8-release-checklist.md](./docs/archive/reports/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
+| [docs/v1.7-release-checklist.md](./docs/archive/reports/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
+| [docs/v1.6-release-checklist.md](./docs/archive/reports/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
+| [docs/v1.4-release-checklist.md](./docs/archive/reports/v1.4-release-checklist.md) | v1.4.0 本机门禁、发布材料与发布日步骤 |
+| [docs/v1.3-release-checklist.md](./docs/archive/reports/v1.3-release-checklist.md) | v1.3.0 本机门禁、发布材料与发布日步骤 |
 | [docs/m6-gate-report.md](./docs/archive/reports/m6-gate-report.md) | M6 集成 demo、零迁移与门禁结果 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
