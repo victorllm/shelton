@@ -13,34 +13,34 @@ import (
 
 func TestControlPlaneLimitsDefaultsMatchV12(t *testing.T) {
 	got := controlPlaneLimitsFrom(config.ControlPlaneLimits{})
-	if got.principalPerMinute != gateway.InboundPrincipalPerMinuteDefault {
+	if got.PrincipalPerMinute != gateway.InboundPrincipalPerMinuteDefault {
 		t.Errorf("principalPerMinute = %d, want %d",
-			got.principalPerMinute, gateway.InboundPrincipalPerMinuteDefault)
+			got.PrincipalPerMinute, gateway.InboundPrincipalPerMinuteDefault)
 	}
-	if got.channelPerMinute != gateway.InboundChannelPerMinuteDefault {
+	if got.ChannelPerMinute != gateway.InboundChannelPerMinuteDefault {
 		t.Errorf("channelPerMinute = %d, want %d",
-			got.channelPerMinute, gateway.InboundChannelPerMinuteDefault)
+			got.ChannelPerMinute, gateway.InboundChannelPerMinuteDefault)
 	}
-	if got.limiterMaxKeys != gateway.InboundLimiterMaxKeysDefault {
+	if got.LimiterMaxKeys != gateway.InboundLimiterMaxKeysDefault {
 		t.Errorf("limiterMaxKeys = %d, want %d",
-			got.limiterMaxKeys, gateway.InboundLimiterMaxKeysDefault)
+			got.LimiterMaxKeys, gateway.InboundLimiterMaxKeysDefault)
 	}
-	if got.inboxCapacity != gateway.InboxDefaultCapacity {
+	if got.InboxCapacity != gateway.InboxDefaultCapacity {
 		t.Errorf("inboxCapacity = %d, want %d",
-			got.inboxCapacity, gateway.InboxDefaultCapacity)
+			got.InboxCapacity, gateway.InboxDefaultCapacity)
 	}
-	if got.outboxCapacity != gateway.OutboxDefaultCapacity {
+	if got.OutboxCapacity != gateway.OutboxDefaultCapacity {
 		t.Errorf("outboxCapacity = %d, want %d",
-			got.outboxCapacity, gateway.OutboxDefaultCapacity)
+			got.OutboxCapacity, gateway.OutboxDefaultCapacity)
 	}
-	if got.backlogWarn != healthQueueWarn {
-		t.Errorf("backlogWarn = %d, want %d", got.backlogWarn, healthQueueWarn)
+	if got.BacklogWarn != healthQueueWarn {
+		t.Errorf("backlogWarn = %d, want %d", got.BacklogWarn, healthQueueWarn)
 	}
-	if got.oldestPendingWarn != healthOldestWarn {
-		t.Errorf("oldestPendingWarn = %s, want %s", got.oldestPendingWarn, healthOldestWarn)
+	if got.OldestPendingWarn != healthOldestWarn {
+		t.Errorf("oldestPendingWarn = %s, want %s", got.OldestPendingWarn, healthOldestWarn)
 	}
-	if want := gateway.DefaultRetentionPolicy(); got.retention != want {
-		t.Errorf("retention = %+v, want %+v", got.retention, want)
+	if want := gateway.DefaultRetentionPolicy(); got.Retention != want {
+		t.Errorf("retention = %+v, want %+v", got.Retention, want)
 	}
 }
 
@@ -60,20 +60,20 @@ func TestControlPlaneLimitsFromConfig(t *testing.T) {
 		EventRetentionDays:          9,
 		EventMaxRows:                5000,
 	})
-	if got.principalPerMinute != 30 || got.channelPerMinute != 90 {
-		t.Errorf("rates = %d/%d, want 30/90", got.principalPerMinute, got.channelPerMinute)
+	if got.PrincipalPerMinute != 30 || got.ChannelPerMinute != 90 {
+		t.Errorf("rates = %d/%d, want 30/90", got.PrincipalPerMinute, got.ChannelPerMinute)
 	}
-	if got.limiterMaxKeys != 500 {
-		t.Errorf("limiterMaxKeys = %d, want 500", got.limiterMaxKeys)
+	if got.LimiterMaxKeys != 500 {
+		t.Errorf("limiterMaxKeys = %d, want 500", got.LimiterMaxKeys)
 	}
-	if got.inboxCapacity != 250 || got.outboxCapacity != 350 {
-		t.Errorf("capacities = %d/%d, want 250/350", got.inboxCapacity, got.outboxCapacity)
+	if got.InboxCapacity != 250 || got.OutboxCapacity != 350 {
+		t.Errorf("capacities = %d/%d, want 250/350", got.InboxCapacity, got.OutboxCapacity)
 	}
-	if got.backlogWarn != 200 {
-		t.Errorf("backlogWarn = %d, want 200", got.backlogWarn)
+	if got.BacklogWarn != 200 {
+		t.Errorf("backlogWarn = %d, want 200", got.BacklogWarn)
 	}
-	if got.oldestPendingWarn != 45*time.Second {
-		t.Errorf("oldestPendingWarn = %s, want 45s", got.oldestPendingWarn)
+	if got.OldestPendingWarn != 45*time.Second {
+		t.Errorf("oldestPendingWarn = %s, want 45s", got.OldestPendingWarn)
 	}
 	want := gateway.RetentionPolicy{
 		InboxTerminal:  3 * 24 * time.Hour,
@@ -83,8 +83,8 @@ func TestControlPlaneLimitsFromConfig(t *testing.T) {
 		EventAge:       9 * 24 * time.Hour,
 		EventMaxRows:   5000,
 	}
-	if got.retention != want {
-		t.Errorf("retention = %+v, want %+v", got.retention, want)
+	if got.Retention != want {
+		t.Errorf("retention = %+v, want %+v", got.Retention, want)
 	}
 }
 
@@ -111,8 +111,8 @@ gateway:
 		t.Fatalf("write config: %v", err)
 	}
 	runtime := openTestRuntime(t, home)
-	if got := runtime.controlPlaneLimits(); got.principalPerMinute != 1 ||
-		got.channelPerMinute != 1 || got.limiterMaxKeys != 2 {
+	if got := runtime.controlPlaneLimits(); got.PrincipalPerMinute != 1 ||
+		got.ChannelPerMinute != 1 || got.LimiterMaxKeys != 2 {
 		t.Fatalf("runtime limits = %+v, want configured 1/1/2", got)
 	}
 	plane, err := newLocalCommandPlane(runtime)

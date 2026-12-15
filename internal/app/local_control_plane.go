@@ -86,7 +86,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 	}
 
 	limits := runtime.controlPlaneLimits()
-	limiter, err := gateway.NewInboundRateLimiter(limits.limiterOptions())
+	limiter, err := gateway.NewInboundRateLimiter(limits.LimiterOptions())
 	if err != nil {
 		return nil, gatewayToModelError("app.local_command", err)
 	}

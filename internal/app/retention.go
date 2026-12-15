@@ -253,13 +253,13 @@ func (j *retentionJanitor) runArtifacts(ctx context.Context, now time.Time) {
 	if failed > 0 || err != nil {
 		status = "failed"
 		j.logger.Warn("artifact retention cleanup incomplete",
-			observability.Component("app.retention"),
+			observability.Component("app.Retention"),
 			slog.Int("deleted", deleted),
 			slog.Int("failed", failed),
 			observability.Err(err))
 	} else {
 		j.logger.Info("artifact retention cleanup",
-			observability.Component("app.retention"),
+			observability.Component("app.Retention"),
 			slog.Int("deleted", deleted))
 	}
 	j.audit.RetentionEvent(status, fmt.Sprintf("artifacts deleted=%d failed=%d", deleted, failed))
@@ -280,14 +280,14 @@ func (j *retentionJanitor) runDaily(ctx context.Context, now time.Time) {
 	if failed {
 		status = "failed"
 		j.logger.Warn("retention cleanup failed",
-			observability.Component("app.retention"),
+			observability.Component("app.Retention"),
 			slog.Int("audit_files", auditDeleted),
 			slog.Int("cron_runs", cronDeleted),
 			observability.Err(auditErr),
 			slog.Any("cron_error", cronErr))
 	} else {
 		j.logger.Info("retention cleanup",
-			observability.Component("app.retention"),
+			observability.Component("app.Retention"),
 			slog.Int("audit_files", auditDeleted),
 			slog.Int("cron_runs", cronDeleted))
 	}

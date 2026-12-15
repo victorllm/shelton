@@ -41,7 +41,7 @@ func startOutbox(ctx context.Context, runtime *Runtime, senders gateway.OutboxSe
 	}
 	manager, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{
 		Store:    runtime.store,
-		Capacity: runtime.controlPlaneLimits().outboxCapacity,
+		Capacity: runtime.controlPlaneLimits().OutboxCapacity,
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.outbox", err)

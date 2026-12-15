@@ -114,7 +114,7 @@ func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*
 		}
 	}
 	effective := controlPlaneLimitsFrom(limits)
-	limiter, err := gateway.NewInboundRateLimiter(effective.limiterOptions())
+	limiter, err := gateway.NewInboundRateLimiter(effective.LimiterOptions())
 	if err != nil {
 		return nil, err
 	}

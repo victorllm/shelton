@@ -42,7 +42,7 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 		return nil, model.NewError(model.CodeInvalidInput, op, "runtime is not open")
 	}
 	coordinator, err := newGatewayRecoveryCoordinator(
-		runtime.store, runtime.controlPlaneLimits().retention, runtime.Logger())
+		runtime.store, runtime.controlPlaneLimits().Retention, runtime.Logger())
 	if err != nil {
 		return nil, err
 	}

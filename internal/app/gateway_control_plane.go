@@ -125,14 +125,14 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 	limits := runtime.controlPlaneLimits()
 	inbox, err := gateway.NewInboxManager(gateway.InboxManagerOptions{
 		Store:    runtime.store,
-		Capacity: limits.inboxCapacity,
+		Capacity: limits.InboxCapacity,
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.gateway_control_plane", err)
 	}
 	outbox, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{
 		Store:    runtime.store,
-		Capacity: limits.outboxCapacity,
+		Capacity: limits.OutboxCapacity,
 	})
 	if err != nil {
 		return nil, gatewayToModelError("app.gateway_control_plane", err)
