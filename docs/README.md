@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.27.0（2026-12-15，schema v8，零迁移）。
-> 最新发布：公开契约收紧（Local API 强制 contract、public DTO 与内部状态分离、SSE 稳定事件 ID）。
+> 当前版本：v1.28.0（2026-12-15，schema v8，零迁移）。
+> 最新发布：文档治理与一致性门禁（事实来源、导航重构、字段可见性收口、`make docs-check` 纳入 gate/CI）。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.28.md](./release-notes-v1.28.md) | v1.28.0 文档治理与一致性门禁 |
 | [release-notes-v1.27.md](./release-notes-v1.27.md) | v1.27.0 公开契约与 SSE 会话身份收口 |
 | [release-notes-v1.26.md](./release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |
 | [release-notes-v1.25.md](./release-notes-v1.25.md) | v1.25.0 兼容逻辑边界收口（并入 v1.26.0） |

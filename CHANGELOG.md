@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.28.0] - 2026-12-15
+
+v1.28.0 文档治理与一致性门禁。
+
+### Added
+
+- 文档治理基线 `docs/doc-governance.md`；
+- `scripts/check-docs.sh`、`make docs-check` 与 gate/CI/Release 集成；
+- 公开 JSON 字段可见性与文档事实一致性检查。
+
+### Changed
+
+- 重构 README/docs README 导航；
+- 修复过期版本、schema 与功能描述；
+- 公开契约/可见性文档收口到 `architecture-contracts.md`；
+- 已完成 v1.21–v1.27 计划归档并重建索引；
+- 发布流程文档增加文档同步与检查步骤。
+
+### Limits
+
+- 零迁移，schema 仍 v8；无运行时行为变化；
+- 历史发布说明与归档正文不重写。
+
 ## [1.27.0] - 2026-12-15
 
 v1.27.0 公开契约收紧、Local API 强制 contract 与 SSE 稳定事件 ID。
