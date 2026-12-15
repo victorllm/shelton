@@ -8,7 +8,7 @@
 - [x] 版本号：`v1.0.0`（由 tag/`scripts/release.sh --version` 注入）
 - [x] [CHANGELOG.md](../CHANGELOG.md)：1.0.0 条目
 - [x] [SECURITY.md](../SECURITY.md)：支持版本、私密报告、范围与默认值
-- [x] [release-notes-v1.0.0.md](./release-notes-v1.0.0.md)：发布说明与已知限制
+- [x] [release-notes-v1.0.0.md](./archive/release-notes/release-notes-v1.0.0.md)：发布说明与已知限制
 - [x] [limitations.md](./limitations.md)：P1/已知限制记录
 - [x] LICENSE：**不添加**（用户 2026-12-02 明确确认；保留所有权利）
 - [x] README 状态、安装/升级说明与许可证章节

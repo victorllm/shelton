@@ -65,9 +65,9 @@ gateway 事件 SSE 支持回放、跟随与 reset；CLI 会话首次成功 turn 
 零迁移、零新增配置键，schema 仍 v5。发布前仍需在真实
 Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，
 见 [docs/limitations.md](./docs/limitations.md)、
-[docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) 与
+[docs/release-notes-v1.4.md](./docs/archive/release-notes/release-notes-v1.4.md) 与
 [docs/v1.4-release-checklist.md](./docs/v1.4-release-checklist.md)
-（历史版本见 [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md)）。
+（历史版本见 [docs/release-notes-v1.3.md](./docs/archive/release-notes/release-notes-v1.3.md)）。
 
 ## 能做什么
 
@@ -438,21 +438,21 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/m2-webhook-gateway.md](./docs/m2-webhook-gateway.md) | Webhook 签名与状态码 |
 | [docs/m3-gate-report.md](./docs/m3-gate-report.md) | M3 门禁方法与结果 |
 | [docs/m4-perf-report.md](./docs/m4-perf-report.md) | M4 性能基线、故障演练与限制 |
-| [docs/release-notes-v1.0.0.md](./docs/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
-| [docs/release-notes-v1.1.0.md](./docs/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
-| [docs/release-notes-v1.9.md](./docs/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
-| [docs/release-notes-v1.10.md](./docs/release-notes-v1.10.md) | v1.10 可观测性与自动化收尾发布说明 |
-| [docs/release-notes-v1.11.md](./docs/release-notes-v1.11.md) | v1.11.0 CLI 与 Paseo 交互增强发布说明 |
-| [docs/release-notes-v1.11.1.md](./docs/release-notes-v1.11.1.md) | v1.11.1 ACP 命令发现修复说明 |
-| [docs/release-notes-v1.8.md](./docs/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
-| [docs/release-notes-v1.7.md](./docs/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
-| [docs/release-notes-v1.6.md](./docs/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
-| [docs/release-notes-v1.5.md](./docs/release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
-| [docs/release-notes-v1.4.md](./docs/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
-| [docs/release-notes-v1.3.md](./docs/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
-| [docs/release-notes-v1.2.2.md](./docs/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
-| [docs/release-notes-v1.2.1.md](./docs/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
-| [docs/release-notes-v1.2.0.md](./docs/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
+| [docs/release-notes-v1.0.0.md](./docs/archive/release-notes/release-notes-v1.0.0.md) | v1.0.0 发布说明与升级步骤 |
+| [docs/release-notes-v1.1.0.md](./docs/archive/release-notes/release-notes-v1.1.0.md) | v1.1.0 Gateway 控制面、升级/回滚与限制 |
+| [docs/release-notes-v1.9.md](./docs/archive/release-notes/release-notes-v1.9.md) | v1.9.0 安全治理发布说明 |
+| [docs/release-notes-v1.10.md](./docs/archive/release-notes/release-notes-v1.10.md) | v1.10 可观测性与自动化收尾发布说明 |
+| [docs/release-notes-v1.11.md](./docs/archive/release-notes/release-notes-v1.11.md) | v1.11.0 CLI 与 Paseo 交互增强发布说明 |
+| [docs/release-notes-v1.11.1.md](./docs/archive/release-notes/release-notes-v1.11.1.md) | v1.11.1 ACP 命令发现修复说明 |
+| [docs/release-notes-v1.8.md](./docs/archive/release-notes/release-notes-v1.8.md) | v1.8.0 durable queue/恢复发布说明 |
+| [docs/release-notes-v1.7.md](./docs/archive/release-notes/release-notes-v1.7.md) | v1.7.0 多模态与附件发布说明 |
+| [docs/release-notes-v1.6.md](./docs/archive/release-notes/release-notes-v1.6.md) | v1.6.0 模型与上下文韧性发布说明 |
+| [docs/release-notes-v1.5.md](./docs/archive/release-notes/release-notes-v1.5.md) | v1.5.0 Web 工具、NetGuard、MCP Streamable HTTP 发布说明 |
+| [docs/release-notes-v1.4.md](./docs/archive/release-notes/release-notes-v1.4.md) | v1.4.0 只读在线检索、统一命令面、在线删除、事件 SSE 与自动标题 |
+| [docs/release-notes-v1.3.md](./docs/archive/release-notes/release-notes-v1.3.md) | v1.3.0 预算硬保护、会话生命周期、指标、保留治理与 attach 对齐 |
+| [docs/release-notes-v1.2.2.md](./docs/archive/release-notes/release-notes-v1.2.2.md) | v1.2.2 ACP 多项目工作区、会话恢复与 provider 修复 |
+| [docs/release-notes-v1.2.1.md](./docs/archive/release-notes/release-notes-v1.2.1.md) | v1.2.1 Windows SQLite URI 启动修复 |
+| [docs/release-notes-v1.2.0.md](./docs/archive/release-notes/release-notes-v1.2.0.md) | v1.2 ACP/Web/事件游标/LRU、升级/回滚与限制 |
 | [docs/v1-release-checklist.md](./docs/v1-release-checklist.md) | v1.0.0 发布检查清单 |
 | [docs/v1.1-release-checklist.md](./docs/v1.1-release-checklist.md) | v1.1.0 发布检查清单与演练记录 |
 | [docs/v1.2-release-checklist.md](./docs/v1.2-release-checklist.md) | v1.2.0 发布结果、v1.2.1 补丁与发布日步骤 |
@@ -464,21 +464,21 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/v1.11.1-release-checklist.md](./docs/v1.11.1-release-checklist.md) | v1.11.1 门禁与发布结果 |
 | [docs/v1.11.2-release-checklist.md](./docs/v1.11.2-release-checklist.md) | v1.11.2 门禁与发布结果 |
 | [docs/v1.11.3-release-checklist.md](./docs/v1.11.3-release-checklist.md) | v1.11.3 门禁与发布结果 |
-| [docs/release-notes-v1.12.md](./docs/release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
-| [docs/release-notes-v1.12.1.md](./docs/release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
-| [docs/release-notes-v1.12.2.md](./docs/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
-| [docs/release-notes-v1.13.md](./docs/release-notes-v1.13.md) | v1.13.0 跨入口 ACP 生命周期与凭据韧性 |
-| [docs/release-notes-v1.14.md](./docs/release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
-| [docs/release-notes-v1.15.md](./docs/release-notes-v1.15.md) | v1.15.0 Model 管理体验统一 |
-| [docs/release-notes-v1.16.md](./docs/release-notes-v1.16.md) | v1.16.0 内部契约统一（不删旧） |
-| [docs/release-notes-v1.17.md](./docs/release-notes-v1.17.md) | v1.17.0 删除 legacy gateway 与重复命令路径 |
+| [docs/release-notes-v1.12.md](./docs/archive/release-notes/release-notes-v1.12.md) | v1.12.0 会话恢复、分支与归档 |
+| [docs/release-notes-v1.12.1.md](./docs/archive/release-notes/release-notes-v1.12.1.md) | v1.12.1 Gateway Discovery 补丁 |
+| [docs/release-notes-v1.12.2.md](./docs/archive/release-notes/release-notes-v1.12.2.md) | v1.12.2 Gateway Discovery TCP URL 修复 |
+| [docs/release-notes-v1.13.md](./docs/archive/release-notes/release-notes-v1.13.md) | v1.13.0 跨入口 ACP 生命周期与凭据韧性 |
+| [docs/release-notes-v1.14.md](./docs/archive/release-notes/release-notes-v1.14.md) | v1.14.0 模型、会话、Dashboard 与插件兼容 |
+| [docs/release-notes-v1.15.md](./docs/archive/release-notes/release-notes-v1.15.md) | v1.15.0 Model 管理体验统一 |
+| [docs/release-notes-v1.16.md](./docs/archive/release-notes/release-notes-v1.16.md) | v1.16.0 内部契约统一（不删旧） |
+| [docs/release-notes-v1.17.md](./docs/archive/release-notes/release-notes-v1.17.md) | v1.17.0 删除 legacy gateway 与重复命令路径 |
 | [docs/release-notes-v1.18.md](./docs/release-notes-v1.18.md) | v1.18.0 工具快照与技能兼容边界 |
 | [docs/release-notes-v1.19.md](./docs/release-notes-v1.19.md) | v1.19.0 配置、运维与文档收口 |
 | [docs/release-notes-v1.20.md](./docs/release-notes-v1.20.md) | v1.20.0 配置热更新并发安全与真实 Apply |
 | [docs/v1.12.0-release-checklist.md](./docs/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [docs/update.md](./docs/update.md) | 升级、自动更新与回滚 |
-| [docs/release-notes-v1.11.2.md](./docs/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
-| [docs/release-notes-v1.11.3.md](./docs/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明 |
+| [docs/release-notes-v1.11.2.md](./docs/archive/release-notes/release-notes-v1.11.2.md) | v1.11.2 一键自更新说明 |
+| [docs/release-notes-v1.11.3.md](./docs/archive/release-notes/release-notes-v1.11.3.md) | v1.11.3 Dashboard 导航说明 |
 | [docs/v1.8-release-checklist.md](./docs/v1.8-release-checklist.md) | v1.8.0 本机门禁、迁移与发布结果 |
 | [docs/v1.7-release-checklist.md](./docs/v1.7-release-checklist.md) | v1.7.0 本机门禁、发布材料与发布结果 |
 | [docs/v1.6-release-checklist.md](./docs/v1.6-release-checklist.md) | v1.6.0 本机门禁、发布材料与发布结果 |
