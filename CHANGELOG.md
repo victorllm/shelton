@@ -17,6 +17,16 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.25.0] - 2026-12-15
+
+v1.25.0 兼容逻辑边界收口。
+
+### Added
+
+- canonical core 与兼容边界文档；
+- skill/ACP/localapi 边界守卫测试；
+- `check-boundaries.sh` 纳入 gate。
+
 ## [1.23.0] - 2026-12-15
 
 v1.23.0 snapshot/config 版本进入审计。
