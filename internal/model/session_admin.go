@@ -56,10 +56,15 @@ type SessionListResult struct {
 // `attach --resume`; a session that cannot be attached is reported as an error
 // instead of a zero value.
 type SessionResolveResult struct {
-	SessionID  string        `json:"session_id"`
-	SessionKey string        `json:"session_key"`
-	Source     Source        `json:"source"`
-	Status     SessionStatus `json:"status"`
+	// SessionID is the internal active (or attachable interrupted) segment id.
+	SessionID string `json:"session_id"`
+	// StableSessionID is the conversation's root segment id exposed as the
+	// public session id. It does not change across compression or resume.
+	StableSessionID string        `json:"stable_session_id"`
+	ConversationID  string        `json:"conversation_id"`
+	SessionKey      string        `json:"session_key"`
+	Source          Source        `json:"source"`
+	Status          SessionStatus `json:"status"`
 	// Active reports whether the resolved segment is still active. An
 	// interrupted segment is attachable (the runtime reactivates it) but is
 	// not active before the attachment.

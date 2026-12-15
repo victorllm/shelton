@@ -195,6 +195,30 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 	}, nil
 }
 
+// StableSessionID returns the conversation's root session segment id. This is
+// the stable public identity: compaction appends child segments and resume may
+// append continuation segments, but the root row never changes.
+func (s *Store) StableSessionID(ctx context.Context, conversationID string) (string, error) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return "", model.NewError(model.CodeInvalidInput,
+			"store.stable_session", "conversation id is empty")
+	}
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM sessions
+		WHERE conversation_id = ?
+		ORDER BY started_at ASC, rowid ASC
+		LIMIT 1`, conversationID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", notFound("store.stable_session", "session for conversation", conversationID)
+	}
+	if err != nil {
+		return "", classifyError("store.stable_session", err)
+	}
+	return id, nil
+}
+
 // ResolveActiveSession maps a session id or binding key to the conversation's
 // current active segment. It is strictly read-only: a key whose binding was
 // left on a compressed segment follows the active child, while a conversation
@@ -210,6 +234,10 @@ func (s *Store) ResolveActiveSession(ctx context.Context, identifier string) (mo
 	if err != nil {
 		return model.SessionResolveResult{}, err
 	}
+	stableID, err := s.StableSessionID(ctx, conversationID)
+	if err != nil {
+		return model.SessionResolveResult{}, err
+	}
 	if active, activeErr := s.ActiveSession(ctx, conversationID); activeErr == nil {
 		key, keyErr := activeBindingKey(ctx, s.db, conversationID, active.ID, boundKey)
 		if keyErr != nil {
@@ -221,11 +249,13 @@ func (s *Store) ResolveActiveSession(ctx context.Context, identifier string) (mo
 				"session has no binding that can attach to its active segment")
 		}
 		return model.SessionResolveResult{
-			SessionID:  active.ID,
-			SessionKey: key,
-			Source:     active.Source,
-			Status:     active.Status,
-			Active:     true,
+			SessionID:       active.ID,
+			StableSessionID: stableID,
+			ConversationID:  conversationID,
+			SessionKey:      key,
+			Source:          active.Source,
+			Status:          active.Status,
+			Active:          true,
 		}, nil
 	} else if !model.IsCode(activeErr, model.CodeNotFound) {
 		return model.SessionResolveResult{}, activeErr
@@ -253,11 +283,13 @@ func (s *Store) ResolveActiveSession(ctx context.Context, identifier string) (mo
 			"store.resolve_session", "session has no binding that can attach")
 	}
 	return model.SessionResolveResult{
-		SessionID:  candidate.ID,
-		SessionKey: key,
-		Source:     candidate.Source,
-		Status:     candidate.Status,
-		Active:     false,
+		SessionID:       candidate.ID,
+		StableSessionID: stableID,
+		ConversationID:  conversationID,
+		SessionKey:      key,
+		Source:          candidate.Source,
+		Status:          candidate.Status,
+		Active:          false,
 	}, nil
 }
 

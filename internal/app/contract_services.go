@@ -34,10 +34,15 @@ func (s contractSessionService) Resolve(ctx context.Context, identifier string) 
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	ref := contract.SessionRef{Key: resolved.SessionKey, SessionID: resolved.SessionID,
-		ActiveSessionID: resolved.SessionID, Source: resolved.Source, Status: resolved.Status,
-		Active: resolved.Active}
-	if stored, err := s.runtime.store.GetSession(ctx, resolved.SessionID); err == nil {
+	activeID := resolved.ActiveSessionID
+	if activeID == "" {
+		activeID = resolved.SessionID
+	}
+	ref := contract.SessionRef{ID: resolved.SessionID, Key: resolved.SessionKey,
+		SessionID: activeID, ActiveSessionID: activeID,
+		ConversationID: resolved.ConversationID,
+		Source:         resolved.Source, Status: resolved.Status, Active: resolved.Active}
+	if stored, err := s.runtime.store.GetSession(ctx, activeID); err == nil {
 		ref.ConversationID = stored.ConversationID
 		ref.Model = stored.Model
 		ref.ParentSessionID = stored.ParentSessionID

@@ -13,7 +13,13 @@ type PendingApproval struct {
 }
 
 type SessionRef struct {
-	Key                 string
+	// ID is the stable public session id. It identifies the logical session
+	// for its whole lifetime and does not change when compaction creates a
+	// new internal segment or resume creates a continuation segment.
+	ID  string
+	Key string
+	// SessionID is the legacy active-segment id retained for internal
+	// compatibility. New entry adapters must use ID.
 	SessionID           string
 	ConversationID      string
 	ActiveSessionID     string

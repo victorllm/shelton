@@ -1253,11 +1253,13 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 		return localapi.SessionResolve{}, err
 	}
 	return localapi.SessionResolve{
-		SessionID:  resolved.SessionID,
-		SessionKey: resolved.SessionKey,
-		Source:     string(resolved.Source),
-		Status:     string(resolved.Status),
-		Active:     resolved.Active,
+		SessionID:       resolved.StableSessionID,
+		ActiveSessionID: resolved.SessionID,
+		ConversationID:  resolved.ConversationID,
+		SessionKey:      resolved.SessionKey,
+		Source:          string(resolved.Source),
+		Status:          string(resolved.Status),
+		Active:          resolved.Active,
 	}, nil
 }
 

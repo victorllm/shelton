@@ -379,11 +379,14 @@ type SessionStatus struct {
 // SessionResolve is the attachable view of a session id or key. SessionID is
 // the conversation's current active segment after compression.
 type SessionResolve struct {
-	SessionID  string `json:"session_id"`
-	SessionKey string `json:"session_key"`
-	Source     string `json:"source"`
-	Status     string `json:"status"`
-	Active     bool   `json:"active"`
+	SessionID string `json:"session_id"` // stable public session id
+	// ActiveSessionID is internal to runtime callers and never serialized.
+	ActiveSessionID string `json:"-"`
+	ConversationID  string `json:"-"`
+	SessionKey      string `json:"session_key"`
+	Source          string `json:"source"`
+	Status          string `json:"status"`
+	Active          bool   `json:"active"`
 }
 
 // Message is one displayable conversation message. Tool traffic is omitted by

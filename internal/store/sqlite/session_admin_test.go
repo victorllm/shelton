@@ -159,7 +159,8 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve by id: %v", err)
 	}
-	if byID.SessionID != "sess-parent" || byID.SessionKey != "cli:local:resolve" ||
+	if byID.SessionID != "sess-parent" || byID.StableSessionID != "sess-parent" ||
+		byID.ConversationID != "conv-resolve" || byID.SessionKey != "cli:local:resolve" ||
 		!byID.Active || byID.Status != model.SessionActive {
 		t.Fatalf("resolve by id = %+v", byID)
 	}
@@ -180,7 +181,8 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve compressed parent: %v", err)
 	}
-	if child.SessionID != "sess-child" || !child.Active ||
+	if child.SessionID != "sess-child" || child.StableSessionID != "sess-parent" ||
+		child.ConversationID != "conv-resolve" || !child.Active ||
 		child.SessionKey != "cli:local:resolve" {
 		t.Fatalf("resolve compressed parent = %+v", child)
 	}
@@ -188,7 +190,8 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve stale binding key: %v", err)
 	}
-	if childByKey.SessionID != "sess-child" || childByKey.SessionKey != "cli:local:resolve" {
+	if childByKey.SessionID != "sess-child" || childByKey.StableSessionID != "sess-parent" ||
+		childByKey.SessionKey != "cli:local:resolve" {
 		t.Fatalf("resolve stale binding key = %+v", childByKey)
 	}
 	// The runtime refreshes the binding when it reopens the key.
@@ -207,8 +210,8 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve interrupted: %v", err)
 	}
-	if interrupted.SessionID != "sess-child" || interrupted.Active ||
-		interrupted.Status != model.SessionInterrupted {
+	if interrupted.SessionID != "sess-child" || interrupted.StableSessionID != "sess-parent" ||
+		interrupted.Active || interrupted.Status != model.SessionInterrupted {
 		t.Fatalf("resolve interrupted = %+v", interrupted)
 	}
 
@@ -222,6 +225,15 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	}
 	if _, err := store.ResolveActiveSession(ctx, "  "); !model.IsCode(err, model.CodeInvalidInput) {
 		t.Fatalf("resolve empty error = %v, want invalid input", err)
+	}
+	if stable, err := store.StableSessionID(ctx, "conv-resolve"); err != nil || stable != "sess-parent" {
+		t.Fatalf("StableSessionID() = %q, %v, want sess-parent", stable, err)
+	}
+	if _, err := store.StableSessionID(ctx, "  "); !model.IsCode(err, model.CodeInvalidInput) {
+		t.Fatalf("StableSessionID(empty) error = %v, want invalid input", err)
+	}
+	if _, err := store.StableSessionID(ctx, "conv-missing"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("StableSessionID(missing) error = %v, want not found", err)
 	}
 }
 

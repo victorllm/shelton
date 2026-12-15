@@ -32,8 +32,13 @@ func refFromStatus(status SessionStatus) contract.SessionRef {
 		MessageCount: status.Messages, Active: true}
 }
 func refFromResolve(r SessionResolve) contract.SessionRef {
-	return contract.SessionRef{Key: r.SessionKey, SessionID: r.SessionID,
-		ActiveSessionID: r.SessionID, Source: r.Source, Status: r.Status, Active: r.Active}
+	activeID := r.ActiveSessionID
+	if activeID == "" {
+		activeID = r.SessionID
+	}
+	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey, SessionID: activeID,
+		ActiveSessionID: activeID, ConversationID: r.ConversationID,
+		Source: r.Source, Status: r.Status, Active: r.Active}
 }
 func refFromLifecycle(r SessionLifecycleResult) contract.SessionRef {
 	return contract.SessionRef{Key: r.SessionKey, SessionID: r.SessionID,
