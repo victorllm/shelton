@@ -127,7 +127,7 @@ data: {"type":"turn.finished","status":"completed",...}
 - 每条事件为 `event: <type>` + `data: <model.Event JSON>`，事件之间空行。
 - 连接后先发 `: connected`；空闲期间每 15 秒发送 `: ping` 心跳，便于客户端探测断线。
 - 事件类型包括 `turn.started`、`model.delta`、`tool.started`/`tool.finished`、`approval.requested`/`approval.resolved`、`context.compressed`、`turn.finished`、`session.error`。
-- 公共响应（status/submit/messages/lifecycle/SSE/model/command）中的 `session_id` 是稳定公开 ID；内部 `conversation_id`、`active_session_id`、`parent_session_id` 不再出现在 JSON 中（旧字段仅内部 Go 结构保留）。
+- 公共响应（status/submit/messages/lifecycle/SSE/model/command）中的 `session_id` 是稳定公开 ID；公共 DTO 不再包含 `conversation_id`、`active_session_id`、`parent_session_id`。内部 `app` 状态结构与 SQLite segment/binding 仍保留这些字段用于运行时路由与审计。
 - 客户端断开不会取消 turn；重连后从当前时刻继续接收，历史由 `GET .../messages` 补齐。
 
 ### 3.2 curl 示例

@@ -35,8 +35,8 @@ cat "${SHELTON_HOME:-$HOME/.shelton}/run/api.token"
 
 Sessions 详情在 v1.12 提供 Resume / Fork / Archive：Resume 会把 Chat 切换到目标
 session key；Fork 创建独立 conversation；Archive 隐藏但保留历史。archived
-conversation 不会出现在默认列表；当前 Dashboard 的 archived filter 仍待补，
-可使用 `shelton session list --include-archived` 与 `session unarchive`。
+conversation 不会出现在默认列表；Sessions 面板支持 include-archived 过滤，
+也可使用 `shelton session list --include-archived` 与 `session unarchive`。
 
 会话详情固定最多返回最新 500 条消息（页面默认 300 条）；超出时标记 `truncated`。工具调用消息只显示工具名摘要，不渲染原始参数。消息、技能描述、cron 输出与错误都会再经过凭据脱敏和有界截断。
 

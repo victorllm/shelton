@@ -91,6 +91,9 @@ tokens、成本、延迟和 UTC 时间。压缩摘要调用同样记录，因此
 - 每行一个 JSON 对象，字段包括 `time`、`type`、`session_id`、`conversation_id`、
   `turn_id`、`tool_call_id`、`tool_name`、`approval_id`、`decision`、`status`、
   `job_id`、`platform`、`duration_ms`、`detail`。
+- 审计属于管理输出：这里的 `session_id` 是内部 session 段 id，`conversation_id`
+  是内部 conversation id；公共 Local API/SSE/Dashboard/ACP 响应使用稳定
+  `session_id` 且不包含内部 conversation/segment 字段。
 - `detail` 会再次脱敏并截至 2000 rune；命令/参数原文不会写入。
 - 写入是 best-effort：失败只记 warn，不阻塞 turn；磁盘满时可能丢失审计行，需通过
   监控日志或 doctor 的磁盘检查发现。

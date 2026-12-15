@@ -72,3 +72,21 @@ longer serialized:
 Legacy inputs remain accepted by the resolvers: old segment ids, conversation
 ids, session binding keys, and ACP `acp_/sl_/sid_` ids. No schema migration is
 required.
+
+### Visibility scope
+
+The field hiding applies to user-facing/public surfaces. Administrative and
+audit outputs intentionally retain internal ids for traceability:
+
+| Surface | Internal ids | Reason |
+|---|---|---|
+| Local API status/submit/messages/lifecycle/SSE/model/command | hidden | public protocol |
+| ACP lifecycle responses | hidden (`conversationId` removed) | editor protocol |
+| CLI `session list/show` default and JSON | hidden | user-facing view |
+| Dashboard sessions/detail JSON | hidden | browser view |
+| `session search --json` / `session_search` tool results | retained (`session_id` segment, `conversation_id`) | admin/read-only retrieval granularity |
+| audit JSONL / `tool_audit` / delete plan / doctor diagnostics | retained | admin/audit traceability |
+
+`session search` remains segment-granular internally; use `session list/show`
+for the stable session view. See `docs/architecture-contracts.md` for the full
+visibility table.

@@ -13,6 +13,7 @@
 - 支持 `before`/`after` 时间范围、`source` 来源、`session_id` 会话段过滤。
 - 结果按消息 id 从新到旧返回；每条命中可带同 session 内前后文窗口。
 - 返回真实 `model.Message`，不做摘要；`session_search` 不调用模型。
+- 搜索 JSON 属于管理/检索输出：命中中的 `session_id` 是内部 session 段 id，`conversation_id` 是内部 conversation id；公共入口的稳定会话 ID 见 `session list/show` 与 Local API。
 - 不透明 `scroll` 游标支持向更旧（`next_scroll`）或更新（`prev_scroll`）翻页。
 - 每个 profile 使用独立数据库；查询不会读取其他 profile。
 
@@ -40,7 +41,7 @@ shelton session help
 | `--before TIME` | 无 | 上界（不含），RFC3339 / `YYYY-MM-DD` / Unix 秒 |
 | `--after TIME` | 无 | 下界（含），格式同上，必须早于 `--before` |
 | `--source NAME` | 无 | `cli`、`gateway`、`telegram`、`webhook`、`cron`、`subagent`、`api` |
-| `--session ID` | 无 | 只搜某个 session 段 |
+| `--session ID` | 无 | 只搜某个内部 session 段 id（搜索结果按段检索；稳定会话视图见 `session list/show`） |
 | `--scroll TOKEN` | 无 | 上一次结果中的 `next_scroll`/`prev_scroll` |
 | `--json` | false | 输出完整 `SessionSearchResult` JSON |
 
