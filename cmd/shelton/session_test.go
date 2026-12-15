@@ -266,6 +266,23 @@ func TestRunSessionListShowDelete(t *testing.T) {
 	if strings.Contains(out, "admin cli needle") {
 		t.Fatal("show leaked message text")
 	}
+	for _, hidden := range []string{
+		"\"conversation_id\"", "\"parent_session_id\"", "\"session_keys\"",
+		"\"segments\"", "\"bindings\"",
+	} {
+		if strings.Contains(out, hidden) {
+			t.Fatalf("show JSON exposes internal field %s: %s", hidden, out)
+		}
+	}
+	textShow, errOut, code := runSessionCLI(t, "show", sessionID, "--home", home)
+	if code != 0 {
+		t.Fatalf("text show exit = %d, stderr = %s", code, errOut)
+	}
+	for _, hidden := range []string{"conversation:", "binding:", "segments:"} {
+		if strings.Contains(textShow, hidden) {
+			t.Fatalf("text show exposes internal field %q: %s", hidden, textShow)
+		}
+	}
 
 	// Missing --yes refuses before touching the database.
 	if _, errOut, code = runSessionCLI(t, "delete", "--session", sessionID, "--home", home); code != 2 {

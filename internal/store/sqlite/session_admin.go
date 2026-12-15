@@ -61,12 +61,21 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 		}
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+sessionAdminColumns+`, c.kind, c.title, c.metadata
+	// One row per conversation: the latest segment supplies runtime metadata
+	// while the root segment id is exposed as the stable public id.
+	listSQL := `
+		SELECT ` + sessionAdminColumns + `, c.kind, c.title, c.metadata,
+		       (SELECT r.id FROM sessions r
+		        WHERE r.conversation_id = s.conversation_id
+		        ORDER BY r.started_at ASC, r.rowid ASC LIMIT 1)
 		FROM sessions s
-		JOIN conversations c ON c.id = s.conversation_id`+where+`
+		JOIN conversations c ON c.id = s.conversation_id` + where + `
+		  AND s.id = (SELECT l.id FROM sessions l
+		              WHERE l.conversation_id = s.conversation_id
+		              ORDER BY l.started_at DESC, l.id DESC LIMIT 1)
 		ORDER BY s.started_at DESC, s.id DESC
-		LIMIT ?`, args...)
+		LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, listSQL, args...)
 	if err != nil {
 		return model.SessionListResult{}, classifyError("store.list_session_summaries", err)
 	}
@@ -80,8 +89,9 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 			kind     string
 			title    sql.NullString
 			metadata sql.NullString
+			stableID sql.NullString
 		)
-		session, err := scanSessionWith(rows, &kind, &title, &metadata)
+		session, err := scanSessionWith(rows, &kind, &title, &metadata, &stableID)
 		if err != nil {
 			return model.SessionListResult{}, classifyError("store.list_session_summaries", err)
 		}
@@ -89,8 +99,12 @@ func (s *Store) ListSessionSummaries(ctx context.Context, query model.SessionLis
 		if err != nil {
 			return model.SessionListResult{}, err
 		}
-		result.Sessions = append(result.Sessions, sessionSummary(
-			session, model.ConversationKind(kind), conversationDisplayTitle(title.String, decoded)))
+		summary := sessionSummary(
+			session, model.ConversationKind(kind), conversationDisplayTitle(title.String, decoded))
+		if stableID.Valid && stableID.String != "" {
+			summary.ID = stableID.String
+		}
+		result.Sessions = append(result.Sessions, summary)
 		if !seen[session.ConversationID] {
 			seen[session.ConversationID] = true
 			conversationIDs = append(conversationIDs, session.ConversationID)
@@ -172,6 +186,12 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 		return model.SessionDetail{}, err
 	}
 	target.SessionKeys = keys[conversationID]
+	stableID, err := s.StableSessionID(ctx, conversationID)
+	if err != nil {
+		return model.SessionDetail{}, err
+	}
+	activeDetailID := target.ID
+	target.ID = stableID
 
 	bindings, err := sessionBindings(ctx, s.db, conversationID)
 	if err != nil {
@@ -186,12 +206,13 @@ func (s *Store) ShowSession(ctx context.Context, identifier string) (model.Sessi
 		return model.SessionDetail{}, err
 	}
 	return model.SessionDetail{
-		Session:      target,
-		Conversation: conversation,
-		Segments:     segments,
-		Bindings:     bindings,
-		Usage:        usage,
-		SubagentJobs: jobs,
+		Session:         target,
+		Conversation:    conversation,
+		ActiveSessionID: activeDetailID,
+		Segments:        segments,
+		Bindings:        bindings,
+		Usage:           usage,
+		SubagentJobs:    jobs,
 	}, nil
 }
 

@@ -9,11 +9,14 @@ import (
 // SessionSummary is one session segment's metadata for `shelton session list`
 // and `show`. It intentionally contains no message text or prompt content.
 type SessionSummary struct {
-	ID               string           `json:"id"`
-	ConversationID   string           `json:"conversation_id"`
+	// ID is the stable public session id (the conversation's root segment).
+	ID string `json:"id"`
+	// ConversationID, ParentSessionID and SessionKeys are internal storage
+	// details and are never serialized.
+	ConversationID   string           `json:"-"`
 	ConversationKind ConversationKind `json:"conversation_kind"`
 	Title            string           `json:"title,omitempty"`
-	ParentSessionID  string           `json:"parent_session_id,omitempty"`
+	ParentSessionID  string           `json:"-"`
 	Source           Source           `json:"source"`
 	Model            string           `json:"model,omitempty"`
 	Status           SessionStatus    `json:"status"`
@@ -23,7 +26,7 @@ type SessionSummary struct {
 	MessageCount     int              `json:"message_count"`
 	ToolCallCount    int              `json:"tool_call_count"`
 	Usage            Usage            `json:"usage"`
-	SessionKeys      []string         `json:"session_keys,omitempty"`
+	SessionKeys      []string         `json:"-"`
 }
 
 // SessionListQuery narrows the offline session listing.
@@ -73,10 +76,10 @@ type SessionResolveResult struct {
 
 // SessionConversationInfo is the conversation record shown by `session show`.
 type SessionConversationInfo struct {
-	ID                   string           `json:"id"`
+	ID                   string           `json:"-"`
 	Kind                 ConversationKind `json:"kind"`
 	Title                string           `json:"title,omitempty"`
-	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
+	ParentConversationID string           `json:"-"`
 	Workspace            string           `json:"workspace,omitempty"`
 	CreatedAt            time.Time        `json:"created_at"`
 	UpdatedAt            time.Time        `json:"updated_at"`
@@ -94,8 +97,8 @@ type SessionBindingInfo struct {
 type SessionSubagentInfo struct {
 	ID                   string     `json:"id"`
 	Status               string     `json:"status"`
-	ParentConversationID string     `json:"parent_conversation_id"`
-	ChildConversationID  string     `json:"child_conversation_id,omitempty"`
+	ParentConversationID string     `json:"-"`
+	ChildConversationID  string     `json:"-"`
 	CreatedAt            time.Time  `json:"created_at"`
 	CompletedAt          *time.Time `json:"completed_at,omitempty"`
 }
@@ -107,11 +110,14 @@ type SessionSubagentInfo struct {
 type SessionDetail struct {
 	Session      SessionSummary          `json:"session"`
 	Conversation SessionConversationInfo `json:"conversation"`
-	Segments     []SessionSummary        `json:"segments"`
-	Bindings     []SessionBindingInfo    `json:"bindings"`
-	Usage        Usage                   `json:"usage"`
-	Context      *SessionContextInfo     `json:"context,omitempty"`
-	SubagentJobs []SessionSubagentInfo   `json:"subagent_jobs,omitempty"`
+	// ActiveSessionID is the internal active segment used for context and
+	// message reads. Segments and Bindings are internal views.
+	ActiveSessionID string                `json:"-"`
+	Segments        []SessionSummary      `json:"-"`
+	Bindings        []SessionBindingInfo  `json:"-"`
+	Usage           Usage                 `json:"usage"`
+	Context         *SessionContextInfo   `json:"context,omitempty"`
+	SubagentJobs    []SessionSubagentInfo `json:"subagent_jobs,omitempty"`
 }
 
 // SessionContextInfo is a read-only estimate of the active session's context

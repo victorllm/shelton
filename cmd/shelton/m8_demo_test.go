@@ -271,12 +271,10 @@ func m8SessionList(t *testing.T, binary, home string) model.SessionListResult {
 	return listed
 }
 
-func m8FindSession(list model.SessionListResult, key string) *model.SessionSummary {
+func m8FindSession(list model.SessionListResult, id string) *model.SessionSummary {
 	for i := range list.Sessions {
-		for _, sessionKey := range list.Sessions[i].SessionKeys {
-			if sessionKey == key {
-				return &list.Sessions[i]
-			}
+		if list.Sessions[i].ID == id {
+			return &list.Sessions[i]
 		}
 	}
 	return nil
@@ -451,19 +449,24 @@ func TestM8GateDemo(t *testing.T) {
 		t.Fatalf("Subscribe() error = %v", err)
 	}
 	defer stream.Close()
+	initialStatus, err := client.SessionStatus(context.Background(), m8Key)
+	if err != nil {
+		t.Fatalf("SessionStatus() error = %v", err)
+	}
+	m8StableID := initialStatus.SessionID
 
 	// --- First turn and the deterministic title ---------------------------
 	if turn := m8SubmitTurn(t, client, stream, m8Key, m8TitlePrompt); !strings.Contains(turn.text, "m8-reply") {
 		t.Fatalf("first turn text = %q", turn.text)
 	}
 	m7WaitFor(t, 15*time.Second, "conversation title", func() bool {
-		summary := m8FindSession(m8SessionList(t, binary, home), m8Key)
+		summary := m8FindSession(m8SessionList(t, binary, home), m8StableID)
 		return summary != nil && summary.Title == m8TitlePrompt
 	})
 	listed := m8SessionList(t, binary, home)
-	mainSession := m8FindSession(listed, m8Key)
+	mainSession := m8FindSession(listed, m8StableID)
 	if mainSession == nil {
-		t.Fatalf("session list does not include %s: %+v", m8Key, listed.Sessions)
+		t.Fatalf("session list does not include %s: %+v", m8StableID, listed.Sessions)
 	}
 	if mainSession.ID == "" {
 		t.Fatalf("session list returned an empty session id: %+v", mainSession)
@@ -471,7 +474,7 @@ func TestM8GateDemo(t *testing.T) {
 
 	// --- A second turn never overwrites the title -------------------------
 	m8SubmitTurn(t, client, stream, m8Key, m8SecondPrompt)
-	if summary := m8FindSession(m8SessionList(t, binary, home), m8Key); summary == nil ||
+	if summary := m8FindSession(m8SessionList(t, binary, home), m8StableID); summary == nil ||
 		summary.Title != m8TitlePrompt {
 		t.Fatalf("title changed after the second turn: %+v", summary)
 	}

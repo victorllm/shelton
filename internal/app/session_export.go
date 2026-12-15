@@ -68,7 +68,11 @@ func SessionExportCLI(ctx context.Context, options SessionExportOptions, identif
 	if err != nil {
 		return SessionExportResult{}, err
 	}
-	messages, err := store.Messages(ctx, detail.Session.ID)
+	activeSessionID := detail.ActiveSessionID
+	if activeSessionID == "" {
+		activeSessionID = detail.Session.ID
+	}
+	messages, err := store.Messages(ctx, activeSessionID)
 	if err != nil {
 		return SessionExportResult{}, err
 	}

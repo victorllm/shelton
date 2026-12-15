@@ -609,10 +609,9 @@ func printSessionList(out io.Writer, result model.SessionListResult) {
 		return
 	}
 	for _, session := range result.Sessions {
-		fmt.Fprintf(out, "%s  title=%s  conversation=%s  kind=%s  source=%s  model=%s  status=%s  messages=%d  tokens=%d  cost=$%.6f  started=%s",
+		fmt.Fprintf(out, "%s  title=%s  kind=%s  source=%s  model=%s  status=%s  messages=%d  tokens=%d  cost=$%.6f  started=%s",
 			session.ID,
 			dashSessionValue(session.Title),
-			session.ConversationID,
 			session.ConversationKind,
 			session.Source,
 			dashSessionValue(session.Model),
@@ -625,9 +624,6 @@ func printSessionList(out io.Writer, result model.SessionListResult) {
 		if session.EndedAt != nil {
 			fmt.Fprintf(out, "  ended=%s", session.EndedAt.UTC().Format(time.RFC3339))
 		}
-		if len(session.SessionKeys) > 0 {
-			fmt.Fprintf(out, "  keys=%s", strings.Join(session.SessionKeys, ","))
-		}
 		fmt.Fprintln(out)
 	}
 }
@@ -635,15 +631,12 @@ func printSessionList(out io.Writer, result model.SessionListResult) {
 func printSessionDetail(out io.Writer, detail model.SessionDetail) {
 	session := detail.Session
 	fmt.Fprintf(out, "session %s\n", session.ID)
-	fmt.Fprintf(out, "  conversation: %s (kind=%s)\n", session.ConversationID, session.ConversationKind)
+	fmt.Fprintf(out, "  kind: %s\n", session.ConversationKind)
 	if detail.Conversation.Title != "" {
 		fmt.Fprintf(out, "  title: %s\n", detail.Conversation.Title)
 	}
 	if detail.Conversation.Workspace != "" {
 		fmt.Fprintf(out, "  workspace: %s\n", detail.Conversation.Workspace)
-	}
-	if detail.Conversation.ParentConversationID != "" {
-		fmt.Fprintf(out, "  parent conversation: %s\n", detail.Conversation.ParentConversationID)
 	}
 	fmt.Fprintf(out, "  status: %s\n", session.Status)
 	fmt.Fprintf(out, "  source: %s\n", session.Source)
@@ -665,32 +658,10 @@ func printSessionDetail(out io.Writer, detail model.SessionDetail) {
 			detail.Context.EstimatedTokens, detail.Context.ContextWindow,
 			detail.Context.MaxOutputTokens, detail.Context.Percent, detail.Context.Source)
 	}
-	for _, binding := range detail.Bindings {
-		fmt.Fprintf(out, "  binding: %s", binding.SessionKey)
-		if binding.UserID != "" {
-			fmt.Fprintf(out, " (user %s)", binding.UserID)
-		}
-		fmt.Fprintln(out)
-	}
-	if len(detail.Segments) > 1 {
-		fmt.Fprintln(out, "  segments:")
-		for _, segment := range detail.Segments {
-			marker := " "
-			if segment.ID == session.ID {
-				marker = "*"
-			}
-			fmt.Fprintf(out, "   %s %s  status=%s  messages=%d  tokens=%d\n",
-				marker, segment.ID, segment.Status, segment.MessageCount, segment.Usage.Total())
-		}
-	}
 	if len(detail.SubagentJobs) > 0 {
 		fmt.Fprintln(out, "  subagent jobs:")
 		for _, job := range detail.SubagentJobs {
-			fmt.Fprintf(out, "    %s  status=%s  parent=%s", job.ID, job.Status, job.ParentConversationID)
-			if job.ChildConversationID != "" {
-				fmt.Fprintf(out, "  child=%s", job.ChildConversationID)
-			}
-			fmt.Fprintln(out)
+			fmt.Fprintf(out, "    %s  status=%s\n", job.ID, job.Status)
 		}
 	}
 }

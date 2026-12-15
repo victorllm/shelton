@@ -66,10 +66,17 @@ func SessionShowCLI(ctx context.Context, options SessionCLIOptions, identifier s
 }
 
 func fillSessionContext(ctx context.Context, store *sqlite.Store, detail *model.SessionDetail) error {
-	if detail == nil || strings.TrimSpace(detail.Session.ID) == "" {
+	if detail == nil {
 		return nil
 	}
-	session, err := store.GetSession(ctx, detail.Session.ID)
+	sessionID := detail.ActiveSessionID
+	if sessionID == "" {
+		sessionID = detail.Session.ID
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	session, err := store.GetSession(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -80,7 +87,7 @@ func fillSessionContext(ctx context.Context, store *sqlite.Store, detail *model.
 	if err != nil {
 		return err
 	}
-	messages, err := store.Messages(ctx, detail.Session.ID)
+	messages, err := store.Messages(ctx, sessionID)
 	if err != nil {
 		return err
 	}

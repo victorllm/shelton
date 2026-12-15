@@ -133,6 +133,48 @@ func TestListSessionSummariesAndShow(t *testing.T) {
 	}
 }
 
+func TestListAndShowUseStableSessionIDAcrossCompression(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	seedAdminSession(t, store, "conv-stable", "sess-root", model.ConversationCLI,
+		model.SourceCLI, adminStarted(1), "")
+	updateSessionStatus(t, store, "sess-root", model.SessionEnded)
+	seedAdminSession(t, store, "conv-stable", "sess-child", model.ConversationCLI,
+		model.SourceCLI, adminStarted(2), "sess-root")
+	if err := store.BindSession(ctx, Binding{
+		SessionKey: "cli:local:stable", ConversationID: "conv-stable",
+		ActiveSessionID: "sess-child", UpdatedAt: adminStarted(2),
+	}); err != nil {
+		t.Fatalf("bind session: %v", err)
+	}
+
+	listed, err := store.ListSessionSummaries(ctx, model.SessionListQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListSessionSummaries: %v", err)
+	}
+	if len(listed.Sessions) != 1 {
+		t.Fatalf("listed = %+v, want one row per conversation", listed.Sessions)
+	}
+	if listed.Sessions[0].ID != "sess-root" {
+		t.Fatalf("listed id = %q, want stable root sess-root", listed.Sessions[0].ID)
+	}
+	if listed.Sessions[0].Status != model.SessionActive {
+		t.Fatalf("listed status = %q, want latest segment active", listed.Sessions[0].Status)
+	}
+
+	detail, err := store.ShowSession(ctx, "cli:local:stable")
+	if err != nil {
+		t.Fatalf("ShowSession: %v", err)
+	}
+	if detail.Session.ID != "sess-root" || detail.ActiveSessionID != "sess-child" {
+		t.Fatalf("detail ids = %q active=%q, want sess-root/sess-child",
+			detail.Session.ID, detail.ActiveSessionID)
+	}
+	if len(detail.Segments) != 2 {
+		t.Fatalf("segments = %d, want internal history preserved", len(detail.Segments))
+	}
+}
+
 func updateSessionStatus(t *testing.T, store *Store, sessionID string, status model.SessionStatus) {
 	t.Helper()
 	if _, err := store.db.ExecContext(context.Background(),

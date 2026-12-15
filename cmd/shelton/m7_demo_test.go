@@ -571,6 +571,11 @@ func TestM7GateDemo(t *testing.T) {
 		t.Fatalf("Subscribe() error = %v", err)
 	}
 	defer stream.Close()
+	initialStatus, err := client.SessionStatus(ctx, m7Key)
+	if err != nil {
+		t.Fatalf("SessionStatus() error = %v", err)
+	}
+	m7StableID := initialStatus.SessionID
 
 	// --- Budget warning at 80% --------------------------------------------
 	warnTurn := m7Submit(t, ctx, client, stream, m7WarnPrompt)
@@ -653,14 +658,12 @@ func TestM7GateDemo(t *testing.T) {
 	}
 	var target *model.SessionSummary
 	for i := range listed.Sessions {
-		for _, key := range listed.Sessions[i].SessionKeys {
-			if key == m7Key {
-				target = &listed.Sessions[i]
-			}
+		if listed.Sessions[i].ID == m7StableID {
+			target = &listed.Sessions[i]
 		}
 	}
 	if target == nil {
-		t.Fatalf("session list does not include %s: %+v", m7Key, listed.Sessions)
+		t.Fatalf("session list does not include stable session %s: %+v", m7StableID, listed.Sessions)
 	}
 
 	searchBefore := runE2EBinary(t, binary, home, "", "session", "search", m7WarnPrompt, "--home", home, "--json")
