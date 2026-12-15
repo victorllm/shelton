@@ -730,6 +730,15 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	if !strings.Contains(status.Text, "session: "+before) {
 		t.Errorf("/status text = %q, want stable session %q", status.Text, before)
 	}
+	sessionView, err := plane.Command(ctx, key, "/session", false)
+	if err != nil {
+		t.Fatalf("Command(/session) error = %v", err)
+	}
+	if !strings.Contains(sessionView.Text, "session: "+before) ||
+		strings.Contains(sessionView.Text, "conversation:") {
+		t.Errorf("/session text = %q, want stable session %q without binding fields",
+			sessionView.Text, before)
+	}
 	actorID := managed.actor.SessionID()
 	if actorID == before {
 		t.Errorf("actor session = %q, want a new internal segment", actorID)
