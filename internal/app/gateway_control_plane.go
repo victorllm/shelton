@@ -1512,7 +1512,7 @@ func contractMessagesToGateway(page contract.Messages, err error) (gateway.Messa
 	if err != nil {
 		return gateway.Messages{}, err
 	}
-	out := gateway.Messages{SessionID: page.SessionID, Messages: make([]gateway.Message, 0, len(page.Messages))}
+	out := gateway.Messages{SessionID: page.ID, Messages: make([]gateway.Message, 0, len(page.Messages))}
 	for _, item := range page.Messages {
 		out.Messages = append(out.Messages, gateway.Message{ID: item.ID, Role: item.Role,
 			Text: item.Text, HasToolCalls: item.HasToolCalls})

@@ -1994,10 +1994,10 @@ func (s stubContractSession) Status(context.Context, string) (contract.SessionRe
 	return s.ref, nil
 }
 func (s stubContractSession) Messages(context.Context, string, int) (contract.Messages, error) {
-	return contract.Messages{ID: s.ref.ID, SessionID: s.ref.ID}, nil
+	return contract.Messages{ID: s.ref.ID}, nil
 }
 func (s stubContractSession) MessagesForSession(context.Context, string, int) (contract.Messages, error) {
-	return contract.Messages{ID: s.ref.ID, SessionID: s.ref.ID}, nil
+	return contract.Messages{ID: s.ref.ID}, nil
 }
 func (s stubContractSession) Compact(context.Context, string) (string, error) { return "", nil }
 func (s stubContractSession) Resume(context.Context, string, contract.ResumeRequest) (contract.SessionRef, error) {

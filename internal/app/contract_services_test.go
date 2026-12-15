@@ -19,11 +19,8 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 	key := "cli:local:contract"
 
 	ref, err := sessions.Open(ctx, key, "")
-	if err != nil || ref.Key != key || ref.ID == "" || ref.SessionID == "" {
+	if err != nil || ref.Key != key || ref.ID == "" {
 		t.Fatalf("Open = %+v err=%v", ref, err)
-	}
-	if ref.ID != ref.SessionID {
-		t.Fatalf("Open ID = %q, session = %q, want same initial root", ref.ID, ref.SessionID)
 	}
 	stream, err := sessions.Subscribe(ctx, key)
 	if err != nil {
@@ -49,7 +46,7 @@ func TestContractSessionEventAndModelServices(t *testing.T) {
 		}
 	}
 	status, err := sessions.Status(ctx, key)
-	if err != nil || status.ID != ref.ID || status.SessionID == "" {
+	if err != nil || status.ID != ref.ID {
 		t.Fatalf("Status = %+v err=%v, want ID %q", status, err, ref.ID)
 	}
 	messages, err := sessions.Messages(ctx, key, 20)

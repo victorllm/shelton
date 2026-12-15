@@ -16,19 +16,13 @@ type SessionRef struct {
 	// ID is the stable public session id. It identifies the logical session
 	// for its whole lifetime and does not change when compaction creates a
 	// new internal segment or resume creates a continuation segment.
-	ID  string
-	Key string
-	// SessionID is the legacy active-segment id retained for internal
-	// compatibility. New entry adapters must use ID.
-	SessionID           string
-	ConversationID      string
-	ActiveSessionID     string
+	ID                  string
+	Key                 string
 	Workspace           string
 	Model               string
 	Status              string
 	Archived            bool
 	Source              string
-	ParentSessionID     string
 	State               string
 	QueueMode           bool
 	Queued              int
@@ -42,10 +36,8 @@ type SessionRef struct {
 type Submission struct {
 	Key string
 	// ID is the stable public session id.
-	ID string
-	// SessionID is the legacy active-segment id retained for internal callers.
-	SessionID string
-	Queued    bool
+	ID     string
+	Queued bool
 }
 
 type Message struct {
@@ -58,10 +50,8 @@ type Message struct {
 
 type Messages struct {
 	// ID is the stable public session id.
-	ID string
-	// SessionID is the legacy active-segment id retained for internal callers.
-	SessionID string
-	Messages  []Message
+	ID       string
+	Messages []Message
 }
 
 type SessionInput struct {

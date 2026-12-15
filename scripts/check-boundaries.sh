@@ -21,4 +21,9 @@ if [[ -n "$session_sql" ]]; then
   echo "session segment/binding SQL escaped internal/store/sqlite" >&2
   exit 1
 fi
+if grep -nE '\b(SessionID|ActiveSessionID|ConversationID|ParentSessionID)\b' internal/contract/session.go internal/contract/command.go >/dev/null; then
+  grep -nE '\b(SessionID|ActiveSessionID|ConversationID|ParentSessionID)\b' internal/contract/session.go internal/contract/command.go >&2
+  echo "contract session/command types expose legacy segment or binding fields" >&2
+  exit 1
+fi
 echo "check-boundaries: PASS"

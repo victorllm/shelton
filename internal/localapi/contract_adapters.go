@@ -26,20 +26,18 @@ func pendingFromLocal(items []PendingApproval) []contract.PendingApproval {
 
 func refFromStatus(status SessionStatus) contract.SessionRef {
 	return contract.SessionRef{PendingApprovals: pendingFromLocal(status.PendingApprovals),
-		ID: status.SessionID, Key: status.Key, SessionID: status.SessionID,
-		ActiveSessionID: status.SessionID,
-		Workspace:       status.Workspace, Model: status.Model, Status: status.Status,
+		ID: status.SessionID, Key: status.Key,
+		Workspace: status.Workspace, Model: status.Model, Status: status.Status,
 		State: status.State, QueueMode: status.QueueMode, Queued: status.Queued,
 		MessageCount: status.Messages, Active: true}
 }
 func refFromResolve(r SessionResolve) contract.SessionRef {
-	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey, SessionID: r.SessionID,
-		ActiveSessionID: r.SessionID, Source: r.Source, Status: r.Status, Active: r.Active}
+	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey,
+		Source: r.Source, Status: r.Status, Active: r.Active}
 }
 func refFromLifecycle(r SessionLifecycleResult) contract.SessionRef {
-	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey, SessionID: r.SessionID,
-		ActiveSessionID: r.SessionID,
-		Archived:        r.Archived, Created: r.Created, FollowedCompression: r.FollowedCompression,
+	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey,
+		Archived: r.Archived, Created: r.Created, FollowedCompression: r.FollowedCompression,
 		MessageCount: r.MessageCount, Active: true}
 }
 
@@ -68,7 +66,7 @@ func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input con
 			if err != nil {
 				return contract.Submission{}, err
 			}
-			return contract.Submission{Key: r.Key, ID: r.SessionID, SessionID: r.SessionID, Queued: r.Queued}, nil
+			return contract.Submission{Key: r.Key, ID: r.SessionID, Queued: r.Queued}, nil
 		}
 		return contract.Submission{}, model.NewError(model.CodeInvalidInput, "localapi.contract", "runtime does not support attachments")
 	}
@@ -76,7 +74,7 @@ func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input con
 	if err != nil {
 		return contract.Submission{}, err
 	}
-	return contract.Submission{Key: r.Key, ID: r.SessionID, SessionID: r.SessionID, Queued: r.Queued}, nil
+	return contract.Submission{Key: r.Key, ID: r.SessionID, Queued: r.Queued}, nil
 }
 func (a runtimeSessionAdapter) Subscribe(ctx context.Context, key string) (contract.EventStream, error) {
 	s, err := a.runtime.Subscribe(ctx, key)
@@ -100,7 +98,7 @@ func (a runtimeSessionAdapter) Messages(ctx context.Context, id string, limit in
 	if err != nil {
 		return contract.Messages{}, err
 	}
-	out := contract.Messages{ID: page.SessionID, SessionID: page.SessionID,
+	out := contract.Messages{ID: page.SessionID,
 		Messages: make([]contract.Message, 0, len(page.Messages))}
 	for _, m := range page.Messages {
 		out.Messages = append(out.Messages, contract.Message{ID: m.ID, Role: m.Role, Text: m.Text, HasToolCalls: m.HasToolCalls, CreatedAt: m.CreatedAt})
@@ -232,13 +230,13 @@ type commandRuntimeAdapter struct{ inner CommandRuntime }
 func (a commandRuntimeAdapter) Execute(ctx context.Context, req contract.CommandRequest) (contract.CommandResult, error) {
 	key := req.Session.Key
 	if key == "" {
-		key = req.Session.ActiveSessionID
+		key = req.Session.ID
 	}
 	r, err := a.inner.Command(ctx, key, req.Text, req.Queue)
 	if err != nil {
 		return contract.CommandResult{}, err
 	}
-	return contract.CommandResult{Outcome: contract.CommandOutcome(r.Outcome), Text: r.Text, Name: r.Name, Rejection: r.Rejection, SessionID: r.SessionID, QueueMode: r.QueueMode, Queued: r.Queued, ErrorCode: r.ErrorCode, RetryAfterMS: r.RetryAfterMS}, nil
+	return contract.CommandResult{Outcome: contract.CommandOutcome(r.Outcome), Text: r.Text, Name: r.Name, Rejection: r.Rejection, ID: r.SessionID, QueueMode: r.QueueMode, Queued: r.Queued, ErrorCode: r.ErrorCode, RetryAfterMS: r.RetryAfterMS}, nil
 }
 
 var _ contract.SessionService = runtimeSessionAdapter{}

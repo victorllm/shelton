@@ -723,11 +723,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	publicID := result.ID
-	if publicID == "" {
-		publicID = result.SessionID
-	}
-	writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: publicID,
+	writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: result.ID,
 		Outcome: string(result.Outcome), Name: result.Name, Text: result.Text,
 		Rejection: result.Rejection, ErrorCode: result.ErrorCode,
 		RetryAfterMS: result.RetryAfterMS, Queued: result.Queued,
@@ -1000,11 +996,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	publicID := result.ID
-	if publicID == "" {
-		publicID = result.SessionID
-	}
-	writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: publicID, Queued: result.Queued})
+	writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: result.ID, Queued: result.Queued})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
@@ -1145,11 +1137,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	publicID := result.ID
-	if publicID == "" {
-		publicID = result.SessionID
-	}
-	messages := Messages{Key: key, SessionID: publicID, Messages: make([]Message, 0, len(result.Messages))}
+	messages := Messages{Key: key, SessionID: result.ID, Messages: make([]Message, 0, len(result.Messages))}
 	for _, item := range result.Messages {
 		messages.Messages = append(messages.Messages, Message{ID: item.ID, Role: item.Role,
 			Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
@@ -1193,11 +1181,7 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	publicID := ref.ID
-	if publicID == "" {
-		publicID = ref.SessionID
-	}
-	writeJSON(w, http.StatusOK, SessionResolve{SessionID: publicID, SessionKey: ref.Key,
+	writeJSON(w, http.StatusOK, SessionResolve{SessionID: ref.ID, SessionKey: ref.Key,
 		Source: ref.Source, Status: ref.Status, Active: ref.Active})
 }
 
@@ -1388,12 +1372,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	stream := newContractLocalStream(contractStream)
 	defer stream.Close()
 	publicSessionID := key
-	if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil {
-		if resolved.ID != "" {
-			publicSessionID = resolved.ID
-		} else if strings.TrimSpace(resolved.SessionID) != "" {
-			publicSessionID = resolved.SessionID
-		}
+	if resolved, resolveErr := s.contractSession.Resolve(r.Context(), key); resolveErr == nil &&
+		strings.TrimSpace(resolved.ID) != "" {
+		publicSessionID = resolved.ID
 	}
 
 	headers := w.Header()
@@ -1505,11 +1486,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func lifecycleResultFromRef(ref contract.SessionRef) SessionLifecycleResult {
-	publicID := ref.ID
-	if publicID == "" {
-		publicID = ref.SessionID
-	}
-	return SessionLifecycleResult{SessionID: publicID,
+	return SessionLifecycleResult{SessionID: ref.ID,
 		SessionKey: ref.Key, Created: ref.Created, FollowedCompression: ref.FollowedCompression,
 		MessageCount: ref.MessageCount, Archived: ref.Archived}
 }
@@ -1544,11 +1521,7 @@ func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
 	for _, item := range ref.PendingApprovals {
 		pending = append(pending, PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
 	}
-	publicID := ref.ID
-	if publicID == "" {
-		publicID = ref.SessionID
-	}
-	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: publicID,
+	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: ref.ID,
 		State: ref.State, QueueMode: ref.QueueMode, Queued: ref.Queued, Model: ref.Model,
 		Workspace: ref.Workspace, Status: ref.Status, Messages: ref.MessageCount}
 }

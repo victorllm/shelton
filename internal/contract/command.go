@@ -26,9 +26,7 @@ type CommandResult struct {
 	Name      string
 	Rejection string
 	// ID is the stable public session id.
-	ID string
-	// SessionID is the legacy active-segment id retained for internal callers.
-	SessionID    string
+	ID           string
 	QueueMode    bool
 	Queued       bool
 	ErrorCode    string
