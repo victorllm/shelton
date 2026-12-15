@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"fmt"
@@ -44,7 +44,7 @@ type histogramKey struct {
 	second string
 }
 
-type metricsHistograms struct {
+type Histograms struct {
 	mu       sync.Mutex
 	turns    map[histogramKey]*durationHistogram
 	provider map[histogramKey]*durationHistogram
@@ -53,8 +53,8 @@ type metricsHistograms struct {
 	cron     map[histogramKey]*durationHistogram
 }
 
-func newMetricsHistograms() *metricsHistograms {
-	return &metricsHistograms{
+func NewHistograms() *Histograms {
+	return &Histograms{
 		turns:    make(map[histogramKey]*durationHistogram),
 		provider: make(map[histogramKey]*durationHistogram),
 		tools:    make(map[histogramKey]*durationHistogram),
@@ -64,7 +64,7 @@ func newMetricsHistograms() *metricsHistograms {
 }
 
 // ObserveTurn records one terminal turn duration.
-func (m *metricsHistograms) ObserveTurn(source, status string, duration time.Duration) {
+func (m *Histograms) ObserveTurn(source, status string, duration time.Duration) {
 	if m == nil {
 		return
 	}
@@ -72,7 +72,7 @@ func (m *metricsHistograms) ObserveTurn(source, status string, duration time.Dur
 }
 
 // ObserveProvider records one provider request duration.
-func (m *metricsHistograms) ObserveProvider(providerName, status string, duration time.Duration) {
+func (m *Histograms) ObserveProvider(providerName, status string, duration time.Duration) {
 	if m == nil {
 		return
 	}
@@ -80,7 +80,7 @@ func (m *metricsHistograms) ObserveProvider(providerName, status string, duratio
 }
 
 // ObserveTool records one tool execution duration.
-func (m *metricsHistograms) ObserveTool(toolName, status string, duration time.Duration) {
+func (m *Histograms) ObserveTool(toolName, status string, duration time.Duration) {
 	if m == nil {
 		return
 	}
@@ -88,7 +88,7 @@ func (m *metricsHistograms) ObserveTool(toolName, status string, duration time.D
 }
 
 // ObserveQueueWait records enqueue-to-claim latency for one source.
-func (m *metricsHistograms) ObserveQueueWait(source string, duration time.Duration) {
+func (m *Histograms) ObserveQueueWait(source string, duration time.Duration) {
 	if m == nil {
 		return
 	}
@@ -96,14 +96,14 @@ func (m *metricsHistograms) ObserveQueueWait(source string, duration time.Durati
 }
 
 // ObserveCron records one cron run duration.
-func (m *metricsHistograms) ObserveCron(status string, duration time.Duration) {
+func (m *Histograms) ObserveCron(status string, duration time.Duration) {
 	if m == nil {
 		return
 	}
 	m.observe(m.cron, status, "", duration)
 }
 
-func (m *metricsHistograms) observe(target map[histogramKey]*durationHistogram, first, second string, duration time.Duration) {
+func (m *Histograms) observe(target map[histogramKey]*durationHistogram, first, second string, duration time.Duration) {
 	if m == nil {
 		return
 	}
@@ -126,17 +126,17 @@ func (m *metricsHistograms) observe(target map[histogramKey]*durationHistogram, 
 	m.mu.Unlock()
 }
 
-func (c *metricsCollector) renderHistograms(b *strings.Builder) {
-	if c.histograms == nil {
+func (m *Histograms) Render(b *strings.Builder) {
+	if m == nil {
 		return
 	}
-	c.histograms.mu.Lock()
-	defer c.histograms.mu.Unlock()
-	renderHistogramFamily(b, "shelton_turn_duration_seconds", "Turn duration in seconds.", "source", "status", c.histograms.turns)
-	renderHistogramFamily(b, "shelton_provider_request_duration_seconds", "Provider request duration in seconds.", "provider", "status", c.histograms.provider)
-	renderHistogramFamily(b, "shelton_tool_call_duration_seconds", "Tool call duration in seconds.", "tool", "status", c.histograms.tools)
-	renderHistogramFamily(b, "shelton_queue_wait_seconds", "Queue wait before claim in seconds.", "source", "", c.histograms.queues)
-	renderHistogramFamily(b, "shelton_cron_run_duration_seconds", "Cron run duration in seconds.", "status", "", c.histograms.cron)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	renderHistogramFamily(b, "shelton_turn_duration_seconds", "Turn duration in seconds.", "source", "status", m.turns)
+	renderHistogramFamily(b, "shelton_provider_request_duration_seconds", "Provider request duration in seconds.", "provider", "status", m.provider)
+	renderHistogramFamily(b, "shelton_tool_call_duration_seconds", "Tool call duration in seconds.", "tool", "status", m.tools)
+	renderHistogramFamily(b, "shelton_queue_wait_seconds", "Queue wait before claim in seconds.", "source", "", m.queues)
+	renderHistogramFamily(b, "shelton_cron_run_duration_seconds", "Cron run duration in seconds.", "status", "", m.cron)
 }
 
 func renderHistogramFamily(b *strings.Builder, name, help, firstLabel, secondLabel string,
@@ -169,4 +169,16 @@ func renderHistogramFamily(b *strings.Builder, name, help, firstLabel, secondLab
 		fmt.Fprintf(b, "%s_sum{%s} %.6f\n", name, labels, histogram.sum)
 		fmt.Fprintf(b, "%s_count{%s} %d\n", name, labels, histogram.count)
 	}
+}
+
+func writeHelpType(b *strings.Builder, name, kind, help string) {
+	fmt.Fprintf(b, "# HELP %s %s\n", name, help)
+	fmt.Fprintf(b, "# TYPE %s %s\n", name, kind)
+}
+
+func escapeLabel(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	value = strings.ReplaceAll(value, "\n", `\n`)
+	return value
 }

@@ -178,7 +178,9 @@ func (c *metricsCollector) Metrics(ctx context.Context) string {
 	if c.cron {
 		c.renderCron(ctx, &builder)
 	}
-	c.renderHistograms(&builder)
+	if c.histograms != nil {
+		c.histograms.Render(&builder)
+	}
 	c.renderCollectErrors(&builder)
 	return builder.String()
 }

@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"context"
@@ -27,10 +27,10 @@ const (
 	// doctorConnectivityTimeout bounds the optional provider probe. Thinking
 	// models may spend most of a small probe budget on reasoning.
 	doctorConnectivityTimeout = 30 * time.Second
-	// doctorDiskErrorBytes is the free-space floor below which doctor fails.
-	doctorDiskErrorBytes = 100 << 20
-	// doctorDiskWarnBytes is the free-space level that produces a warning.
-	doctorDiskWarnBytes = 1 << 30
+	// DoctorDiskErrorBytes is the free-space floor below which doctor fails.
+	DoctorDiskErrorBytes = 100 << 20
+	// DoctorDiskWarnBytes is the free-space level that produces a warning.
+	DoctorDiskWarnBytes = 1 << 30
 	// doctorCapacityWarnBytes is the total managed-data size (SQLite + WAL,
 	// artifacts, audit files and checkpoints) above which doctor warns. The
 	// report is read-only; nothing is deleted.
@@ -56,10 +56,13 @@ type DoctorOptions struct {
 	Connectivity bool
 	// diskFree overrides the filesystem free-space probe. Tests use it to
 	// exercise warning/error thresholds without filling a real disk.
-	diskFree func(string) (int64, error)
+	DiskFree func(string) (int64, error)
 	// capacityWarnBytes overrides the managed-data warning threshold for
 	// tests; zero uses doctorCapacityWarnBytes.
-	capacityWarnBytes int64
+	CapacityWarnBytes int64
+	// ReadGatewayEndpoint is injected by the composition root so ops does not
+	// depend on the gateway adapter package.
+	ReadGatewayEndpoint func(config.Paths) (network, address string, found bool, err error)
 }
 
 // DoctorCheck is one diagnostic result.
@@ -155,14 +158,14 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 		checkMigrations(snapshot, add)
 	}
 	checkLock(paths, add)
-	checkGatewayDiscovery(paths, add)
-	checkDisk(paths, add, options.diskFree)
+	checkGatewayDiscovery(paths, options.ReadGatewayEndpoint, add)
+	checkDisk(paths, add, options.DiskFree)
 	auditFile := filepath.Join(paths.LogsDir(), "audit.jsonl")
 	if configValid && res != nil && res.Config != nil &&
 		strings.TrimSpace(res.Config.Logging.AuditFile) != "" {
 		auditFile = res.Config.Logging.AuditFile
 	}
-	checkCapacity(ctx, paths, auditFile, add, options.capacityWarnBytes)
+	checkCapacity(ctx, paths, auditFile, add, options.CapacityWarnBytes)
 	checkSessionQueue(ctx, paths, add)
 
 	if options.Connectivity {
@@ -447,7 +450,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 		add("lock", DoctorError, "cannot read lock file: "+err.Error())
 		return
 	}
-	lock, err := acquireProfileLock(paths, "doctor")
+	lock, err := AcquireProfileLock(paths, "doctor")
 	if err == nil {
 		_ = lock.Close()
 		add("lock", DoctorOK, "profile lock is available; no runtime is running")
@@ -455,7 +458,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 	}
 	if model.IsCode(err, model.CodeConflict) {
 		detail := "a runtime is serving this profile"
-		var info lockInfo
+		var info LockInfo
 		if json.Unmarshal(data, &info) == nil && info.PID > 0 {
 			detail = fmt.Sprintf("a runtime is serving this profile (pid %d)", info.PID)
 			if info.Version != "" {
@@ -472,7 +475,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 func checkDisk(paths config.Paths, add func(string, string, string),
 	probe func(string) (int64, error)) {
 	if probe == nil {
-		probe = diskFreeBytes
+		probe = DiskFreeBytes
 	}
 	free, err := probe(existingAncestor(paths.Home()))
 	if err != nil {
@@ -480,9 +483,9 @@ func checkDisk(paths config.Paths, add func(string, string, string),
 		return
 	}
 	switch {
-	case free < doctorDiskErrorBytes:
+	case free < DoctorDiskErrorBytes:
 		add("disk", DoctorError, fmt.Sprintf("only %s free; runtime writes will fail", humanBytes(free)))
-	case free < doctorDiskWarnBytes:
+	case free < DoctorDiskWarnBytes:
 		add("disk", DoctorWarn, fmt.Sprintf("%s free; sessions and logs may fill the disk", humanBytes(free)))
 	default:
 		add("disk", DoctorOK, humanBytes(free)+" free")
@@ -699,7 +702,7 @@ func checkProviderConnectivity(ctx context.Context, res *config.Result, add func
 		add("provider", DoctorError, "provider request failed: "+err.Error())
 		return
 	}
-	if err := probeProviderResponse(events); err != nil {
+	if err := ProbeProviderResponse(events); err != nil {
 		add("provider", DoctorError, "provider response failed: "+err.Error())
 		return
 	}
@@ -710,7 +713,7 @@ func checkProviderConnectivity(ctx context.Context, res *config.Result, add func
 // probeProviderResponse drains one probe stream. A completed response with
 // only reasoning (a thinking model that spent its small budget before writing
 // text) still proves connectivity; an empty completion does not.
-func probeProviderResponse(events <-chan provider.Event) error {
+func ProbeProviderResponse(events <-chan provider.Event) error {
 	visible := false
 	for event := range events {
 		switch event.Type {
@@ -772,8 +775,12 @@ func humanBytes(bytes int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
-func checkGatewayDiscovery(paths config.Paths, add func(string, string, string)) {
-	network, address, found, err := readGatewayEndpoint(paths)
+func checkGatewayDiscovery(paths config.Paths, reader func(config.Paths) (network, address string, found bool, err error), add func(string, string, string)) {
+	if reader == nil {
+		add("gateway_discovery", DoctorSkip, "discovery reader unavailable")
+		return
+	}
+	network, address, found, err := reader(paths)
 	if err != nil {
 		add("gateway_discovery", DoctorWarn, "invalid discovery file: "+err.Error())
 		return

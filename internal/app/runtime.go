@@ -1147,7 +1147,7 @@ func (r *Runtime) recordModelChange(sessionID, conversationID, from, to string) 
 	if r.audit == nil {
 		return
 	}
-	r.audit.write(observability.AuditEvent{
+	r.audit.Write(observability.AuditEvent{
 		Time:           time.Now().UTC(),
 		Type:           "session.model.changed",
 		SessionID:      sessionID,

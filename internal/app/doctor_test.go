@@ -257,7 +257,7 @@ func TestRunDoctorDiskThresholdsWithInjectedFreeSpace(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			report, err := RunDoctor(context.Background(), DoctorOptions{
 				Home: home,
-				diskFree: func(string) (int64, error) {
+				DiskFree: func(string) (int64, error) {
 					return test.free, nil
 				},
 			})
@@ -302,7 +302,7 @@ func TestRunDoctorCapacityReportsManagedData(t *testing.T) {
 
 	report, err := RunDoctor(context.Background(), DoctorOptions{
 		Home:              home,
-		capacityWarnBytes: 1 << 40,
+		CapacityWarnBytes: 1 << 40,
 	})
 	if err != nil {
 		t.Fatalf("RunDoctor() error = %v", err)
@@ -335,7 +335,7 @@ func TestRunDoctorCapacityWarnsWithoutDeleting(t *testing.T) {
 
 	report, err := RunDoctor(context.Background(), DoctorOptions{
 		Home:              home,
-		capacityWarnBytes: 1,
+		CapacityWarnBytes: 1,
 	})
 	if err != nil {
 		t.Fatalf("RunDoctor() error = %v", err)
@@ -356,7 +356,7 @@ func TestRunDoctorDiskProbeFailureSkips(t *testing.T) {
 	home, _ := doctorProfile(t)
 	report, err := RunDoctor(context.Background(), DoctorOptions{
 		Home: home,
-		diskFree: func(string) (int64, error) {
+		DiskFree: func(string) (int64, error) {
 			return 0, os.ErrPermission
 		},
 	})

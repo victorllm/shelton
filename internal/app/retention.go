@@ -385,16 +385,3 @@ func pruneArtifacts(ctx context.Context, root string, cutoff time.Time) (deleted
 	}
 	return deleted, failed, nil
 }
-
-// RetentionEvent records one prune pass without paths or content.
-func (a *auditSink) RetentionEvent(status, detail string) {
-	if a == nil {
-		return
-	}
-	a.write(observability.AuditEvent{
-		Time:   time.Now().UTC(),
-		Type:   "retention.prune",
-		Status: status,
-		Detail: detail,
-	})
-}

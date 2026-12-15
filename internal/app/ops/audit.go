@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"context"
@@ -30,13 +30,13 @@ const (
 // auditSink composes the durable approval/tool audit tables with the daily
 // JSONL event log. It implements approval.AuditSink, agent.ToolAuditSink and
 // gateway.AuditSink.
-type auditSink struct {
+type AuditSink struct {
 	store  *sqlite.Store
 	log    *observability.AuditLog
 	logger *slog.Logger
 }
 
-func newAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, logger *slog.Logger) (*auditSink, error) {
+func NewAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, logger *slog.Logger) (*AuditSink, error) {
 	if store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.audit", "store is nil")
 	}
@@ -50,11 +50,11 @@ func newAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, log
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.audit", err)
 	}
-	return &auditSink{store: store, log: log, logger: logger}, nil
+	return &AuditSink{store: store, log: log, logger: logger}, nil
 }
 
 // RecordTool implements agent.ToolAuditSink.
-func (a *auditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord) {
+func (a *AuditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord) {
 	if a == nil {
 		return
 	}
@@ -68,7 +68,7 @@ func (a *auditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 			observability.ToolCallID(record.ToolCallID),
 			observability.Err(err))
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:                record.CreatedAt,
 		Type:                "tool.call",
 		SessionID:           record.SessionID,
@@ -86,7 +86,7 @@ func (a *auditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 }
 
 // Record implements approval.AuditSink.
-func (a *auditSink) Record(ctx context.Context, record approval.Record) {
+func (a *AuditSink) Record(ctx context.Context, record approval.Record) {
 	if a == nil {
 		return
 	}
@@ -116,7 +116,7 @@ func (a *auditSink) Record(ctx context.Context, record approval.Record) {
 			slog.String("approval_id", record.ID),
 			observability.Err(err))
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:       record.ResolvedAt,
 		Type:       "approval.decision",
 		SessionID:  record.SessionID,
@@ -132,7 +132,7 @@ func (a *auditSink) Record(ctx context.Context, record approval.Record) {
 
 // RecordApprovalRequest persists the pending approval and writes the request
 // event. The decision audit later upserts the same row with its outcome.
-func (a *auditSink) RecordApprovalRequest(ctx context.Context, event model.Event) {
+func (a *AuditSink) RecordApprovalRequest(ctx context.Context, event model.Event) {
 	if a == nil {
 		return
 	}
@@ -168,7 +168,7 @@ func (a *auditSink) RecordApprovalRequest(ctx context.Context, event model.Event
 			slog.String("approval_id", payload.ApprovalID),
 			observability.Err(err))
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:       event.At,
 		Type:       "approval.request",
 		SessionID:  event.SessionID,
@@ -182,7 +182,7 @@ func (a *auditSink) RecordApprovalRequest(ctx context.Context, event model.Event
 }
 
 // RecordEvent writes turn, compaction and error events to the JSONL log.
-func (a *auditSink) RecordEvent(event model.Event) {
+func (a *AuditSink) RecordEvent(event model.Event) {
 	if a == nil {
 		return
 	}
@@ -231,15 +231,15 @@ func (a *auditSink) RecordEvent(event model.Event) {
 				payload.Dimension, payload.Used, payload.Limit, payload.Percent)
 		}
 	}
-	a.write(audit)
+	a.Write(audit)
 }
 
 // SessionStarted records a new session segment.
-func (a *auditSink) SessionStarted(session model.Session) {
+func (a *AuditSink) SessionStarted(session model.Session) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:           session.StartedAt,
 		Type:           "session.start",
 		SessionID:      session.ID,
@@ -250,11 +250,11 @@ func (a *auditSink) SessionStarted(session model.Session) {
 }
 
 // CronEvent records scheduler execution milestones.
-func (a *auditSink) CronEvent(kind, jobID, runID, sessionID, status, detail string) {
+func (a *AuditSink) CronEvent(kind, jobID, runID, sessionID, status, detail string) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:      time.Now().UTC(),
 		Type:      kind,
 		SessionID: sessionID,
@@ -265,11 +265,11 @@ func (a *auditSink) CronEvent(kind, jobID, runID, sessionID, status, detail stri
 }
 
 // SubagentEvent records delegated child lifecycle and completion.
-func (a *auditSink) SubagentEvent(kind, jobID, parentConversationID, sessionID, status, detail string) {
+func (a *AuditSink) SubagentEvent(kind, jobID, parentConversationID, sessionID, status, detail string) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:           time.Now().UTC(),
 		Type:           kind,
 		SessionID:      sessionID,
@@ -282,11 +282,11 @@ func (a *auditSink) SubagentEvent(kind, jobID, parentConversationID, sessionID, 
 
 // DashboardAction records one confirmed dashboard mutation. Detail is
 // redacted and bounded before it reaches the JSONL trail.
-func (a *auditSink) DashboardAction(action, jobID, detail string) {
+func (a *AuditSink) DashboardAction(action, jobID, detail string) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:     time.Now().UTC(),
 		Type:     "dashboard.action",
 		Platform: "dashboard",
@@ -297,11 +297,11 @@ func (a *auditSink) DashboardAction(action, jobID, detail string) {
 }
 
 // GatewayDenied records an authorization denial without the message body.
-func (a *auditSink) GatewayDenied(_ context.Context, event gateway.MessageEvent, reason string) {
+func (a *AuditSink) GatewayDenied(_ context.Context, event gateway.MessageEvent, reason string) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:      event.ReceivedAt,
 		Type:      "gateway.denied",
 		SessionID: "",
@@ -313,11 +313,11 @@ func (a *auditSink) GatewayDenied(_ context.Context, event gateway.MessageEvent,
 
 // RecordCommandAudit records an unauthorized or rate-limited gateway command
 // refusal. The event contains no message text, arguments or approval ids.
-func (a *auditSink) RecordCommandAudit(_ context.Context, event gateway.CommandAuditEvent) {
+func (a *AuditSink) RecordCommandAudit(_ context.Context, event gateway.CommandAuditEvent) {
 	if a == nil {
 		return
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:     time.Now().UTC(),
 		Type:     event.Type,
 		Platform: event.Channel,
@@ -329,7 +329,7 @@ func (a *auditSink) RecordCommandAudit(_ context.Context, event gateway.CommandA
 	})
 }
 
-func (a *auditSink) write(event observability.AuditEvent) {
+func (a *AuditSink) Write(event observability.AuditEvent) {
 	if a == nil || a.log == nil {
 		return
 	}
@@ -376,46 +376,26 @@ func truncateAuditRunes(value string, limit int) string {
 	return string([]rune(value)[:limit]) + "..."
 }
 
-// auditEventSink forwards events to the normal fan-out and mirrors the
-// auditable subset to the JSONL log. Forwarding happens first so a slow disk
-// cannot delay a frontend update.
-type auditEventSink struct {
-	next  EventSink
-	audit *auditSink
-}
-
-type EventSink interface {
-	Emit(ctx context.Context, event model.Event)
-}
-
-func (s *auditEventSink) Emit(ctx context.Context, event model.Event) {
-	if s == nil {
+// RetentionEvent records one prune pass without paths or content.
+func (a *AuditSink) RetentionEvent(status, detail string) {
+	if a == nil {
 		return
 	}
-	if s.next != nil {
-		s.next.Emit(ctx, event)
-	}
-	if s.audit == nil {
-		return
-	}
-	switch event.Type {
-	case model.EventTurnStarted, model.EventTurnFinished,
-		model.EventContextCompressed, model.EventBudgetWarning,
-		model.EventBudgetExceeded, model.EventBudgetCostUnknown,
-		model.EventSessionError:
-		s.audit.RecordEvent(event)
-	case model.EventApprovalRequested:
-		s.audit.RecordApprovalRequest(ctx, event)
-	}
+	a.Write(observability.AuditEvent{
+		Time:   time.Now().UTC(),
+		Type:   "retention.prune",
+		Status: status,
+		Detail: detail,
+	})
 }
 
-var _ approval.AuditSink = (*auditSink)(nil)
-var _ gateway.AuditSink = (*auditSink)(nil)
-var _ gateway.CommandAuditSink = (*auditSink)(nil)
+var _ approval.AuditSink = (*AuditSink)(nil)
+var _ gateway.AuditSink = (*AuditSink)(nil)
+var _ gateway.CommandAuditSink = (*AuditSink)(nil)
 
 // RecordAttachment records attachment import/rejection metadata without the
 // original filename, path or content.
-func (a *auditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeType, source string, size int64, errCode string, findings []string) {
+func (a *AuditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeType, source string, size int64, errCode string, findings []string) {
 	if a == nil {
 		return
 	}
@@ -426,7 +406,7 @@ func (a *auditSink) RecordAttachment(ctx context.Context, eventType, ref, mimeTy
 	if len(findings) > 0 {
 		detail += fmt.Sprintf(" scan_findings=%d", len(findings))
 	}
-	a.write(observability.AuditEvent{
+	a.Write(observability.AuditEvent{
 		Time:   time.Now().UTC(),
 		Type:   eventType,
 		Detail: detail,
