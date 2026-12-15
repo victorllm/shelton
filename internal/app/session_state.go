@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"shelton/internal/localapi"
+	"shelton/internal/model"
+	"shelton/internal/store/sqlite"
 )
 
 // sessionState is the internal session view used by the runtime, contract
@@ -94,4 +96,28 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		Active:           true,
 		PendingApprovals: managed.pendingApprovals(r.approvals.Pending()),
 	}, nil
+}
+
+// Session resolver helpers keep all direct store lookups out of the contract
+// services and entry adapters.
+func (r *Runtime) sessionBinding(ctx context.Context, key string) (sqlite.Binding, error) {
+	return r.store.Binding(ctx, key)
+}
+func (r *Runtime) sessionRecord(ctx context.Context, id string) (model.Session, error) {
+	return r.store.GetSession(ctx, id)
+}
+func (r *Runtime) sessionConversation(ctx context.Context, id string) (model.Conversation, error) {
+	return r.store.GetConversation(ctx, id)
+}
+func (r *Runtime) sessionStableID(ctx context.Context, conversationID string) (string, error) {
+	return r.store.StableSessionID(ctx, conversationID)
+}
+func (r *Runtime) sessionStableEventID(ctx context.Context, sessionID, conversationID string) (string, error) {
+	return r.store.StableSessionIDForEvent(ctx, sessionID, conversationID)
+}
+func (r *Runtime) sessionPublicID(ctx context.Context, identifier string) (string, error) {
+	return r.store.PublicSessionID(ctx, identifier)
+}
+func (r *Runtime) sessionMessages(ctx context.Context, sessionID string) ([]model.Message, error) {
+	return r.store.Messages(ctx, sessionID)
 }
