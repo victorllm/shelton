@@ -7,7 +7,7 @@
 runtime。
 
 > 状态：当前协议文档（自 v1.2.2 引入 ACP v1；`session/load` 与 per-session
-> workspace 同版本加入；当前版本 v1.29.0）。协议版本 1（稳定）；ACP v2 preview
+> workspace 同版本加入；当前版本 v1.30.0）。协议版本 1（稳定）；ACP v2 preview
 > 不支持。
 
 ## 1. 快速开始

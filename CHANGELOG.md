@@ -17,6 +17,32 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.30.0] - 2026-12-16
+
+v1.30.0 契约/状态收口与依赖边界强化。
+
+### Added
+
+- `contract.InternalEvent` 公共/内部事件身份分离；
+- `kernel.SessionResolver` 与内部 SessionState；
+- `agentops.SnapshotService` 单一 ToolSnapshot owner；
+- `contract.QueueStatus` 共享 DTO；
+- `go list` 依赖边检查与 wrapper 冻结清单；
+- `internal/app/ops/backup`、`internal/app/ops/telemetry`。
+
+### Changed
+
+- RuntimeSettings 单一配置事实源；
+- contract services 通过 session resolver 访问数据；
+- 共享 DTO 下沉并移除核心子包 `localapi` 依赖；
+- limits/localplane effect/gateway recovery/chat 帮助等继续下沉；
+- 根架构文档与 check-docs 同步。
+
+### Limits
+
+- 渐进式拆分继续；部分 Runtime 强耦合主流程仍留 internal/app；
+- 零迁移，schema 仍 v8。
+
 ## [1.29.0] - 2026-12-16
 
 v1.29.0 internal/app 模块化拆解。
