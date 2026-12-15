@@ -9,10 +9,11 @@ import (
 // RuntimeSettings is an immutable snapshot of configuration and derived hot
 // operational values. Readers load one snapshot per operation/turn.
 type RuntimeSettings struct {
-	Config   *config.Config
-	Env      map[string]string
-	Revision uint64
-	LoadedAt time.Time
+	Config    *config.Config
+	Env       map[string]string
+	Revision  uint64
+	StartedAt time.Time
+	LoadedAt  time.Time
 }
 
 func (r *Runtime) settings() *RuntimeSettings {

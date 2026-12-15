@@ -263,8 +263,9 @@ func (s *Store) RecordToolAudit(ctx context.Context, record model.ToolAuditRecor
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO tool_audit (
 				session_id, turn_id, tool_call_id, tool_name, args_redacted,
-				result_summary, status, duration_ms, approval_id, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				result_summary, status, duration_ms, approval_id, created_at,
+				config_revision, tool_snapshot_version, runtime_started_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			record.SessionID,
 			record.TurnID,
 			record.ToolCallID,
@@ -275,6 +276,7 @@ func (s *Store) RecordToolAudit(ctx context.Context, record model.ToolAuditRecor
 			record.DurationMS,
 			strings.TrimSpace(record.ApprovalID),
 			createdAt.Unix(),
+			record.ConfigRevision, record.ToolSnapshotVersion, auditStartedAt(record.RuntimeStartedAt),
 		)
 		if err != nil {
 			return classifyError("store.record_tool_audit", err)
@@ -530,4 +532,11 @@ func (s *Store) LatestUsage(ctx context.Context, sessionID string) (model.UsageR
 	}
 	record.CreatedAt = time.Unix(created, 0).UTC()
 	return record, nil
+}
+
+func auditStartedAt(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return value.UTC().Unix()
 }

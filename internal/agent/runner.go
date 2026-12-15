@@ -251,9 +251,31 @@ func (s TurnStatus) Valid() bool {
 
 // TurnInput is one user turn.
 type TurnInput struct {
-	SessionID   string
-	Text        string
-	Attachments []model.ContentPart
+	SessionID           string
+	Text                string
+	Attachments         []model.ContentPart
+	ConfigRevision      uint64
+	ToolSnapshotVersion uint64
+	RuntimeStartedAt    time.Time
+}
+
+type auditVersionsKey struct{}
+type AuditVersions struct {
+	ConfigRevision      uint64
+	ToolSnapshotVersion uint64
+	RuntimeStartedAt    time.Time
+}
+
+func WithAuditVersions(ctx context.Context, versions AuditVersions) context.Context {
+	return context.WithValue(ctx, auditVersionsKey{}, versions)
+}
+
+func AuditVersionsFromContext(ctx context.Context) AuditVersions {
+	if ctx == nil {
+		return AuditVersions{}
+	}
+	versions, _ := ctx.Value(auditVersionsKey{}).(AuditVersions)
+	return versions
 }
 
 // TurnResult is the outcome of one turn. Message is the final assistant
@@ -1141,6 +1163,10 @@ func newSessionID() (string, error) {
 // is persisted leaves a recoverable history: the next turn appends a synthetic
 // interruption notice before the new user message.
 func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResult, err error) {
+	if ctx != nil {
+		ctx = WithAuditVersions(ctx, AuditVersions{ConfigRevision: input.ConfigRevision,
+			ToolSnapshotVersion: input.ToolSnapshotVersion, RuntimeStartedAt: input.RuntimeStartedAt})
+	}
 	if ctx == nil {
 		return TurnResult{}, model.NewError(model.CodeInvalidInput, "agent.turn", "context is nil")
 	}
@@ -1817,16 +1843,20 @@ func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, tur
 	if r.toolAudit == nil {
 		return
 	}
+	versions := AuditVersionsFromContext(ctx)
 	record := model.ToolAuditRecord{
-		SessionID:     session.ID,
-		TurnID:        turnID,
-		ToolCallID:    call.ID,
-		ToolName:      call.Name,
-		ArgsRedacted:  r.toolArgumentsPreview(call),
-		ResultSummary: r.toolResultAuditSummary(result),
-		Status:        status,
-		DurationMS:    time.Since(startedAt).Milliseconds(),
-		CreatedAt:     startedAt.UTC(),
+		SessionID:           session.ID,
+		ConfigRevision:      versions.ConfigRevision,
+		ToolSnapshotVersion: versions.ToolSnapshotVersion,
+		RuntimeStartedAt:    versions.RuntimeStartedAt,
+		TurnID:              turnID,
+		ToolCallID:          call.ID,
+		ToolName:            call.Name,
+		ArgsRedacted:        r.toolArgumentsPreview(call),
+		ResultSummary:       r.toolResultAuditSummary(result),
+		Status:              status,
+		DurationMS:          time.Since(startedAt).Milliseconds(),
+		CreatedAt:           startedAt.UTC(),
 	}
 	defer func() {
 		if value := recover(); value != nil {

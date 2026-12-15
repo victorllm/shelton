@@ -69,16 +69,19 @@ func (a *auditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 			observability.Err(err))
 	}
 	a.write(observability.AuditEvent{
-		Time:       record.CreatedAt,
-		Type:       "tool.call",
-		SessionID:  record.SessionID,
-		TurnID:     record.TurnID,
-		ToolCallID: record.ToolCallID,
-		ToolName:   record.ToolName,
-		Status:     record.Status,
-		DurationMS: record.DurationMS,
-		ApprovalID: record.ApprovalID,
-		Decision:   "",
+		Time:                record.CreatedAt,
+		Type:                "tool.call",
+		SessionID:           record.SessionID,
+		TurnID:              record.TurnID,
+		ToolCallID:          record.ToolCallID,
+		ToolName:            record.ToolName,
+		Status:              record.Status,
+		DurationMS:          record.DurationMS,
+		ApprovalID:          record.ApprovalID,
+		Decision:            "",
+		ConfigRevision:      record.ConfigRevision,
+		ToolSnapshotVersion: record.ToolSnapshotVersion,
+		RuntimeStartedAt:    record.RuntimeStartedAt,
 	})
 }
 

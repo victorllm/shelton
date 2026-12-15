@@ -62,7 +62,7 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		return result, model.WrapError(model.CodeInvalidInput, "app.config_reload", levelErr)
 	}
 	r.publishSettings(&RuntimeSettings{Config: loaded.Config, Env: loaded.Env,
-		Revision: current.Revision + 1, LoadedAt: time.Now().UTC()})
+		Revision: current.Revision + 1, StartedAt: current.StartedAt, LoadedAt: time.Now().UTC()})
 	if r.leveler != nil {
 		r.leveler.Set(level)
 	}

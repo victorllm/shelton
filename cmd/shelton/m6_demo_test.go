@@ -742,7 +742,7 @@ func TestM6GateDemo(t *testing.T) {
 	}
 	schemaCurrent := false
 	for _, check := range doctorReport.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 7 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 8 is current") {
 			schemaCurrent = true
 		}
 	}
@@ -759,8 +759,8 @@ func TestM6GateDemo(t *testing.T) {
 	if err := json.Unmarshal([]byte(backupRun.stdout), &backupResult); err != nil {
 		t.Fatalf("decode backup result: %v\n%s", err, backupRun.stdout)
 	}
-	if backupResult.SchemaVersion != 7 {
-		t.Fatalf("backup schema = %d, want 7", backupResult.SchemaVersion)
+	if backupResult.SchemaVersion != 8 {
+		t.Fatalf("backup schema = %d, want 8", backupResult.SchemaVersion)
 	}
 
 	restoreRun := runE2EBinary(t, binary, home, "", "restore", "--home", home, "--from", archive, "--yes", "--json")
@@ -771,8 +771,8 @@ func TestM6GateDemo(t *testing.T) {
 	if err := json.Unmarshal([]byte(restoreRun.stdout), &restoreResult); err != nil {
 		t.Fatalf("decode restore result: %v\n%s", err, restoreRun.stdout)
 	}
-	if restoreResult.SchemaVersion != 7 {
-		t.Fatalf("restored schema = %d, want 7", restoreResult.SchemaVersion)
+	if restoreResult.SchemaVersion != 8 {
+		t.Fatalf("restored schema = %d, want 8", restoreResult.SchemaVersion)
 	}
 
 	searchRun := runE2EBinary(t, binary, home, "", "session", "search", m6ACPPrompt1, "--home", home, "--json")

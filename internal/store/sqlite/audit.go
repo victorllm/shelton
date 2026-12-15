@@ -25,7 +25,8 @@ func (s *Store) QueryAudit(ctx context.Context, query model.AuditQuery) (model.A
 
 	toolSQL := strings.Builder{}
 	toolSQL.WriteString(`SELECT session_id, turn_id, tool_call_id, tool_name, args_redacted,
-		result_summary, status, duration_ms, approval_id, created_at FROM tool_audit`)
+		result_summary, status, duration_ms, approval_id, created_at,
+		config_revision, tool_snapshot_version, runtime_started_at FROM tool_audit`)
 	var toolWhere []string
 	var toolArgs []any
 	if query.SessionID != "" {
@@ -61,13 +62,18 @@ func (s *Store) QueryAudit(ctx context.Context, query model.AuditQuery) (model.A
 	for toolRows.Next() {
 		var record model.ToolAuditRecord
 		var createdAt int64
+		var runtimeStarted sql.NullInt64
 		if err := toolRows.Scan(&record.SessionID, &record.TurnID, &record.ToolCallID,
 			&record.ToolName, &record.ArgsRedacted, &record.ResultSummary, &record.Status,
-			&record.DurationMS, &record.ApprovalID, &createdAt); err != nil {
+			&record.DurationMS, &record.ApprovalID, &createdAt,
+			&record.ConfigRevision, &record.ToolSnapshotVersion, &runtimeStarted); err != nil {
 			_ = toolRows.Close()
 			return model.AuditResult{}, classifyError("store.audit.tools", err)
 		}
 		record.CreatedAt = time.Unix(createdAt, 0).UTC()
+		if runtimeStarted.Valid {
+			record.RuntimeStartedAt = time.Unix(runtimeStarted.Int64, 0).UTC()
+		}
 		result.ToolAudits = append(result.ToolAudits, record)
 	}
 	if err := toolRows.Err(); err != nil {

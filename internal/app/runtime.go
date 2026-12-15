@@ -480,7 +480,8 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
 	}
-	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Env: runtime.env, Revision: 1, LoadedAt: time.Now().UTC()})
+	now := time.Now().UTC()
+	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Env: runtime.env, Revision: 1, StartedAt: now, LoadedAt: now})
 	return runtime, nil
 }
 
@@ -917,11 +918,15 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
+	settings := r.settings()
+	versions := agent.AuditVersions{ConfigRevision: settings.Revision,
+		ToolSnapshotVersion: managed.toolVersion, RuntimeStartedAt: settings.StartedAt}
+	actorCtx := agent.WithAuditVersions(ctx, versions)
 	var submitErr error
 	if queue {
-		submitErr = managed.actor.SubmitQueuedContent(ctx, text, attachments)
+		submitErr = managed.actor.SubmitQueuedContent(actorCtx, text, attachments)
 	} else {
-		submitErr = managed.actor.SubmitContent(ctx, text, attachments)
+		submitErr = managed.actor.SubmitContent(actorCtx, text, attachments)
 	}
 	if submitErr != nil {
 		return localapi.Submitted{}, submitErr

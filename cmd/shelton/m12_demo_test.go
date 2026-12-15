@@ -105,7 +105,7 @@ func TestM12GateDemo(t *testing.T) {
 	for _, check := range report.Checks {
 		if check.Name == "migrations" {
 			found = true
-			if !strings.Contains(check.Detail, "schema 7 is current") {
+			if !strings.Contains(check.Detail, "schema 8 is current") {
 				t.Fatalf("migrations detail = %q", check.Detail)
 			}
 		}

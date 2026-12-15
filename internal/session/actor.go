@@ -79,6 +79,7 @@ type submission struct {
 	ID          string
 	Text        string
 	Attachments []model.ContentPart
+	Versions    agent.AuditVersions
 }
 
 type Actor struct {
@@ -276,6 +277,7 @@ func (a *Actor) submit(ctx context.Context, text string, attachments []model.Con
 	}
 	a.queue = append(a.queue, submission{
 		ID: queueID, Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
+		Versions: agent.AuditVersionsFromContext(ctx),
 	})
 	running := a.state == StateRunning
 	interrupt := honorInterrupt && running && !a.queueMode && a.turnCancel != nil
@@ -460,6 +462,9 @@ func (a *Actor) run() {
 
 			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{
 				SessionID: sessionID, Text: next.Text, Attachments: next.Attachments,
+				ConfigRevision:      next.Versions.ConfigRevision,
+				ToolSnapshotVersion: next.Versions.ToolSnapshotVersion,
+				RuntimeStartedAt:    next.Versions.RuntimeStartedAt,
 			})
 			cancel()
 			a.finishQueued(next, result, err)
