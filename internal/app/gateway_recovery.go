@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
+	"shelton/internal/app/gatewaycp"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -41,7 +40,7 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 	if runtime == nil || runtime.store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, op, "runtime is not open")
 	}
-	coordinator, err := newGatewayRecoveryCoordinator(
+	coordinator, err := gatewaycp.NewRecoveryCoordinator(
 		runtime.store, runtime.controlPlaneLimits().Retention, runtime.Logger())
 	if err != nil {
 		return nil, err
@@ -53,7 +52,7 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 	if err != nil {
 		return nil, gatewayToModelError(op, err)
 	}
-	logGatewayRecoveryReport(runtime.Logger(), "gateway recovery completed", report)
+	gatewaycp.LogRecoveryReport(runtime.Logger(), "gateway recovery completed", report)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	recovery := &gatewayRecoveryRuntime{cancel: cancel, done: make(chan struct{})}
@@ -83,7 +82,7 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 				if report.InboxLeasesExpired > 0 || report.OutboxLeasesExpired > 0 ||
 					report.InboxReconciled > 0 || report.OutboxReplayed > 0 ||
 					report.Errors > 0 {
-					logGatewayRecoveryReport(runtime.Logger(), "gateway recovery reaped", report)
+					gatewaycp.LogRecoveryReport(runtime.Logger(), "gateway recovery reaped", report)
 				}
 			case <-prune.C:
 				passCtx, cancelPass := context.WithTimeout(
@@ -98,7 +97,7 @@ func startGatewayRecovery(ctx context.Context, runtime *Runtime) (*gatewayRecove
 				}
 				if report.InboxPruned > 0 || report.OutboxPruned > 0 ||
 					report.EventsPruned > 0 {
-					logGatewayRecoveryReport(runtime.Logger(), "gateway retention pruned", report)
+					gatewaycp.LogRecoveryReport(runtime.Logger(), "gateway retention pruned", report)
 				}
 			}
 		}
@@ -128,109 +127,12 @@ func stopGatewayRecovery(recovery *gatewayRecoveryRuntime) error {
 	}
 }
 
-// newGatewayRecoveryCoordinator assembles the store, managers and reconcilers.
-// The subagent notice reconciler is the only automatic inbox reconciliation:
-// other unknown rows cannot be proven finished without re-executing a turn.
-func newGatewayRecoveryCoordinator(store *sqlite.Store, retention gateway.RetentionPolicy,
-	logger *slog.Logger,
-) (*gateway.RecoveryCoordinator, error) {
-	const op = "app.gateway_recovery"
-	if store == nil {
-		return nil, model.NewError(model.CodeInvalidInput, op, "store is nil")
-	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	inbox, err := gateway.NewInboxManager(gateway.InboxManagerOptions{Store: store})
-	if err != nil {
-		return nil, gatewayToModelError(op, err)
-	}
-	outbox, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{Store: store})
-	if err != nil {
-		return nil, gatewayToModelError(op, err)
-	}
-	coordinator, err := gateway.NewRecoveryCoordinator(gateway.RecoveryOptions{
-		Store:           store,
-		Inbox:           inbox,
-		InboxReconciler: subagentNoticeReconciler{store: store},
-		OutboxReplayer:  outbox,
-		Retention:       retention,
-		Logger:          logger,
-	})
-	if err != nil {
-		return nil, gatewayToModelError(op, err)
-	}
-	return coordinator, nil
+func newGatewayRecoveryCoordinator(store *sqlite.Store, retention gateway.RetentionPolicy, logger *slog.Logger) (*gateway.RecoveryCoordinator, error) {
+	return gatewaycp.NewRecoveryCoordinator(store, retention, logger)
 }
 
-// subagentNoticeReconciler closes an unknown subagent notice inbox row only
-// when the durable subagent batch records prove every job was delivered. The
-// delivered_at stamp is written in the same transaction as the parent-session
-// messages, so this check never re-appends a notice.
-type subagentNoticeReconciler struct {
-	store *sqlite.Store
-}
+type subagentNoticeReconciler struct{ store *sqlite.Store }
 
-// ReconcileUnknownInbox implements gateway.InboxReconciler.
 func (r subagentNoticeReconciler) ReconcileUnknownInbox(ctx context.Context, item model.GatewayInbox) (gateway.InboxReconciliation, error) {
-	if r.store == nil {
-		return gateway.InboxReconciliation{}, model.NewError(model.CodeInternal,
-			"app.gateway_recovery.reconcile", "store is nil")
-	}
-	envelope, err := gateway.DecodeInboxEnvelope(item)
-	if err != nil {
-		// A corrupt payload cannot be matched to a durable side effect.
-		return gateway.InboxReconciliation{}, nil
-	}
-	if envelope.Kind != gateway.KindSubagentEvent ||
-		envelope.Origin.Channel != subagentInternalChannel {
-		return gateway.InboxReconciliation{}, nil
-	}
-	batchID := strings.TrimSpace(envelope.Origin.PlatformMessageID)
-	if batchID == "" {
-		return gateway.InboxReconciliation{}, nil
-	}
-	jobs, err := r.store.SubagentBatchJobs(ctx, batchID)
-	if err != nil {
-		return gateway.InboxReconciliation{}, err
-	}
-	if len(jobs) == 0 {
-		return gateway.InboxReconciliation{}, nil
-	}
-	for _, job := range jobs {
-		if job.DeliveredAt == nil {
-			// The next parent turn still owns delivery; never rerun the sink from
-			// recovery.
-			return gateway.InboxReconciliation{}, nil
-		}
-	}
-	return gateway.InboxReconciliation{
-		Resolved: true,
-		Status:   model.GatewayInboxCompleted,
-		Code:     "reconciled_delivered",
-		Summary:  fmt.Sprintf("subagent batch %s was already delivered", batchID),
-	}, nil
+	return gatewaycp.SubagentNoticeReconciler{Store: r.store}.ReconcileUnknownInbox(ctx, item)
 }
-
-func logGatewayRecoveryReport(logger *slog.Logger, message string, report gateway.RecoveryReport) {
-	if logger == nil {
-		return
-	}
-	logger.Info(message,
-		observability.Component("app.gateway_recovery"),
-		slog.Int64("inbox_unknown", report.InboxUnknown),
-		slog.Int64("inbox_expired", report.InboxExpired),
-		slog.Int64("outbox_unknown", report.OutboxUnknown),
-		slog.Int64("inbox_leases_expired", report.InboxLeasesExpired),
-		slog.Int64("outbox_leases_expired", report.OutboxLeasesExpired),
-		slog.Int("inbox_reconciled", report.InboxReconciled),
-		slog.Int("inbox_manual", report.InboxManual),
-		slog.Int("outbox_replayed", report.OutboxReplayed),
-		slog.Int("outbox_manual", report.OutboxManual),
-		slog.Int64("inbox_pruned", report.InboxPruned),
-		slog.Int64("outbox_pruned", report.OutboxPruned),
-		slog.Int64("events_pruned", report.EventsPruned),
-		slog.Int("errors", report.Errors))
-}
-
-var _ gateway.InboxReconciler = subagentNoticeReconciler{}
