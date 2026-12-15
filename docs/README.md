@@ -156,3 +156,5 @@
 使用 `~/.shelton`，可通过 `SHELTON_HOME` 或 `--home` 覆盖。
 
 | [deprecations.md](./deprecations.md) | v1.16 契约统一与 deprecated 路径 |
+
+| [ADR 0001: single listener](./adr/0001-single-listener.md) | v1.19 单 listener 决策 |
