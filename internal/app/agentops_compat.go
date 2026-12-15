@@ -49,5 +49,3 @@ type SkillsCLIService = agentops.SkillsCLIService
 func OpenSkillsCLI(options SkillsCLIOptions) (*SkillsCLIService, error) {
 	return agentops.OpenSkillsCLI(options)
 }
-
-type MCPReloadResult = agentops.MCPReloadResult

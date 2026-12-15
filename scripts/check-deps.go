@@ -63,7 +63,6 @@ func main() {
 		"sessiontitles_compat.go": true,
 		"gatewaycp_compat.go":     true,
 		"chatrt_compat.go":        true,
-		"localplane_compat.go":    true,
 		"agentops_compat.go":      true,
 		"kernel_compat.go":        true,
 	}
