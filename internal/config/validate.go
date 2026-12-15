@@ -485,6 +485,9 @@ func (c *Config) Validate() error {
 		}
 		addWebhookRouteProblems(c.Gateway.Webhook.Routes, add)
 	}
+	if !c.Gateway.ControlPlane.Enabled {
+		add("gateway.control_plane.enabled=false is no longer supported; remove the setting or set it to true")
+	}
 	validateControlPlaneLimits(c.Gateway.ControlPlane.Limits, add)
 
 	if c.Cron.MaxParallelJobs <= 0 {

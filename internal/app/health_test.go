@@ -122,9 +122,6 @@ func TestHealthReporterControlPlaneQueueChecks(t *testing.T) {
 		limiter: fakeLimiterStats{stats: gateway.InboundRateLimiterStats{
 			Allowed: 7, DeniedPrincipal: 2, DeniedChannel: 1,
 		}},
-		gateway: &gatewayRunner{deliveries: map[gateway.Platform]*gateway.Delivery{
-			gateway.Platform("telegram"): nil,
-		}},
 	}
 	report := reporter.Health(context.Background())
 	checks := map[string]localapi.HealthCheck{}
@@ -148,8 +145,7 @@ func TestHealthReporterControlPlaneQueueChecks(t *testing.T) {
 		t.Errorf("gateway_outbox = %+v", outboxCheck)
 	}
 	gatewayCheck := checks["gateway"]
-	if !strings.Contains(gatewayCheck.Detail, "telegram") ||
-		!strings.Contains(gatewayCheck.Detail, "denied_principal=2") {
+	if !strings.Contains(gatewayCheck.Detail, "denied_principal=2") {
 		t.Errorf("gateway = %+v", gatewayCheck)
 	}
 

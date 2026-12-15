@@ -101,12 +101,13 @@ func TestLoadSessionCacheConfig(t *testing.T) {
 
 func TestLoadGatewayControlPlane(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		value string
-		want  bool
+		name    string
+		value   string
+		want    bool
+		wantErr bool
 	}{
 		{name: "enabled", value: "true", want: true},
-		{name: "disabled for rollback", value: "false", want: false},
+		{name: "disabled rejected in v1.17", value: "false", want: false, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -121,16 +122,18 @@ gateway:
 				t.Fatalf("Load: %v", err)
 			}
 			if res.Config.Gateway.ControlPlane.Enabled != tc.want {
-				t.Fatalf("Gateway.ControlPlane.Enabled = %v, want %v from YAML",
-					res.Config.Gateway.ControlPlane.Enabled, tc.want)
+				t.Fatalf("Gateway.ControlPlane.Enabled = %v, want %v", res.Config.Gateway.ControlPlane.Enabled, tc.want)
 			}
-			if err := res.Config.Validate(); err != nil {
+			err = res.Config.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatal("Validate accepted legacy disabled control plane")
+			}
+			if !tc.wantErr && err != nil {
 				t.Fatalf("Validate: %v", err)
 			}
 		})
 	}
 }
-
 func TestLoadGatewayControlPlaneLimits(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(home, "config.yaml"), `

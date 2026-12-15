@@ -111,36 +111,19 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// External channels have exactly one owner. With the flag on they hand
 	// every verified event to the durable inbox and the legacy routers are not
 	// started at all; with it off the v1.0 routing path is untouched.
-	var (
-		messaging    *gatewayRunner
-		plane        *localCommandPlane
-		controlPlane *gatewayControlPlane
-	)
-	if runtime.cfg.Gateway.ControlPlane.Enabled {
-		plane, err = newLocalCommandPlane(runtime)
-		if err != nil {
-			return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
-		}
-		controlPlane, err = startGatewayControlPlane(ctx, runtime, plane)
-		if err != nil {
-			return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
-		}
-		defer func() {
-			if err := controlPlane.stop(); err != nil {
-				fmt.Fprintf(errOut, "shelton serve: gateway control plane shutdown: %v\n", err)
-			}
-		}()
-	} else {
-		messaging, err = startGateway(ctx, runtime)
-		if err != nil {
-			return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
-		}
-		defer func() {
-			if err := stopGateway(messaging); err != nil {
-				fmt.Fprintf(errOut, "shelton serve: gateway shutdown: %v\n", err)
-			}
-		}()
+	plane, err := newLocalCommandPlane(runtime)
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "app.serve.control_plane", err)
 	}
+	controlPlane, err := startGatewayControlPlane(ctx, runtime, plane)
+	if err != nil {
+		return model.WrapError(model.CodeUnavailable, "app.serve.gateway", err)
+	}
+	defer func() {
+		if err := controlPlane.stop(); err != nil {
+			fmt.Fprintf(errOut, "shelton serve: gateway control plane shutdown: %v\n", err)
+		}
+	}()
 
 	// Durable outbound delivery belongs to the control plane. It starts after
 	// the adapters so outbox senders target a live channel, and before cron so
@@ -149,12 +132,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 	var outbox *outboxRuntime
 	if runtime.cfg.Gateway.ControlPlane.Enabled {
 		var senders gateway.OutboxSenderResolver
-		switch {
-		case controlPlane != nil:
-			senders = controlPlane
-		case messaging != nil:
-			senders = messaging
-		}
+		senders = controlPlane
 		outbox, err = startOutbox(ctx, runtime, senders)
 		if err != nil {
 			return model.WrapError(model.CodeUnavailable, "app.serve.outbox", err)
@@ -178,8 +156,6 @@ func Serve(parent context.Context, options ServeOptions) error {
 			return model.WrapError(model.CodeUnavailable, "app.serve.cron_recovery", err)
 		}
 		deliverer = internal
-	} else if messaging != nil {
-		deliverer = messaging
 	}
 	scheduler, err := startCron(ctx, runtime, deliverer)
 	if err != nil {
@@ -264,7 +240,6 @@ func Serve(parent context.Context, options ServeOptions) error {
 		Workspace:       localHealthWorkspace(runtime.cfg),
 		Health: healthReporter{
 			runtime:          runtime,
-			gateway:          messaging,
 			scheduler:        scheduler,
 			controlPlane:     runtime.cfg.Gateway.ControlPlane.Enabled,
 			controlPlaneLive: controlPlane,
@@ -338,11 +313,6 @@ func Serve(parent context.Context, options ServeOptions) error {
 		}
 		if err := controlPlane.stop(); err != nil {
 			runtime.Logger().Warn("gateway control plane shutdown",
-				observability.Component("app.serve"),
-				observability.Err(err))
-		}
-		if err := stopGateway(messaging); err != nil {
-			runtime.Logger().Warn("gateway shutdown",
 				observability.Component("app.serve"),
 				observability.Err(err))
 		}

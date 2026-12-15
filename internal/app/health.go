@@ -38,7 +38,6 @@ type inboundLimiterStats interface {
 // not expose profile paths or credentials.
 type healthReporter struct {
 	runtime   *Runtime
-	gateway   *gatewayRunner
 	scheduler *cron.Engine
 
 	// controlPlane enables the durable queue checks. It is false while the v1.1
@@ -134,24 +133,10 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 			detail += "; inbound " + limiterDetail(h.limiter)
 		}
 		add("gateway", status, detail)
-	} else if h.gateway == nil {
-		if h.limiter == nil {
-			add("gateway", localapi.HealthDisabled, "no adapters enabled")
-		} else {
-			// A local-only control plane has no adapters but still admits
-			// inbound commands; expose its limiter counters without inventing
-			// a running adapter.
-			add("gateway", localapi.HealthOK, "control plane inbound "+limiterDetail(h.limiter))
-		}
+	} else if h.limiter == nil {
+		add("gateway", localapi.HealthDisabled, "no adapters enabled")
 	} else {
-		detail := fmt.Sprintf("%d adapter(s) running", len(h.gateway.deliveries))
-		if names := h.gateway.channelNames(); len(names) > 0 {
-			detail += ": " + strings.Join(names, ",")
-		}
-		if h.limiter != nil {
-			detail += "; inbound " + limiterDetail(h.limiter)
-		}
-		add("gateway", localapi.HealthOK, detail)
+		add("gateway", localapi.HealthOK, "control plane inbound "+limiterDetail(h.limiter))
 	}
 
 	h.addInboxCheck(ctx, add)
@@ -290,20 +275,6 @@ func limiterDetail(limiter inboundLimiterStats) string {
 	stats := limiter.Stats()
 	return fmt.Sprintf("allowed=%d denied_principal=%d denied_channel=%d",
 		stats.Allowed, stats.DeniedPrincipal, stats.DeniedChannel)
-}
-
-// channelNames returns the enabled delivery channels for health details. Names
-// are platform identifiers, never tokens or chat ids.
-func (g *gatewayRunner) channelNames() []string {
-	if g == nil {
-		return nil
-	}
-	names := make([]string, 0, len(g.deliveries))
-	for platform := range g.deliveries {
-		names = append(names, string(platform))
-	}
-	sort.Strings(names)
-	return names
 }
 
 func (o *outboxRuntime) stopped() bool {

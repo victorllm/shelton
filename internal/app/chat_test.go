@@ -519,42 +519,6 @@ func TestChatInteractiveSlashCommands(t *testing.T) {
 // TestChatLegacyRollbackSlashCommands pins the v1.0 rollback path: with
 // gateway.control_plane.enabled=false standalone chat keeps its original slash
 // parser and messages, independent of the v1.1 release default.
-func TestChatLegacyRollbackSlashCommands(t *testing.T) {
-	home := t.TempDir()
-	server := newFakeChatServer(t)
-	writeChatConfigWithControlPlane(t, home, server.URL, false)
-
-	input := strings.Join([]string{
-		"/help",
-		"/definitely-not-a-command",
-		"/exit",
-	}, "\n") + "\n"
-
-	var out, errOut bytes.Buffer
-	result, err := Chat(context.Background(), ChatOptions{
-		Home:    home,
-		Version: "test",
-		In:      strings.NewReader(input),
-		Out:     &out,
-		Err:     &errOut,
-	})
-	if err != nil {
-		t.Fatalf("Chat() error = %v", err)
-	}
-	if result.Turns != 0 {
-		t.Errorf("turns = %d, want 0", result.Turns)
-	}
-	if !strings.Contains(out.String(), "Commands:") || strings.Contains(out.String(), "Shelton commands:") {
-		t.Errorf("stdout = %q, want the v1.0 help text", out.String())
-	}
-	if !strings.Contains(errOut.String(), `unknown command "/definitely-not-a-command"`) {
-		t.Errorf("stderr = %q, want the v1.0 unknown-command text", errOut.String())
-	}
-	if requests := server.captured(); len(requests) != 0 {
-		t.Errorf("provider requests = %d, want 0", len(requests))
-	}
-}
-
 func TestChatRejectsLockedProfile(t *testing.T) {
 	home := t.TempDir()
 	server := newFakeChatServer(t)

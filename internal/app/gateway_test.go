@@ -2,12 +2,9 @@ package app
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,104 +13,6 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
 )
-
-func TestStartGatewayDisabled(t *testing.T) {
-	runner, err := startGateway(context.Background(), &Runtime{cfg: &config.Config{}})
-	if err != nil || runner != nil {
-		t.Fatalf("startGateway = %v, %v; want nil, nil", runner, err)
-	}
-
-	cfg := &config.Config{}
-	cfg.Gateway.Enabled = true
-	runner, err = startGateway(context.Background(), &Runtime{cfg: cfg})
-	if err != nil || runner != nil {
-		t.Fatalf("startGateway with telegram disabled = %v, %v; want nil, nil", runner, err)
-	}
-}
-
-func TestStartGatewayRequiresRuntime(t *testing.T) {
-	if _, err := startGateway(context.Background(), nil); err == nil {
-		t.Fatal("nil runtime was accepted")
-	}
-}
-
-func TestStartGatewayMissingTokenNamesEnvOnly(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Gateway.Enabled = true
-	cfg.Gateway.Telegram.Enabled = true
-	cfg.Gateway.Telegram.TokenEnv = "SHELTON_TEST_TELEGRAM_TOKEN"
-	runtime := &Runtime{cfg: cfg, env: map[string]string{
-		"SHELTON_TEST_TELEGRAM_TOKEN": "   ",
-		"UNRELATED_VALUE":             "do-not-print-me",
-	}}
-	_, err := startGateway(context.Background(), runtime)
-	if err == nil {
-		t.Fatal("missing token was accepted")
-	}
-	if !strings.Contains(err.Error(), cfg.Gateway.Telegram.TokenEnv) {
-		t.Errorf("error does not name the env variable: %v", err)
-	}
-	if strings.Contains(err.Error(), "do-not-print-me") {
-		t.Errorf("error leaked an unrelated value: %v", err)
-	}
-}
-
-func TestStartGatewayMissingWebhookSecretNamesEnvOnly(t *testing.T) {
-	for name, value := range map[string]string{
-		"missing": "",
-		"weak":    "too-short",
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := &config.Config{}
-			cfg.Gateway.Enabled = true
-			cfg.Gateway.Webhook.Enabled = true
-			cfg.Gateway.Webhook.SharedSecretEnv = "SHELTON_TEST_WEBHOOK_SECRET"
-			cfg.Gateway.Webhook.Routes = []config.WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci"}}
-			runtime := &Runtime{
-				cfg:    cfg,
-				env:    map[string]string{"SHELTON_TEST_WEBHOOK_SECRET": value},
-				logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-			}
-			_, err := startGateway(context.Background(), runtime)
-			if err == nil {
-				t.Fatal("invalid webhook secret was accepted")
-			}
-			if !strings.Contains(err.Error(), cfg.Gateway.Webhook.SharedSecretEnv) {
-				t.Errorf("error does not name the env variable: %v", err)
-			}
-			if value != "" && strings.Contains(err.Error(), value) {
-				t.Errorf("error leaked the secret value: %v", err)
-			}
-		})
-	}
-}
-
-func TestStartWebhookGatewayStartsAndStops(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Gateway.Enabled = true
-	cfg.Gateway.Webhook.Enabled = true
-	cfg.Gateway.Webhook.Listen = "127.0.0.1:0"
-	cfg.Gateway.Webhook.SharedSecretEnv = "SHELTON_TEST_WEBHOOK_SECRET"
-	cfg.Gateway.Webhook.Routes = []config.WebhookRouteConfig{
-		{Path: "/hooks/build", ChatID: "ci", ChatType: "group"},
-		{Path: "/hooks/deploy", ChatID: "deploy", ThreadID: "release"},
-	}
-	runtime := &Runtime{
-		cfg:    cfg,
-		env:    map[string]string{"SHELTON_TEST_WEBHOOK_SECRET": "0123456789abcdef"},
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runner, err := startGateway(context.Background(), runtime)
-	if err != nil {
-		t.Fatalf("startGateway: %v", err)
-	}
-	if runner == nil || len(runner.routers) != 1 {
-		t.Fatalf("runner = %+v, want one router", runner)
-	}
-	if err := stopGateway(runner); err != nil {
-		t.Fatalf("stopGateway: %v", err)
-	}
-}
 
 func TestWebhookRoutesDefaultsChatType(t *testing.T) {
 	routes, err := webhookRoutes([]config.WebhookRouteConfig{{Path: "/hooks/build", ChatID: "ci"}})

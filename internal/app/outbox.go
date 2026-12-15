@@ -179,4 +179,3 @@ func classifyOutboxSendError(err error) error {
 }
 
 var _ gateway.OutboxSender = (*deliveryOutboxSender)(nil)
-var _ gateway.OutboxSenderResolver = (*gatewayRunner)(nil)

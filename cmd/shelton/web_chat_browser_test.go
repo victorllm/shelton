@@ -577,63 +577,6 @@ func TestWebChatBrowserSmoke(t *testing.T) {
 		}
 	})
 
-	t.Run("control plane disabled", func(t *testing.T) {
-		home := t.TempDir()
-		workspace := t.TempDir()
-		provider := newBrowserProvider(t, false, "reply-legacy")
-		writeBrowserConfig(t, home, workspace, provider.URL, false)
-
-		port := browserFreePort(t)
-		listen := fmt.Sprintf("127.0.0.1:%d", port)
-		baseURL := "http://" + listen
-		process := startBrowserServe(t, binary, home, listen)
-		defer stopBrowserProcess(t, process, "legacy serve")
-		waitBrowserHealth(t, baseURL)
-		token := readBrowserToken(t, home)
-
-		chrome := startBrowserCDP(t, chromePath)
-		chrome.navigate(baseURL + "/dashboard/")
-		script := browserPrelude + `
-  await waitFor("legacy mode", () =>
-    (document.querySelector("#chat-mode").textContent || "") === "legacy");
-  document.querySelector("#chat-input").value = "browser legacy";
-  document.querySelector("#chat-form").requestSubmit();
-  await waitFor("legacy reply", () =>
-    (document.querySelector("#chat-log").textContent || "").includes("reply-legacy"));
-  document.querySelector("#chat-input").value = "/status";
-  document.querySelector("#chat-form").requestSubmit();
-  await waitFor("slash rejection", () =>
-    !document.querySelector("#chat-error").hidden &&
-    (document.querySelector("#chat-error").textContent || "").includes("Control plane is disabled"));
-  return {
-    mode: document.querySelector("#chat-mode").textContent,
-    logText: document.querySelector("#chat-log").textContent,
-    errorText: document.querySelector("#chat-error").textContent,
-  };
-`
-		value := chrome.evaluate(browserExpression(script, token))
-		var report struct {
-			Mode      string `json:"mode"`
-			LogText   string `json:"logText"`
-			ErrorText string `json:"errorText"`
-		}
-		if err := json.Unmarshal(value, &report); err != nil {
-			t.Fatalf("decode page report %s: %v", value, err)
-		}
-		if report.Mode != "legacy" {
-			t.Errorf("chat mode = %q, want legacy", report.Mode)
-		}
-		if !strings.Contains(report.LogText, "browser legacy") || !strings.Contains(report.LogText, "reply-legacy") {
-			t.Errorf("legacy chat log = %q", report.LogText)
-		}
-		if !strings.Contains(report.ErrorText, "Control plane is disabled") {
-			t.Errorf("slash command rejection = %q", report.ErrorText)
-		}
-		requests, _ := provider.counts()
-		if requests != 1 {
-			t.Errorf("provider requests = %d, want 1", requests)
-		}
-	})
 }
 
 func writeBrowserConfig(t *testing.T, home, workspace, providerURL string, controlPlane bool) {

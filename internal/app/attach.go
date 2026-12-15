@@ -386,68 +386,23 @@ const (
 	attachExit
 )
 
-func (a *attachRuntime) handleLine(ctx context.Context, line string) (attachAction, error) {
-	if a.controlPlane {
-		// /exit disconnects the client; it never reaches the runtime. Everything
-		// else, including /help and approval commands, is classified by the
-		// shared command service so attach semantics match every other channel.
-		if isExitLine(line) {
-			return attachExit, nil
-		}
-		return a.command(ctx, line)
-	}
-
-	// Deprecated legacy client-side command fallback used only against old
-	// servers without the control_plane feature; v1.16 keeps it for wire
-	// compatibility.
-	registry := command.Default()
-	invocation, err := registry.Parse(line)
-	if err != nil {
-		var ambiguous *command.AmbiguousCommandError
-		switch {
-		case errors.Is(err, command.ErrNotCommand):
-			return a.submit(ctx, line, a.queueMode)
-		case errors.As(err, &ambiguous):
-			fmt.Fprintf(a.errOut, "ambiguous command %q\n", "/"+ambiguous.Prefix)
-			return attachHandled, nil
-		default:
-			// Unknown slash commands may still be /<skill> invocations; the
-			// runtime expands those before submitting.
-			return a.submit(ctx, line, a.queueMode)
-		}
-	}
-	switch invocation.Name {
-	case command.NameExit:
-		return attachExit, nil
-	case command.NameHelp:
-		writeAttachHelp(a.out)
-		return attachHandled, nil
-	case command.NameStop:
-		return attachHandled, a.stop(ctx)
-	case command.NameStatus:
-		return attachHandled, a.status(ctx)
-	case command.NameQueue:
-		return a.queue(ctx, invocation.RawArgs)
-	case command.NameApprove:
-		return attachHandled, a.approve(ctx, invocation.RawArgs)
-	case command.NameDeny:
-		return attachHandled, a.deny(ctx, invocation.RawArgs)
-	case command.NameNew:
-		return attachHandled, a.newSession(ctx)
-	default:
-		fmt.Fprintf(a.errOut, "error: /%s is not available in attach mode\n", invocation.Name)
-		return attachHandled, nil
-	}
-}
-
-// isExitLine reports whether line resolves to the /exit command. Parse errors
-// and unknown names are not exit so the runtime can reject them consistently.
 func isExitLine(line string) bool {
-	invocation, err := command.Default().Parse(strings.TrimSpace(line))
-	if err != nil {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) == 0 {
 		return false
 	}
-	return invocation.Name == command.NameExit
+	return fields[0] == "/exit" || fields[0] == "/quit"
+}
+
+func (a *attachRuntime) handleLine(ctx context.Context, line string) (attachAction, error) {
+	if isExitLine(line) {
+		return attachExit, nil
+	}
+	if !a.controlPlane {
+		return attachHandled, model.NewError(model.CodeUnavailable, "app.attach",
+			"connected serve does not support the command contract; upgrade serve")
+	}
+	return a.command(ctx, line)
 }
 
 // command sends one line through the Local API command endpoint. The response

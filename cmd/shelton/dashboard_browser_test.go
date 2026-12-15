@@ -34,7 +34,7 @@ func TestDashboardSinglePageBrowserSmoke(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	provider := newBrowserProvider(t, false, "unused")
-	writeBrowserConfig(t, home, workspace, provider.URL, false)
+	writeBrowserConfig(t, home, workspace, provider.URL, true)
 	port := browserFreePort(t)
 	listen := fmt.Sprintf("127.0.0.1:%d", port)
 	baseURL := "http://" + listen
@@ -148,7 +148,7 @@ func TestDashboardMobileBrowserSmoke(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	provider := newBrowserProvider(t, false, "unused")
-	writeBrowserConfig(t, home, workspace, provider.URL, false)
+	writeBrowserConfig(t, home, workspace, provider.URL, true)
 	port := browserFreePort(t)
 	listen := fmt.Sprintf("127.0.0.1:%d", port)
 	baseURL := "http://" + listen
@@ -265,7 +265,7 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	provider := newBrowserProvider(t, false, "reply")
-	writeBrowserConfig(t, home, workspace, provider.URL, false)
+	writeBrowserConfig(t, home, workspace, provider.URL, true)
 	port := browserFreePort(t)
 	listen := fmt.Sprintf("127.0.0.1:%d", port)
 	baseURL := "http://" + listen
@@ -411,7 +411,7 @@ agent:
   workspace: %q
 gateway:
   control_plane:
-    enabled: false
+    enabled: true
 logging:
   level: warn
   format: text
