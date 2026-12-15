@@ -143,6 +143,10 @@ type Runtime struct {
 	deprecatedMu    sync.Mutex
 	deprecatedPaths map[string]uint64
 
+	configReloadOK       atomic.Uint64
+	configReloadRejected atomic.Uint64
+	configReloadError    atomic.Uint64
+
 	// createMu serializes session creation so concurrent requests for the same
 	// key cannot create duplicate conversations.
 	createMu sync.Mutex

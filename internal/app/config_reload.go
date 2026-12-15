@@ -28,6 +28,7 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		Home: r.paths.BaseHome, Profile: r.paths.Profile,
 	})
 	if err != nil {
+		r.configReloadError.Add(1)
 		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
 	}
 	plan := config.ClassifyChanges(r.cfg, loaded.Config)
@@ -42,10 +43,12 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		if len(result.Forbidden) > 0 {
 			parts = append(parts, "forbidden online change: "+strings.Join(result.Forbidden, ", "))
 		}
+		r.configReloadRejected.Add(1)
 		return result, model.NewError(model.CodeConflict, "app.config_reload", strings.Join(parts, "; "))
 	}
 	// Only hot operational fields are swapped. Sessions, tools, listener and
 	// security policy remain untouched.
 	r.cfg = loaded.Config
+	r.configReloadOK.Add(1)
 	return result, nil
 }

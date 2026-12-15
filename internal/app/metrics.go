@@ -241,6 +241,12 @@ func (c *metricsCollector) renderRuntime(b *strings.Builder) {
 		"Budget terminations.")
 	fmt.Fprintf(b, "shelton_budget_exceeded_total %d\n", budget.Exceeded)
 
+	if c.runtime != nil {
+		writeHelpType(b, "shelton_config_reload_total", "counter", "Configuration reload outcomes.")
+		fmt.Fprintf(b, "shelton_config_reload_total{result=\"ok\"} %d\n", c.runtime.configReloadOK.Load())
+		fmt.Fprintf(b, "shelton_config_reload_total{result=\"rejected\"} %d\n", c.runtime.configReloadRejected.Load())
+		fmt.Fprintf(b, "shelton_config_reload_total{result=\"error\"} %d\n", c.runtime.configReloadError.Load())
+	}
 	writeHelpType(b, "shelton_deprecated_path_total", "counter",
 		"Uses of deprecated compatibility paths.")
 	for _, path := range deprecatedPathOrder {
