@@ -638,21 +638,30 @@ func resolveSessionTarget(ctx context.Context, q sessionQueryer,
 	err = q.QueryRowContext(ctx,
 		`SELECT conversation_id, active_session_id FROM session_bindings WHERE session_key = ?`,
 		identifier).Scan(&conversationID, &sessionID)
+	if err == nil {
+		var exists string
+		err = q.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id = ?`, conversationID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", "", notFound("store.resolve_session", "conversation", conversationID)
+		}
+		if err != nil {
+			return "", "", "", classifyError("store.resolve_session", err)
+		}
+		return conversationID, sessionID, identifier, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", classifyError("store.resolve_session", err)
+	}
+	// Legacy callers may still address a conversation directly. This is
+	// read-only resolution: no segment or binding is created.
+	err = q.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id = ?`, identifier).Scan(&conversationID)
+	if err == nil {
+		return conversationID, "", "", nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", notFound("store.resolve_session", "session or key", identifier)
 	}
-	if err != nil {
-		return "", "", "", classifyError("store.resolve_session", err)
-	}
-	var exists string
-	err = q.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id = ?`, conversationID).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", notFound("store.resolve_session", "conversation", conversationID)
-	}
-	if err != nil {
-		return "", "", "", classifyError("store.resolve_session", err)
-	}
-	return conversationID, sessionID, identifier, nil
+	return "", "", "", classifyError("store.resolve_session", err)
 }
 
 func affectedConversations(ctx context.Context, q sessionQueryer, targetConversationID string) ([]string, error) {

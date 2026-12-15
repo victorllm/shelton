@@ -194,6 +194,22 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 		childByKey.SessionKey != "cli:local:resolve" {
 		t.Fatalf("resolve stale binding key = %+v", childByKey)
 	}
+	childByStable, err := store.ResolveActiveSession(ctx, "sess-parent")
+	if err != nil {
+		t.Fatalf("resolve stable id: %v", err)
+	}
+	if childByStable.SessionID != "sess-child" || childByStable.StableSessionID != "sess-parent" {
+		t.Fatalf("resolve stable id = %+v", childByStable)
+	}
+	childByConversation, err := store.ResolveActiveSession(ctx, "conv-resolve")
+	if err != nil {
+		t.Fatalf("resolve conversation id: %v", err)
+	}
+	if childByConversation.SessionID != "sess-child" ||
+		childByConversation.StableSessionID != "sess-parent" ||
+		childByConversation.SessionKey != "cli:local:resolve" {
+		t.Fatalf("resolve conversation id = %+v", childByConversation)
+	}
 	// The runtime refreshes the binding when it reopens the key.
 	if err := store.BindSession(ctx, Binding{
 		SessionKey:      "cli:local:resolve",
