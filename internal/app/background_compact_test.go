@@ -32,7 +32,7 @@ model:
       context_window: 100000
       max_output_tokens: 500
 context:
-  gateway_threshold: 0.1
+  gateway_threshold: 0.05
 providers:
   local:
     type: openai_chat
