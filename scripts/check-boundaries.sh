@@ -33,4 +33,5 @@ if grep -RInE '^[[:space:]]*"shelton/internal/app"' internal/app --include='*.go
     | grep -vE '^internal/app/[^/]+\.go:' >&2
   exit 1
 fi
+go run ./scripts/check-deps.go
 echo "check-boundaries: PASS"
