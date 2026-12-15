@@ -1,4 +1,4 @@
-package app
+package sessiontitles
 
 import (
 	"context"
@@ -48,7 +48,7 @@ type titleStore interface {
 	RecordUsage(ctx context.Context, record model.UsageRecord) error
 }
 
-type titleGeneratorOptions struct {
+type Options struct {
 	Store      titleStore
 	Target     *provider.Target
 	Logger     *slog.Logger
@@ -58,7 +58,7 @@ type titleGeneratorOptions struct {
 
 // titleGenerator owns the asynchronous title work for one runtime. Close
 // cancels pending calls and waits a bounded time before the store is closed.
-type titleGenerator struct {
+type Generator struct {
 	store      titleStore
 	target     *provider.Target
 	logger     *slog.Logger
@@ -78,9 +78,9 @@ type titleGenerator struct {
 	closeOnce sync.Once
 }
 
-func newTitleGenerator(opts titleGeneratorOptions) *titleGenerator {
+func New(opts Options) *Generator {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &titleGenerator{
+	return &Generator{
 		store:      opts.Store,
 		target:     opts.Target,
 		logger:     opts.Logger,
@@ -96,7 +96,7 @@ func newTitleGenerator(opts titleGeneratorOptions) *titleGenerator {
 // Schedule starts one best-effort title attempt for a conversation. Repeated
 // calls while an attempt is running or after a title exists are cheap no-ops;
 // the permanent check happens against the store inside the worker.
-func (g *titleGenerator) Schedule(conversationID, sessionID, turnID string, emit func(model.Event)) {
+func (g *Generator) Schedule(conversationID, sessionID, turnID string, emit func(model.Event)) {
 	if g == nil || g.store == nil {
 		return
 	}
@@ -132,7 +132,7 @@ func (g *titleGenerator) Schedule(conversationID, sessionID, turnID string, emit
 	}()
 }
 
-func (g *titleGenerator) generate(conversationID, sessionID, turnID string, emit func(model.Event)) {
+func (g *Generator) generate(conversationID, sessionID, turnID string, emit func(model.Event)) {
 	ctx := g.ctx
 
 	conversation, err := g.store.GetConversation(ctx, conversationID)
@@ -159,7 +159,7 @@ func (g *titleGenerator) generate(conversationID, sessionID, turnID string, emit
 		g.logFailure("load opening texts for title", sessionID, err)
 		return
 	}
-	fallback := deterministicConversationTitle(userText)
+	fallback := DeterministicConversationTitle(userText)
 	if fallback == "" {
 		return
 	}
@@ -194,7 +194,7 @@ func (g *titleGenerator) generate(conversationID, sessionID, turnID string, emit
 
 // generateWithModel returns "" when the auxiliary call fails, is rejected, or
 // concurrency/timeout limits are hit; the caller then uses the fallback title.
-func (g *titleGenerator) generateWithModel(ctx context.Context, sessionID, conversationID, turnID, userText, assistantText string, emit func(model.Event)) string {
+func (g *Generator) generateWithModel(ctx context.Context, sessionID, conversationID, turnID, userText, assistantText string, emit func(model.Event)) string {
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
@@ -231,7 +231,7 @@ func (g *titleGenerator) generateWithModel(ctx context.Context, sessionID, conve
 	if len(response.Message.ToolCalls) > 0 {
 		return ""
 	}
-	title := cleanConversationTitle(response.Message.Text())
+	title := CleanConversationTitle(response.Message.Text())
 	if title == "" {
 		return ""
 	}
@@ -241,7 +241,7 @@ func (g *titleGenerator) generateWithModel(ctx context.Context, sessionID, conve
 	return title
 }
 
-func (g *titleGenerator) recordUsage(ctx context.Context, sessionID, conversationID, turnID string,
+func (g *Generator) recordUsage(ctx context.Context, sessionID, conversationID, turnID string,
 	response provider.Response, latency time.Duration, emit func(model.Event),
 ) {
 	if response.Usage.Total() == 0 {
@@ -278,7 +278,7 @@ func (g *titleGenerator) recordUsage(ctx context.Context, sessionID, conversatio
 	}
 }
 
-func (g *titleGenerator) noteCostUnknown(ctx context.Context, sessionID, conversationID, turnID string,
+func (g *Generator) noteCostUnknown(ctx context.Context, sessionID, conversationID, turnID string,
 	emit func(model.Event),
 ) {
 	if g.budgets != nil {
@@ -303,7 +303,7 @@ func (g *titleGenerator) noteCostUnknown(ctx context.Context, sessionID, convers
 	})
 }
 
-func (g *titleGenerator) logFailure(message, sessionID string, err error) {
+func (g *Generator) logFailure(message, sessionID string, err error) {
 	if g.logger == nil {
 		return
 	}
@@ -317,7 +317,7 @@ func (g *titleGenerator) logFailure(message, sessionID string, err error) {
 // cancels it and waits again. Both waits are bounded so a provider that
 // ignores cancellation cannot delay shutdown indefinitely; one-shot chat
 // relies on the grace period to persist its title before the store closes.
-func (g *titleGenerator) Close() {
+func (g *Generator) Close() {
 	if g == nil {
 		return
 	}
@@ -336,7 +336,7 @@ func (g *titleGenerator) Close() {
 	})
 }
 
-func (g *titleGenerator) wait(timeout time.Duration) bool {
+func (g *Generator) wait(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
 		g.wg.Wait()
@@ -380,7 +380,7 @@ func titleSnippet(text string) string {
 // cleanConversationTitle normalizes one model output into a single line. It
 // removes quotes and control characters, bounds the cleaned form to 60 runes
 // and the stored title to 40 runes, and drops empty results.
-func cleanConversationTitle(raw string) string {
+func CleanConversationTitle(raw string) string {
 	text := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -396,7 +396,7 @@ func cleanConversationTitle(raw string) string {
 
 // deterministicConversationTitle derives a title from the first line of the
 // first user message, independent of any model.
-func deterministicConversationTitle(userText string) string {
+func DeterministicConversationTitle(userText string) string {
 	line := userText
 	if index := strings.IndexAny(line, "\r\n"); index >= 0 {
 		line = line[:index]
