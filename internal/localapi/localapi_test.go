@@ -18,6 +18,7 @@ import (
 	"shelton/internal/contract"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
+	"shelton/internal/testutil"
 )
 
 type submitCall struct {
@@ -840,6 +841,11 @@ func TestServerSSEFramesEvents(t *testing.T) {
 	if eventLine != string(model.EventTurnStarted) {
 		t.Errorf("event line = %q", eventLine)
 	}
+	sseEvent := testutil.AssertAllowedFields(t, []byte(dataLine),
+		"type", "at", "session_id", "turn_id", "tool_call_id", "tool_name",
+		"text", "status", "usage", "error", "data")
+	testutil.AssertObjectNoFields(t, sseEvent, "conversation_id",
+		"active_session_id", "parent_session_id", "session_keys", "segments", "bindings")
 	var event model.Event
 	if err := json.Unmarshal([]byte(dataLine), &event); err != nil {
 		t.Fatalf("decode event data: %v", err)
@@ -883,54 +889,97 @@ func TestEventsAcceptStableSessionIdentifier(t *testing.T) {
 	stream.finish()
 }
 
-func TestSessionResponsesHideInternalFields(t *testing.T) {
+func TestPublicSessionJSONFieldWhitelists(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	runtime.resolve = localapi.SessionResolve{
+		SessionID: "sess-1", SessionKey: "cli:local:test",
+		Source: "cli", Status: "active", Active: true,
+	}
+	server, err := localapi.NewServer(localapi.Options{
+		Runtime:       runtime,
+		ContractModel: stubContractModel{},
+		Commands: &fakeCommandRuntime{response: localapi.CommandResponse{
+			Outcome: localapi.CommandOutcomeHandled, Text: "ok", QueueMode: true,
+		}},
+	})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
 
-	decode := func(response *http.Response) map[string]any {
+	forbidden := []string{
+		"conversation_id", "active_session_id", "parent_session_id",
+		"session_keys", "segments", "bindings", "conversationId",
+	}
+	// Local helper to keep the per-endpoint whitelist explicit.
+	check := func(payload []byte, allowed ...string) map[string]any {
 		t.Helper()
+		object := testutil.AssertAllowedFields(t, payload, allowed...)
+		testutil.AssertObjectNoFields(t, object, forbidden...)
+		return object
+	}
+	get := func(path string) []byte {
+		t.Helper()
+		response, err := http.Get(httpServer.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
 		defer response.Body.Close()
+		payload, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read GET %s: %v", path, err)
+		}
 		if response.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d", response.StatusCode)
+			t.Fatalf("GET %s status = %d body=%s", path, response.StatusCode, payload)
 		}
-		var body map[string]any
-		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
+		return payload
+	}
+	post := func(path, body string, wantStatus int) []byte {
+		t.Helper()
+		response, err := http.Post(httpServer.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
 		}
-		return body
+		defer response.Body.Close()
+		payload, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read POST %s: %v", path, err)
+		}
+		if response.StatusCode != wantStatus {
+			t.Fatalf("POST %s status = %d, want %d body=%s", path, response.StatusCode, wantStatus, payload)
+		}
+		return payload
 	}
 
-	statusResponse, err := http.Get(httpServer.URL + "/local/sessions/cli:local:test")
-	if err != nil {
-		t.Fatalf("status: %v", err)
+	status := check(get("/local/sessions/cli:local:test"),
+		"key", "session_id", "state", "queue_mode", "queued", "model",
+		"workspace", "status", "messages", "pending_approvals")
+	if status["session_id"] != "sess-1" {
+		t.Fatalf("status body = %+v", status)
 	}
-	statusBody := decode(statusResponse)
-	if statusBody["session_id"] != "sess-1" {
-		t.Fatalf("status body = %+v", statusBody)
-	}
-	for _, hidden := range []string{"conversation_id", "active_session_id"} {
-		if _, ok := statusBody[hidden]; ok {
-			t.Fatalf("status body exposes %s: %+v", hidden, statusBody)
-		}
-	}
-
-	resumeResponse, err := http.Post(httpServer.URL+"/local/sessions/cli:local:test/resume",
-		"application/json", strings.NewReader(`{"key":"cli:local:resumed"}`))
-	if err != nil {
-		t.Fatalf("resume: %v", err)
-	}
-	resumeBody := decode(resumeResponse)
-	if resumeBody["session_id"] != "sess-2" {
-		t.Fatalf("resume body = %+v", resumeBody)
-	}
-	if _, ok := resumeBody["conversation_id"]; ok {
-		t.Fatalf("resume body exposes conversation_id: %+v", resumeBody)
-	}
+	check(get("/local/sessions/resolve?session_id=sess-1"),
+		"session_id", "session_key", "source", "status", "active")
+	check(post("/local/sessions/cli:local:test/messages", `{"text":"hello"}`, http.StatusAccepted),
+		"key", "session_id", "queued")
+	check(get("/local/sessions/cli:local:test/messages"),
+		"key", "session_id", "messages")
+	lifecycleAllowed := []string{"session_id", "session_key", "created",
+		"followed_compression", "message_count", "archived"}
+	check(post("/local/sessions/cli:local:test/resume", `{"key":"cli:local:resumed"}`, http.StatusOK),
+		lifecycleAllowed...)
+	check(post("/local/sessions/cli:local:test/fork", `{"key":"cli:local:fork"}`, http.StatusOK),
+		lifecycleAllowed...)
+	check(post("/local/sessions/cli:local:test/archive", `{}`, http.StatusOK),
+		lifecycleAllowed...)
+	check(post("/local/sessions/cli:local:test/unarchive", `{}`, http.StatusOK),
+		lifecycleAllowed...)
+	check(get("/local/sessions/cli:local:test/model"),
+		"model", "session_id", "provider", "source", "busy", "archived",
+		"model_info", "last_turn")
+	check(post("/local/sessions/cli:local:test/commands", `{"text":"/status"}`, http.StatusOK),
+		"key", "session_id", "outcome", "name", "text", "rejection",
+		"error_code", "retry_after_ms", "queued", "queue_mode")
 }
 
 func TestUnixClientAndRequestValidation(t *testing.T) {

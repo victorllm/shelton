@@ -8,6 +8,7 @@ import (
 
 	"shelton/internal/localapi"
 	"shelton/internal/model"
+	"shelton/internal/testutil"
 )
 
 // seedLoadable registers a deterministic acp_<hex> identity and marks its
@@ -80,6 +81,7 @@ func TestSessionLoadReplaysHistoryAndContinues(t *testing.T) {
 	if got := strings.TrimSpace(string(frame.Result)); got != "{}" {
 		t.Fatalf("load result = %s, want {}", got)
 	}
+	testutil.AssertAllowedFields(t, frame.Result)
 	updates := decodeUpdates(t, notifications)
 	wantKinds := []string{updateUserMessageChunk, updateAgentMessageChunk, updateAgentMessageChunk}
 	if len(updates) != len(wantKinds) {
@@ -471,13 +473,10 @@ func TestSessionLifecycleExtensions(t *testing.T) {
 	if forkFrame.Error != nil {
 		t.Fatalf("fork failed: %d %s", forkFrame.Error.Code, forkFrame.Error.Message)
 	}
-	var forkBody map[string]any
-	if err := json.Unmarshal(forkFrame.Result, &forkBody); err != nil {
-		t.Fatalf("decode fork result: %v", err)
-	}
-	if _, ok := forkBody["conversationId"]; ok {
-		t.Fatalf("fork result exposes conversationId: %s", forkFrame.Result)
-	}
+	forkBody := testutil.AssertAllowedFields(t, forkFrame.Result,
+		"sessionId", "sessionKey", "workspace", "messages")
+	testutil.AssertObjectNoFields(t, forkBody, "conversationId", "conversation_id",
+		"active_session_id", "parent_session_id", "session_key", "segments", "bindings")
 	if forkBody["sessionId"] == "" || forkBody["sessionKey"] != forkKey {
 		t.Fatalf("fork result = %s", forkFrame.Result)
 	}
@@ -489,12 +488,18 @@ func TestSessionLifecycleExtensions(t *testing.T) {
 	if archiveFrame.Error != nil {
 		t.Fatalf("archive failed: %d %s", archiveFrame.Error.Code, archiveFrame.Error.Message)
 	}
+	archiveBody := testutil.AssertAllowedFields(t, archiveFrame.Result, "sessionId", "archived")
+	testutil.AssertObjectNoFields(t, archiveBody, "conversationId", "conversation_id",
+		"active_session_id", "parent_session_id", "segments", "bindings")
 
 	unarchiveID := h.sendRequest("shelton/session/unarchive", map[string]any{"sessionId": sourceID})
 	unarchiveFrame, _ := h.readResponse(unarchiveID, testTimeout)
 	if unarchiveFrame.Error != nil {
 		t.Fatalf("unarchive failed: %d %s", unarchiveFrame.Error.Code, unarchiveFrame.Error.Message)
 	}
+	unarchiveBody := testutil.AssertAllowedFields(t, unarchiveFrame.Result, "sessionId", "archived")
+	testutil.AssertObjectNoFields(t, unarchiveBody, "conversationId", "conversation_id",
+		"active_session_id", "parent_session_id", "segments", "bindings")
 }
 
 func TestSessionModelExtension(t *testing.T) {
@@ -514,6 +519,9 @@ func TestSessionModelExtension(t *testing.T) {
 	if setFrame.Error != nil {
 		t.Fatalf("set model: %d %s", setFrame.Error.Code, setFrame.Error.Message)
 	}
+	testutil.AssertAllowedFields(t, setFrame.Result,
+		"sessionId", "model", "provider", "source", "busy", "archived",
+		"modelInfo", "lastTurn", "changed")
 	var result acpModelResult
 	if err := json.Unmarshal(setFrame.Result, &result); err != nil || result.Model != "local/new" {
 		t.Fatalf("set result = %s err=%v", setFrame.Result, err)
@@ -546,6 +554,27 @@ func TestModelsListExtension(t *testing.T) {
 	if err := json.Unmarshal(frame.Result, &catalog); err != nil || len(catalog.Models) != 1 || catalog.Default != "local/test" {
 		t.Fatalf("catalog = %s err=%v", frame.Result, err)
 	}
+}
+
+func TestSessionResumeResponseWhitelist(t *testing.T) {
+	fake := newFakeAPI(t)
+	fake.workspace = t.TempDir()
+	fake.features = []string{localapi.FeatureControlPlane}
+	key := "web:local:resume-whitelist"
+	fake.statuses[key] = "sess-resume-source"
+	h := newHarness(t, fake)
+	id := sessionIDForKey(key)
+	requestID := h.sendRequest("shelton/session/resume", map[string]any{
+		"sessionId": id, "sessionKey": key, "cwd": fake.workspace,
+	})
+	frame, _ := h.readResponse(requestID, testTimeout)
+	if frame.Error != nil {
+		t.Fatalf("resume failed: %d %s", frame.Error.Code, frame.Error.Message)
+	}
+	body := testutil.AssertAllowedFields(t, frame.Result,
+		"sessionId", "sessionKey", "workspace", "followedCompression")
+	testutil.AssertObjectNoFields(t, body, "conversationId", "conversation_id",
+		"active_session_id", "parent_session_id", "session_id", "segments", "bindings")
 }
 
 func TestSessionIDCompatibilityMatrix(t *testing.T) {

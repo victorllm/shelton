@@ -19,6 +19,7 @@ import (
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
+	"shelton/internal/testutil"
 )
 
 const dashboardTestToken = "dashboard-test-token"
@@ -183,19 +184,37 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 	if !sessions[0].Live {
 		t.Errorf("live capability = %v, want true", sessions[0].Live)
 	}
-	for _, hidden := range []string{"conversation_id", "session_key"} {
-		if bytes.Contains(payload, []byte(`"`+hidden+`"`)) {
-			t.Errorf("sessions payload exposes %s: %s", hidden, payload)
-		}
+	var rawSessions []map[string]any
+	if err := json.Unmarshal(payload, &rawSessions); err != nil {
+		t.Fatalf("decode raw sessions: %v", err)
 	}
+	for _, raw := range rawSessions {
+		testutil.AssertObjectAllowedFields(t, raw,
+			"id", "conversation_kind", "conversation_title", "live",
+			"archived", "source", "model", "status", "started_at", "ended_at",
+			"end_reason", "message_count", "tool_call_count", "usage", "queue")
+	}
+	testutil.AssertNoFieldSubstrings(t, payload, "conversation_id", "session_key",
+		"active_session_id", "parent_session_id", "session_keys", "segments", "bindings")
 
 	status, payload = dashboardFetch(t, server, http.MethodGet, "/local/dashboard/sessions/sess-dashboard", dashboardTestToken, "", nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET session detail status = %d body=%s", status, payload)
 	}
-	for _, hidden := range []string{"conversation_id", "session_key"} {
-		if bytes.Contains(payload, []byte(`"`+hidden+`"`)) {
-			t.Errorf("session detail exposes %s: %s", hidden, payload)
+	rawDetail := testutil.AssertAllowedFields(t, payload,
+		"id", "conversation_kind", "conversation_title", "live", "archived",
+		"source", "model", "status", "started_at", "ended_at", "end_reason",
+		"message_count", "tool_call_count", "usage", "queue", "messages", "truncated")
+	testutil.AssertNoFieldSubstrings(t, payload, "conversation_id", "session_key",
+		"active_session_id", "parent_session_id", "session_keys", "segments", "bindings")
+	if messages, ok := rawDetail["messages"].([]any); ok {
+		for _, item := range messages {
+			message, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			testutil.AssertObjectAllowedFields(t, message,
+				"id", "role", "tool_name", "text", "has_tool_calls", "created_at")
 		}
 	}
 	detail := decodeDashboard[dashboard.SessionDetail](t, payload)

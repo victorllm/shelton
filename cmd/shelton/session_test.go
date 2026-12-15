@@ -14,6 +14,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
+	"shelton/internal/testutil"
 )
 
 func sessionTestHome(t *testing.T) string {
@@ -243,6 +244,22 @@ func TestRunSessionListShowDelete(t *testing.T) {
 	if listed.Sessions[0].MessageCount != 2 || listed.Sessions[0].Usage.Total() != 0 {
 		t.Fatalf("summary = %+v", listed.Sessions[0])
 	}
+	listBody := testutil.AssertAllowedFields(t, []byte(out), "sessions")
+	listRows, _ := listBody["sessions"].([]any)
+	if len(listRows) != 1 {
+		t.Fatalf("raw session list = %+v", listBody)
+	}
+	for _, row := range listRows {
+		summary, _ := row.(map[string]any)
+		testutil.AssertObjectAllowedFields(t, summary,
+			"id", "conversation_kind", "title", "source", "model", "status",
+			"started_at", "ended_at", "end_reason", "message_count",
+			"tool_call_count", "usage")
+		testutil.AssertObjectNoFields(t, summary, "conversation_id",
+			"parent_session_id", "session_keys")
+	}
+	testutil.AssertNoFieldSubstrings(t, []byte(out), "conversation_id",
+		"parent_session_id", "session_keys", "segments", "bindings")
 
 	out, errOut, code = runSessionCLI(t, "list", "--source", "cron", "--home", home)
 	if code != 0 {
@@ -266,14 +283,16 @@ func TestRunSessionListShowDelete(t *testing.T) {
 	if strings.Contains(out, "admin cli needle") {
 		t.Fatal("show leaked message text")
 	}
+	showBody := testutil.AssertAllowedFields(t, []byte(out),
+		"session", "conversation", "usage", "context", "subagent_jobs")
 	for _, hidden := range []string{
-		"\"conversation_id\"", "\"parent_session_id\"", "\"session_keys\"",
-		"\"segments\"", "\"bindings\"",
+		"conversation_id", "parent_session_id", "session_keys",
+		"segments", "bindings",
 	} {
-		if strings.Contains(out, hidden) {
-			t.Fatalf("show JSON exposes internal field %s: %s", hidden, out)
-		}
+		testutil.AssertObjectNoFields(t, showBody, hidden)
 	}
+	testutil.AssertNoFieldSubstrings(t, []byte(out),
+		"conversation_id", "parent_session_id", "session_keys", "segments", "bindings")
 	textShow, errOut, code := runSessionCLI(t, "show", sessionID, "--home", home)
 	if code != 0 {
 		t.Fatalf("text show exit = %d, stderr = %s", code, errOut)
