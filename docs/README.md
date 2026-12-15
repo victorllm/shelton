@@ -108,6 +108,8 @@
 | [release-notes-v1.21.md](./release-notes-v1.21.md) | v1.21.0 文档与旧 gate 归档 |
 | [release-notes-v1.22.md](./release-notes-v1.22.md) | v1.22.0 诊断、指标与 gate 收口 |
 | [release-notes-v1.23.md](./release-notes-v1.23.md) | v1.23.0 snapshot/config 版本进入审计 |
+| [release-notes-v1.25.md](./release-notes-v1.25.md) | v1.25.0 兼容逻辑边界收口 |
+| [release-notes-v1.26.md](./release-notes-v1.26.md) | v1.26.0 隐藏 session segment/binding |
 | [v1.12.0-release-checklist.md](./archive/reports/v1.12.0-release-checklist.md) | v1.12.0 门禁与发布步骤（待发布） |
 | [release.md](./release.md) | 跨平台构建、校验和、签名、Docker、CI 发布 |
 | [v1-release-checklist.md](./v1-release-checklist.md) | v1.0.0 发布检查清单与发布日步骤 |

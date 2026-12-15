@@ -17,6 +17,28 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.26.0] - 2026-12-15
+
+v1.26.0 隐藏 session segment/binding，公开稳定 session id。
+
+### Added
+
+- 稳定公开 session id（root session 段）与统一 legacy 标识符解析；
+- Local API/ACP/CLI/attach/Dashboard/gateway 使用稳定会话身份并隐藏内部 segment/binding 字段；
+- Store `PublicSessionID` / `ActiveSegment` helper 与 session SQL 边界守卫；
+- 兼容矩阵、隐藏字段与压缩后稳定性测试。
+
+### Changed
+
+- `/compact` 与上下文压缩提示不再暴露内部 segment 切换；
+- Local API SSE 事件 `session_id` 归一为稳定 ID；
+- 包含 v1.25 兼容逻辑边界收口（skill/ACP/localapi/gateway/config/client）。
+
+### Limits
+
+- 零迁移，schema 仍 v8；内部 segment/binding 表未简化；
+- 旧标识符继续兼容输入。
+
 ## [1.25.0] - 2026-12-15
 
 v1.25.0 兼容逻辑边界收口。
