@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"time"
 
@@ -34,6 +35,11 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
 	}
 	current := r.settings()
+	if len(current.Env) > 0 && !reflect.DeepEqual(current.Env, loaded.Env) {
+		r.configReloadRejected.Add(1)
+		return localapi.ConfigReloadResponse{Forbidden: []string{"env"}},
+			model.NewError(model.CodeConflict, "app.config_reload", "environment/.env changes require restart")
+	}
 	plan := config.ClassifyChanges(current.Config, loaded.Config)
 	result := localapi.ConfigReloadResponse{Applied: append([]string(nil), plan.Hot...),
 		RestartRequired: append([]string(nil), plan.RestartRequired...),
@@ -55,7 +61,7 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 	if levelErr != nil {
 		return result, model.WrapError(model.CodeInvalidInput, "app.config_reload", levelErr)
 	}
-	r.publishSettings(&RuntimeSettings{Config: loaded.Config,
+	r.publishSettings(&RuntimeSettings{Config: loaded.Config, Env: loaded.Env,
 		Revision: current.Revision + 1, LoadedAt: time.Now().UTC()})
 	if r.leveler != nil {
 		r.leveler.Set(level)

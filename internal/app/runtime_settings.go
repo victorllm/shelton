@@ -10,6 +10,7 @@ import (
 // operational values. Readers load one snapshot per operation/turn.
 type RuntimeSettings struct {
 	Config   *config.Config
+	Env      map[string]string
 	Revision uint64
 	LoadedAt time.Time
 }

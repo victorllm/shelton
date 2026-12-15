@@ -480,7 +480,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
 	}
-	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Revision: 1, LoadedAt: time.Now().UTC()})
+	runtime.settingsPtr.Store(&RuntimeSettings{Config: runtime.cfg, Env: runtime.env, Revision: 1, LoadedAt: time.Now().UTC()})
 	return runtime, nil
 }
 
