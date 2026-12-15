@@ -370,7 +370,10 @@ func (s *server) sessionModel(ctx context.Context, params json.RawMessage) (any,
 }
 
 type acpMCPReloadResult struct {
-	Tools []string `json:"tools"`
+	Version  uint64                    `json:"version,omitempty"`
+	Tools    []string                  `json:"tools"`
+	Servers  []localapi.MCPServerState `json:"servers,omitempty"`
+	Warnings []string                  `json:"warnings,omitempty"`
 }
 
 func (s *server) reloadMCP(ctx context.Context) (any, *rpcError) {
@@ -380,7 +383,8 @@ func (s *server) reloadMCP(ctx context.Context) (any, *rpcError) {
 	if err != nil {
 		return nil, mapLocalError(err, "")
 	}
-	return acpMCPReloadResult{Tools: response.Tools}, nil
+	return acpMCPReloadResult{Version: response.Version, Tools: response.Tools,
+		Servers: response.Servers, Warnings: response.Warnings}, nil
 }
 
 func (s *server) listModels(ctx context.Context) (any, *rpcError) {

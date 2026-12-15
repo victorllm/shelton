@@ -184,9 +184,25 @@ type MCPRuntime interface {
 	ReloadMCP(ctx context.Context) ([]string, error)
 }
 
-// MCPReloadResponse reports reloaded tool names.
+// MCPServerState reports one server after reload.
+type MCPServerState struct {
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	ToolCount    int    `json:"tool_count"`
+	ErrorSummary string `json:"error_summary,omitempty"`
+}
+
+// MCPReloadResponse reports reloaded tools, snapshot version and per-server state.
 type MCPReloadResponse struct {
-	Tools []string `json:"tools"`
+	Version  uint64           `json:"version,omitempty"`
+	Tools    []string         `json:"tools"`
+	Servers  []MCPServerState `json:"servers,omitempty"`
+	Warnings []string         `json:"warnings,omitempty"`
+}
+
+// MCPReloadDetailedRuntime is the extended reload surface.
+type MCPReloadDetailedRuntime interface {
+	ReloadMCPDetailed(ctx context.Context) (MCPReloadResponse, error)
 }
 
 // ModelRuntime is the optional model switching surface.
@@ -1696,6 +1712,15 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
+	if detailed, ok := s.runtime.(MCPReloadDetailedRuntime); ok {
+		response, err := detailed.ReloadMCPDetailed(r.Context())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
 	runtime, ok := s.runtime.(MCPRuntime)
 	if !ok {
 		writeError(w, model.NewError(model.CodeNotFound, "localapi.mcp", "MCP reload is not supported"))

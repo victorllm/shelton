@@ -3,59 +3,86 @@ package app
 import (
 	"context"
 	"strings"
+	"time"
 
+	"shelton/internal/localapi"
+	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
 	"shelton/internal/tool"
 )
 
-// ReloadMCP re-discovers MCP tools and refreshes the frozen tool snapshots.
-// Sessions that are running or queued are left untouched and reported as a
-// conflict; idle sessions are rebuilt with the new snapshot.
+// ReloadMCP re-discovers MCP tools and publishes new immutable snapshots.
+// It never waits for running sessions: current turns keep their snapshot and
+// the next turn picks up the new version at a turn boundary.
 func (r *Runtime) ReloadMCP(ctx context.Context) ([]string, error) {
+	result, err := r.ReloadMCPDetailed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return result.Tools, nil
+}
+
+// MCPReloadResult is the structured Local API/ACP reload response.
+type MCPReloadResult struct {
+	Version  uint64                         `json:"version,omitempty"`
+	Tools    []string                       `json:"tools"`
+	Servers  []mcpclient.ServerReloadResult `json:"servers,omitempty"`
+	Warnings []string                       `json:"warnings,omitempty"`
+}
+
+// ReloadMCPDetailed refreshes MCP tools and publishes snapshots without
+// requiring any resident session to be idle.
+func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResponse, error) {
 	if r == nil || r.mcp == nil {
-		return nil, model.NewError(model.CodeUnavailable, "app.runtime.mcp",
-			"MCP is not configured")
+		return localapi.MCPReloadResponse{}, model.NewError(model.CodeUnavailable, "app.runtime.mcp", "MCP is not configured")
 	}
 	if ctx == nil {
-		return nil, model.NewError(model.CodeInvalidInput, "app.runtime.mcp", "context is nil")
+		return localapi.MCPReloadResponse{}, model.NewError(model.CodeInvalidInput, "app.runtime.mcp", "context is nil")
 	}
-	names, err := r.mcp.Reload(ctx)
+	reload, err := r.mcp.ReloadDetailed(ctx)
 	if err != nil {
-		return nil, model.WrapError(model.CodeUnavailable, "app.runtime.mcp", err)
+		return localapi.MCPReloadResponse{Version: 0, Tools: reload.Tools, Servers: serverStates(reload.Servers), Warnings: reload.Warnings},
+			model.WrapError(model.CodeUnavailable, "app.runtime.mcp", err)
 	}
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 
-	// Check every resident session first so a busy session cannot cause a
-	// partially refreshed runtime.
-	r.mu.Lock()
-	sessions := make([]*runtimeSession, 0, len(r.sessions))
-	for _, managed := range r.sessions {
-		sessions = append(sessions, managed)
+	mcpStates := make(map[string]tool.MCPServerState, len(reload.Servers))
+	for _, server := range reload.Servers {
+		mcpStates[server.Name] = tool.MCPServerState{Name: server.Name, Status: server.Status,
+			ToolCount: server.ToolCount, ErrorSummary: server.ErrorSummary, LastSuccessAt: time.Now().UTC()}
 	}
-	r.mu.Unlock()
-	for _, managed := range sessions {
-		if managed.actor.State() != "idle" || managed.actor.Pending() > 0 {
-			return nil, model.NewError(model.CodeConflict, "app.runtime.mcp",
-				"cannot reload MCP while a turn is running or queued")
-		}
-	}
-	refresh := func(tools *chatTools) (*tool.Set, error) {
+	refresh := func(tools *chatTools) (*tool.Set, []tool.ToolSource, error) {
 		if tools == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		tools.registry.UnregisterToolsetPrefix("mcp:")
 		if _, err := r.mcp.RegisterTools(tools.registry, r.approvals); err != nil {
-			return nil, model.WrapError(model.CodeInternal, "app.runtime.mcp", err)
+			return nil, nil, model.WrapError(model.CodeInternal, "app.runtime.mcp", err)
 		}
-		return tools.Freeze(ctx)
-	}
-	if r.tools != nil {
-		set, err := refresh(r.tools)
+		set, err := tools.Freeze(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		sources := []tool.ToolSource{{Kind: "builtin", Count: len(set.Names())}}
+		if len(reload.Tools) > 0 {
+			sources = append(sources, tool.ToolSource{Kind: "mcp", Count: len(reload.Tools)})
+		}
+		return set, sources, nil
+	}
+	var version uint64
+	if r.tools != nil {
+		set, sources, err := refresh(r.tools)
+		if err != nil {
+			return localapi.MCPReloadResponse{}, err
 		}
 		r.toolSet = set
+		snapshot, err := r.snapshots.Publish(r.defaultWorkspace, set, sources, mcpStates)
+		if err != nil {
+			return localapi.MCPReloadResponse{}, err
+		}
+		version = snapshot.Version
+		r.markSessionToolsStale(r.defaultWorkspace)
 	}
 	r.workspaceMu.Lock()
 	stacks := make([]*workspaceStack, 0, len(r.workspaceStacks))
@@ -64,43 +91,30 @@ func (r *Runtime) ReloadMCP(ctx context.Context) ([]string, error) {
 	}
 	r.workspaceMu.Unlock()
 	for _, stack := range stacks {
-		set, err := refresh(stack.tools)
+		set, sources, err := refresh(stack.tools)
 		if err != nil {
-			return nil, err
+			return localapi.MCPReloadResponse{}, err
 		}
 		stack.set = set
-	}
-	updated := make([]string, 0, len(sessions))
-	for _, managed := range sessions {
-		if managed.actor.State() != "idle" || managed.actor.Pending() > 0 {
-			continue
-		}
-		managed.lifecycle.Lock()
-		managed.switching.Store(true)
-		set := r.toolSet
-		if !sameWorkspace(managed.workspace, r.defaultWorkspace) && managed.stack != nil {
-			set = managed.stack.set
-		}
-		if managed.stack != nil {
-			managed.stack.set = set
-		}
-		runner, err := managed.newRunner(managed.currentModel())
+		snapshot, err := r.snapshots.Publish(stack.workspace, set, sources, mcpStates)
 		if err != nil {
-			managed.switching.Store(false)
-			managed.lifecycle.Unlock()
-			return names, err
+			return localapi.MCPReloadResponse{}, err
 		}
-		if err := managed.actor.SwapRunner(runner); err != nil {
-			managed.switching.Store(false)
-			managed.lifecycle.Unlock()
-			return names, err
+		if version == 0 || snapshot.Version > version {
+			version = snapshot.Version
 		}
-		managed.runner = runner
-		managed.switching.Store(false)
-		managed.lifecycle.Unlock()
-		updated = append(updated, managed.key)
+		r.markSessionToolsStale(stack.workspace)
 	}
-	_ = strings.TrimSpace
-	_ = updated
-	return names, nil
+	return localapi.MCPReloadResponse{Version: version, Tools: reload.Tools, Servers: serverStates(reload.Servers), Warnings: reload.Warnings}, nil
+}
+
+var _ = strings.TrimSpace
+
+func serverStates(servers []mcpclient.ServerReloadResult) []localapi.MCPServerState {
+	out := make([]localapi.MCPServerState, 0, len(servers))
+	for _, server := range servers {
+		out = append(out, localapi.MCPServerState{Name: server.Name, Status: server.Status,
+			ToolCount: server.ToolCount, ErrorSummary: server.ErrorSummary})
+	}
+	return out
 }
