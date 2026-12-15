@@ -1,14 +1,9 @@
 # 已知限制
 
-> 本页对应当前代码（M8-00..M8-06 已完成，v1.4.0 已发布，tag `v1.4.0` →
-> `81da482`，Release run `47654673255`；v1.3.0 已发布，tag `v1.3.0` →
-> `da46091`，Release run `47622668098`）。v1.5/M9 已完成：新增默认关闭的
-> `web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
-> v1.5.0 已发布（tag `v1.5.0` → `d05cc52`，Release run `47724063981`）；真实公网/平台与 72h soak 待发布后人工验收。v1.2.0 的 Windows 归档存在 SQLite URI 启动缺陷，已由
-> v1.2.1 修复；v1.2.2 加入 ACP per-session workspace 与 `session/load`。
-> v1.3 加入预算硬保护、会话生命周期 CLI、指标、保留治理与 attach 命令对齐；
-> v1.4 加入只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与
-> 自动会话标题；真实平台与长稳人工门禁仍未执行。
+> 本页对应当前版本 v1.26.0（2026-12-15，schema v8，零迁移）；
+> 这里列的是**已实现但有限制**或**明确未实现**的行为，不要按设计文档中的未来
+> 能力使用。版本历史见 [CHANGELOG.md](../CHANGELOG.md) 与
+> [docs/archive](./archive/README.md)。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为；不要按设计文档中的未来
 > 能力使用。
 

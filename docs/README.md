@@ -1,18 +1,9 @@
 # Shelton 文档
 
-> 适用版本：M0–M15。v1.1.0 已发布（tag → `956f6ef`，2026-12-03；本地同步边界
-> 已确认）；v1.2.0–v1.2.2 已发布（2026-12-05；v1.2.1 修复 v1.2.0 Windows
-> SQLite URI 启动缺陷，v1.2.2 加入 ACP per-session workspace 与
-> `session/load`）；v1.3.0（M7）已发布（tag `v1.3.0` → `da46091`，2026-12-06；
-> Release run `47622668098`）；v1.4.0（M8）已发布（tag `v1.4.0` → `81da482`，
-> Release run `47654673255`；零迁移，schema 仍 v5）。v1.5.0（M9，联网与
-> 互操作）已发布（tag `v1.5.0` → `d05cc52`，Release run `47724063981`；
-> 默认关闭的 Web 工具、NetGuard 与 MCP Streamable HTTP）。v1.6.0（M10，模型
-> 与上下文韧性）已发布（tag `v1.6.0` → `7c4cf69`，Release run `47823294043`）：
-> 模型元数据覆盖、Provider 超时/重试、doctor 模型诊断、上下文估算与 gateway
-> 后台压缩。v1.7.0（M11，多模态与附件）已发布（tag `v1.7.0` → `2f5f8ee`，
-> Release run `47847170939`）：图片/文本/PDF 附件统一入口、内容寻址存储、
-> 视觉能力降级与 retention/EXIF。
+> 当前版本：v1.26.0（2026-12-15，schema v8，零迁移）。
+> 最新发布：稳定会话身份（隐藏 session segment/binding），包含 v1.25 兼容逻辑边界收口。
+> 版本历史见 [CHANGELOG.md](../CHANGELOG.md)、[release-notes-v1.26.md](./release-notes-v1.26.md)
+> 与 [docs/archive](./archive/README.md)。
 > 本页是文档入口；README 提供最短上手路径，本目录提供完整参考、运维手册和开发
 > 约定。
 

@@ -10,64 +10,14 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**M0–M15 已完成；v1.1.0、v1.2.0–v1.2.2、v1.3.0 与 v1.4.0 已发布**
-（2026-12-06；v1.4.0 tag `81da482`，Release run `47654673255`；v1.3.0 tag
-`da46091`，Release run `47622668098`）。v1.5/M9 已完成：默认关闭的
-`web_extract`/`web_search`、NetGuard SSRF 底线与 MCP Streamable HTTP；
-v1.5.0 已发布（tag `d05cc52`，Release run `47724063981`；真实公网/平台
-与 72h soak 留发布后验收）。v1.6.0/M10 已发布（2026-12-07；tag `v1.6.0` →
-`7c4cf69`，Release run `47823294043`；GitHub Release 7 资产与 GHCR
-`v1.6.0`/`latest`）：模型目录与 `model.metadata` 覆盖、Provider 总/空闲
-超时与可见输出前有界重试、`doctor` 模型诊断、`session show` 上下文估算与
-gateway 轮次间后台压缩；零迁移，schema 仍 v5。v1.7.0/M11 已发布（2026-12-07；
-tag `v1.7.0` → `2f5f8ee`，Release run `47847170939`；GitHub Release 7 资产与
-GHCR `v1.7.0`/`latest`）：图片/文本/PDF 附件统一入口、内容寻址附件库、
-视觉能力降级与 retention/EXIF。v1.8.0/M12 已发布（2026-12-07；tag `v1.8.0` →
-`bd3266d`，Release run `47860423606`；GitHub Release 7 资产与 GHCR
-`v1.8.0`/`latest`）：迁移 0006/schema v6、`session_queue` durable queue、
-queued 重启恢复/dispatched 不重放、queue list/clear API/CLI 与 Runtime
-CLI/ACP/Web 后台压缩；M12-04 Dashboard 队列面板与 M12-07 子 Agent 预算树
-待后续。v1.9.0/M13 已发布（2026-12-08；tag `v1.9.0` → `c91ca1c`，Release
-run `47950928486`；GitHub Release 7 资产与 GHCR `v1.9.0`/`latest`）：审批
-策略、审计查询、age 加密备份、安全诊断、session 授权持久化与 session
-export；M13-06 的 always/tool 持久化、M13-07 profile 擦除与 M13-08 附件扫描
-待后续。v1.10.0/M14 已发布（2026-12-08；tag `v1.10.0` → `a700538`，Release run
-`47999265774`；GitHub Release 7 资产与 GHCR `v1.10.0`/`latest`）：队列
-Dashboard/doctor、子 Agent 预算树、附件 finding、duration histogram、
-m14-gate、持久 always 授权与 profile 导出/擦除。v1.11/M15 正在实现：
-Paseo/ACP 就绪检查、命令发现、`/session`/`/budget`、附件命令路由与
-`shelton status`（P0 已完成并通过 m15-gate，待发布）。
-M5 引入 Gateway 控制面：Telegram/Webhook 入站经持久 inbox、出站经持久
-outbox，Local API/attach/chat 统一走 Command Service（同步请求/响应仍直接
-返回，不写异步 outbox），cron/subagent 使用 internal origin；
-`gateway.control_plane.enabled` 自 v1.1.0 起默认 `true`，可设回 `false`
-回滚到 v1.0 路径。v1.2 新增 session actor LRU/空闲回收、ACP v1 编辑器桥
-（`shelton acp`）、浏览器 Web chat（Dashboard 的 Chat 面板）、本地 gateway
-事件游标、Windows 配置 smoke 修复与 M6 集成门禁（零迁移，schema 仍 v5）。
-v1.2.2 让一个 `serve` 可同时服务多个 ACP 项目：每个 session 绑定编辑器的
-`cwd` 并随会话持久化，编辑器重启后经 `session/load` 恢复；同时修复
-DeepSeek 思考模式下大工具调用被截断或累计参数解析失败的问题。
-v1.3 是“可靠运营”版本：预算按 turn token / conversation 成本硬停止；
-`shelton session list/show/delete` 提供只读查询与 conversation 级联删除
-（v1.4 起删除可加 `--online` 在 serve 运行时安全执行）；
-Bearer 认证的 `GET /local/metrics` 导出低基数 Prometheus 文本；
-`gateway.control_plane.limits` 可配置限流/容量/保留期；artifacts、审计与
-终态 cron run 按窗口清理，`doctor` 增加只读容量报告；attach 增加
-`/compact`、只读 `/skills`/`/memory`；并修复 `security.protected_paths`
-未传入执行环境的问题（零迁移，schema 仍 v5）。
-v1.4 是“会话连续性与统一入口”版本：`session search` 可在 serve 运行时
-只读执行；`attach --resume` 按 session id 恢复，共享命令面新增 `/model`
-与 `/skills reload`；外部群聊/频道拒绝 `/memory`、`/skills`、
-`/skills reload`、`/model`（私聊与本地/ACP/Web 允许）；`session delete
---online` 在 serve 运行时做前置条件检查后安全级联删除；Bearer 认证的
-gateway 事件 SSE 支持回放、跟随与 reset；CLI 会话首次成功 turn 后自动
-生成一次标题（默认确定性回退，配置 `auxiliary.title` 时用辅助模型）。
-零迁移、零新增配置键，schema 仍 v5。发布前仍需在真实
-Docker/macOS/Windows/干净 VM、真实 Telegram 与 72h soak 上完成人工门禁，
-见 [docs/limitations.md](./docs/limitations.md)、
-[docs/release-notes-v1.4.md](./docs/archive/release-notes/release-notes-v1.4.md) 与
-[docs/v1.4-release-checklist.md](./docs/archive/reports/v1.4-release-checklist.md)
-（历史版本见 [docs/release-notes-v1.3.md](./docs/archive/release-notes/release-notes-v1.3.md)）。
+当前状态：**v1.26.0 已发布**（2026-12-15；schema v8，零迁移）。本版本隐藏
+session segment/binding，并在所有公开入口统一稳定会话 ID；同时包含 v1.25 的
+兼容逻辑边界收口。主要能力包括：本地优先运行时、ACP/Web/Dashboard/attach、
+Gateway 控制面、工具快照、配置热更新、审计版本、诊断/metrics 与稳定会话生命周期。
+
+完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
+[docs/release-notes-v1.26.md](./docs/release-notes-v1.26.md) 与
+[docs/archive/README.md](./docs/archive/README.md)。
 
 ## 能做什么
 

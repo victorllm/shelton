@@ -29,6 +29,7 @@
 - [x] v1.26-08 gateway binding 内部化
 - [x] v1.26-09 Store/Repository 收口
 - [x] v1.26-10 兼容测试、文档与 gate
+- [ ] v1.26-11 schema 简化（deferred；非 v1.26.0 范围）
 
 ## 门禁
 
