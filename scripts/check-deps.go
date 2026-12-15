@@ -28,7 +28,8 @@ func main() {
 	dec := json.NewDecoder(&stdout)
 	failed := false
 	allowedAppEdges := map[string]string{
-		"shelton/internal/app/sessionadmin": "shelton/internal/app/ops",
+		"shelton/internal/app/sessionadmin": "shelton/internal/app/ops/backup",
+		"shelton/internal/app/ops":          "shelton/internal/app/ops/backup",
 	}
 	for dec.More() {
 		var pkg listPackage

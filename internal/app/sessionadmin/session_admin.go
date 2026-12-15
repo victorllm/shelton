@@ -3,7 +3,7 @@ package sessionadmin
 import (
 	"context"
 	"fmt"
-	"shelton/internal/app/ops"
+	"shelton/internal/app/ops/backup"
 	"strings"
 	"time"
 
@@ -133,7 +133,7 @@ func SessionDeleteCLI(ctx context.Context, options SessionDeleteOptions) (model.
 	if err := res.Paths.EnsureDirs(); err != nil {
 		return model.SessionDeletePlan{}, model.WrapError(model.CodeInternal, "app.session.delete", err)
 	}
-	lock, err := ops.AcquireProfileLock(res.Paths, options.Version)
+	lock, err := backup.AcquireProfileLock(res.Paths, options.Version)
 	if err != nil {
 		return model.SessionDeletePlan{}, err
 	}
@@ -281,7 +281,7 @@ func CancelSessionQueueCLI(ctx context.Context, options SessionCLIOptions, key s
 	if err := res.Paths.EnsureDirs(); err != nil {
 		return 0, model.WrapError(model.CodeInternal, "app.session.queue", err)
 	}
-	lock, err := ops.AcquireProfileLock(res.Paths, options.Version)
+	lock, err := backup.AcquireProfileLock(res.Paths, options.Version)
 	if err != nil {
 		return 0, err
 	}

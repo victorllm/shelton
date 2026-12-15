@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/app/ops/backup"
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -450,7 +451,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 		add("lock", DoctorError, "cannot read lock file: "+err.Error())
 		return
 	}
-	lock, err := AcquireProfileLock(paths, "doctor")
+	lock, err := backup.AcquireProfileLock(paths, "doctor")
 	if err == nil {
 		_ = lock.Close()
 		add("lock", DoctorOK, "profile lock is available; no runtime is running")
@@ -458,7 +459,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 	}
 	if model.IsCode(err, model.CodeConflict) {
 		detail := "a runtime is serving this profile"
-		var info LockInfo
+		var info backup.LockInfo
 		if json.Unmarshal(data, &info) == nil && info.PID > 0 {
 			detail = fmt.Sprintf("a runtime is serving this profile (pid %d)", info.PID)
 			if info.Version != "" {
@@ -475,7 +476,7 @@ func checkLock(paths config.Paths, add func(string, string, string)) {
 func checkDisk(paths config.Paths, add func(string, string, string),
 	probe func(string) (int64, error)) {
 	if probe == nil {
-		probe = DiskFreeBytes
+		probe = backup.DiskFreeBytes
 	}
 	free, err := probe(existingAncestor(paths.Home()))
 	if err != nil {

@@ -12,49 +12,51 @@ import (
 	"shelton/internal/store/sqlite"
 
 	"shelton/internal/app/ops"
+	"shelton/internal/app/ops/backup"
+	"shelton/internal/app/ops/telemetry"
 )
 
-type BackupManifest = ops.BackupManifest
-type BackupOptions = ops.BackupOptions
-type BackupResult = ops.BackupResult
-type RestoreOptions = ops.RestoreOptions
-type RestoreResult = ops.RestoreResult
-type ProfileExportOptions = ops.ProfileExportOptions
-type ProfileExportResult = ops.ProfileExportResult
-type ProfileEraseOptions = ops.ProfileEraseOptions
-type ProfileEraseResult = ops.ProfileEraseResult
-type AttachmentStatsOptions = ops.AttachmentStatsOptions
-type AttachmentPruneOptions = ops.AttachmentPruneOptions
-type AttachmentPruneResult = ops.AttachmentPruneResult
-type profileLock = ops.ProfileLock
-type lockInfo = ops.LockInfo
+type BackupManifest = backup.BackupManifest
+type BackupOptions = backup.BackupOptions
+type BackupResult = backup.BackupResult
+type RestoreOptions = backup.RestoreOptions
+type RestoreResult = backup.RestoreResult
+type ProfileExportOptions = backup.ProfileExportOptions
+type ProfileExportResult = backup.ProfileExportResult
+type ProfileEraseOptions = backup.ProfileEraseOptions
+type ProfileEraseResult = backup.ProfileEraseResult
+type AttachmentStatsOptions = backup.AttachmentStatsOptions
+type AttachmentPruneOptions = backup.AttachmentPruneOptions
+type AttachmentPruneResult = backup.AttachmentPruneResult
+type profileLock = backup.ProfileLock
+type lockInfo = backup.LockInfo
 
-const backupFormatVersion = ops.BackupFormatVersion
+const backupFormatVersion = backup.BackupFormatVersion
 
 func BackupCLI(ctx context.Context, options BackupOptions) (BackupResult, error) {
-	return ops.BackupCLI(ctx, options)
+	return backup.BackupCLI(ctx, options)
 }
 func RestoreCLI(ctx context.Context, options RestoreOptions) (RestoreResult, error) {
-	return ops.RestoreCLI(ctx, options)
+	return backup.RestoreCLI(ctx, options)
 }
-func GenerateAgeIdentity(path string) (string, error) { return ops.GenerateAgeIdentity(path) }
+func GenerateAgeIdentity(path string) (string, error) { return backup.GenerateAgeIdentity(path) }
 func ProfileExportCLI(ctx context.Context, options ProfileExportOptions) (ProfileExportResult, error) {
-	return ops.ProfileExportCLI(ctx, options)
+	return backup.ProfileExportCLI(ctx, options)
 }
 func ProfileEraseCLI(ctx context.Context, options ProfileEraseOptions) (ProfileEraseResult, error) {
-	return ops.ProfileEraseCLI(ctx, options)
+	return backup.ProfileEraseCLI(ctx, options)
 }
 func AttachmentStats(ctx context.Context, options AttachmentStatsOptions) (attachment.Stats, error) {
-	return ops.AttachmentStats(ctx, options)
+	return backup.AttachmentStats(ctx, options)
 }
 func AttachmentPrune(ctx context.Context, options AttachmentPruneOptions) (AttachmentPruneResult, error) {
-	return ops.AttachmentPrune(ctx, options)
+	return backup.AttachmentPrune(ctx, options)
 }
 func acquireProfileLock(paths config.Paths, version string) (*profileLock, error) {
-	return ops.AcquireProfileLock(paths, version)
+	return backup.AcquireProfileLock(paths, version)
 }
-func diskFreeBytes(path string) (int64, error) { return ops.DiskFreeBytes(path) }
-func isAgeEncrypted(path string) (bool, error) { return ops.IsAgeEncrypted(path) }
+func diskFreeBytes(path string) (int64, error) { return backup.DiskFreeBytes(path) }
+func isAgeEncrypted(path string) (bool, error) { return backup.IsAgeEncrypted(path) }
 
 type DoctorOptions = ops.DoctorOptions
 type DoctorCheck = ops.DoctorCheck
@@ -86,22 +88,24 @@ func healthDiagnostic(check localapi.HealthCheck) observability.DiagnosticCheck 
 		Status: observability.NormalizeHealthStatus(check.Status), Detail: check.Detail}
 }
 
-type UsageCLIOptions = ops.UsageCLIOptions
-type UsageService = ops.UsageService
+type UsageCLIOptions = telemetry.UsageCLIOptions
+type UsageService = telemetry.UsageService
 
 func UsageCLI(ctx context.Context, options UsageCLIOptions, fn func(context.Context, *UsageService) error) error {
-	return ops.UsageCLI(ctx, options, fn)
+	return telemetry.UsageCLI(ctx, options, fn)
 }
 
-type auditSink = ops.AuditSink
+type auditSink = telemetry.AuditSink
 
 func newAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, logger *slog.Logger) (*auditSink, error) {
-	return ops.NewAuditSink(auditFile, paths, store, logger)
+	return telemetry.NewAuditSink(auditFile, paths, store, logger)
 }
 
-type metricsHistograms = ops.Histograms
+type metricsHistograms = telemetry.Histograms
 
-func newMetricsHistograms() *metricsHistograms { return ops.NewHistograms() }
+func newMetricsHistograms() *metricsHistograms { return telemetry.NewHistograms() }
 
-func readLogTail(path string, limit int) ([]string, error) { return ops.ReadLogTail(path, limit) }
-func runtimeLogPath(home, configured string) string        { return ops.RuntimeLogPath(home, configured) }
+func readLogTail(path string, limit int) ([]string, error) { return telemetry.ReadLogTail(path, limit) }
+func runtimeLogPath(home, configured string) string {
+	return telemetry.RuntimeLogPath(home, configured)
+}

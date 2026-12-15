@@ -1,6 +1,6 @@
 //go:build !unix && !windows
 
-package ops
+package backup
 
 import (
 	"shelton/internal/config"
