@@ -361,9 +361,13 @@ type PendingApproval struct {
 
 // SessionStatus is the local API's status snapshot for one session key.
 type SessionStatus struct {
-	Key            string `json:"key"`
-	SessionID      string `json:"session_id"`
-	ConversationID string `json:"conversation_id"`
+	Key string `json:"key"`
+	// SessionID is the stable public session id.
+	SessionID string `json:"session_id"`
+	// ActiveSessionID is the internal active segment and is never serialized.
+	ActiveSessionID string `json:"-"`
+	// ConversationID is retained for internal callers and never serialized.
+	ConversationID string `json:"-"`
 	State          string `json:"state"`
 	QueueMode      bool   `json:"queue_mode"`
 	Queued         int    `json:"queued"`
@@ -431,7 +435,8 @@ type SessionArchiveRequest struct {
 
 // SessionLifecycleResult is shared by resume/fork/archive/unarchive.
 type SessionLifecycleResult struct {
-	ConversationID      string `json:"conversation_id,omitempty"`
+	// ConversationID is internal and never serialized.
+	ConversationID      string `json:"-"`
 	SessionID           string `json:"session_id,omitempty"`
 	SessionKey          string `json:"session_key,omitempty"`
 	Created             bool   `json:"created,omitempty"`
@@ -723,7 +728,11 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: result.SessionID,
+		publicID := result.ID
+		if publicID == "" {
+			publicID = result.SessionID
+		}
+		writeJSON(w, http.StatusOK, CommandResponse{Key: key, SessionID: publicID,
 			Outcome: string(result.Outcome), Name: result.Name, Text: result.Text,
 			Rejection: result.Rejection, ErrorCode: result.ErrorCode,
 			RetryAfterMS: result.RetryAfterMS, Queued: result.Queued,
@@ -1007,7 +1016,11 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, cErr)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: result.SessionID, Queued: result.Queued})
+		publicID := result.ID
+		if publicID == "" {
+			publicID = result.SessionID
+		}
+		writeJSON(w, http.StatusAccepted, Submitted{Key: result.Key, SessionID: publicID, Queued: result.Queued})
 		return
 	}
 	if len(request.Attachments) > 0 {
@@ -1169,7 +1182,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			writeError(w, cErr)
 			return
 		}
-		messages = Messages{Key: key, SessionID: result.SessionID, Messages: make([]Message, 0, len(result.Messages))}
+		publicID := result.ID
+		if publicID == "" {
+			publicID = result.SessionID
+		}
+		messages = Messages{Key: key, SessionID: publicID, Messages: make([]Message, 0, len(result.Messages))}
 		for _, item := range result.Messages {
 			messages.Messages = append(messages.Messages, Message{ID: item.ID, Role: item.Role,
 				Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
@@ -1486,6 +1503,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer stream.Close()
+	publicSessionID := key
+	if resolved, resolveErr := s.runtime.ResolveSession(r.Context(), key); resolveErr == nil &&
+		strings.TrimSpace(resolved.SessionID) != "" {
+		publicSessionID = resolved.SessionID
+	}
 
 	headers := w.Header()
 	headers.Set("Content-Type", "text/event-stream")
@@ -1509,6 +1531,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			// Public SSE carries the stable session id only. Segment and
+			// binding internals stay inside the runtime.
+			event.SessionID = publicSessionID
+			event.ConversationID = ""
 			data, err := json.Marshal(event)
 			if err != nil {
 				s.logger.Warn("encode local API event",
@@ -1592,7 +1618,11 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func lifecycleResultFromRef(ref contract.SessionRef) SessionLifecycleResult {
-	return SessionLifecycleResult{ConversationID: ref.ConversationID, SessionID: ref.SessionID,
+	publicID := ref.ID
+	if publicID == "" {
+		publicID = ref.SessionID
+	}
+	return SessionLifecycleResult{ConversationID: ref.ConversationID, SessionID: publicID,
 		SessionKey: ref.Key, Created: ref.Created, FollowedCompression: ref.FollowedCompression,
 		MessageCount: ref.MessageCount, Archived: ref.Archived}
 }
@@ -1627,7 +1657,16 @@ func sessionStatusFromRef(ref contract.SessionRef) SessionStatus {
 	for _, item := range ref.PendingApprovals {
 		pending = append(pending, PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
 	}
-	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: ref.SessionID, ConversationID: ref.ConversationID,
+	publicID := ref.ID
+	if publicID == "" {
+		publicID = ref.SessionID
+	}
+	activeID := ref.ActiveSessionID
+	if activeID == "" {
+		activeID = ref.SessionID
+	}
+	return SessionStatus{PendingApprovals: pending, Key: ref.Key, SessionID: publicID,
+		ActiveSessionID: activeID, ConversationID: ref.ConversationID,
 		State: ref.State, QueueMode: ref.QueueMode, Queued: ref.Queued, Model: ref.Model,
 		Workspace: ref.Workspace, Status: ref.Status, Messages: ref.MessageCount}
 }

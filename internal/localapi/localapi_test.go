@@ -789,6 +789,9 @@ func TestServerApprovalConfirmationUsesAccepted(t *testing.T) {
 
 func TestServerSSEFramesEvents(t *testing.T) {
 	runtime := newFakeRuntime()
+	runtime.resolve = localapi.SessionResolve{
+		SessionID: "sess-stable", SessionKey: "cli:local:test",
+	}
 	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
@@ -817,7 +820,8 @@ func TestServerSSEFramesEvents(t *testing.T) {
 	}
 
 	stream := runtime.lastStream(t)
-	stream.events <- model.Event{Type: model.EventTurnStarted, SessionID: "sess-1", TurnID: "turn-1"}
+	stream.events <- model.Event{Type: model.EventTurnStarted, SessionID: "sess-1",
+		ConversationID: "conv-internal", TurnID: "turn-1"}
 
 	var eventLine, dataLine string
 	for i := 0; i < 4; i++ {
@@ -839,11 +843,64 @@ func TestServerSSEFramesEvents(t *testing.T) {
 	if err := json.Unmarshal([]byte(dataLine), &event); err != nil {
 		t.Fatalf("decode event data: %v", err)
 	}
-	if event.Type != model.EventTurnStarted || event.TurnID != "turn-1" {
+	if event.Type != model.EventTurnStarted || event.TurnID != "turn-1" ||
+		event.SessionID != "sess-stable" || event.ConversationID != "" {
 		t.Errorf("event = %+v", event)
 	}
 	stream.finish()
 	_ = response.Body.Close()
+}
+
+func TestSessionResponsesHideInternalFields(t *testing.T) {
+	runtime := newFakeRuntime()
+	runtime.status.ConversationID = "conv-internal"
+	runtime.status.ActiveSessionID = "sess-internal-active"
+	server, err := localapi.NewServer(localapi.Options{Runtime: runtime})
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	decode := func(response *http.Response) map[string]any {
+		t.Helper()
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d", response.StatusCode)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return body
+	}
+
+	statusResponse, err := http.Get(httpServer.URL + "/local/sessions/cli:local:test")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	statusBody := decode(statusResponse)
+	if statusBody["session_id"] != "sess-1" {
+		t.Fatalf("status body = %+v", statusBody)
+	}
+	for _, hidden := range []string{"conversation_id", "active_session_id"} {
+		if _, ok := statusBody[hidden]; ok {
+			t.Fatalf("status body exposes %s: %+v", hidden, statusBody)
+		}
+	}
+
+	resumeResponse, err := http.Post(httpServer.URL+"/local/sessions/cli:local:test/resume",
+		"application/json", strings.NewReader(`{"key":"cli:local:resumed"}`))
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	resumeBody := decode(resumeResponse)
+	if resumeBody["session_id"] != "sess-2" {
+		t.Fatalf("resume body = %+v", resumeBody)
+	}
+	if _, ok := resumeBody["conversation_id"]; ok {
+		t.Fatalf("resume body exposes conversation_id: %+v", resumeBody)
+	}
 }
 
 func TestUnixClientAndRequestValidation(t *testing.T) {

@@ -94,8 +94,13 @@ func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.S
 	}
 	status, statusErr := r.SessionStatus(ctx, key)
 	response := localapi.SessionModelResponse{Source: "session"}
+	activeSessionID := ""
 	if statusErr == nil {
 		response.SessionID = status.SessionID
+		activeSessionID = status.ActiveSessionID
+		if activeSessionID == "" {
+			activeSessionID = status.SessionID
+		}
 		response.Model = status.Model
 		response.Busy = status.State != "idle" || status.Queued > 0
 	} else {
@@ -107,7 +112,12 @@ func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.S
 		if sessionErr != nil {
 			return localapi.SessionModelResponse{}, statusErr
 		}
-		response.SessionID = session.ID
+		publicID, stableErr := r.store.StableSessionID(ctx, binding.ConversationID)
+		if stableErr != nil {
+			return localapi.SessionModelResponse{}, statusErr
+		}
+		response.SessionID = publicID
+		activeSessionID = session.ID
 		response.Model = session.Model
 		if conversation, convErr := r.store.GetConversation(ctx, binding.ConversationID); convErr == nil {
 			response.Archived = conversation.ArchivedAt != nil
@@ -120,7 +130,10 @@ func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.S
 	info := r.modelInfoForSpec(response.Model)
 	response.Provider = info.Provider
 	response.ModelInfo = &info
-	if record, err := r.store.LatestUsage(ctx, response.SessionID); err == nil {
+	if activeSessionID == "" {
+		activeSessionID = response.SessionID
+	}
+	if record, err := r.store.LatestUsage(ctx, activeSessionID); err == nil {
 		actual := strings.TrimSpace(record.Model)
 		if record.Provider != "" && actual != "" {
 			actual = record.Provider + "/" + actual

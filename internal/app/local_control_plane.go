@@ -215,7 +215,9 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 	if effect.queueMode != nil {
 		response.QueueMode = *effect.queueMode
 	}
-	if response.SessionID == "" && response.Outcome != string(gateway.CommandOutcomeRejected) {
+	if publicID := p.runtime.publicSessionID(ctx, binding.SessionKey); publicID != "" {
+		response.SessionID = publicID
+	} else if response.SessionID == "" && response.Outcome != string(gateway.CommandOutcomeRejected) {
 		if managed := p.runtime.lookupSession(binding.SessionKey); managed != nil {
 			response.SessionID = managed.actor.SessionID()
 		}
@@ -432,7 +434,11 @@ func (p *localCommandPlane) handleSession(ctx context.Context, request gateway.C
 		return "", err
 	}
 	contextInfo := ""
-	if detail, showErr := p.runtime.store.ShowSession(ctx, status.SessionID); showErr == nil {
+	activeID := status.ActiveSessionID
+	if activeID == "" {
+		activeID = status.SessionID
+	}
+	if detail, showErr := p.runtime.store.ShowSession(ctx, activeID); showErr == nil {
 		if fillErr := fillSessionContext(ctx, p.runtime.store, &detail); fillErr == nil && detail.Context != nil {
 			contextInfo = fmt.Sprintf("%d / %d (%.1f%%)", detail.Context.EstimatedTokens,
 				detail.Context.ContextWindow, detail.Context.Percent)
@@ -440,7 +446,6 @@ func (p *localCommandPlane) handleSession(ctx context.Context, request gateway.C
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "session: %s\n", status.SessionID)
-	fmt.Fprintf(&out, "conversation: %s\n", status.ConversationID)
 	fmt.Fprintf(&out, "key: %s\n", status.Key)
 	fmt.Fprintf(&out, "workspace: %s\n", status.Workspace)
 	fmt.Fprintf(&out, "state: %s\n", status.State)
@@ -569,9 +574,6 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 		after, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
 		if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
 			text += fmt.Sprintf("\ncontext: %d -> %d tokens", before.EstimatedTokens, after.EstimatedTokens)
-		}
-		if result.PreviousSessionID != "" && result.PreviousSessionID != result.SessionID {
-			text += "\nprevious session: " + result.PreviousSessionID
 		}
 	}
 	if note != "" {

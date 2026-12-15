@@ -124,11 +124,7 @@ func (r *streamRenderer) handle(event model.Event) {
 		if label == "" {
 			label = "context compacted"
 		}
-		if event.SessionID != "" {
-			fmt.Fprintf(r.errOut, "%s (continued as %s)\n", label, event.SessionID)
-		} else {
-			fmt.Fprintf(r.errOut, "%s\n", label)
-		}
+		fmt.Fprintf(r.errOut, "%s\n", label)
 	case model.EventSessionError:
 		if event.Error != nil {
 			fmt.Fprintf(r.errOut, "error: %s\n", eventErrorMessage(event.Error))

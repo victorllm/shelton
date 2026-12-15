@@ -168,7 +168,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Command(/session) error = %v", err)
 	}
-	for _, want := range []string{"session: ", "conversation: ", "key: " + key, "workspace: ", "context: "} {
+	for _, want := range []string{"session: ", "key: " + key, "workspace: ", "context: "} {
 		if !strings.Contains(sessionView.Text, want) {
 			t.Errorf("/session text = %q, want substring %q", sessionView.Text, want)
 		}
@@ -711,26 +711,39 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	if compacted.Outcome != localapi.CommandOutcomeHandled || compacted.Name != "compact" {
 		t.Fatalf("/compact response = %#v", compacted)
 	}
-	if !strings.Contains(compacted.Text, "compacted: session ") ||
-		!strings.Contains(compacted.Text, "summarized 2 messages") ||
+	if !strings.Contains(compacted.Text, "compacted (summarized 2 messages)") ||
 		!strings.Contains(compacted.Text, "context: ") ||
-		!strings.Contains(compacted.Text, "previous session: ") {
+		strings.Contains(compacted.Text, "session ") ||
+		strings.Contains(compacted.Text, "previous session") {
 		t.Errorf("/compact text = %q", compacted.Text)
 	}
-	if compacted.SessionID == "" || compacted.SessionID == before {
-		t.Errorf("/compact session = %q, want a new id (previous %q)",
-			compacted.SessionID, before)
+	// The public session id is stable across compaction; only the internal
+	// active segment changes. The /status command still reports the initial
+	// stable id captured earlier in this test.
+	status, err := plane.Command(ctx, key, "/status", false)
+	if err != nil {
+		t.Fatalf("Command(/status) error = %v", err)
 	}
-	if actorID := managed.actor.SessionID(); actorID != compacted.SessionID {
-		t.Errorf("actor session = %q, want %q", actorID, compacted.SessionID)
+	if compacted.SessionID == "" || compacted.SessionID != before {
+		t.Errorf("/compact session = %q, want stable %q", compacted.SessionID, before)
+	}
+	if !strings.Contains(status.Text, "session: "+before) {
+		t.Errorf("/status text = %q, want stable session %q", status.Text, before)
+	}
+	actorID := managed.actor.SessionID()
+	if actorID == before {
+		t.Errorf("actor session = %q, want a new internal segment", actorID)
+	}
+	if compacted.SessionID == actorID {
+		t.Errorf("public session id = %q, must not expose active segment", compacted.SessionID)
 	}
 	binding, err := runtime.store.Binding(ctx, key)
 	if err != nil {
 		t.Fatalf("Binding() error = %v", err)
 	}
-	if binding.ActiveSessionID != compacted.SessionID {
+	if binding.ActiveSessionID != actorID {
 		t.Errorf("binding active session = %q, want %q",
-			binding.ActiveSessionID, compacted.SessionID)
+			binding.ActiveSessionID, actorID)
 	}
 	if got := len(fake.captured()); got != 3 {
 		t.Errorf("provider requests = %d, want 2 turns + 1 summary", got)
@@ -1130,7 +1143,7 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 	if _, err := io.WriteString(writer, "/compact\n"); err != nil {
 		t.Fatalf("write /compact: %v", err)
 	}
-	waitForOutput(t, &out, "compacted: session ", 30*time.Second)
+	waitForOutput(t, &out, "compacted (summarized", 30*time.Second)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && managed.actor.SessionID() == before {
 		time.Sleep(10 * time.Millisecond)

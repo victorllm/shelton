@@ -71,8 +71,7 @@ func compactSummaryText(result agent.CompactResult) (text, note string) {
 	if !result.Compressed {
 		return "nothing to compact", ""
 	}
-	text = fmt.Sprintf("compacted: session %s (summarized %d messages)",
-		result.SessionID, result.MessagesSummarized)
+	text = fmt.Sprintf("compacted (summarized %d messages)", result.MessagesSummarized)
 	if result.SummaryFallback {
 		note = "note: summary model unavailable; used deterministic fallback"
 	}

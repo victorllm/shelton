@@ -25,8 +25,13 @@ func pendingFromLocal(items []PendingApproval) []contract.PendingApproval {
 }
 
 func refFromStatus(status SessionStatus) contract.SessionRef {
-	return contract.SessionRef{PendingApprovals: pendingFromLocal(status.PendingApprovals), Key: status.Key, SessionID: status.SessionID,
-		ActiveSessionID: status.SessionID, ConversationID: status.ConversationID,
+	activeID := status.ActiveSessionID
+	if activeID == "" {
+		activeID = status.SessionID
+	}
+	return contract.SessionRef{PendingApprovals: pendingFromLocal(status.PendingApprovals),
+		ID: status.SessionID, Key: status.Key, SessionID: activeID,
+		ActiveSessionID: activeID, ConversationID: status.ConversationID,
 		Workspace: status.Workspace, Model: status.Model, Status: status.Status,
 		State: status.State, QueueMode: status.QueueMode, Queued: status.Queued,
 		MessageCount: status.Messages, Active: true}
@@ -41,7 +46,7 @@ func refFromResolve(r SessionResolve) contract.SessionRef {
 		Source: r.Source, Status: r.Status, Active: r.Active}
 }
 func refFromLifecycle(r SessionLifecycleResult) contract.SessionRef {
-	return contract.SessionRef{Key: r.SessionKey, SessionID: r.SessionID,
+	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey, SessionID: r.SessionID,
 		ActiveSessionID: r.SessionID, ConversationID: r.ConversationID,
 		Archived: r.Archived, Created: r.Created, FollowedCompression: r.FollowedCompression,
 		MessageCount: r.MessageCount, Active: true}

@@ -931,9 +931,13 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 	if submitErr != nil {
 		return localapi.Submitted{}, submitErr
 	}
+	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	if err != nil {
+		return localapi.Submitted{}, err
+	}
 	return localapi.Submitted{
 		Key:       managed.key,
-		SessionID: managed.actor.SessionID(),
+		SessionID: publicID,
 		Queued:    queue,
 	}, nil
 }
@@ -1039,15 +1043,20 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 		return localapi.SessionStatus{}, err
 	}
 	sessionID := managed.actor.SessionID()
+	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	if err != nil {
+		return localapi.SessionStatus{}, err
+	}
 	status := localapi.SessionStatus{
-		Key:            managed.key,
-		SessionID:      sessionID,
-		ConversationID: managed.conversationID,
-		State:          string(managed.actor.State()),
-		QueueMode:      managed.actor.QueueMode(),
-		Queued:         managed.actor.Pending(),
-		Model:          managed.currentModel(),
-		Workspace:      managed.workspace,
+		Key:             managed.key,
+		SessionID:       publicID,
+		ActiveSessionID: sessionID,
+		ConversationID:  managed.conversationID,
+		State:           string(managed.actor.State()),
+		QueueMode:       managed.actor.QueueMode(),
+		Queued:          managed.actor.Pending(),
+		Model:           managed.currentModel(),
+		Workspace:       managed.workspace,
 	}
 	stored, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -1263,6 +1272,20 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 	}, nil
 }
 
+// publicSessionID resolves the stable session id bound to key. It is read-only
+// and returns "" when the key has no persisted binding yet.
+func (r *Runtime) publicSessionID(ctx context.Context, key string) string {
+	binding, err := r.store.Binding(ctx, key)
+	if err != nil {
+		return ""
+	}
+	publicID, err := r.store.StableSessionID(ctx, binding.ConversationID)
+	if err != nil {
+		return ""
+	}
+	return publicID
+}
+
 // Interrupt implements localapi.Runtime.
 func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	managed, err := r.session(ctx, key)
@@ -1398,7 +1421,11 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 			CreatedAt:    message.CreatedAt,
 		})
 	}
-	return localapi.Messages{Key: managed.key, SessionID: sessionID, Messages: messages}, nil
+	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	if err != nil {
+		return localapi.Messages{}, err
+	}
+	return localapi.Messages{Key: managed.key, SessionID: publicID, Messages: messages}, nil
 }
 
 // lookupSession returns the already-open managed session for key without

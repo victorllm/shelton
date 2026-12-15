@@ -48,8 +48,12 @@ func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
 	if err := r.closeKeyActor(ctx, key); err != nil {
 		return localapi.SessionLifecycleResult{}, err
 	}
+	publicID, err := r.store.StableSessionID(ctx, resumed.ConversationID)
+	if err != nil {
+		return localapi.SessionLifecycleResult{}, err
+	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: resumed.ConversationID, SessionID: resumed.SessionID,
+		ConversationID: resumed.ConversationID, SessionID: publicID,
 		SessionKey: resumed.SessionKey, Created: resumed.Created,
 		FollowedCompression: resumed.FollowedCompression,
 	}, nil
@@ -101,8 +105,12 @@ func (r *Runtime) ForkSession(ctx context.Context, identifier string,
 	if err != nil {
 		return localapi.SessionLifecycleResult{}, err
 	}
+	publicID, err := r.store.StableSessionID(ctx, forked.ConversationID)
+	if err != nil {
+		return localapi.SessionLifecycleResult{}, err
+	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: forked.ConversationID, SessionID: forked.SessionID,
+		ConversationID: forked.ConversationID, SessionID: publicID,
 		SessionKey: forked.SessionKey, MessageCount: forked.MessageCount,
 	}, nil
 }
@@ -124,7 +132,7 @@ func (r *Runtime) ArchiveSession(ctx context.Context, identifier string,
 	}
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
-	conversationID, sessionID, key, err := resolveRuntimeConversation(ctx, r.store, identifier)
+	conversationID, _, key, err := resolveRuntimeConversation(ctx, r.store, identifier)
 	if err != nil {
 		return localapi.SessionLifecycleResult{}, err
 	}
@@ -135,8 +143,12 @@ func (r *Runtime) ArchiveSession(ctx context.Context, identifier string,
 		return localapi.SessionLifecycleResult{}, err
 	}
 	r.closeConversationActors(ctx, conversationID)
+	publicID, err := r.store.StableSessionID(ctx, conversationID)
+	if err != nil {
+		return localapi.SessionLifecycleResult{}, err
+	}
 	return localapi.SessionLifecycleResult{
-		ConversationID: conversationID, SessionID: sessionID, SessionKey: key, Archived: true,
+		ConversationID: conversationID, SessionID: publicID, SessionKey: key, Archived: true,
 	}, nil
 }
 

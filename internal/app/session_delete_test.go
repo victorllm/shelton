@@ -57,9 +57,13 @@ func TestRuntimeDeleteSessionDryRunCascadeAndFreshConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
-	oldSessionID, oldConversationID := status.SessionID, status.ConversationID
-	if oldSessionID == "" || oldConversationID == "" {
-		t.Fatalf("status = %+v", status)
+	internalStatus, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	if err != nil {
+		t.Fatalf("runtime SessionStatus() error = %v", err)
+	}
+	oldSessionID, oldConversationID := status.SessionID, internalStatus.ConversationID
+	if oldSessionID == "" || oldConversationID == "" || status.ConversationID != "" {
+		t.Fatalf("status = %+v internal = %+v", status, internalStatus)
 	}
 
 	preview, err := client.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{DryRun: true})
@@ -386,7 +390,7 @@ func TestRuntimeDeleteSessionSharedConversation(t *testing.T) {
 	waitTurnFinished(t, stream, 10*time.Second)
 	waitSessionIdle(t, client, runtimeTestKey)
 	stream.Close()
-	status, err := client.SessionStatus(ctx, runtimeTestKey)
+	status, err := runtime.SessionStatus(ctx, runtimeTestKey)
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
@@ -436,6 +440,10 @@ func TestSessionDeleteOnlineApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus() error = %v", err)
 	}
+	internalStatus, err := runtime.SessionStatus(ctx, runtimeTestKey)
+	if err != nil {
+		t.Fatalf("runtime SessionStatus() error = %v", err)
+	}
 
 	options := SessionDeleteOnlineOptions{
 		SessionCLIOptions: SessionCLIOptions{Home: home, Version: "test"},
@@ -449,14 +457,14 @@ func TestSessionDeleteOnlineApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("online dry run error = %v", err)
 	}
-	if !preview.DryRun || preview.Deleted || preview.TargetConversationID != status.ConversationID {
+	if !preview.DryRun || preview.Deleted || preview.TargetConversationID != internalStatus.ConversationID {
 		t.Fatalf("online dry run = %+v", preview)
 	}
 	result, err := SessionDeleteOnline(ctx, options, status.SessionID, false, true)
 	if err != nil {
 		t.Fatalf("online delete error = %v", err)
 	}
-	if !result.Deleted || result.TargetConversationID != status.ConversationID {
+	if !result.Deleted || result.TargetConversationID != internalStatus.ConversationID {
 		t.Fatalf("online delete result = %+v", result)
 	}
 	if _, err := SessionDeleteOnline(ctx, options, "sess-missing", true, false); !model.IsCode(err, model.CodeNotFound) {
