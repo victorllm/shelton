@@ -1,0 +1,93 @@
+package localplane
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"shelton/internal/approval"
+	"shelton/internal/gateway"
+	"shelton/internal/model"
+)
+
+const approvalPrincipalKeyType = 0
+
+type approvalPrincipalKey struct{}
+
+// WithApprovalPrincipal attaches the verified principal to command execution.
+func WithApprovalPrincipal(ctx context.Context, principalID string) context.Context {
+	return context.WithValue(ctx, approvalPrincipalKey{}, principalID)
+}
+
+// ApprovalPrincipalFromContext returns the verified principal, if any.
+func ApprovalPrincipalFromContext(ctx context.Context) string {
+	principalID, _ := ctx.Value(approvalPrincipalKey{}).(string)
+	return principalID
+}
+
+// PrivateOnlyAllowed reports whether a content-bearing command may run on this
+// channel. Local, ACP and Web chat events are not external; external channels
+// must prove a private chat through gateway-normalized metadata.
+func PrivateOnlyAllowed(request gateway.CommandRequest) bool {
+	origin := request.Envelope.Origin
+	if origin.ChannelKind != gateway.ChannelExternal {
+		return origin.ChannelKind == gateway.ChannelLocal
+	}
+	var metadata struct {
+		ChatType gateway.ChatType `json:"chat_type"`
+	}
+	if err := json.Unmarshal(request.Envelope.Content.Metadata, &metadata); err != nil {
+		return false
+	}
+	return metadata.ChatType == gateway.ChatPrivate
+}
+
+// MapApprovalGatewayError maps approval broker errors to gateway errors.
+func MapApprovalGatewayError(err error) error {
+	const op = "app.local_command.approval"
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, approval.ErrUnknownRequest):
+		return gateway.WrapError(gateway.ErrorCodeNotFound, op, "approval not found", err)
+	case errors.Is(err, approval.ErrAlreadyResolved),
+		errors.Is(err, approval.ErrConfirmationPending),
+		errors.Is(err, approval.ErrDuplicateRequest):
+		return gateway.WrapError(gateway.ErrorCodeInvalidTransition, op,
+			"approval is no longer pending", err)
+	case errors.Is(err, approval.ErrSessionRequired),
+		errors.Is(err, approval.ErrInvalidDecision),
+		errors.Is(err, approval.ErrInvalidRequest):
+		return gateway.WrapError(gateway.ErrorCodeInvalidEnvelope, op,
+			"approval decision is invalid", err)
+	default:
+		return gateway.WrapError(gateway.ErrorCodeInternal, op, "approval resolution failed", err)
+	}
+}
+
+// GatewayToModelError maps gateway error codes to model error codes.
+func GatewayToModelError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	code := gateway.CodeOf(err)
+	modelCode := model.CodeInternal
+	switch code {
+	case gateway.ErrorCodeInvalidEnvelope:
+		modelCode = model.CodeInvalidInput
+	case gateway.ErrorCodeUnauthorized:
+		modelCode = model.CodeForbidden
+	case gateway.ErrorCodeNotFound:
+		modelCode = model.CodeNotFound
+	case gateway.ErrorCodeUnsupported:
+		modelCode = model.CodeInvalidInput
+	case gateway.ErrorCodeRateLimited:
+		modelCode = model.CodeRateLimited
+	case gateway.ErrorCodeQueueFull, gateway.ErrorCodeChannelUnavailable:
+		modelCode = model.CodeUnavailable
+	case gateway.ErrorCodeInvalidTransition, gateway.ErrorCodeLeaseLost,
+		gateway.ErrorCodeDuplicate, gateway.ErrorCodeExpired:
+		modelCode = model.CodeConflict
+	}
+	return model.NewError(modelCode, op, err.Error())
+}

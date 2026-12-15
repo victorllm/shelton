@@ -2,12 +2,12 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"shelton/internal/app/localplane"
 	"shelton/internal/approval"
 	"shelton/internal/command"
 	"shelton/internal/gateway"
@@ -657,20 +657,9 @@ func (p *localCommandPlane) handleMemory(ctx context.Context, request gateway.Co
 // must prove a private chat through the gateway-normalized metadata. A missing
 // or malformed chat type fails closed.
 func privateOnlyAllowed(request gateway.CommandRequest) bool {
-	origin := request.Envelope.Origin
-	if origin.ChannelKind != gateway.ChannelExternal {
-		return origin.ChannelKind == gateway.ChannelLocal
-	}
-	var metadata struct {
-		ChatType gateway.ChatType `json:"chat_type"`
-	}
-	if err := json.Unmarshal(request.Envelope.Content.Metadata, &metadata); err != nil {
-		return false
-	}
-	return metadata.ChatType == gateway.ChatPrivate
+	return localplane.PrivateOnlyAllowed(request)
 }
 
-// localSkillExpander resolves /<skill> for the command service.
 type localSkillExpander struct{ runtime *Runtime }
 
 func (e localSkillExpander) ExpandSkill(ctx context.Context, name, args string) (string, bool, error) {
@@ -698,15 +687,13 @@ func (s localCommandState) CommandSessionState(_ context.Context, sessionKey str
 // approvalPrincipalKey carries the verified principal for one command call.
 // The gate never stores identity in a shared field: local and external planes
 // share one gate, and concurrent approvals must stay isolated.
-type approvalPrincipalKey struct{}
 
 func withApprovalPrincipal(ctx context.Context, principalID string) context.Context {
-	return context.WithValue(ctx, approvalPrincipalKey{}, principalID)
+	return localplane.WithApprovalPrincipal(ctx, principalID)
 }
 
 func approvalPrincipalFromContext(ctx context.Context) string {
-	principalID, _ := ctx.Value(approvalPrincipalKey{}).(string)
-	return principalID
+	return localplane.ApprovalPrincipalFromContext(ctx)
 }
 
 // runtimeApprovalGate binds approval decisions to a session key and the
@@ -820,52 +807,10 @@ func findPendingApproval(pending []approval.Request, id string) (approval.Reques
 }
 
 func mapApprovalGatewayError(err error) error {
-	const op = "app.local_command.approval"
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, approval.ErrUnknownRequest):
-		return gateway.WrapError(gateway.ErrorCodeNotFound, op, "approval not found", err)
-	case errors.Is(err, approval.ErrAlreadyResolved),
-		errors.Is(err, approval.ErrConfirmationPending),
-		errors.Is(err, approval.ErrDuplicateRequest):
-		return gateway.WrapError(gateway.ErrorCodeInvalidTransition, op,
-			"approval is no longer pending", err)
-	case errors.Is(err, approval.ErrSessionRequired),
-		errors.Is(err, approval.ErrInvalidDecision),
-		errors.Is(err, approval.ErrInvalidRequest):
-		return gateway.WrapError(gateway.ErrorCodeInvalidEnvelope, op,
-			"approval decision is invalid", err)
-	default:
-		return gateway.WrapError(gateway.ErrorCodeInternal, op, "approval resolution failed", err)
-	}
+	return localplane.MapApprovalGatewayError(err)
 }
 
-// gatewayToModelError maps gateway error codes to model codes the transport,
-// cron and outbox layers know how to translate. Callers pass their own
-// operation name so startup and request failures stay attributable.
+// gatewayToModelError maps gateway error codes to model error codes.
 func gatewayToModelError(op string, err error) error {
-	if err == nil {
-		return nil
-	}
-	code := gateway.CodeOf(err)
-	modelCode := model.CodeInternal
-	switch code {
-	case gateway.ErrorCodeInvalidEnvelope:
-		modelCode = model.CodeInvalidInput
-	case gateway.ErrorCodeUnauthorized:
-		modelCode = model.CodeForbidden
-	case gateway.ErrorCodeNotFound:
-		modelCode = model.CodeNotFound
-	case gateway.ErrorCodeUnsupported:
-		modelCode = model.CodeInvalidInput
-	case gateway.ErrorCodeRateLimited:
-		modelCode = model.CodeRateLimited
-	case gateway.ErrorCodeQueueFull, gateway.ErrorCodeChannelUnavailable:
-		modelCode = model.CodeUnavailable
-	case gateway.ErrorCodeInvalidTransition, gateway.ErrorCodeLeaseLost,
-		gateway.ErrorCodeDuplicate, gateway.ErrorCodeExpired:
-		modelCode = model.CodeConflict
-	}
-	return model.NewError(modelCode, op, err.Error())
+	return localplane.GatewayToModelError(op, err)
 }
