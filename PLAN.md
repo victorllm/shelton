@@ -59,6 +59,25 @@
 - [x] v1.28-06 发布流程文档固化
 - [x] v1.28-07 最终验证与记录
 
+
+## v1.29 internal/app 拆分
+
+计划：`docs/v1.29-plan.md`。
+
+- [x] v1.29-00 盘点与包边界冻结
+- [x] v1.29-01 ops: 备份/profile/文件运维
+- [x] v1.29-02 ops: 诊断/审计/usage/指标直方图
+- [x] v1.29-03 sessionadmin
+- [x] v1.29-04 sessiontitles
+- [x] v1.29-05 gatewaycp
+- [x] v1.29-06 chatrt
+- [x] v1.29-07 localplane
+- [x] v1.29-08 agentops workspace/MCP
+- [x] v1.29-09 agentops skills/checkpoint/environment
+- [x] v1.29-10 runtime.go 包内拆分
+- [x] v1.29-11 kernel 核心类型
+- [x] v1.29-12 bootstrap 收口、边界守卫与验证
+
 ## 门禁
 
 - 每个提交：`make check`

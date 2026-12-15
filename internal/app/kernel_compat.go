@@ -19,3 +19,6 @@ func effectiveSessionCacheSize(value int) int { return kernel.EffectiveSessionCa
 func effectiveSessionIdleTimeout(seconds int) time.Duration {
 	return kernel.EffectiveSessionIdleTimeout(seconds)
 }
+
+type turnCounters = kernel.TurnCounters
+type turnStatusCounts = kernel.TurnStatusCounts

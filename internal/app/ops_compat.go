@@ -101,3 +101,6 @@ func newAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, log
 type metricsHistograms = ops.Histograms
 
 func newMetricsHistograms() *metricsHistograms { return ops.NewHistograms() }
+
+func readLogTail(path string, limit int) ([]string, error) { return ops.ReadLogTail(path, limit) }
+func runtimeLogPath(home, configured string) string        { return ops.RuntimeLogPath(home, configured) }

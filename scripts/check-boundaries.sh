@@ -26,4 +26,11 @@ if grep -nE '\b(SessionID|ActiveSessionID|ConversationID|ParentSessionID)\b' int
   echo "contract session/command types expose legacy segment or binding fields" >&2
   exit 1
 fi
+if grep -RInE '^[[:space:]]*"shelton/internal/app"' internal/app --include='*.go' \
+  | grep -vE '^internal/app/[^/]+\.go:' >/dev/null; then
+  echo "internal/app subpackages must not import internal/app" >&2
+  grep -RInE '^[[:space:]]*"shelton/internal/app"' internal/app --include='*.go' \
+    | grep -vE '^internal/app/[^/]+\.go:' >&2
+  exit 1
+fi
 echo "check-boundaries: PASS"

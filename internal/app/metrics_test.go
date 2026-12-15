@@ -141,10 +141,10 @@ func TestMetricsCollectorRendersFrozenSet(t *testing.T) {
 		t.Fatalf("CreateCronJob(paused) error = %v", err)
 	}
 
-	runtime.turnCounters.observe("completed")
-	runtime.turnCounters.observe("completed")
-	runtime.turnCounters.observe("budget_exceeded")
-	runtime.turnCounters.observe("failed")
+	runtime.turnCounters.Observe("completed")
+	runtime.turnCounters.Observe("completed")
+	runtime.turnCounters.Observe("budget_exceeded")
+	runtime.turnCounters.Observe("failed")
 
 	collector := newMetricsCollector(metricsOptions{
 		runtime: runtime,

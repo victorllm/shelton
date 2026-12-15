@@ -204,7 +204,7 @@ func (c *metricsCollector) renderRuntime(b *strings.Builder) {
 	deprecated := map[string]uint64{}
 	if c.runtime != nil {
 		stats = c.runtime.sessionStats()
-		turns = c.runtime.turnCounters.snapshot()
+		turns = c.runtime.turnCounters.Snapshot()
 		budget = c.runtime.budgetCounters.Snapshot()
 		deprecated = c.runtime.deprecatedPathSnapshot()
 	}

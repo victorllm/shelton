@@ -1,4 +1,4 @@
-package app
+package kernel
 
 import (
 	"sync/atomic"
@@ -6,10 +6,8 @@ import (
 	"shelton/internal/agent"
 )
 
-// turnCounters aggregates terminal turn outcomes for /local/metrics. The
-// labels exposed by the metric are the frozen TurnStatus values plus an
-// "unknown" bucket, so no user-controlled string ever becomes a label.
-type turnCounters struct {
+// TurnCounters aggregates terminal turn outcomes for /local/metrics.
+type TurnCounters struct {
 	completed      atomic.Uint64
 	canceled       atomic.Uint64
 	budgetExceeded atomic.Uint64
@@ -17,8 +15,8 @@ type turnCounters struct {
 	unknown        atomic.Uint64
 }
 
-// turnStatusCounts is a read-only snapshot of turnCounters.
-type turnStatusCounts struct {
+// TurnStatusCounts is a read-only snapshot of TurnCounters.
+type TurnStatusCounts struct {
 	Completed      uint64
 	Canceled       uint64
 	BudgetExceeded uint64
@@ -26,7 +24,7 @@ type turnStatusCounts struct {
 	Unknown        uint64
 }
 
-func (c *turnCounters) observe(status string) {
+func (c *TurnCounters) Observe(status string) {
 	if c == nil {
 		return
 	}
@@ -44,11 +42,11 @@ func (c *turnCounters) observe(status string) {
 	}
 }
 
-func (c *turnCounters) snapshot() turnStatusCounts {
+func (c *TurnCounters) Snapshot() TurnStatusCounts {
 	if c == nil {
-		return turnStatusCounts{}
+		return TurnStatusCounts{}
 	}
-	return turnStatusCounts{
+	return TurnStatusCounts{
 		Completed:      c.completed.Load(),
 		Canceled:       c.canceled.Load(),
 		BudgetExceeded: c.budgetExceeded.Load(),

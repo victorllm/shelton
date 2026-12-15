@@ -1,4 +1,4 @@
-package app
+package ops
 
 import (
 	"bufio"
@@ -11,7 +11,7 @@ import (
 
 // readLogTail returns at most limit redacted lines from the end of path. It
 // reads a bounded tail window so a large log cannot block a command.
-func readLogTail(path string, limit int) ([]string, error) {
+func ReadLogTail(path string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 40
 	}
@@ -50,7 +50,7 @@ func readLogTail(path string, limit int) ([]string, error) {
 	return lines, nil
 }
 
-func runtimeLogPath(home, configured string) string {
+func RuntimeLogPath(home, configured string) string {
 	configured = strings.TrimSpace(configured)
 	if configured != "" {
 		return configured

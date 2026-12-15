@@ -46,7 +46,7 @@ func (s *turnStateSink) Emit(ctx context.Context, event model.Event) {
 		if event.TurnID != "" {
 			s.write(event, false)
 		}
-		s.turns.observe(event.Status)
+		s.turns.Observe(event.Status)
 	}
 	if s.next != nil {
 		s.next.Emit(ctx, event)
