@@ -1,4 +1,4 @@
-package app
+package agentops
 
 import (
 	"shelton/internal/checkpoint"
@@ -35,7 +35,7 @@ func OpenCheckpointCLI(options CheckpointCLIOptions) (*checkpoint.Manager, error
 	if workspace == "" {
 		workspace = res.Config.Agent.Workspace
 	}
-	manager, err := newCheckpointManager(res.Config, res.Paths, workspace, nil)
+	manager, err := NewCheckpointManager(res.Config, res.Paths, workspace, nil)
 	if err != nil {
 		return nil, err
 	}

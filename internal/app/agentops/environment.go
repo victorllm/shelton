@@ -1,4 +1,4 @@
-package app
+package agentops
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 // The returned bool reports whether commands run inside a disposable container
 // so the terminal tool can skip host-only approval prompts while retaining the
 // hard blacklist.
-func newExecutionEnvironment(ctx context.Context, cfg *config.Config, paths config.Paths, workspace string) (env.Environment, bool, error) {
+func NewExecutionEnvironment(ctx context.Context, cfg *config.Config, paths config.Paths, workspace string) (env.Environment, bool, error) {
 	if cfg == nil {
 		return nil, false, model.NewError(model.CodeInvalidInput, "app.environment", "configuration is nil")
 	}
@@ -32,7 +32,7 @@ func newExecutionEnvironment(ctx context.Context, cfg *config.Config, paths conf
 			WorkspaceRoot:  workspace,
 			EnvWhitelist:   cfg.Terminal.EnvPassthrough,
 			MaxOutputBytes: cfg.Terminal.MaxOutputChars,
-			ProtectedPaths: effectiveProtectedPaths(cfg, paths),
+			ProtectedPaths: EffectiveProtectedPaths(cfg, paths),
 		})
 		if err != nil {
 			return nil, false, model.WrapError(model.CodeInvalidInput, "app.environment", err)
@@ -47,7 +47,7 @@ func newExecutionEnvironment(ctx context.Context, cfg *config.Config, paths conf
 			Network:        cfg.Terminal.Docker.Network,
 			EnvWhitelist:   cfg.Terminal.EnvPassthrough,
 			MaxOutputBytes: cfg.Terminal.MaxOutputChars,
-			ProtectedPaths: effectiveProtectedPaths(cfg, paths),
+			ProtectedPaths: EffectiveProtectedPaths(cfg, paths),
 		})
 		if err != nil {
 			return nil, false, err
@@ -88,7 +88,7 @@ func newExecutionEnvironment(ctx context.Context, cfg *config.Config, paths conf
 // homes are included explicitly because security.DefaultProtectedPaths only
 // sees SHELTON_HOME from the process environment, not a --home chosen at
 // startup. SSH uses its own remote list: local paths have no meaning there.
-func effectiveProtectedPaths(cfg *config.Config, paths config.Paths) []string {
+func EffectiveProtectedPaths(cfg *config.Config, paths config.Paths) []string {
 	protected := make([]string, 0, len(cfg.Security.ProtectedPaths)+4)
 	if home := strings.TrimSpace(paths.HomeDir); home != "" {
 		protected = append(protected, home)

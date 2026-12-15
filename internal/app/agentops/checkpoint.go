@@ -1,4 +1,4 @@
-package app
+package agentops
 
 import (
 	"log/slog"
@@ -12,7 +12,7 @@ import (
 
 // newCheckpointManager returns nil when checkpoints are disabled. Callers pass
 // it only to tools whose operations touch the local workspace.
-func newCheckpointManager(cfg *config.Config, paths config.Paths, workspace string, logger *slog.Logger) (*checkpoint.Manager, error) {
+func NewCheckpointManager(cfg *config.Config, paths config.Paths, workspace string, logger *slog.Logger) (*checkpoint.Manager, error) {
 	if cfg == nil || !cfg.Checkpoint.Enabled {
 		return nil, nil
 	}

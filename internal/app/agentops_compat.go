@@ -5,7 +5,9 @@ import (
 	"log/slog"
 
 	"shelton/internal/app/agentops"
+	"shelton/internal/checkpoint"
 	"shelton/internal/config"
+	"shelton/internal/env"
 	mcpclient "shelton/internal/mcp"
 )
 
@@ -25,4 +27,25 @@ func pathKey(value string) string                   { return agentops.PathKey(va
 func setupMCP(ctx context.Context, cfg *config.Config, profileEnv map[string]string, version string,
 	logger *slog.Logger) (*mcpclient.Manager, error) {
 	return agentops.SetupMCP(ctx, cfg, profileEnv, version, logger)
+}
+
+func newCheckpointManager(cfg *config.Config, paths config.Paths, workspace string, logger *slog.Logger) (*checkpoint.Manager, error) {
+	return agentops.NewCheckpointManager(cfg, paths, workspace, logger)
+}
+func newExecutionEnvironment(ctx context.Context, cfg *config.Config, paths config.Paths, workspace string) (env.Environment, bool, error) {
+	return agentops.NewExecutionEnvironment(ctx, cfg, paths, workspace)
+}
+func effectiveProtectedPaths(cfg *config.Config, paths config.Paths) []string {
+	return agentops.EffectiveProtectedPaths(cfg, paths)
+}
+func OpenCheckpointCLI(options CheckpointCLIOptions) (*checkpoint.Manager, error) {
+	return agentops.OpenCheckpointCLI(options)
+}
+
+type CheckpointCLIOptions = agentops.CheckpointCLIOptions
+type SkillsCLIOptions = agentops.SkillsCLIOptions
+type SkillsCLIService = agentops.SkillsCLIService
+
+func OpenSkillsCLI(options SkillsCLIOptions) (*SkillsCLIService, error) {
+	return agentops.OpenSkillsCLI(options)
 }
