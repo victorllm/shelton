@@ -603,15 +603,6 @@ func (c *chatRuntime) clearApprovalSession(sessionID string) {
 	}
 }
 
-func summarizeForStatus(value string, limit int) string {
-	value = strings.Join(strings.Fields(value), " ")
-	runes := []rune(value)
-	if limit > 0 && len(runes) > limit {
-		return string(runes[:limit]) + "..."
-	}
-	return value
-}
-
 func onOff(value bool) string {
 	if value {
 		return "on"

@@ -628,7 +628,7 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 		return nil
 	}
 
-	renderer := &streamRenderer{out: c.out, errOut: c.errOut}
+	renderer := newStreamRenderer(c.out, c.errOut)
 	var eventsCh <-chan model.Event
 	if c.events != nil {
 		sub := c.events.Subscribe()
@@ -792,7 +792,7 @@ func (c *chatRuntime) renderOutcome(ctx context.Context, renderer *streamRendere
 	}
 
 	result.Turns++
-	if !renderer.wroteText || turn.Status == agent.TurnStatusBudgetExceeded {
+	if !renderer.wroteText() || turn.Status == agent.TurnStatusBudgetExceeded {
 		writeAssistant(c.out, turn.Message)
 	}
 	writeUsage(c.errOut, turn.Usage)

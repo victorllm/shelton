@@ -163,7 +163,7 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 		in:           in,
 		out:          out,
 		errOut:       errOut,
-		renderer:     &streamRenderer{out: out, errOut: errOut},
+		renderer:     newStreamRenderer(out, errOut),
 		stream:       stream,
 		events:       stream.Events(),
 		seen:         make(map[string]bool),
