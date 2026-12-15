@@ -22,14 +22,6 @@ func (r *Runtime) ReloadMCP(ctx context.Context) ([]string, error) {
 	return result.Tools, nil
 }
 
-// MCPReloadResult is the structured Local API/ACP reload response.
-type MCPReloadResult struct {
-	Version  uint64                         `json:"version,omitempty"`
-	Tools    []string                       `json:"tools"`
-	Servers  []mcpclient.ServerReloadResult `json:"servers,omitempty"`
-	Warnings []string                       `json:"warnings,omitempty"`
-}
-
 // ReloadMCPDetailed refreshes MCP tools and publishes snapshots without
 // requiring any resident session to be idle.
 func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResponse, error) {
