@@ -891,6 +891,9 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
+	if err := r.refreshSessionToolsForTurn(ctx, managed); err != nil {
+		return localapi.Submitted{}, err
+	}
 	managed.lifecycle.RLock()
 	defer managed.lifecycle.RUnlock()
 	if err := r.checkSessionOperation("app.runtime.submit", key, managed); err != nil {
@@ -1669,6 +1672,10 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		return nil, err
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: runtimeSessionBuffer})
+	toolVersion := uint64(0)
+	if snapshot := r.ToolSnapshot(stack.workspace); snapshot != nil {
+		toolVersion = snapshot.Version
+	}
 	managed := &runtimeSession{
 		runtime:        r,
 		key:            key,
@@ -1681,6 +1688,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		events:         events,
 		watchDone:      make(chan struct{}),
 		lastUsed:       time.Now(),
+		toolVersion:    toolVersion,
 	}
 	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &turnStateSink{
@@ -1911,6 +1919,8 @@ type runtimeSession struct {
 	lastTurnStatus string
 	lastTurnUsage  model.Usage
 	lastTurnAt     time.Time
+	toolVersion    uint64
+	toolsStale     bool
 }
 
 // currentModel returns the model the session's runner is configured with.
