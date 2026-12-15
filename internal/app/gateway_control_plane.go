@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"shelton/internal/app/localplane"
 	"shelton/internal/command"
 	"shelton/internal/contract"
 	"shelton/internal/gateway"
@@ -564,7 +565,7 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 			"The agent session is unavailable. Try again in a moment.", err)
 	}
 
-	effect := &localCommandEffect{}
+	effect := &localplane.Effect{}
 	result, err := cp.plane.execute(ctx,
 		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding}, effect)
 	if err != nil {

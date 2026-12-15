@@ -16,20 +16,10 @@ import (
 	"shelton/internal/session"
 )
 
-// localCommandEffect carries per-call results from command handlers back to the
-// transport adapter. Each Command call installs its own effect in the context,
-// so concurrent clients never observe each other's session id or queue mode.
-type localCommandEffect struct {
-	sessionID string
-	queueMode *bool
-	queued    bool
-}
-
-type localCommandEffectKey struct{}
+type localCommandEffect = localplane.Effect
 
 func effectFromContext(ctx context.Context) *localCommandEffect {
-	effect, _ := ctx.Value(localCommandEffectKey{}).(*localCommandEffect)
-	return effect
+	return localplane.EffectFromContext(ctx)
 }
 
 // localCommandPlane is the composition root for the Local API control plane.
@@ -206,14 +196,14 @@ func (p *localCommandPlane) Command(ctx context.Context, key, text string, queue
 		response.SessionID = submitted.SessionID
 		response.Queued = submitted.Queued
 	case gateway.CommandOutcomeHandled:
-		response.SessionID = effect.sessionID
-		response.Queued = effect.queued
+		response.SessionID = effect.SessionID
+		response.Queued = effect.Queued
 	}
 	if managed := p.runtime.lookupSession(binding.SessionKey); managed != nil {
 		response.QueueMode = managed.actor.QueueMode()
 	}
-	if effect.queueMode != nil {
-		response.QueueMode = *effect.queueMode
+	if effect.QueueMode != nil {
+		response.QueueMode = *effect.QueueMode
 	}
 	if publicID := p.runtime.publicSessionID(ctx, binding.SessionKey); publicID != "" {
 		response.SessionID = publicID
@@ -234,7 +224,7 @@ func (p *localCommandPlane) execute(ctx context.Context, request gateway.Command
 	if effect == nil {
 		effect = &localCommandEffect{}
 	}
-	ctx = context.WithValue(ctx, localCommandEffectKey{}, effect)
+	ctx = localplane.WithEffect(ctx, effect)
 	ctx = withApprovalPrincipal(ctx, request.Principal.ID)
 	return p.service.Execute(ctx, request)
 }
@@ -248,7 +238,7 @@ func (p *localCommandPlane) handleNew(ctx context.Context, request gateway.Comma
 		return "", err
 	}
 	if effect := effectFromContext(ctx); effect != nil {
-		effect.sessionID = sessionID
+		effect.SessionID = sessionID
 	}
 	return "new session: " + sessionID, nil
 }
@@ -260,7 +250,7 @@ func (p *localCommandPlane) handleStop(ctx context.Context, request gateway.Comm
 	}
 	if managed := p.runtime.lookupSession(request.Binding.SessionKey); managed != nil {
 		if effect := effectFromContext(ctx); effect != nil {
-			effect.sessionID = managed.actor.SessionID()
+			effect.SessionID = managed.actor.SessionID()
 		}
 	}
 	if stopped {
@@ -275,7 +265,7 @@ func (p *localCommandPlane) handleStatus(ctx context.Context, request gateway.Co
 		return "", err
 	}
 	if effect := effectFromContext(ctx); effect != nil {
-		effect.sessionID = status.SessionID
+		effect.SessionID = status.SessionID
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "session: %s\n", status.SessionID)
@@ -517,7 +507,7 @@ func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.Com
 		enabled := !managed.actor.QueueMode()
 		managed.actor.SetQueueMode(enabled)
 		if effect := effectFromContext(ctx); effect != nil {
-			effect.queueMode = &enabled
+			effect.QueueMode = &enabled
 		}
 		if enabled {
 			return "queue mode on: new messages wait for the current turn", nil
@@ -532,8 +522,8 @@ func (p *localCommandPlane) handleQueue(ctx context.Context, request gateway.Com
 		return "", err
 	}
 	if effect := effectFromContext(ctx); effect != nil {
-		effect.queued = true
-		effect.sessionID = managed.actor.SessionID()
+		effect.Queued = true
+		effect.SessionID = managed.actor.SessionID()
 	}
 	return fmt.Sprintf("queued (%d pending)", managed.actor.Pending()), nil
 }
@@ -567,7 +557,7 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 		p.runtime.approvals.ClearSession(result.PreviousSessionID)
 	}
 	if effect := effectFromContext(ctx); effect != nil {
-		effect.sessionID = managed.actor.SessionID()
+		effect.SessionID = managed.actor.SessionID()
 	}
 	text, note := compactSummaryText(result)
 	if result.Compressed {
