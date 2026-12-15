@@ -2126,9 +2126,9 @@ func TestEventsUsePerEventStableSessionID(t *testing.T) {
 	}
 
 	stream.events <- contract.Event{Type: contract.EventTurnStarted, ID: "sess-one",
-		SessionID: "segment-one", TurnID: "turn-1", CreatedAt: time.Now().UTC()}
+		TurnID: "turn-1", CreatedAt: time.Now().UTC()}
 	stream.events <- contract.Event{Type: contract.EventTurnFinished, ID: "sess-two",
-		SessionID: "segment-two", TurnID: "turn-2", CreatedAt: time.Now().UTC()}
+		TurnID: "turn-2", CreatedAt: time.Now().UTC()}
 
 	readData := func() map[string]any {
 		t.Helper()

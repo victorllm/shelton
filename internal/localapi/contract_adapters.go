@@ -153,8 +153,8 @@ func newContractStreamAdapter(inner EventStream) *contractStreamAdapter {
 		defer close(s.out)
 		defer close(s.done)
 		for e := range inner.Events() {
-			ce := contract.Event{Type: string(e.Type), SessionID: e.SessionID,
-				ConversationID: e.ConversationID, TurnID: e.TurnID, ToolCallID: e.ToolCallID,
+			ce := contract.Event{Type: string(e.Type),
+				TurnID: e.TurnID, ToolCallID: e.ToolCallID,
 				ToolName: e.ToolName, Text: e.Text, Status: e.Status, Data: e.Data,
 				Usage: e.Usage, Error: e.Error, CreatedAt: e.At}
 			if len(e.Data) > 0 {

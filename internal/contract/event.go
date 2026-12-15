@@ -19,31 +19,45 @@ const (
 	EventSessionError      = "session.error"
 )
 
+// Event is the public/cross-entry event envelope. It carries only the stable
+// public session id; internal segment/conversation identity is represented by
+// InternalEvent for runtime/gateway delivery adapters.
 type Event struct {
-	Seq  uint64
-	Type string
-	// ID is the stable public session id derived from the event's conversation.
-	// SessionID remains the internal segment id used by gateway delivery.
-	ID             string
-	SessionID      string
-	SessionKey     string
-	ConversationID string
-	TurnID         string
-	ToolCallID     string
-	ToolName       string
-	ApprovalID     string
-	Text           string
-	Status         string
-	Data           []byte
-	Usage          *model.Usage
-	Error          *model.Error
-	CreatedAt      time.Time
+	Seq        uint64
+	Type       string
+	ID         string
+	SessionKey string
+	TurnID     string
+	ToolCallID string
+	ToolName   string
+	ApprovalID string
+	Text       string
+	Status     string
+	Data       []byte
+	Usage      *model.Usage
+	Error      *model.Error
+	CreatedAt  time.Time
 }
 
-// EventStream is the internal event contract. Adapters map it to SSE, ACP
-// session/update or channel delivery without owning session semantics.
+// InternalEvent adds runtime delivery identity to a public Event. It must not
+// be serialized to public SSE/ACP surfaces.
+type InternalEvent struct {
+	Event
+	SegmentID      string
+	ConversationID string
+}
+
+// EventStream is the public event stream contract.
 type EventStream interface {
 	Events() <-chan Event
+	Close()
+	Err() error
+}
+
+// InternalEventStream is used by internal delivery adapters (for example the
+// durable gateway outbox) that need the segment id for history reads.
+type InternalEventStream interface {
+	Events() <-chan InternalEvent
 	Close()
 	Err() error
 }

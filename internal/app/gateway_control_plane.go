@@ -768,11 +768,21 @@ func (cp *gatewayControlPlane) ensureSubscription(envelope gateway.Envelope,
 	var stream gateway.EventStream
 	var err error
 	if cp.sessions != nil {
-		contractStream, cErr := cp.sessions.Subscribe(cp.ctx, binding.SessionKey)
-		if cErr != nil {
-			return nil, cErr
+		if internal, ok := cp.sessions.(interface {
+			SubscribeInternal(context.Context, string) (contract.InternalEventStream, error)
+		}); ok {
+			contractStream, cErr := internal.SubscribeInternal(cp.ctx, binding.SessionKey)
+			if cErr != nil {
+				return nil, cErr
+			}
+			stream = newContractGatewayInternalStream(contractStream)
+		} else {
+			contractStream, cErr := cp.sessions.Subscribe(cp.ctx, binding.SessionKey)
+			if cErr != nil {
+				return nil, cErr
+			}
+			stream = newContractGatewayStream(contractStream)
 		}
-		stream = newContractGatewayStream(contractStream)
 	} else {
 		stream, err = cp.runtime.Subscribe(cp.ctx, binding.SessionKey)
 		if err != nil {
@@ -1527,6 +1537,31 @@ type contractGatewayStream struct {
 	once  sync.Once
 }
 
+type contractGatewayInternalStream struct {
+	inner contract.InternalEventStream
+	out   chan model.Event
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newContractGatewayInternalStream(inner contract.InternalEventStream) *contractGatewayInternalStream {
+	s := &contractGatewayInternalStream{inner: inner, out: make(chan model.Event, 64), done: make(chan struct{})}
+	go func() {
+		defer close(s.out)
+		defer close(s.done)
+		for event := range inner.Events() {
+			s.out <- model.Event{Type: model.EventType(event.Type), At: event.CreatedAt,
+				SessionID: event.SegmentID, ConversationID: event.ConversationID,
+				TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+				Text: event.Text, Status: event.Status, Usage: event.Usage, Error: event.Error,
+				Data: event.Data}
+		}
+	}()
+	return s
+}
+func (s *contractGatewayInternalStream) Events() <-chan model.Event { return s.out }
+func (s *contractGatewayInternalStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
+
 func newContractGatewayStream(inner contract.EventStream) *contractGatewayStream {
 	s := &contractGatewayStream{inner: inner, out: make(chan model.Event, 64), done: make(chan struct{})}
 	go func() {
@@ -1534,8 +1569,8 @@ func newContractGatewayStream(inner contract.EventStream) *contractGatewayStream
 		defer close(s.done)
 		for event := range inner.Events() {
 			s.out <- model.Event{Type: model.EventType(event.Type), At: event.CreatedAt,
-				SessionID: event.SessionID, ConversationID: event.ConversationID,
-				TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+				SessionID: event.ID,
+				TurnID:    event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
 				Text: event.Text, Status: event.Status, Usage: event.Usage, Error: event.Error,
 				Data: event.Data}
 		}
