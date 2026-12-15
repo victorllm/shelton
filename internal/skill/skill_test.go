@@ -126,3 +126,14 @@ func TestPlatformMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalCoreDoesNotExposeCompatibilityFields(t *testing.T) {
+	raw := "---\nname: compat\ndescription: ok\nmetadata:\n  hermes:\n    category: meta\n---\nbody\n"
+	doc, err := ParseDocument(raw)
+	if err != nil {
+		t.Fatalf("ParseDocument: %v", err)
+	}
+	if doc.Metadata.Metadata.Shelton.Category != "" {
+		t.Fatalf("core parsed hermes compatibility metadata: %+v", doc.Metadata.Metadata.Shelton)
+	}
+}
