@@ -78,6 +78,29 @@
 - [x] v1.29-11 kernel 核心类型
 - [x] v1.29-12 bootstrap 收口、边界守卫与验证
 
+
+## v1.30 契约/状态收口与核心拆分
+
+计划：`docs/v1.30-plan.md`。
+
+- [x] v1.30-00 盘点/依赖矩阵/wrapper 清单
+- [x] v1.30-01 contract session resolver
+- [x] v1.30-02 contract 公共/内部事件身份拆分
+- [x] v1.30-03 RuntimeSettings 单一事实源
+- [x] v1.30-04 ToolSnapshot 单一归属
+- [x] v1.30-05 共享 DTO 与 localapi 依赖边界
+- [x] v1.30-06 go list/AST 依赖边守卫
+- [x] v1.30-07 ops limits 迁移
+- [x] v1.30-08 ops backup/telemetry 拆分
+- [x] v1.30-09 localplane effect 迁移
+- [x] v1.30-10 chatrt 命令帮助迁移
+- [x] v1.30-11 gatewaycp recovery 迁移
+- [x] v1.30-12 agentops MCP reload result 迁移
+- [x] v1.30-13 kernel session resolver/state 迁移
+- [x] v1.30-14 wrapper 清理与记录
+- [x] v1.30-15 根目录架构文档与 docs-check
+- [x] v1.30-16 最终验证
+
 ## 门禁
 
 - 每个提交：`make check`
