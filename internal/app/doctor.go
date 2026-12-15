@@ -144,6 +144,11 @@ func RunDoctor(ctx context.Context, options DoctorOptions) (DoctorReport, error)
 	}
 
 	checkSecretFile(paths, add)
+	if configValid && res != nil && res.Config != nil {
+		checkMCPConfig(res.Config, add)
+	} else {
+		add("mcp", DoctorSkip, "config unavailable")
+	}
 
 	snapshot, dbStatus := checkDatabase(ctx, paths, add)
 	if dbStatus {
@@ -778,4 +783,18 @@ func checkGatewayDiscovery(paths config.Paths, add func(string, string, string))
 		return
 	}
 	add("gateway_discovery", DoctorOK, network+":"+address)
+}
+
+func checkMCPConfig(cfg *config.Config, add func(string, string, string)) {
+	enabled := 0
+	for _, server := range cfg.MCP.Servers {
+		if server.Enabled {
+			enabled++
+		}
+	}
+	if enabled == 0 {
+		add("mcp", DoctorOK, "no MCP servers enabled")
+		return
+	}
+	add("mcp", DoctorOK, fmt.Sprintf("%d MCP server(s) configured", enabled))
 }
