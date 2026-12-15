@@ -779,3 +779,10 @@ logging:
 | v1.4 启动报 `field web not found` | 回滚前未删除 v1.5 新增的 `web`/MCP transport 键 |
 
 更多运行期错误见 [troubleshooting.md](./troubleshooting.md)。
+
+## 热更新分类（v1.19）
+
+- **Hot reloadable**：`logging.level`、保留期/TTL、健康阈值等纯运维参数。
+- **Restart required**：`server.*`、`providers.*`、`model.*`、`agent.*`、
+  `gateway.telegram/webhook.*`、`mcp.servers.*`、`terminal.*`、`approvals.*`。
+- **Forbidden online**：`.env` 密钥、profile、监听地址、安全策略放宽。
