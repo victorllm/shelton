@@ -30,7 +30,9 @@ jobs:
           cache: true
 
       - name: Check
-        run: make check
+        run: |
+          make check
+          make docs-check
 
   verify-windows:
     name: Verify release smoke (windows-latest)

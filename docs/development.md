@@ -105,6 +105,8 @@ make test-race  # go test -race ./...
 make lint       # staticcheck（若安装）
 make build      # CGO_ENABLED=0 构建 bin/shelton
 make check      # fmt-check + vet + test + test-race + build
+make docs-check # 文档版本、过期表述、导航与相对链接检查
+make gate       # 边界/文档检查 + 核心集成门禁
 
 make mvp-demo   # M2 MVP demo
 make m3-gate    # M3 集成门禁
@@ -205,10 +207,17 @@ go test -race ./internal/session -count=1
 
 ```bash
 make check
+make docs-check
+make gate
 make release
 make release-smoke
 make deploy-smoke      # Linux
 ```
+
+发布前同步当前版本事实（`README.md`、`docs/README.md`、`PLAN.md`、
+`CHANGELOG.md`）与对应 `docs/release-notes-vX.md`，并确认
+[docs/doc-governance.md](./doc-governance.md) 规则；`make docs-check` 会检查
+版本一致性、最新发布说明、关键导航、过期表述与相对链接。
 
 发布产物：linux/darwin amd64+arm64、windows/amd64；确定性 tar.gz/zip；
 `SHA256SUMS`；可选 GPG。版本通过 `-ldflags` 注入。详见

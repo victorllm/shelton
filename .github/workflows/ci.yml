@@ -53,6 +53,9 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Docs check
+        run: make docs-check
+
       - name: Smoke test
         run: ./bin/shelton
 

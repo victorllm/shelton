@@ -140,7 +140,7 @@ docker exec -it shelton /usr/local/bin/shelton attach
 
 `.github/workflows/release.yml` 由 `v*` tag 触发：
 
-1. `verify` 执行 `make check`。
+1. `verify` 执行 `make check` 与 `make docs-check`。
 2. `publish` 运行 `scripts/release.sh --version "$GITHUB_REF_NAME"`，用
    `gh release create` 创建/更新 GitHub Release 并上传五个归档、
    `SHA256SUMS` 与 `install.sh`。
@@ -169,7 +169,11 @@ v1.0.0 的完整清单与发布日步骤见
 [v1-release-checklist.md](./archive/reports/v1-release-checklist.md)。通用门禁：
 
 - [ ] 干净 checkout，tag 已创建并推送。
-- [ ] `make check` 通过；`make release-smoke` 在目标平台通过。
+- [ ] `make check` 与 `make docs-check` 通过；`make gate` 通过（含边界与文档检查）。
+- [ ] 当前版本已同步：`README.md`、`docs/README.md`、`PLAN.md` 基线、
+      `CHANGELOG.md` 最新正式版本；对应 `docs/release-notes-vX.md` 已创建并被
+      `docs/README.md` 索引。
+- [ ] `make release-smoke` 在目标平台通过。
 - [ ] `make release` 产出五个归档与 `SHA256SUMS`，`sha256sum -c` 通过。
 - [ ] 干净 profile 安装：`make deploy-smoke`。
 - [ ] 升级保留配置/记忆：`make upgrade-smoke`。
