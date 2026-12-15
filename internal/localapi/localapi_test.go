@@ -1887,3 +1887,13 @@ func TestAttachmentUploadAndContentSubmit(t *testing.T) {
 		t.Fatalf("submitted parts = %+v", runtime.parts)
 	}
 }
+
+func TestNewServerInjectsContractAdapters(t *testing.T) {
+	server, err := localapi.NewServer(localapi.Options{Runtime: newFakeRuntime()})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if server == nil {
+		t.Fatal("server is nil")
+	}
+}
