@@ -107,6 +107,12 @@ v117-gate:
 v118-gate:
 	bash scripts/v118-gate.sh
 
+gate:
+	bash scripts/gate.sh
+
+gate-full:
+	bash scripts/gate-full.sh
+
 release:
 	bash scripts/release.sh --version "$(VERSION)" --commit "$(COMMIT)" --date "$(DATE)"
 

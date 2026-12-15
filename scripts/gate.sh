@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+GO=${GO:-go}
+$GO test ./internal/contract ./internal/tool ./internal/app ./internal/localapi ./internal/acp ./internal/config ./internal/mcp ./internal/skill/... -count=1
+$GO test ./cmd/shelton -run 'TestACPStdioBridgeEndToEnd|TestACPMultiEntrySessionLifecycleEndToEnd' -count=1
+echo "gate: PASS"
