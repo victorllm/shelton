@@ -68,14 +68,14 @@ if current:
 
 # Stale claims in current docs. Archive, release notes and the governance audit
 # document intentionally quote historical wording and are excluded.
-excluded = {"docs/doc-governance.md"}
+excluded = {"docs/doc-governance.md", "design.md"}
 stale_patterns = [
     (re.compile(r"正在实现"), "stale implementation status"),
     (re.compile(r"当前版本没有 ACP"), "stale ACP claim"),
     (re.compile(r"适用版本：v1\.|适用版本：M"), "stale version header"),
     (re.compile(r"schema 仍 v5|schema 仍为 v5"), "stale schema claim"),
 ]
-doc_files = [root / "README.md"] + sorted((root / "docs").glob("*.md"))
+doc_files = [root / "README.md", root / "CLAUDE.md", root / "ARCH.md", root / "design.md"] + sorted((root / "docs").glob("*.md"))
 for path in doc_files:
     rel = path.relative_to(root).as_posix()
     if rel in excluded or rel.startswith("docs/release-notes-") or rel.startswith("docs/archive/"):
@@ -90,6 +90,10 @@ arch = (root / "docs/architecture-contracts.md").read_text()
 for needle in ["Public field visibility", "Public field whitelist", "session_id", "conversation_id"]:
     if needle not in arch:
         fail(f"architecture-contracts.md missing canonical section/keyword: {needle}")
+for architecture_doc in ["CLAUDE.md", "ARCH.md"]:
+    text = (root / architecture_doc).read_text()
+    if current and f"v{current}" not in text:
+        fail(f"{architecture_doc} does not reference current version v{current}")
 for link in [
     "./architecture-contracts.md",
     "./doc-governance.md",

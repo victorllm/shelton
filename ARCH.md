@@ -1,13 +1,8 @@
 # Shelton 当前架构总结
 
-> 基线：2026-12-06，M0–M8 已完成，v1.1.0、v1.2.0–v1.2.2、v1.3.0 与
-> v1.4.0 已发布（tag `v1.4.0` → `81da482`，Release run `47654673255`）。
-> v1.2.2 加入 ACP per-session workspace 与
-> `session/load`；v1.3 加入预算硬保护、会话生命周期、指标与保留治理；
-> v1.4 对齐只读在线检索、统一命令面、在线安全删除、gateway 事件 SSE 与
-> 自动会话标题。本文是**当前实现的速览**，不是路线图；架构意图与取舍以
-> [design.md](./design.md) 为唯一事实来源，任务状态以
-> [PLAN.md](./PLAN.md) 为准。
+> 基线：v1.29.0（2026-12-16，schema v8）。本文是**当前实现速览**，不是路线图；
+> 架构契约与公共字段可见性以 [docs/architecture-contracts.md](./docs/architecture-contracts.md)
+> 为准，历史设计参考 [design.md](./design.md)，任务状态以 [PLAN.md](./PLAN.md) 为准。
 
 ## 1. 一句话架构
 
@@ -77,7 +72,9 @@ profile 同一时间只有一个运行时进程、一个 SQLite 写者。
 ```text
 cmd/shelton
   └─ internal/app（composition root）
-       ├─ agent / gateway / cron / subagent / localapi / dashboard / tui
+       ├─ ops / sessionadmin / sessiontitles / gatewaycp
+       ├─ chatrt / localplane / agentops / kernel
+       ├─ agent / gateway / cron / subagent / localapi / dashboard
        ├─ provider / tool / store / memory / skill / command
        └─ model / config / security / observability
 

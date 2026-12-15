@@ -4,12 +4,20 @@
 
 Shelton 是本地优先、自托管、单二进制的 personal agent（Go，CGO_ENABLED=0）：
 模块化单体，单 profile 单 Runtime，SQLite WAL/FTS5，Markdown 记忆/技能。
-当前版本：v1.20.0（本地安装 v1.20.0）；schema v7。
+当前版本：v1.29.0；schema v8。
 
 核心结构：
 ```text
 internal/contract       Session/Command/Event/Model 契约
-internal/app            composition root + Runtime/services
+internal/app            composition root + Runtime/入口适配
+internal/app/ops        备份、诊断/审计/遥测、limits（子包 backup/telemetry）
+internal/app/sessionadmin 会话 CLI 管理/导出/队列/搜索/授权
+internal/app/sessiontitles 自动会话标题
+internal/app/gatewaycp   gateway discovery/事件/恢复辅助
+internal/app/chatrt      流式渲染与命令格式化
+internal/app/localplane  本地命令面策略/错误/effect
+internal/app/agentops    workspace/MCP/tools snapshot/checkpoint/env/skills
+internal/app/kernel      Runtime options/settings/cache/session resolver 核心类型
 internal/store/sqlite   持久化（唯一写路径）
 internal/agent           Runner/预算/工具循环
 internal/gateway        control plane + Telegram/Webhook
@@ -22,6 +30,7 @@ internal/cron/subagent/mcp/skill/tool/security/observability
 
 - `model` 只依赖标准库；`store` 不依赖 agent/gateway；`provider` 不依赖 tool/session。
 - `app` 是唯一 composition root；入口只做协议/认证/ID/错误/展示适配。
+- `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；边界由 `scripts/check-deps.go` 强制。
 - 新入口与能力优先使用 `internal/contract` 服务，不重建业务逻辑。
 - 不要创建 `internal/context`，使用 `internal/ctxmgr`。
 - 单 profile 单 Runtime，必须持有 profile 锁；同 session key 由 Actor 串行。

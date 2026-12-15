@@ -29,7 +29,15 @@ CI/测试必须使用临时 `SHELTON_HOME`（`t.TempDir()`），绝不读写真�
 
 ```text
 cmd/shelton/              # main：参数解析、退出码，调用 internal/app
-internal/app/             # 唯一 composition root
+internal/app/             # 唯一 composition root + Runtime/入口适配
+internal/app/ops/         # backup/telemetry 子包 + doctor/diagnostic/limits
+internal/app/sessionadmin/
+internal/app/sessiontitles/
+internal/app/gatewaycp/
+internal/app/chatrt/
+internal/app/localplane/
+internal/app/agentops/
+internal/app/kernel/
 internal/config/          # config、home、profile、校验
 internal/model/           # Message/Event/Usage 等纯类型
 internal/agent/           # Runner、turn 状态机、工具循环

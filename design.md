@@ -2,7 +2,7 @@
 
 - 版本：v0.1（设计稿）
 - 日期：2026-11-25
-- 状态：仅设计，不含实现代码
+- 状态：原始设计稿（历史参考）；当前实现事实以 [ARCH.md](./ARCH.md) 与 [docs/architecture-contracts.md](./docs/architecture-contracts.md) 为准
 - 项目代号：**Shelton**（沿用工作目录名，可随时改名；下文统一使用 `shelton`）
 - 参考对象：Nous Research 的 **Hermes Agent**（MIT，Python 实现）
 - 目标读者：负责实现该 Agent 的工程师
