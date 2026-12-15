@@ -71,16 +71,19 @@ type UsageSummary struct {
 // call. It is intentionally not the tool payload; arguments and results are
 // previews so the audit trail never stores secrets or huge output.
 type ToolAuditRecord struct {
-	SessionID     string    `json:"session_id"`
-	TurnID        string    `json:"turn_id,omitempty"`
-	ToolCallID    string    `json:"tool_call_id"`
-	ToolName      string    `json:"tool_name"`
-	ArgsRedacted  string    `json:"args_redacted,omitempty"`
-	ResultSummary string    `json:"result_summary,omitempty"`
-	Status        string    `json:"status"`
-	DurationMS    int64     `json:"duration_ms"`
-	ApprovalID    string    `json:"approval_id,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	SessionID           string    `json:"session_id"`
+	TurnID              string    `json:"turn_id,omitempty"`
+	ToolCallID          string    `json:"tool_call_id"`
+	ToolName            string    `json:"tool_name"`
+	ArgsRedacted        string    `json:"args_redacted,omitempty"`
+	ResultSummary       string    `json:"result_summary,omitempty"`
+	Status              string    `json:"status"`
+	DurationMS          int64     `json:"duration_ms"`
+	ApprovalID          string    `json:"approval_id,omitempty"`
+	ConfigRevision      uint64    `json:"config_revision,omitempty"`
+	ToolSnapshotVersion uint64    `json:"tool_snapshot_version,omitempty"`
+	RuntimeStartedAt    time.Time `json:"runtime_started_at,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
 }
 
 // ValidToolAuditStatus reports whether status is a known terminal tool state.

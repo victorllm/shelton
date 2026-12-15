@@ -23,20 +23,23 @@ const (
 // free of raw commands/arguments: callers pass already-redacted summaries and
 // the writer redacts Detail again as defense in depth.
 type AuditEvent struct {
-	Time           time.Time `json:"time"`
-	Type           string    `json:"type"`
-	SessionID      string    `json:"session_id,omitempty"`
-	ConversationID string    `json:"conversation_id,omitempty"`
-	TurnID         string    `json:"turn_id,omitempty"`
-	ToolCallID     string    `json:"tool_call_id,omitempty"`
-	ToolName       string    `json:"tool_name,omitempty"`
-	ApprovalID     string    `json:"approval_id,omitempty"`
-	Decision       string    `json:"decision,omitempty"`
-	Status         string    `json:"status,omitempty"`
-	JobID          string    `json:"job_id,omitempty"`
-	Platform       string    `json:"platform,omitempty"`
-	DurationMS     int64     `json:"duration_ms,omitempty"`
-	Detail         string    `json:"detail,omitempty"`
+	Time                time.Time `json:"time"`
+	Type                string    `json:"type"`
+	SessionID           string    `json:"session_id,omitempty"`
+	ConversationID      string    `json:"conversation_id,omitempty"`
+	TurnID              string    `json:"turn_id,omitempty"`
+	ToolCallID          string    `json:"tool_call_id,omitempty"`
+	ToolName            string    `json:"tool_name,omitempty"`
+	ApprovalID          string    `json:"approval_id,omitempty"`
+	Decision            string    `json:"decision,omitempty"`
+	Status              string    `json:"status,omitempty"`
+	JobID               string    `json:"job_id,omitempty"`
+	Platform            string    `json:"platform,omitempty"`
+	DurationMS          int64     `json:"duration_ms,omitempty"`
+	ConfigRevision      uint64    `json:"config_revision,omitempty"`
+	ToolSnapshotVersion uint64    `json:"tool_snapshot_version,omitempty"`
+	RuntimeStartedAt    time.Time `json:"runtime_started_at,omitempty"`
+	Detail              string    `json:"detail,omitempty"`
 }
 
 // AuditLog appends redacted JSONL audit events to daily files under dir.
