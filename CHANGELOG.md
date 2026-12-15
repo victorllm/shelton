@@ -17,6 +17,16 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.21.0] - 2026-12-15
+
+v1.21.0 文档与旧 gate 归档。
+
+### Changed
+
+- 归档 v1.0.0–v1.17 release notes、历史报告、检查清单和旧 milestone gates；
+- 主 gate 入口统一为 `make check` / `make gate` / `make gate-full`；
+- 精简 `CLAUDE.md` / `PLAN.md`，历史副本移入 `docs/archive/`。
+
 ## [1.20.0] - 2026-12-15
 
 v1.20.0 配置热更新并发安全与真实 Apply。
