@@ -17,6 +17,16 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.22.0] - 2026-12-15
+
+v1.22.0 诊断、指标与 gate 收口。
+
+### Added
+
+- 诊断 Registry 与 doctor/healthz 共享适配；
+- config revision、tool snapshot version、MCP stale metrics；
+- gate 纳入 observability/diagnostics。
+
 ## [1.21.0] - 2026-12-15
 
 v1.21.0 文档与旧 gate 归档。
