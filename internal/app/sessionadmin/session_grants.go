@@ -1,4 +1,4 @@
-package app
+package sessionadmin
 
 import (
 	"context"
@@ -23,16 +23,16 @@ type sessionGrantFile struct {
 
 // fileSessionGrantStore stores only session IDs and opaque grant hashes. The
 // file lives under run/ and is excluded from backups.
-type fileSessionGrantStore struct {
+type FileSessionGrantStore struct {
 	path string
 	mu   sync.Mutex
 }
 
-func newFileSessionGrantStore(runDir string) *fileSessionGrantStore {
-	return &fileSessionGrantStore{path: filepath.Join(runDir, "approval-session-grants.json")}
+func NewFileSessionGrantStore(runDir string) *FileSessionGrantStore {
+	return &FileSessionGrantStore{path: filepath.Join(runDir, "approval-session-grants.json")}
 }
 
-func (s *fileSessionGrantStore) Load(ctx context.Context) ([]approval.SessionGrant, error) {
+func (s *FileSessionGrantStore) Load(ctx context.Context) ([]approval.SessionGrant, error) {
 	if ctx == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.session_grants", "context is nil")
 	}
@@ -48,7 +48,7 @@ func (s *fileSessionGrantStore) Load(ctx context.Context) ([]approval.SessionGra
 	return file.Grants, nil
 }
 
-func (s *fileSessionGrantStore) Add(ctx context.Context, grant approval.SessionGrant) error {
+func (s *FileSessionGrantStore) Add(ctx context.Context, grant approval.SessionGrant) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "app.session_grants", "context is nil")
 	}
@@ -105,7 +105,7 @@ func (s *fileSessionGrantStore) Add(ctx context.Context, grant approval.SessionG
 	return nil
 }
 
-func (s *fileSessionGrantStore) readLocked() (sessionGrantFile, error) {
+func (s *FileSessionGrantStore) readLocked() (sessionGrantFile, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {

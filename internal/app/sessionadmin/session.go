@@ -1,4 +1,4 @@
-package app
+package sessionadmin
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func (s *SessionSearchService) Search(ctx context.Context, query model.SessionSe
 // search service. Like session list/show it does not take the profile lock, so
 // it works while `shelton serve` is running. No database writes occur.
 func SessionSearchCLI(ctx context.Context, options SessionCLIOptions, fn func(context.Context, *SessionSearchService) error) error {
-	return withReadOnlySessionStore(ctx, options, func(ctx context.Context, store *sqlite.Store) error {
+	return WithReadOnlySessionStore(ctx, options, func(ctx context.Context, store *sqlite.Store) error {
 		return fn(ctx, &SessionSearchService{store: store})
 	})
 }
