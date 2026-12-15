@@ -36,3 +36,6 @@ func compactSummaryText(result agent.CompactResult) (string, string) {
 func summarizeForStatus(value string, limit int) string {
 	return chatrt.SummarizeForStatus(value, limit)
 }
+
+func onOff(value bool) string { return chatrt.OnOff(value) }
+func writeHelp(w io.Writer)   { chatrt.WriteHelp(w) }

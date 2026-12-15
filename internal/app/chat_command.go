@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -601,22 +600,4 @@ func (c *chatRuntime) clearApprovalSession(sessionID string) {
 	if c.broker != nil {
 		c.broker.ClearSession(sessionID)
 	}
-}
-
-func onOff(value bool) string {
-	if value {
-		return "on"
-	}
-	return "off"
-}
-
-func writeHelp(w io.Writer) {
-	fmt.Fprintln(w, "Commands:")
-	for _, spec := range command.Default().Specs() {
-		fmt.Fprintf(w, "  %-46s %s\n", spec.Usage, spec.Summary)
-	}
-	fmt.Fprintf(w, "  %-46s %s\n", "/attach <path>", "Attach an image or UTF-8 text file to the next message")
-	fmt.Fprintf(w, "  %-46s %s\n", "/<skill> [args]", "Apply an installed skill to this request")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Anything else is sent to the agent.")
 }
