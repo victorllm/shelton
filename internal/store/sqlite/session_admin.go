@@ -240,6 +240,29 @@ func (s *Store) StableSessionID(ctx context.Context, conversationID string) (str
 	return id, nil
 }
 
+// PublicSessionID resolves any accepted session identifier (stable id, legacy
+// segment id, binding key or conversation id) to the stable public id. It is
+// the single read-only helper entry adapters should use instead of composing
+// binding and session lookups themselves.
+func (s *Store) PublicSessionID(ctx context.Context, identifier string) (string, error) {
+	conversationID, _, _, err := resolveSessionTarget(ctx, s.db, strings.TrimSpace(identifier))
+	if err != nil {
+		return "", err
+	}
+	return s.StableSessionID(ctx, conversationID)
+}
+
+// ActiveSegment returns the conversation's current active (or attachable
+// interrupted) segment for any accepted session identifier. Internal callers
+// use it without touching the sessions/session_bindings tables directly.
+func (s *Store) ActiveSegment(ctx context.Context, identifier string) (model.Session, error) {
+	resolved, err := s.ResolveActiveSession(ctx, identifier)
+	if err != nil {
+		return model.Session{}, err
+	}
+	return s.GetSession(ctx, resolved.SessionID)
+}
+
 // ResolveActiveSession maps a session id or binding key to the conversation's
 // current active segment. It is strictly read-only: a key whose binding was
 // left on a compressed segment follows the active child, while a conversation

@@ -293,6 +293,38 @@ func TestResolveActiveSessionFollowsCompression(t *testing.T) {
 	if _, err := store.StableSessionID(ctx, "conv-missing"); !model.IsCode(err, model.CodeNotFound) {
 		t.Fatalf("StableSessionID(missing) error = %v, want not found", err)
 	}
+	for _, identifier := range []string{"sess-parent", "sess-child", "cli:local:resolve", "conv-resolve"} {
+		got, err := store.PublicSessionID(ctx, identifier)
+		if err != nil || got != "sess-parent" {
+			t.Fatalf("PublicSessionID(%q) = %q, %v, want sess-parent", identifier, got, err)
+		}
+	}
+	if _, err := store.PublicSessionID(ctx, "sess-missing"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("PublicSessionID(missing) error = %v, want not found", err)
+	}
+}
+
+func TestActiveSegmentHelper(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	seedAdminSession(t, store, "conv-helper", "sess-helper-root", model.ConversationCLI,
+		model.SourceCLI, adminStarted(1), "")
+	updateSessionStatus(t, store, "sess-helper-root", model.SessionEnded)
+	seedAdminSession(t, store, "conv-helper", "sess-helper-child", model.ConversationCLI,
+		model.SourceCLI, adminStarted(2), "sess-helper-root")
+	if err := store.BindSession(ctx, Binding{
+		SessionKey: "cli:local:helper", ConversationID: "conv-helper",
+		ActiveSessionID: "sess-helper-child", UpdatedAt: adminStarted(2),
+	}); err != nil {
+		t.Fatalf("bind session: %v", err)
+	}
+	segment, err := store.ActiveSegment(ctx, "conv-helper")
+	if err != nil {
+		t.Fatalf("ActiveSegment() error = %v", err)
+	}
+	if segment.ID != "sess-helper-child" {
+		t.Fatalf("ActiveSegment().ID = %q, want sess-helper-child", segment.ID)
+	}
 }
 
 func TestSetSessionModelOnlyOnActiveSegment(t *testing.T) {
