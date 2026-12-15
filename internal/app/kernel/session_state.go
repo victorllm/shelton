@@ -1,0 +1,99 @@
+package kernel
+
+import (
+	"context"
+	"strings"
+
+	"shelton/internal/contract"
+	"shelton/internal/model"
+	"shelton/internal/store/sqlite"
+)
+
+// SessionState is the internal session view used by the runtime, contract
+// services and command planes. It never crosses a public HTTP/ACP boundary.
+type SessionState struct {
+	ID                  string
+	Key                 string
+	ActiveSegmentID     string
+	ConversationID      string
+	ParentSegmentID     string
+	Workspace           string
+	Model               string
+	Status              string
+	Source              string
+	State               string
+	Archived            bool
+	QueueMode           bool
+	Queued              int
+	MessageCount        int
+	Active              bool
+	PendingApprovals    []contract.PendingApproval
+	Created             bool
+	FollowedCompression bool
+}
+
+// SessionStore is the narrow persistence surface required by SessionResolver.
+type SessionStore interface {
+	ResolveActiveSession(ctx context.Context, identifier string) (model.SessionResolveResult, error)
+	GetSession(ctx context.Context, id string) (model.Session, error)
+	GetConversation(ctx context.Context, id string) (model.Conversation, error)
+	Binding(ctx context.Context, key string) (sqlite.Binding, error)
+	StableSessionID(ctx context.Context, conversationID string) (string, error)
+	StableSessionIDForEvent(ctx context.Context, sessionID, conversationID string) (string, error)
+	PublicSessionID(ctx context.Context, identifier string) (string, error)
+	Messages(ctx context.Context, sessionID string) ([]model.Message, error)
+}
+
+type SessionResolver struct{ store SessionStore }
+
+func NewSessionResolver(store SessionStore) *SessionResolver {
+	return &SessionResolver{store: store}
+}
+
+func (s *SessionResolver) Resolve(ctx context.Context, identifier string) (SessionState, error) {
+	if err := ctx.Err(); err != nil {
+		return SessionState{}, err
+	}
+	resolved, err := s.store.ResolveActiveSession(ctx, identifier)
+	if err != nil {
+		return SessionState{}, err
+	}
+	state := SessionState{
+		ID: resolved.StableSessionID, Key: resolved.SessionKey,
+		ActiveSegmentID: resolved.SessionID, ConversationID: resolved.ConversationID,
+		Source: string(resolved.Source), Status: string(resolved.Status), Active: resolved.Active,
+	}
+	if stored, err := s.store.GetSession(ctx, resolved.SessionID); err == nil {
+		state.Model = stored.Model
+		state.ParentSegmentID = stored.ParentSessionID
+	}
+	if conversation, err := s.store.GetConversation(ctx, resolved.ConversationID); err == nil {
+		state.Archived = conversation.ArchivedAt != nil
+		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
+			state.Workspace = ws
+		}
+	}
+	return state, nil
+}
+
+func (s *SessionResolver) Binding(ctx context.Context, key string) (sqlite.Binding, error) {
+	return s.store.Binding(ctx, key)
+}
+func (s *SessionResolver) Record(ctx context.Context, id string) (model.Session, error) {
+	return s.store.GetSession(ctx, id)
+}
+func (s *SessionResolver) Conversation(ctx context.Context, id string) (model.Conversation, error) {
+	return s.store.GetConversation(ctx, id)
+}
+func (s *SessionResolver) StableID(ctx context.Context, conversationID string) (string, error) {
+	return s.store.StableSessionID(ctx, conversationID)
+}
+func (s *SessionResolver) StableEventID(ctx context.Context, sessionID, conversationID string) (string, error) {
+	return s.store.StableSessionIDForEvent(ctx, sessionID, conversationID)
+}
+func (s *SessionResolver) PublicID(ctx context.Context, identifier string) (string, error) {
+	return s.store.PublicSessionID(ctx, identifier)
+}
+func (s *SessionResolver) Messages(ctx context.Context, sessionID string) ([]model.Message, error) {
+	return s.store.Messages(ctx, sessionID)
+}

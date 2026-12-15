@@ -2,67 +2,19 @@ package app
 
 import (
 	"context"
-	"strings"
 
+	"shelton/internal/contract"
 	"shelton/internal/localapi"
+
+	"shelton/internal/app/kernel"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
 )
 
-// sessionState is the internal session view used by the runtime, contract
-// services and internal command planes. It deliberately never crosses a public
-// HTTP/ACP boundary: public DTOs carry only the stable session id and public
-// metadata.
-type sessionState struct {
-	ID                  string
-	Key                 string
-	ActiveSegmentID     string
-	ConversationID      string
-	ParentSegmentID     string
-	Workspace           string
-	Model               string
-	Status              string
-	Source              string
-	State               string
-	Archived            bool
-	QueueMode           bool
-	Queued              int
-	MessageCount        int
-	Active              bool
-	PendingApprovals    []localapi.PendingApproval
-	Created             bool
-	FollowedCompression bool
-}
+type sessionState = kernel.SessionState
 
 func (r *Runtime) resolveSessionState(ctx context.Context, identifier string) (sessionState, error) {
-	if err := ctx.Err(); err != nil {
-		return sessionState{}, err
-	}
-	resolved, err := r.store.ResolveActiveSession(ctx, identifier)
-	if err != nil {
-		return sessionState{}, err
-	}
-	state := sessionState{
-		ID:              resolved.StableSessionID,
-		Key:             resolved.SessionKey,
-		ActiveSegmentID: resolved.SessionID,
-		ConversationID:  resolved.ConversationID,
-		ParentSegmentID: "",
-		Source:          string(resolved.Source),
-		Status:          string(resolved.Status),
-		Active:          resolved.Active,
-	}
-	if stored, err := r.store.GetSession(ctx, resolved.SessionID); err == nil {
-		state.Model = stored.Model
-		state.ParentSegmentID = stored.ParentSessionID
-	}
-	if conversation, err := r.store.GetConversation(ctx, resolved.ConversationID); err == nil {
-		state.Archived = conversation.ArchivedAt != nil
-		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
-			state.Workspace = ws
-		}
-	}
-	return state, nil
+	return r.sessionResolver.Resolve(ctx, identifier)
 }
 
 func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionState, error) {
@@ -94,30 +46,38 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		Queued:           managed.actor.Pending(),
 		MessageCount:     stored.MessageCount,
 		Active:           true,
-		PendingApprovals: managed.pendingApprovals(r.approvals.Pending()),
+		PendingApprovals: pendingContractFromLocal(managed.pendingApprovals(r.approvals.Pending())),
 	}, nil
+}
+
+func pendingLocalFromContract(items []contract.PendingApproval) []localapi.PendingApproval {
+	out := make([]localapi.PendingApproval, 0, len(items))
+	for _, item := range items {
+		out = append(out, localapi.PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
+	}
+	return out
 }
 
 // Session resolver helpers keep all direct store lookups out of the contract
 // services and entry adapters.
 func (r *Runtime) sessionBinding(ctx context.Context, key string) (sqlite.Binding, error) {
-	return r.store.Binding(ctx, key)
+	return r.sessionResolver.Binding(ctx, key)
 }
 func (r *Runtime) sessionRecord(ctx context.Context, id string) (model.Session, error) {
-	return r.store.GetSession(ctx, id)
+	return r.sessionResolver.Record(ctx, id)
 }
 func (r *Runtime) sessionConversation(ctx context.Context, id string) (model.Conversation, error) {
-	return r.store.GetConversation(ctx, id)
+	return r.sessionResolver.Conversation(ctx, id)
 }
 func (r *Runtime) sessionStableID(ctx context.Context, conversationID string) (string, error) {
-	return r.store.StableSessionID(ctx, conversationID)
+	return r.sessionResolver.StableID(ctx, conversationID)
 }
 func (r *Runtime) sessionStableEventID(ctx context.Context, sessionID, conversationID string) (string, error) {
-	return r.store.StableSessionIDForEvent(ctx, sessionID, conversationID)
+	return r.sessionResolver.StableEventID(ctx, sessionID, conversationID)
 }
 func (r *Runtime) sessionPublicID(ctx context.Context, identifier string) (string, error) {
-	return r.store.PublicSessionID(ctx, identifier)
+	return r.sessionResolver.PublicID(ctx, identifier)
 }
 func (r *Runtime) sessionMessages(ctx context.Context, sessionID string) ([]model.Message, error) {
-	return r.store.Messages(ctx, sessionID)
+	return r.sessionResolver.Messages(ctx, sessionID)
 }

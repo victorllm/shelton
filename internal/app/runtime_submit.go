@@ -211,7 +211,7 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 		Workspace:        state.Workspace,
 		Status:           state.Status,
 		Messages:         state.MessageCount,
-		PendingApprovals: state.PendingApprovals,
+		PendingApprovals: pendingLocalFromContract(state.PendingApprovals),
 	}, nil
 }
 

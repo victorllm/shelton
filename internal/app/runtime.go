@@ -8,6 +8,7 @@ import (
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/app/agentops"
+	"shelton/internal/app/kernel"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
 	"shelton/internal/config"
@@ -50,11 +51,12 @@ const (
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
-	settingsPtr atomic.Pointer[RuntimeSettings]
-	paths       config.Paths
-	logger      *slog.Logger
-	store       *sqlite.Store
-	router      *provider.Router
+	settingsPtr     atomic.Pointer[RuntimeSettings]
+	paths           config.Paths
+	logger          *slog.Logger
+	store           *sqlite.Store
+	sessionResolver *kernel.SessionResolver
+	router          *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
 	attachments *attachment.Store
@@ -406,6 +408,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		paths:              res.Paths,
 		logger:             logger,
 		store:              store,
+		sessionResolver:    kernel.NewSessionResolver(store),
 		router:             router,
 		toolSet:            availableTools,
 		leveler:            leveler,

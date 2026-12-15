@@ -52,7 +52,7 @@ func contractRefFromState(state sessionState) contract.SessionRef {
 		Queued:              state.Queued,
 		MessageCount:        state.MessageCount,
 		Active:              state.Active,
-		PendingApprovals:    pendingContractFromLocal(state.PendingApprovals),
+		PendingApprovals:    state.PendingApprovals,
 		Created:             state.Created,
 		FollowedCompression: state.FollowedCompression,
 	}
