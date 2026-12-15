@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/app/agentops"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
 	"shelton/internal/config"
@@ -60,7 +61,7 @@ type Runtime struct {
 	// toolSet is the frozen tool snapshot shared by every session runner that
 	// uses the default workspace.
 	toolSet   *tool.Set
-	snapshots *tool.SnapshotStore
+	snapshots *agentops.SnapshotService
 	leveler   *observability.DynamicLeveler
 	memories  *memorystore.Manager
 	skills    *skillstore.Manager
@@ -408,7 +409,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		router:             router,
 		toolSet:            availableTools,
 		leveler:            leveler,
-		snapshots:          tool.NewSnapshotStore(8),
+		snapshots:          agentops.NewSnapshotService(8),
 		memories:           memories,
 		skills:             skills,
 		tools:              composed,

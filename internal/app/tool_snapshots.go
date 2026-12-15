@@ -2,42 +2,21 @@ package app
 
 import (
 	"context"
-	"strings"
-	"time"
 
+	"shelton/internal/app/agentops"
 	"shelton/internal/tool"
 )
 
 // publishToolSnapshot records a new immutable snapshot for a workspace.
 func (r *Runtime) publishToolSnapshot(workspace string, tools *chatTools, set *tool.Set) (*tool.ToolSnapshot, error) {
 	if r.snapshots == nil {
-		r.snapshots = tool.NewSnapshotStore(8)
+		r.snapshots = agentops.NewSnapshotService(8)
 	}
-	sources := []tool.ToolSource{{Kind: "builtin", Count: len(set.Names())}}
-	var mcpStates map[string]tool.MCPServerState
+	var mcpNames []string
 	if tools != nil && tools.mcp != nil {
-		mcpNames := tools.mcp.ToolNames()
-		if len(mcpNames) > 0 {
-			sources = append(sources, tool.ToolSource{Kind: "mcp", Count: len(mcpNames)})
-			mcpStates = make(map[string]tool.MCPServerState)
-			// Group by server prefix when possible; tool names are already
-			// qualified as mcp__<server>__<tool>.
-			byServer := make(map[string]int)
-			for _, name := range mcpNames {
-				server := "mcp"
-				parts := strings.Split(name, "__")
-				if len(parts) >= 2 && parts[0] == "mcp" {
-					server = parts[1]
-				}
-				byServer[server]++
-			}
-			for server, count := range byServer {
-				mcpStates[server] = tool.MCPServerState{Name: server, Status: "ok",
-					ToolCount: count, LastSuccessAt: time.Now().UTC()}
-			}
-		}
+		mcpNames = tools.mcp.ToolNames()
 	}
-	return r.snapshots.Publish(workspace, set, sources, mcpStates)
+	return r.snapshots.PublishBuiltinWithMCP(workspace, set, mcpNames)
 }
 
 // ToolSnapshot returns the current snapshot for workspace.
