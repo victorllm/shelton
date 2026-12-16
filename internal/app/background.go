@@ -112,6 +112,13 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 		add("database", localapi.HealthError, "runtime unavailable")
 	}
 
+	if h.runtime != nil && h.runtime.supervisor != nil {
+		if summary := h.runtime.supervisor.ErrorSummary(); summary != "" {
+			add("background", localapi.HealthDegraded, summary)
+		} else {
+			add("background", localapi.HealthOK, "background workers healthy")
+		}
+	}
 	if h.runtime != nil && h.runtime.lock != nil {
 		add("profile_lock", localapi.HealthOK, "held")
 	} else {

@@ -121,6 +121,7 @@ type Runtime struct {
 	backgroundClosed bool
 	backgroundCtx    context.Context
 	backgroundCancel context.CancelFunc
+	supervisor       *backgroundSupervisor
 	lock             *profileLock
 	logClose         io.Closer
 	version          string
@@ -410,6 +411,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		attachments:        attachmentStore,
 		backgroundCtx:      backgroundCtx,
 		backgroundCancel:   backgroundCancel,
+		supervisor:         newBackgroundSupervisor(),
 		paths:              res.Paths,
 		logger:             logger,
 		store:              store,
@@ -488,11 +490,10 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	runtime.startCuratorReviewer()
 	runtime.startSessionReaper()
 	if runtime.audit != nil {
-		runtime.backgroundWG.Add(1)
-		go func() {
-			defer runtime.backgroundWG.Done()
-			runtime.audit.RunExporter(runtime.backgroundCtx)
-		}()
+		runtime.supervisor.Go(runtime.backgroundCtx, "audit-export", func(ctx context.Context) error {
+			runtime.audit.RunExporter(ctx)
+			return nil
+		})
 	}
 	ok = true
 	return runtime, nil
@@ -560,6 +561,11 @@ func (r *Runtime) Close() error {
 		select {
 		case <-backgroundDone:
 		case <-ctx.Done():
+		}
+		if r.supervisor != nil {
+			if err := r.supervisor.Wait(ctx); err != nil && closeErr == nil {
+				closeErr = err
+			}
 		}
 		for _, managed := range sessions {
 			if err := managed.close(ctx); err != nil && closeErr == nil {
