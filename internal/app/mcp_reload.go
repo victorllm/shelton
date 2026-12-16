@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"strings"
-	"time"
 
+	"shelton/internal/app/agentops"
 	"shelton/internal/localapi"
 	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
@@ -39,11 +39,7 @@ func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResp
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 
-	mcpStates := make(map[string]tool.MCPServerState, len(reload.Servers))
-	for _, server := range reload.Servers {
-		mcpStates[server.Name] = tool.MCPServerState{Name: server.Name, Status: server.Status,
-			ToolCount: server.ToolCount, ErrorSummary: server.ErrorSummary, LastSuccessAt: time.Now().UTC()}
-	}
+	mcpStates := agentops.MCPServerStatesFromReload(reload.Servers)
 	refresh := func(tools *chatTools) (*tool.Set, []tool.ToolSource, error) {
 		if tools == nil {
 			return nil, nil, nil
