@@ -2,14 +2,12 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	"shelton/internal/contract"
-	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
 
@@ -94,10 +92,6 @@ func (s contractSessionService) Subscribe(ctx context.Context, key string) (cont
 // SubscribeInternal exposes the runtime's internal segment identity to
 // trusted delivery adapters without serializing it on public streams.
 func (s contractSessionService) SubscribeInternal(ctx context.Context, key string) (contract.InternalEventStream, error) {
-	stream, err := s.runtime.Subscribe(ctx, key)
-	if err != nil {
-		return nil, err
-	}
 	resolve := func(event model.Event) string {
 		queryCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -107,7 +101,7 @@ func (s contractSessionService) SubscribeInternal(ctx context.Context, key strin
 		}
 		return id
 	}
-	return newInternalEventStream(stream, resolve), nil
+	return s.runtime.contractSubscribeInternal(ctx, key, resolve)
 }
 
 func (s contractSessionService) Stop(ctx context.Context, key string) (bool, error) {
@@ -140,14 +134,6 @@ func (s contractSessionService) Status(ctx context.Context, key string) (contrac
 		}
 	}
 	return ref, nil
-}
-
-func pendingContractFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {
-	out := make([]contract.PendingApproval, 0, len(items))
-	for _, item := range items {
-		out = append(out, contract.PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
-	}
-	return out
 }
 
 func (s contractSessionService) Messages(ctx context.Context, identifier string, limit int) (contract.Messages, error) {
@@ -213,37 +199,37 @@ func (s contractSessionService) Compact(ctx context.Context, key string) (string
 }
 
 func (s contractSessionService) Resume(ctx context.Context, identifier string, request contract.ResumeRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.ResumeSession(ctx, identifier, localapi.SessionResumeRequest{Key: request.Key, Switch: request.Switch})
+	key, sessionID, err := s.runtime.contractResume(ctx, identifier, request.Key, request.Switch)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
+	return s.refForKey(ctx, key, sessionID, ""), nil
 }
 
 func (s contractSessionService) Fork(ctx context.Context, identifier string, request contract.ForkRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.ForkSession(ctx, identifier, localapi.SessionForkRequest{Key: request.Key, Title: request.Title, BeforeMessageID: request.BeforeMessageID})
+	key, sessionID, err := s.runtime.contractFork(ctx, identifier, request.Key, request.Title, request.BeforeMessageID)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
+	return s.refForKey(ctx, key, sessionID, ""), nil
 }
 
 func (s contractSessionService) Archive(ctx context.Context, identifier string, request contract.ArchiveRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.ArchiveSession(ctx, identifier, localapi.SessionArchiveRequest{Reason: request.Reason})
+	key, sessionID, err := s.runtime.contractArchive(ctx, identifier, request.Reason)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	ref := s.refForKey(ctx, result.SessionKey, result.SessionID, "")
+	ref := s.refForKey(ctx, key, sessionID, "")
 	ref.Archived = true
 	return ref, nil
 }
 
 func (s contractSessionService) Unarchive(ctx context.Context, identifier string) (contract.SessionRef, error) {
-	result, err := s.runtime.UnarchiveSession(ctx, identifier)
+	key, sessionID, err := s.runtime.contractUnarchive(ctx, identifier)
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
-	return s.refForKey(ctx, result.SessionKey, result.SessionID, ""), nil
+	return s.refForKey(ctx, key, sessionID, ""), nil
 }
 
 func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, conversationID string) contract.SessionRef {
@@ -275,56 +261,6 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 	return ref
 }
 
-// internalEventStream adapts runtime model events to contract.InternalEvent.
-type internalEventStream struct {
-	inner   localapi.EventStream
-	out     chan contract.InternalEvent
-	done    chan struct{}
-	once    sync.Once
-	errMu   sync.Mutex
-	err     error
-	resolve func(model.Event) string
-}
-
-func newInternalEventStream(inner localapi.EventStream, resolve func(model.Event) string) *internalEventStream {
-	stream := &internalEventStream{inner: inner, out: make(chan contract.InternalEvent, 64),
-		done: make(chan struct{}), resolve: resolve}
-	go stream.copy()
-	return stream
-}
-
-func (s *internalEventStream) copy() {
-	defer close(s.out)
-	defer close(s.done)
-	cache := make(map[string]string)
-	for event := range s.inner.Events() {
-		converted := convertInternalEvent(event)
-		if s.resolve != nil && (event.SessionID != "" || event.ConversationID != "") {
-			cacheKey := event.SessionID + "\x00" + event.ConversationID
-			if id, ok := cache[cacheKey]; ok {
-				converted.ID = id
-			} else if id := s.resolve(event); id != "" {
-				cache[cacheKey] = id
-				converted.ID = id
-			}
-		}
-		s.out <- converted
-	}
-}
-
-func (s *internalEventStream) Events() <-chan contract.InternalEvent { return s.out }
-func (s *internalEventStream) Err() error {
-	s.errMu.Lock()
-	defer s.errMu.Unlock()
-	return s.err
-}
-func (s *internalEventStream) Close() {
-	s.once.Do(func() {
-		s.inner.Close()
-		<-s.done
-	})
-}
-
 // publicEventStream drops internal segment/conversation identity.
 type publicEventStream struct {
 	inner contract.InternalEventStream
@@ -351,27 +287,6 @@ func (s *publicEventStream) Close() {
 		s.inner.Close()
 		<-s.done
 	})
-}
-
-func convertInternalEvent(event model.Event) contract.InternalEvent {
-	out := contract.InternalEvent{
-		Event: contract.Event{
-			Type: string(event.Type), TurnID: event.TurnID,
-			ToolCallID: event.ToolCallID, ToolName: event.ToolName, Text: event.Text,
-			Status: event.Status, Data: append([]byte(nil), event.Data...),
-			Usage: event.Usage, Error: event.Error, CreatedAt: event.At,
-		},
-		SegmentID:      event.SessionID,
-		ConversationID: event.ConversationID,
-	}
-	if len(event.Data) > 0 {
-		var payload struct {
-			ApprovalID string `json:"approval_id"`
-		}
-		_ = json.Unmarshal(event.Data, &payload)
-		out.ApprovalID = payload.ApprovalID
-	}
-	return out
 }
 
 type contractCommandService struct {
@@ -438,11 +353,7 @@ func (s contractModelService) Catalog(ctx context.Context) (contract.ModelCatalo
 }
 
 func (s contractModelService) State(ctx context.Context, key string) (contract.ModelState, error) {
-	state, err := s.runtime.SessionModelState(ctx, key)
-	if err != nil {
-		return contract.ModelState{}, err
-	}
-	return convertModelState(state), nil
+	return s.runtime.contractModelState(ctx, key)
 }
 
 func (s contractModelService) Switch(ctx context.Context, key, modelSpec string) (contract.ModelState, error) {
@@ -450,25 +361,6 @@ func (s contractModelService) Switch(ctx context.Context, key, modelSpec string)
 		return contract.ModelState{}, err
 	}
 	return s.State(ctx, key)
-}
-
-func convertModelState(state localapi.SessionModelResponse) contract.ModelState {
-	out := contract.ModelState{Model: state.Model, SessionID: state.SessionID,
-		Provider: state.Provider, Source: state.Source, Busy: state.Busy, Archived: state.Archived}
-	if state.ModelInfo != nil {
-		out.Info = &contract.ModelInfo{ID: state.ModelInfo.ID, Provider: state.ModelInfo.Provider,
-			Model: state.ModelInfo.Model, DisplayName: state.ModelInfo.DisplayName,
-			ContextWindow: state.ModelInfo.ContextWindow, MaxOutputTokens: state.ModelInfo.MaxOutputTokens,
-			SupportsTools: state.ModelInfo.SupportsTools, SupportsVision: state.ModelInfo.SupportsVision,
-			SupportsReasoning: state.ModelInfo.SupportsReasoning, Priced: state.ModelInfo.Priced,
-			Available: state.ModelInfo.Available}
-	}
-	if state.LastTurn != nil {
-		out.LastTurn = &contract.LastTurn{RequestedModel: state.LastTurn.RequestedModel,
-			ActualProvider: state.LastTurn.ActualProvider, ActualModel: state.LastTurn.ActualModel,
-			FallbackUsed: state.LastTurn.FallbackUsed, CompletedAt: state.LastTurn.CompletedAt}
-	}
-	return out
 }
 
 var _ contract.SessionService = contractSessionService{}
