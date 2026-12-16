@@ -1,18 +1,22 @@
 {
   "allowed": {
     "shelton/internal/app/agentops": [
+      "shelton/internal/app/localplane",
       "shelton/internal/checkpoint",
       "shelton/internal/config",
       "shelton/internal/env",
       "shelton/internal/env/docker",
       "shelton/internal/env/local",
       "shelton/internal/env/ssh",
+      "shelton/internal/gateway",
       "shelton/internal/mcp",
       "shelton/internal/model",
       "shelton/internal/observability",
       "shelton/internal/security",
       "shelton/internal/skill",
       "shelton/internal/skill/hub",
+      "shelton/internal/store/sqlite",
+      "shelton/internal/subagent",
       "shelton/internal/tool"
     ],
     "shelton/internal/app/chatrt": [
