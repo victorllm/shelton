@@ -91,7 +91,7 @@ gateway/cron/subagent ── session.Manager / agent.Runner 接口
 - `provider` 不依赖 `tool`/`session`。
 - `app` 是唯一同时依赖所有实现包的地方。
 - `internal/context` 不存在；上下文压缩在 `internal/ctxmgr`。
-- `internal/app` 子包依赖边由 `scripts/check-deps.go` 读取 `scripts/app-deps-allow.json` 强制；
+- `internal/app` 子包依赖边由 `scripts/check-deps.go` 读取 `scripts/app-deps-allow.json` 强制；app 顶层文件与 wrapper 由 `scripts/check-migration/main.go` + `app-files-allow.json` 强制；AST 边界由 `scripts/check-ast/main.go` 强制；
   子包不得反向 import `internal/app`，核心子包不得 import `internal/localapi`。
 - `Local API` 的 `NewServer` 必须显式注入 `contract.SessionService`/`ModelService`/`CommandService`；
   Runtime-only 兼容适配器仅保留在 `internal/localapi/localapitest` 供测试/旧嵌入调用。

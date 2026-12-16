@@ -247,6 +247,14 @@ make deploy-smoke      # Linux
 - 不添加 LICENSE；不引入 cgo。
 - 代码标识符、日志、工具错误用英文；文档和 CLI 帮助可用中文。
 
+## 12. 迁移门禁
+
+- `scripts/app-files-allow.json` 列出 `internal/app` 允许的非测试 Go 文件；新增文件必须在 allowlist 登记。
+- `scripts/check-migration/main.go` 检查 app allowlist、forbidden 文件和 wrapper burn-down；
+- `scripts/check-ast/main.go` 检查 contract 文件/locapi 生产源码/core package import 边界；
+- wrapper (`*_compat.go`) 只能减少，不能新增；删除后登记到 `removed_wrappers`。
+- 主流程迁移 task 只有在旧文件、旧 wrapper、旧 allowlist 边和旧接口删除后才算完成。
+
 ## 13. 文档
 
 - 用户文档在 `docs/`，索引见 [docs/README.md](./README.md)。
