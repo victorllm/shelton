@@ -24,7 +24,7 @@
     "gateway_channels.go",
     "gateway_control_plane.go",
     "gateway_recovery.go",
-    "gatewaycp_compat.go",
+    "gateway_wire.go",
     "health.go",
     "limits.go",
     "listen_unix.go",
@@ -64,6 +64,7 @@
   "forbidden": [],
   "removed_wrappers": [
     "sessiontitles_compat.go",
-    "kernel_compat.go"
+    "kernel_compat.go",
+    "gatewaycp_compat.go"
   ]
 }

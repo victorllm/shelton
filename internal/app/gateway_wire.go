@@ -1,5 +1,7 @@
 package app
 
+// Gateway endpoint/webhook/inbox wiring used by serve and attach.
+
 import (
 	"shelton/internal/app/gatewaycp"
 	"shelton/internal/config"

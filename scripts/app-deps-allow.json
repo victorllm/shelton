@@ -94,7 +94,6 @@
   "wrappers": [
     "agentops_compat.go",
     "chatrt_compat.go",
-    "gatewaycp_compat.go",
     "ops_compat.go",
     "sessionadmin_compat.go"
   ]
