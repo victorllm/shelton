@@ -358,10 +358,10 @@ func (a *attachRuntime) run(ctx context.Context) (AttachResult, error) {
 				}
 				continue
 			}
-			if item.err != nil {
-				return result, item.err
+			if item.Err != nil {
+				return result, item.Err
 			}
-			line := strings.TrimSpace(item.line)
+			line := strings.TrimSpace(item.Line)
 			if line == "" {
 				continue
 			}

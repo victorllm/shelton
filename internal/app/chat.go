@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/app/chatrt"
 	"shelton/internal/app/sessiontitles"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
@@ -522,10 +522,10 @@ func (c *chatRuntime) runInteractiveSequential(ctx context.Context) (ChatResult,
 			if !ok {
 				return result, nil
 			}
-			if item.err != nil {
-				return result, item.err
+			if item.Err != nil {
+				return result, item.Err
 			}
-			line := strings.TrimSpace(item.line)
+			line := strings.TrimSpace(item.Line)
 			if line == "" {
 				continue
 			}
@@ -666,11 +666,11 @@ func (c *chatRuntime) runInteractiveAsync(ctx context.Context) (ChatResult, erro
 				}
 				return result, nil
 			}
-			if item.err != nil {
+			if item.Err != nil {
 				_ = closeActive()
-				return result, item.err
+				return result, item.Err
 			}
-			line := strings.TrimSpace(item.line)
+			line := strings.TrimSpace(item.Line)
 			if line == "" {
 				c.printPromptIfIdle(actor)
 				continue
@@ -916,137 +916,26 @@ func newChatSession(ctx context.Context, store chatStore, modelSpec string) (str
 	return sessionID, nil
 }
 
-type lineResult struct {
-	line string
-	err  error
-}
+type lineResult = chatrt.LineResult
 
-// readLines scans input on a goroutine so a canceled context can end the REPL
-// while the process is blocked on a terminal read. The goroutine may remain
-// blocked until the process exits; that is acceptable for a one-shot CLI
-// process and avoids closing caller-owned stdin.
-func readLines(ctx context.Context, in io.Reader) <-chan lineResult {
-	lines := make(chan lineResult)
-	go func() {
-		defer close(lines)
-		scanner := bufio.NewScanner(in)
-		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-		for scanner.Scan() {
-			select {
-			case lines <- lineResult{line: scanner.Text()}:
-			case <-ctx.Done():
-				return
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case lines <- lineResult{err: model.WrapErrorf(model.CodeInvalidInput, "app.chat.input", err, "read input")}:
-			case <-ctx.Done():
-			}
-		}
-	}()
-	return lines
-}
-
-type readResult struct {
-	data []byte
-	err  error
-}
-
-// readLimitedContext reads one-shot stdin on a goroutine so Ctrl-C can end the
-// process while the read is blocked. The goroutine may remain blocked until
-// the process exits; that is acceptable for a CLI process.
+func readLines(ctx context.Context, in io.Reader) <-chan lineResult { return chatrt.ReadLines(ctx, in) }
 func readLimitedContext(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
-	result := make(chan readResult, 1)
-	go func() {
-		data, err := readLimited(r, limit)
-		result <- readResult{data: data, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, canceledChatError(ctx, nil)
-	case res := <-result:
-		return res.data, res.err
-	}
+	return chatrt.ReadLimitedContext(ctx, r, limit)
 }
-
-func readLimited(r io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, model.WrapError(model.CodeInvalidInput, "app.chat.input", err)
-	}
-	if int64(len(data)) > limit {
-		return nil, model.NewError(model.CodeInvalidInput, "app.chat.input",
-			fmt.Sprintf("input exceeds %d bytes", limit))
-	}
-	return data, nil
-}
-
+func readLimited(r io.Reader, limit int64) ([]byte, error) { return chatrt.ReadLimited(r, limit) }
 func canceledChatError(ctx context.Context, err error) error {
-	if model.IsCode(err, model.CodeCanceled) {
-		return err
-	}
-	if ctx.Err() != nil {
-		return model.WrapError(model.CodeCanceled, "app.chat", ctx.Err())
-	}
-	if err != nil {
-		return err
-	}
-	return model.NewError(model.CodeCanceled, "app.chat", "canceled")
+	return chatrt.CanceledChatError(ctx, err)
 }
-
+func writeBanner(w io.Writer, version, profile, home, modelSpec, sessionID string, resumed bool) {
+	chatrt.WriteBanner(w, version, profile, home, modelSpec, sessionID, resumed)
+}
+func writeAssistant(w io.Writer, message model.Message) { chatrt.WriteAssistant(w, message) }
+func writeUsage(w io.Writer, usage model.Usage)         { chatrt.WriteUsage(w, usage) }
+func isTerminalInput(r io.Reader) bool                  { return chatrt.IsTerminalInput(r) }
 func newID(prefix string) (string, error) {
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", model.WrapError(model.CodeInternal, "app.id", err)
 	}
 	return prefix + "-" + hex.EncodeToString(raw[:]), nil
-}
-
-func writeBanner(w io.Writer, version, profile, home, modelSpec, sessionID string, resumed bool) {
-	label := "Shelton"
-	if version = strings.TrimSpace(version); version != "" {
-		label += " " + version
-	}
-	fmt.Fprintf(w, "%s (standalone)\n", label)
-	fmt.Fprintf(w, "profile: %s\n", profile)
-	fmt.Fprintf(w, "home:    %s\n", home)
-	fmt.Fprintf(w, "model:   %s\n", modelSpec)
-	if resumed {
-		fmt.Fprintf(w, "session: %s (resumed)\n", sessionID)
-	} else {
-		fmt.Fprintf(w, "session: %s\n", sessionID)
-	}
-	fmt.Fprintln(w, "Type /help for commands, /exit to quit.")
-}
-
-func writeAssistant(w io.Writer, message model.Message) {
-	text := strings.TrimRight(message.Text(), "\n")
-	if strings.TrimSpace(text) == "" {
-		fmt.Fprintln(w, "(empty response)")
-		return
-	}
-	fmt.Fprintln(w, text)
-}
-
-func writeUsage(w io.Writer, usage model.Usage) {
-	fmt.Fprintf(w, "usage: input=%d output=%d cache_read=%d cache_write=%d reasoning=%d\n",
-		usage.InputTokens,
-		usage.OutputTokens,
-		usage.CacheReadTokens,
-		usage.CacheWriteTokens,
-		usage.ReasoningTokens,
-	)
-}
-
-func isTerminalInput(r io.Reader) bool {
-	file, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
 }
