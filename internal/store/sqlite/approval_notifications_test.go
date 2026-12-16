@@ -52,3 +52,15 @@ func TestApprovalNotificationLifecycleWithBinding(t *testing.T) {
 		t.Fatalf("resolved notifications = %+v err=%v", items, err)
 	}
 }
+
+func TestApprovalNotificationRequiresApprovalRow(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.RecordApprovalNotification(ctx, "missing", "s1", time.Now().UTC()); err == nil {
+		t.Fatal("orphan approval notification accepted")
+	}
+}
