@@ -3776,6 +3776,11 @@ func (r *Runtime) recoverTurnDeliveries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	repaired, reconcileErr := r.store.ReconcileTurnDeliveries(ctx, time.Now().UTC())
+	if reconcileErr != nil {
+		return reconcileErr
+	}
+	count += repaired
 	if count > 0 {
 		r.logger.Warn("reconciled non-terminal turn deliveries after restart",
 			observability.Component("app.runtime"),

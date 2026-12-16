@@ -307,6 +307,7 @@ func (m *OutboxManager) ReplayUnknown(ctx context.Context, id string) (model.Gat
 	record := model.GatewayOutbox{
 		ID:             replayID,
 		IdempotencyKey: replayIdempotencyKey(item.ID),
+		DeliveryID:     item.DeliveryID,
 		EventID:        item.EventID,
 		Channel:        item.Channel,
 		AccountID:      item.AccountID,

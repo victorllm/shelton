@@ -510,6 +510,9 @@ func (s *Store) TransitionGatewayOutbox(ctx context.Context, id string, transiti
 		); err != nil {
 			return classifyError(op, err)
 		}
+		if err := syncTurnDeliveryOutboxTx(ctx, tx, next.DeliveryID, next, now); err != nil {
+			return err
+		}
 		stored = next
 		if eventType := gatewayOutboxEventType(outbox.Status, transition.To); eventType != "" {
 			return recordGatewayOutboxEvent(ctx, tx, eventType, next, now)
@@ -708,4 +711,91 @@ func recordGatewayOutboxRecoveryEvent(ctx context.Context, tx *sql.Tx, recovery 
 		string(summary), now.Unix(),
 	)
 	return classifyError(op, err)
+}
+
+func syncTurnDeliveryOutboxTx(ctx context.Context, tx *sql.Tx, deliveryID string,
+	outbox model.GatewayOutbox, now time.Time,
+) error {
+	if deliveryID == "" {
+		return nil
+	}
+	state, terminal := "", ""
+	switch outbox.Status {
+	case model.GatewayOutboxSent:
+		state, terminal = string(model.TurnDeliveryDelivered), "completed"
+	case model.GatewayOutboxFailed, model.GatewayOutboxDead, model.GatewayOutboxCancelled:
+		state, terminal = string(model.TurnDeliveryFailed), "failed"
+	default:
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE turn_deliveries
+		SET state = ?, terminal_status = CASE WHEN terminal_status = '' THEN ? ELSE terminal_status END,
+		    outbox_id = CASE WHEN outbox_id = '' THEN ? ELSE outbox_id END,
+		    error_code = CASE WHEN ? != '' THEN ? ELSE error_code END,
+		    error_summary = CASE WHEN ? != '' THEN ? ELSE error_summary END,
+		    updated_at = ?, delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END
+		WHERE id = ? AND state IN (?, ?, ?)`,
+		string(state), terminal, outbox.ID,
+		outbox.ErrorCode, outbox.ErrorCode,
+		outbox.ErrorSummary, outbox.ErrorSummary,
+		now.Unix(), string(state), now.Unix(),
+		deliveryID,
+		string(model.TurnDeliveryResultReady), string(model.TurnDeliveryOutboxQueued), string(model.TurnDeliveryDelivered),
+	)
+	return classifyError("store.sync_turn_delivery_outbox", err)
+}
+
+// ReconcileTurnDeliveries repairs outbox_queued deliveries whose linked outbox
+// row is already terminal or missing.
+func (s *Store) ReconcileTurnDeliveries(ctx context.Context, now time.Time) (int, error) {
+	now = normalizeNow(now)
+	affected := 0
+	err := s.withWriteTx(ctx, "store.reconcile_turn_deliveries", func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT d.id, d.outbox_id, COALESCE(o.status, '')
+			FROM turn_deliveries d
+			LEFT JOIN gateway_outbox o ON o.id = d.outbox_id
+			WHERE d.state = ?`, string(model.TurnDeliveryOutboxQueued))
+		if err != nil {
+			return classifyError("store.reconcile_turn_deliveries", err)
+		}
+		type item struct{ id, outboxID, status string }
+		var items []item
+		for rows.Next() {
+			var it item
+			if err := rows.Scan(&it.id, &it.outboxID, &it.status); err != nil {
+				_ = rows.Close()
+				return classifyError("store.reconcile_turn_deliveries", err)
+			}
+			items = append(items, it)
+		}
+		if err := rows.Close(); err != nil {
+			return classifyError("store.reconcile_turn_deliveries", err)
+		}
+		for _, it := range items {
+			state, code, summary := "", "", ""
+			switch it.status {
+			case model.GatewayOutboxSent:
+				state = string(model.TurnDeliveryDelivered)
+			case model.GatewayOutboxFailed, model.GatewayOutboxDead, model.GatewayOutboxCancelled:
+				state, code, summary = string(model.TurnDeliveryFailed), "outbox_"+it.status, "outbox delivery failed"
+			case "":
+				state, code, summary = string(model.TurnDeliveryFailed), "outbox_missing", "linked outbox row was not found"
+			default:
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE turn_deliveries SET state = ?, error_code = CASE WHEN ? != '' THEN ? ELSE error_code END,
+				    error_summary = CASE WHEN ? != '' THEN ? ELSE error_summary END,
+				    updated_at = ?, delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END
+				WHERE id = ?`,
+				state, code, code, summary, summary, now.Unix(), state, now.Unix(), it.id); err != nil {
+				return classifyError("store.reconcile_turn_deliveries", err)
+			}
+			affected++
+		}
+		return nil
+	})
+	return affected, err
 }

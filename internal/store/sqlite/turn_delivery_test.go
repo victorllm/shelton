@@ -457,3 +457,47 @@ func TestClaimTurnDeliveriesLeaseAndExpiry(t *testing.T) {
 		t.Fatalf("reclaim after expiry = %+v err=%v", reclaimed, err)
 	}
 }
+
+func TestOutboxTerminalSyncsTurnDelivery(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateTurnDelivery(ctx, model.TurnDelivery{
+		ID: "d-sync", QueueMessageID: "q-sync", SessionKey: "gw:telegram:private:1",
+		ConversationID: "c-sync", State: model.TurnDeliveryResultReady, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	_, err = store.TransitionTurnDelivery(ctx, "d-sync", model.TurnDeliveryResultReady,
+		model.TurnDeliveryOutboxQueued, model.TurnDeliveryUpdate{OutboxID: "gwo_11111111111111111111111111111111"}, now)
+	if err != nil {
+		t.Fatalf("delivery to outbox_queued: %v", err)
+	}
+	outbox := model.GatewayOutbox{
+		ID: "gwo_11111111111111111111111111111111", IdempotencyKey: "reply:sync", EventID: "gwe_22222222222222222222222222222222",
+		Channel: "telegram", PeerID: "100", BindingID: "gwb_33333333333333333333333333333333", SessionKey: "gw:telegram:private:1",
+		DeliveryID: "d-sync", Payload: []byte("{}"), Status: model.GatewayOutboxPending,
+		MaxAttempts: 3, Receipt: []byte("{}"), CreatedAt: now, UpdatedAt: now,
+	}
+	if _, _, err := store.CreateGatewayOutbox(ctx, outbox, 10); err != nil {
+		t.Fatalf("CreateGatewayOutbox: %v", err)
+	}
+	if _, err := store.TransitionGatewayOutbox(ctx, "gwo_11111111111111111111111111111111", model.GatewayOutboxTransition{
+		From: model.GatewayOutboxPending, To: model.GatewayOutboxSending,
+	}, now); err != nil {
+		t.Fatalf("timeout transition: %v", err)
+	}
+	if _, err := store.TransitionGatewayOutbox(ctx, "gwo_11111111111111111111111111111111", model.GatewayOutboxTransition{
+		From: model.GatewayOutboxSending, To: model.GatewayOutboxSent,
+	}, now.Add(time.Second)); err != nil {
+		t.Fatalf("sent transition: %v", err)
+	}
+	got, err := store.TurnDelivery(ctx, "d-sync")
+	if err != nil || got.State != model.TurnDeliveryDelivered || got.DeliveredAt == nil {
+		t.Fatalf("delivery after outbox sent = %+v err=%v", got, err)
+	}
+}
