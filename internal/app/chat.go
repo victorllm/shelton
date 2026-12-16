@@ -825,18 +825,7 @@ func (c *chatRuntime) expandSkillCommand(ctx context.Context, line string) (stri
 }
 
 func splitSlashCommand(line string) (name, args string, ok bool) {
-	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "/") {
-		return "", "", false
-	}
-	rest := strings.TrimSpace(strings.TrimPrefix(line, "/"))
-	if rest == "" {
-		return "", "", false
-	}
-	if index := strings.IndexAny(rest, " \t"); index >= 0 {
-		return rest[:index], strings.TrimSpace(rest[index:]), true
-	}
-	return rest, "", true
+	return chatrt.SplitSlashCommand(line)
 }
 
 func resolveChatSession(ctx context.Context, store chatStore, resume, modelSpec string) (string, bool, error) {
