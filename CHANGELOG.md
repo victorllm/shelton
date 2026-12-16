@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.33.0] - 2026-12-16
+
+v1.33.0 迁移硬门禁与增量核心拆分。
+
+### Added
+
+- app 文件 allowlist、check-migration、AST 边界检查；
+- MCP server 真实状态与最近成功时间；
+- gate 接入结构门禁。
+
+### Changed
+
+- 删除事件转发 fallback 查询，事件流适配迁入 kernel，删除 contract_bridge.go；
+- localapi 构造校验集中；
+- localplane/chatrt/gatewaycp/agentops/kernel 继续增量迁移；
+- 删除 gatewaycp_compat.go wrapper 名单；
+- 文档与计划状态如实区分完成/部分。
+
+### Limits
+
+- 核心主流程文件仍在 internal/app；localapi.NewServer 仍依赖 Runtime；多个子包仍直接依赖 store/sqlite；
+- 零迁移，schema 仍 v8。
+
 ## [1.32.0] - 2026-12-16
 
 v1.32.0 localapi/contract 边界收口与事件身份改进。

@@ -1,6 +1,6 @@
 # 测试与验收
 
-> 当前版本：v1.32.0（schema v8，零迁移）。所有自动化测试只使用临时 home、
+> 当前版本：v1.33.0（schema v8，零迁移）。所有自动化测试只使用临时 home、
 > 临时 workspace、本地 fake provider 和 `httptest`，不访问真实模型、真实
 > Telegram、真实 SSH 或用户目录。
 >

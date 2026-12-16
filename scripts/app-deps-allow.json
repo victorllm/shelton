@@ -29,6 +29,7 @@
     "shelton/internal/app/gatewaycp": [
       "shelton/internal/command",
       "shelton/internal/config",
+      "shelton/internal/contract",
       "shelton/internal/gateway",
       "shelton/internal/gateway/platform/webhook",
       "shelton/internal/model",
