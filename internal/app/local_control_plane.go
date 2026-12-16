@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"shelton/internal/app/chatrt"
 	"strconv"
 	"strings"
 
@@ -280,7 +281,7 @@ func (p *localCommandPlane) handleStatus(ctx context.Context, request gateway.Co
 	var out strings.Builder
 	fmt.Fprintf(&out, "session: %s\n", status.SessionID)
 	fmt.Fprintf(&out, "state: %s\n", status.State)
-	fmt.Fprintf(&out, "queue mode: %s\n", onOff(status.QueueMode))
+	fmt.Fprintf(&out, "queue mode: %s\n", chatrt.OnOff(status.QueueMode))
 	fmt.Fprintf(&out, "queued: %d\n", status.Queued)
 	fmt.Fprintf(&out, "model: %s\n", status.Model)
 	fmt.Fprintf(&out, "session status: %s\n", status.Status)
@@ -288,7 +289,7 @@ func (p *localCommandPlane) handleStatus(ctx context.Context, request gateway.Co
 	fmt.Fprintf(&out, "pending approvals: %d\n", len(status.PendingApprovals))
 	for _, pending := range status.PendingApprovals {
 		fmt.Fprintf(&out, "  %s: %s: %s\n", pending.ID, pending.ToolName,
-			summarizeForStatus(pending.Command, commandSummaryRunes))
+			chatrt.SummarizeForStatus(pending.Command, commandSummaryRunes))
 	}
 	return strings.TrimRight(out.String(), "\n"), nil
 }
@@ -569,7 +570,7 @@ func (p *localCommandPlane) handleCompact(ctx context.Context, request gateway.C
 	if effect := effectFromContext(ctx); effect != nil {
 		effect.SessionID = managed.actor.SessionID()
 	}
-	text, note := compactSummaryText(result)
+	text, note := chatrt.CompactSummaryText(result)
 	if result.Compressed {
 		after, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
 		if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
@@ -620,7 +621,7 @@ func (p *localCommandPlane) handleSkills(ctx context.Context, request gateway.Co
 		return "/skills is only available in private chats.", nil
 	}
 	if len(invocation.Args) == 0 {
-		return skillsListText(p.runtime.skills)
+		return chatrt.SkillsListText(p.runtime.skills)
 	}
 	if len(invocation.Args) != 1 || !strings.EqualFold(invocation.Args[0], "reload") {
 		return "usage: /skills", nil
@@ -629,7 +630,7 @@ func (p *localCommandPlane) handleSkills(ctx context.Context, request gateway.Co
 	if err != nil {
 		return "cannot reload skills: " + err.Error(), nil
 	}
-	text, listErr := skillsListText(p.runtime.skills)
+	text, listErr := chatrt.SkillsListText(p.runtime.skills)
 	if listErr != nil {
 		return "", listErr
 	}
@@ -645,7 +646,7 @@ func (p *localCommandPlane) handleMemory(ctx context.Context, request gateway.Co
 	if !privateOnlyAllowed(request) {
 		return "/memory is only available in private chats.", nil
 	}
-	text, _, err := memorySummaryText(p.runtime.memories)
+	text, _, err := chatrt.MemorySummaryText(p.runtime.memories)
 	if err != nil {
 		return "", err
 	}

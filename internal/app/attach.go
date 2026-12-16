@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"shelton/internal/app/chatrt"
 	"strings"
 	"time"
 
@@ -163,7 +164,7 @@ func Attach(parent context.Context, options AttachOptions) (AttachResult, error)
 		in:           in,
 		out:          out,
 		errOut:       errOut,
-		renderer:     newStreamRenderer(out, errOut),
+		renderer:     chatrt.NewRenderer(out, errOut),
 		stream:       stream,
 		events:       stream.Events(),
 		seen:         make(map[string]bool),
@@ -293,7 +294,7 @@ type attachRuntime struct {
 	in       io.Reader
 	out      io.Writer
 	errOut   io.Writer
-	renderer *streamRenderer
+	renderer *chatrt.Renderer
 
 	stream *localapi.Subscription
 	events <-chan model.Event
@@ -514,7 +515,7 @@ func (a *attachRuntime) status(ctx context.Context) error {
 	a.sessionID = status.SessionID
 	fmt.Fprintf(a.out, "session: %s\n", status.SessionID)
 	fmt.Fprintf(a.out, "state: %s\n", status.State)
-	fmt.Fprintf(a.out, "queue mode: %s\n", onOff(a.queueMode))
+	fmt.Fprintf(a.out, "queue mode: %s\n", chatrt.OnOff(a.queueMode))
 	fmt.Fprintf(a.out, "queued: %d\n", status.Queued)
 	fmt.Fprintf(a.out, "model: %s\n", status.Model)
 	fmt.Fprintf(a.out, "session status: %s\n", status.Status)
@@ -522,7 +523,7 @@ func (a *attachRuntime) status(ctx context.Context) error {
 	fmt.Fprintf(a.out, "pending approvals: %d\n", len(status.PendingApprovals))
 	for _, pending := range status.PendingApprovals {
 		fmt.Fprintf(a.out, "  %s: %s: %s\n", pending.ID, pending.ToolName,
-			summarizeForStatus(pending.Command, commandSummaryRunes))
+			chatrt.SummarizeForStatus(pending.Command, commandSummaryRunes))
 	}
 	return nil
 }
@@ -647,7 +648,7 @@ func (a *attachRuntime) reconnect(ctx context.Context) bool {
 }
 
 func (a *attachRuntime) handleEvent(ctx context.Context, event model.Event) {
-	a.renderer.handle(event)
+	a.renderer.Handle(event)
 	switch event.Type {
 	case model.EventTurnStarted:
 		// Submit already counted this turn; adopt turns that started while
@@ -680,7 +681,7 @@ func (a *attachRuntime) finishTurn(ctx context.Context, event model.Event) {
 		fmt.Fprintln(a.errOut, "turn canceled")
 	case string(agent.TurnStatusFailed):
 		if event.Error != nil {
-			fmt.Fprintf(a.errOut, "error: %s\n", eventErrorMessage(event.Error))
+			fmt.Fprintf(a.errOut, "error: %s\n", chatrt.EventErrorMessage(event.Error))
 		}
 	case string(agent.TurnStatusBudgetExceeded):
 		fmt.Fprintln(a.errOut, "note: budget reached before a final answer")

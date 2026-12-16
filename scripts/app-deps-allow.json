@@ -21,10 +21,21 @@
     ],
     "shelton/internal/app/chatrt": [
       "shelton/internal/agent",
+      "shelton/internal/agent/event",
+      "shelton/internal/app/localplane",
+      "shelton/internal/app/ops",
+      "shelton/internal/app/ops/telemetry",
+      "shelton/internal/app/sessiontitles",
+      "shelton/internal/approval",
+      "shelton/internal/attachment",
       "shelton/internal/command",
+      "shelton/internal/gateway",
       "shelton/internal/memory",
       "shelton/internal/model",
-      "shelton/internal/skill"
+      "shelton/internal/observability",
+      "shelton/internal/session",
+      "shelton/internal/skill",
+      "shelton/internal/subagent"
     ],
     "shelton/internal/app/gatewaycp": [
       "shelton/internal/command",
@@ -94,7 +105,6 @@
   },
   "wrappers": [
     "agentops_compat.go",
-    "chatrt_compat.go",
     "ops_compat.go",
     "sessionadmin_compat.go"
   ]

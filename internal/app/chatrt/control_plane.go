@@ -1,15 +1,16 @@
-package app
+package chatrt
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
-
 	"shelton/internal/approval"
 	"shelton/internal/command"
-	"shelton/internal/config"
 	"shelton/internal/gateway"
+	"strings"
+
+	"shelton/internal/app/localplane"
+	"shelton/internal/app/ops"
 	"shelton/internal/model"
 	"shelton/internal/session"
 )
@@ -19,7 +20,7 @@ import (
 // /new, /resume or /model replaced it.
 type chatCommandEnv struct {
 	actor         *session.Actor
-	renderer      *streamRenderer
+	renderer      *Renderer
 	switchSession func(context.Context, string) error
 	restartActor  func(context.Context) error
 	// submitText lets a handler turn the command into an ordinary user turn,
@@ -48,7 +49,7 @@ type chatCommandPlane struct {
 
 // newChatCommandPlane builds the embedded command service for interactive
 // chat. It is only constructed when gateway.control_plane.enabled is true.
-func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*chatCommandPlane, error) {
+func newChatCommandPlane(chat *Runtime, limits ops.ControlPlaneLimits) (*chatCommandPlane, error) {
 	channel, err := gateway.NewLocalChannel(gateway.LocalChannelOptions{})
 	if err != nil {
 		return nil, err
@@ -113,7 +114,7 @@ func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*
 			principalID: principalID,
 		}
 	}
-	effective := controlPlaneLimitsFrom(limits)
+	effective := limits
 	limiter, err := gateway.NewInboundRateLimiter(effective.LimiterOptions())
 	if err != nil {
 		return nil, err
@@ -146,7 +147,7 @@ func newChatCommandPlane(chat *chatRuntime, limits config.ControlPlaneLimits) (*
 
 // handleControlPlaneCommand maps one REPL line through the embedded command
 // service. /exit stays client-side so it never reaches the runtime.
-func (c *chatRuntime) handleControlPlaneCommand(ctx context.Context, line string,
+func (c *Runtime) handleControlPlaneCommand(ctx context.Context, line string,
 	env *chatCommandEnv,
 ) (commandResult, error) {
 	if invocation, err := c.commands.Parse(strings.TrimSpace(line)); err == nil &&
@@ -156,7 +157,7 @@ func (c *chatRuntime) handleControlPlaneCommand(ctx context.Context, line string
 	result, err := c.controlPlane.execute(ctx, line, env)
 	if err != nil {
 		if ctx.Err() != nil || model.IsCode(err, model.CodeCanceled) {
-			return commandResult{}, canceledChatError(ctx, err)
+			return commandResult{}, CanceledChatError(ctx, err)
 		}
 		fmt.Fprintf(c.errOut, "error: %v\n", err)
 		return commandResult{action: commandHandled}, nil
@@ -207,7 +208,7 @@ func (p *chatCommandPlane) execute(ctx context.Context, line string,
 // chatCommandDispatcher adapts the existing chat command methods to the shared
 // handler contract. Methods keep printing their user-facing output; the
 // dispatcher returns no duplicate text except error propagation.
-type chatCommandDispatcher struct{ chat *chatRuntime }
+type chatCommandDispatcher struct{ chat *Runtime }
 
 func (d chatCommandDispatcher) HandleCommand(ctx context.Context,
 	_ gateway.CommandRequest, invocation command.Invocation,
@@ -283,7 +284,7 @@ func (chatCommandState) CommandSessionState(ctx context.Context, _ string) (gate
 }
 
 // chatSkillExpander expands /<skill> through the chat skill manager.
-type chatSkillExpander struct{ chat *chatRuntime }
+type chatSkillExpander struct{ chat *Runtime }
 
 func (e chatSkillExpander) ExpandSkill(ctx context.Context, name, args string) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -300,7 +301,7 @@ func (e chatSkillExpander) ExpandSkill(ctx context.Context, name, args string) (
 // foreign ids before they can reach it.
 type chatApprovalGate struct {
 	broker      *approval.Broker
-	chat        *chatRuntime
+	chat        *Runtime
 	principalID string
 }
 
@@ -336,7 +337,7 @@ func (g *chatApprovalGate) ResolveApproval(ctx context.Context, sessionKey, prin
 		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
 			"approval does not belong to the embedded local principal")
 	}
-	request, found := findPendingApproval(g.broker.Pending(), approvalID)
+	request, found := localplane.FindPendingApproval(g.broker.Pending(), approvalID)
 	if !found {
 		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
 			"approval is no longer pending")
@@ -350,7 +351,7 @@ func (g *chatApprovalGate) ResolveApproval(ctx context.Context, sessionKey, prin
 	switch decision {
 	case string(approval.DecisionOnce), string(approval.DecisionSession), string(approval.DecisionDeny):
 		if err := g.broker.Resolve(approvalID, approval.Decision(decision)); err != nil {
-			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+			return gateway.CommandApprovalDecision{}, localplane.MapApprovalGatewayError(err)
 		}
 		return gateway.CommandApprovalDecision{ApprovalID: approvalID, Decision: decision}, nil
 	case string(approval.DecisionAlways):
@@ -363,10 +364,10 @@ func (g *chatApprovalGate) ResolveApproval(ctx context.Context, sessionKey, prin
 				ApprovalID: approvalID, Decision: decision, ConfirmationRequired: true,
 			}, nil
 		}
-		return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+		return gateway.CommandApprovalDecision{}, localplane.MapApprovalGatewayError(err)
 	case "confirm":
 		if err := g.broker.ConfirmAlways(ctx, approvalID); err != nil {
-			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
+			return gateway.CommandApprovalDecision{}, localplane.MapApprovalGatewayError(err)
 		}
 		return gateway.CommandApprovalDecision{
 			ApprovalID: approvalID, Decision: string(approval.DecisionAlways),
@@ -375,4 +376,14 @@ func (g *chatApprovalGate) ResolveApproval(ctx context.Context, sessionKey, prin
 		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeInvalidEnvelope, op,
 			fmt.Sprintf("unsupported approval decision %q", decision))
 	}
+}
+
+// ConfigureCommandPlane builds and attaches the embedded command service.
+func (c *Runtime) ConfigureCommandPlane(limits ops.ControlPlaneLimits) error {
+	plane, err := newChatCommandPlane(c, limits)
+	if err != nil {
+		return err
+	}
+	c.controlPlane = plane
+	return nil
 }
