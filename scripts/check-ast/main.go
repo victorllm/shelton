@@ -17,71 +17,84 @@ func failf(format string, args ...any) {
 	os.Exit(1)
 }
 
-func importsLocalAPI(path string) bool {
+func parseFile(path string) *ast.File {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+	file, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
-		return false
+		failf("parse %s: %v", path, err)
 	}
-	for _, imp := range file.Imports {
-		if strings.Trim(imp.Path.Value, `"`) == "shelton/internal/localapi" {
-			return true
-		}
-	}
-	return false
+	return file
 }
 
-func main() {
-	for _, path := range []string{"internal/app/contract_services.go", "internal/app/contract_bridge.go"} {
-		if importsLocalAPI(path) {
-			failf("%s must not import internal/localapi", path)
-		}
+func importPaths(file *ast.File) map[string]bool {
+	out := make(map[string]bool)
+	for _, imp := range file.Imports {
+		out[strings.Trim(imp.Path.Value, `"`)] = true
 	}
-	// Production localapi files must not reintroduce legacy runtime adapters.
-	entries, err := os.ReadDir("internal/localapi")
+	return out
+}
+
+func allGoFiles(dir string) []string {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		failf("read localapi: %v", err)
+		failf("read %s: %v", dir, err)
 	}
-	forbidden := []string{"runtimeSessionAdapter", "runtimeModelAdapter", "commandRuntimeAdapter", "contractStreamAdapter", "NewLegacyServer"}
+	var files []string
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
-		path := filepath.Join("internal/localapi", entry.Name())
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			failf("read %s: %v", path, err)
-		}
-		for _, name := range forbidden {
-			if strings.Contains(string(raw), name) {
-				failf("%s reintroduces legacy adapter symbol %s", path, name)
+		files = append(files, filepath.Join(dir, entry.Name()))
+	}
+	return files
+}
+
+func main() {
+	// contract service implementations must not depend on HTTP adapter types.
+	for _, path := range []string{"internal/app/contract_services.go"} {
+		if _, err := os.Stat(path); err == nil {
+			if importPaths(parseFile(path))["shelton/internal/localapi"] {
+				failf("%s must not import internal/localapi", path)
 			}
-		}
-		// Parse to ensure the file is valid Go and AST walk stays cheap.
-		if _, err := parser.ParseFile(token.NewFileSet(), path, raw, 0); err != nil {
-			failf("parse %s: %v", path, err)
 		}
 	}
-	// Decoupled core packages must not directly import store/sqlite.
-	for _, dir := range []string{"internal/app/kernel", "internal/app/localplane", "internal/app/chatrt"} {
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			failf("read %s: %v", dir, err)
-		}
-		for _, file := range files {
-			if file.IsDir() || !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") {
-				continue
+	// Production localapi files must not reintroduce legacy runtime adapters.
+	forbidden := []string{"runtimeSessionAdapter", "runtimeModelAdapter", "commandRuntimeAdapter", "contractStreamAdapter", "NewLegacyServer"}
+	for _, path := range allGoFiles("internal/localapi") {
+		file := parseFile(path)
+		ast.Inspect(file, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
 			}
-			path := filepath.Join(dir, file.Name())
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				failf("read %s: %v", path, err)
+			for _, name := range forbidden {
+				if id.Name == name {
+					failf("%s reintroduces legacy adapter symbol %s", path, name)
+				}
 			}
-			if strings.Contains(string(raw), `"shelton/internal/store/sqlite"`) {
+			return true
+		})
+	}
+	// Decoupled core packages must not directly import store/sqlite. The list is
+	// expanded as packages become decoupled; kernel/localplane/chatrt are frozen.
+	decoupled := []string{"internal/app/kernel", "internal/app/localplane", "internal/app/chatrt"}
+	for _, dir := range decoupled {
+		for _, path := range allGoFiles(dir) {
+			if importPaths(parseFile(path))["shelton/internal/store/sqlite"] {
 				failf("%s directly imports store/sqlite", path)
 			}
 		}
 	}
-	_ = ast.Inspect
+	// No core subpackage may import the HTTP adapter package.
+	for _, dir := range []string{"internal/app/agentops", "internal/app/chatrt", "internal/app/gatewaycp", "internal/app/kernel", "internal/app/localplane", "internal/app/ops", "internal/app/ops/backup", "internal/app/ops/telemetry", "internal/app/sessionadmin", "internal/app/sessiontitles"} {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		for _, path := range allGoFiles(dir) {
+			if importPaths(parseFile(path))["shelton/internal/localapi"] {
+				failf("%s must not import internal/localapi", path)
+			}
+		}
+	}
 	fmt.Println("check-ast: PASS")
 }

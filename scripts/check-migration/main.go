@@ -13,8 +13,12 @@ import (
 
 type appFiles struct {
 	Allowed         []string `json:"allowed"`
+	Bootstrap       []string `json:"bootstrap"`
+	PendingRemoval  []string `json:"pending_removal"`
+	Compat          []string `json:"compat"`
 	Forbidden       []string `json:"forbidden"`
 	RemovedWrappers []string `json:"removed_wrappers"`
+	TargetFiles     []string `json:"target_files"`
 }
 
 type depsAllow struct {
@@ -22,6 +26,7 @@ type depsAllow struct {
 }
 
 func main() {
+	finalMode := len(os.Args) > 1 && os.Args[1] == "--final"
 	raw, err := os.ReadFile("scripts/app-files-allow.json")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "check-migration: read allowlist: %v\n", err)
@@ -45,6 +50,11 @@ func main() {
 	allowed := make(map[string]bool, len(app.Allowed))
 	for _, name := range app.Allowed {
 		allowed[name] = true
+	}
+	for _, list := range [][]string{app.Bootstrap, app.PendingRemoval, app.Compat} {
+		for _, name := range list {
+			allowed[name] = true
+		}
 	}
 	forbidden := make(map[string]bool, len(app.Forbidden))
 	for _, name := range app.Forbidden {
@@ -93,6 +103,22 @@ func main() {
 		if strings.HasSuffix(entry.Name(), "_compat.go") && !wrapperSet[entry.Name()] {
 			fmt.Fprintf(os.Stderr, "check-migration: unregistered compat wrapper: %s\n", entry.Name())
 			failed = true
+		}
+	}
+	if finalMode {
+		if len(app.PendingRemoval) != 0 {
+			fmt.Fprintf(os.Stderr, "check-migration: pending_removal must be empty in final mode (%d remaining)\n", len(app.PendingRemoval))
+			failed = true
+		}
+		if len(app.Compat) != 0 || len(deps.Wrappers) != 0 {
+			fmt.Fprintf(os.Stderr, "check-migration: compatibility wrappers must be empty in final mode\n")
+			failed = true
+		}
+		for _, name := range app.TargetFiles {
+			if !forbidden[name] {
+				fmt.Fprintf(os.Stderr, "check-migration: target file %s is not forbidden\n", name)
+				failed = true
+			}
 		}
 	}
 	if failed {
