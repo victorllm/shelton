@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.30.0（2026-12-16，tag v1.30.0）。schema v8；零迁移。
+当前版本基线：v1.31.0（2026-12-16，tag v1.31.0）。schema v8；零迁移。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档

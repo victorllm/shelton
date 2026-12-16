@@ -17,6 +17,32 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.31.0] - 2026-12-16
+
+v1.31.0 contract/localapi 边界收口与完整依赖 allowlist。
+
+### Added
+
+- `kernel.SettingsStore` 不可变配置快照；
+- `scripts/app-deps-allow.json` 完整依赖 allowlist 与 wrapper 冻结清单；
+- `kernel.PublicEventStream`、`SessionState.ContractRef()`；
+- MCP `Manager.ServerStates()` 显式 server 元数据；
+- `localapi.NewLegacyServer` 显式兼容构造入口。
+
+### Changed
+
+- `contract_services` 去 localapi import；
+- `localapi.NewServer` 强制显式 contract services；
+- `Runtime.Config()` 返回隔离拷贝；
+- ToolSnapshot runtime-scoped 语义与显式 MCP 元数据；
+- localplane/chatrt/gatewaycp/agentops 若干核心 helper 继续迁移；
+- 删除 `sessiontitles_compat.go`。
+
+### Limits
+
+- 核心主流程仍有部分留在 internal/app，兼容 wrapper 继续按 allowlist 收窄；
+- 零迁移，schema 仍 v8。
+
 ## [1.30.0] - 2026-12-16
 
 v1.30.0 契约/状态收口与依赖边界强化。

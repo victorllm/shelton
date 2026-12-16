@@ -1,6 +1,6 @@
 # 模型目录、超时、重试与上下文可见性
 
-> 状态：当前功能文档（自 v1.6/M10 引入；当前版本 v1.30.0，schema v8）。本文
+> 状态：当前功能文档（自 v1.6/M10 引入；当前版本 v1.31.0，schema v8）。本文
 > 描述默认行为；配置键的完整列表见 [configuration.md](./configuration.md)，
 > provider 适配器见 [providers.md](./providers.md)。
 
