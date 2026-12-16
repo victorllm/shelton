@@ -827,6 +827,11 @@ func (cp *ControlPlane) processApprovalNotifications(ctx context.Context) {
 	for _, item := range items {
 		if item.Resolved {
 			_ = cp.host.Store.MarkApprovalNotificationDone(ctx, item.ApprovalID, time.Now().UTC())
+			_ = cp.host.Store.RecordGatewayEvent(ctx, model.GatewayEvent{
+				Type: "gateway.approval.resolved", Channel: item.Channel,
+				PrincipalID: item.PrincipalID, SessionKey: item.SessionKey,
+				Summary: item.ApprovalID + " " + item.Decision,
+			})
 			continue
 		}
 		if item.State != "pending" {
@@ -848,11 +853,14 @@ func (cp *ControlPlane) processApprovalNotifications(ctx context.Context) {
 		binding := gateway.BindingFromRecord(bindingRecord)
 		text := fmt.Sprintf("Approval required for %s", item.ToolName)
 		if item.Risk != "" {
-			text += " (" + item.Risk + ")"
+			text += " (risk: " + item.Risk + ")"
 		}
+		text += ":\n"
 		if item.Command != "" {
-			text += ":\n" + TruncateGatewayRunes(strings.TrimSpace(item.Command), 1500)
+			text += TruncateGatewayRunes(strings.TrimSpace(item.Command), 1500) + "\n"
 		}
+		text += fmt.Sprintf("\nApprove: /approve %s [once|session|always]\nDeny: /deny %s",
+			item.ApprovalID, item.ApprovalID)
 		envelope := gateway.Envelope{
 			DeliveryID: item.ApprovalID,
 			Origin: gateway.Origin{Channel: item.Channel, ChannelKind: gateway.ChannelExternal,
@@ -872,6 +880,11 @@ func (cp *ControlPlane) processApprovalNotifications(ctx context.Context) {
 			continue
 		}
 		_ = cp.host.Store.MarkApprovalNotificationSent(ctx, item.ApprovalID, time.Now().UTC())
+		_ = cp.host.Store.RecordGatewayEvent(ctx, model.GatewayEvent{
+			Type: "gateway.approval.requested", Channel: item.Channel,
+			PrincipalID: item.PrincipalID, SessionKey: item.SessionKey,
+			Summary: item.ApprovalID + " " + item.ToolName,
+		})
 	}
 }
 

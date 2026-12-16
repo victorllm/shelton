@@ -26,4 +26,5 @@ type Store interface {
 	MarkApprovalNotificationSent(ctx context.Context, approvalID string, now time.Time) error
 	MarkApprovalNotificationDone(ctx context.Context, approvalID string, now time.Time) error
 	SubagentBatchJobs(ctx context.Context, batchID string) ([]model.SubagentJob, error)
+	RecordGatewayEvent(ctx context.Context, event model.GatewayEvent) error
 }

@@ -15,10 +15,9 @@ import (
 // EventStream is the legacy live event subscription shape.
 type EventStream = contract.ModelEventStream
 
-// Runtime is the legacy aggregate runtime shape retained only for tests and
-// explicit embedding compatibility. Production code must use localapi's
-// focused ports and contract services.
-type Runtime interface {
+// legacyRuntime is the package-private aggregate shape used only by the
+// explicit test compatibility adapter. Production code uses focused ports.
+type legacyRuntime interface {
 	Submit(ctx context.Context, key, text string, queue bool) (localapi.Submitted, error)
 	Subscribe(ctx context.Context, key string) (EventStream, error)
 	ResolveApproval(ctx context.Context, id, decision string) (localapi.ApprovalResult, error)
@@ -36,8 +35,8 @@ type Runtime interface {
 	UnarchiveSession(ctx context.Context, key string) (localapi.SessionLifecycleResult, error)
 }
 
-// CommandRuntime is the legacy local command service shape.
-type CommandRuntime interface {
+// legacyCommandRuntime is the package-private command adapter shape.
+type legacyCommandRuntime interface {
 	Command(ctx context.Context, key, text string, queue bool) (localapi.CommandResponse, error)
 }
 
@@ -59,8 +58,8 @@ type modelRuntime interface {
 // Options mirrors the legacy constructor surface. Production code must use
 // localapi.Options directly.
 type Options struct {
-	Runtime       Runtime
-	Commands      CommandRuntime
+	Runtime       any
+	Commands      any
 	Token         string
 	Version       string
 	Logger        *slog.Logger
@@ -81,6 +80,14 @@ func NewLegacyServer(options Options) (*localapi.Server, error) {
 	if options.Runtime == nil && options.ContractSession == nil {
 		return nil, errors.New("localapi: runtime is nil")
 	}
+	var legacy legacyRuntime
+	if options.Runtime != nil {
+		var ok bool
+		legacy, ok = options.Runtime.(legacyRuntime)
+		if !ok {
+			return nil, errors.New("localapi: runtime does not implement the legacy test surface")
+		}
+	}
 	opts := localapi.Options{
 		ContractSession: options.ContractSession,
 		ContractModel:   options.ContractModel,
@@ -95,34 +102,38 @@ func NewLegacyServer(options Options) (*localapi.Server, error) {
 		GatewayEvents:   options.GatewayEvents,
 	}
 	if opts.ContractSession == nil {
-		opts.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
+		opts.ContractSession = runtimeSessionAdapter{runtime: legacy}
 	}
 	if opts.ContractModel == nil {
-		opts.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
+		opts.ContractModel = runtimeModelAdapter{runtime: legacy}
 	}
 	if opts.ContractCommand == nil && options.Commands != nil {
-		opts.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
+		cmd, ok := options.Commands.(legacyCommandRuntime)
+		if !ok {
+			return nil, errors.New("localapi: command runtime has an unsupported shape")
+		}
+		opts.ContractCommand = commandRuntimeAdapter{inner: cmd}
 	}
-	if options.Runtime != nil {
-		if port, ok := options.Runtime.(localapi.SessionAdminService); ok {
+	if legacy != nil {
+		if port, ok := legacy.(localapi.SessionAdminService); ok {
 			opts.SessionAdmin = port
 		}
-		if port, ok := options.Runtime.(localapi.ApprovalService); ok {
+		if port, ok := legacy.(localapi.ApprovalService); ok {
 			opts.Approvals = port
 		}
-		if port, ok := options.Runtime.(localapi.AttachmentService); ok {
+		if port, ok := legacy.(localapi.AttachmentService); ok {
 			opts.Attachments = port
 		}
-		if port, ok := options.Runtime.(localapi.QueueService); ok {
+		if port, ok := legacy.(localapi.QueueService); ok {
 			opts.Queue = port
 		}
-		if port, ok := options.Runtime.(localapi.AuditService); ok {
+		if port, ok := legacy.(localapi.AuditService); ok {
 			opts.Audit = port
 		}
-		if port, ok := options.Runtime.(localapi.MCPReloadService); ok {
+		if port, ok := legacy.(localapi.MCPReloadService); ok {
 			opts.MCPReload = port
 		}
-		if port, ok := options.Runtime.(localapi.ConfigReloadService); ok {
+		if port, ok := legacy.(localapi.ConfigReloadService); ok {
 			opts.ConfigReload = port
 		}
 	}
@@ -131,7 +142,7 @@ func NewLegacyServer(options Options) (*localapi.Server, error) {
 
 // runtimeSessionAdapter keeps legacy Runtime-only test callers on the single
 // contract path.
-type runtimeSessionAdapter struct{ runtime Runtime }
+type runtimeSessionAdapter struct{ runtime legacyRuntime }
 
 func pendingFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {
 	out := make([]contract.PendingApproval, 0, len(items))
@@ -290,7 +301,7 @@ func (s *contractStreamAdapter) Events() <-chan contract.Event { return s.out }
 func (s *contractStreamAdapter) Close()                        { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 func (s *contractStreamAdapter) Err() error                    { return nil }
 
-type runtimeModelAdapter struct{ runtime Runtime }
+type runtimeModelAdapter struct{ runtime legacyRuntime }
 
 func (a runtimeModelAdapter) Catalog(ctx context.Context) (contract.ModelCatalog, error) {
 	r, ok := a.runtime.(modelCatalogRuntime)
@@ -342,7 +353,7 @@ func contractModelState(s localapi.SessionModelResponse) contract.ModelState {
 	return out
 }
 
-type commandRuntimeAdapter struct{ inner CommandRuntime }
+type commandRuntimeAdapter struct{ inner legacyCommandRuntime }
 
 func (a commandRuntimeAdapter) Execute(ctx context.Context, req contract.CommandRequest) (contract.CommandResult, error) {
 	key := req.Session.Key

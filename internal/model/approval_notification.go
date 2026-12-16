@@ -10,6 +10,7 @@ type ApprovalNotification struct {
 	ToolName     string
 	Command      string
 	Risk         string
+	Decision     string
 	State        string
 	Resolved     bool
 	Channel      string

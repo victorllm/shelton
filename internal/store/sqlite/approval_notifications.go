@@ -32,7 +32,7 @@ func (s *Store) ListApprovalNotifications(ctx context.Context, limit int) ([]mod
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT n.approval_id, n.session_id, COALESCE(a.tool_name, ''), COALESCE(a.command, ''),
-		       COALESCE(a.risk, ''), n.state,
+		       COALESCE(a.risk, ''), COALESCE(a.decision, ''), n.state,
 		       CASE WHEN a.decision IS NOT NULL AND a.decision != '' THEN 1 ELSE 0 END,
 		       gb.channel, gb.account_id, gb.peer_id, gb.thread_id, gb.principal_id,
 		       gb.binding_id, gb.session_key, gb.agent_profile, n.created_at, n.sent_at
@@ -55,7 +55,7 @@ func (s *Store) ListApprovalNotifications(ctx context.Context, limit int) ([]mod
 		var createdAt int64
 		var sentAt sql.NullInt64
 		if err := rows.Scan(&item.ApprovalID, &item.SessionID, &item.ToolName, &item.Command,
-			&item.Risk, &item.State, &resolved, &item.Channel, &item.AccountID, &item.PeerID,
+			&item.Risk, &item.Decision, &item.State, &resolved, &item.Channel, &item.AccountID, &item.PeerID,
 			&item.ThreadID, &item.PrincipalID, &item.BindingID, &item.SessionKey,
 			&item.AgentProfile, &createdAt, &sentAt); err != nil {
 			return nil, classifyError("store.approval_notification.list", err)
