@@ -184,7 +184,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 	}
 	defer removeGatewayEndpoint(runtime.Paths())
 
-	dash, err := dashboard.New(dashboard.Options{Data: runtime, Logger: runtime.Logger()})
+	dash, err := dashboard.New(dashboard.Options{Data: runtime.readModel, Logger: runtime.Logger()})
 	if err != nil {
 		return model.WrapError(model.CodeInternal, "app.serve.dashboard", err)
 	}
