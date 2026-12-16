@@ -711,10 +711,7 @@ func (r *approvalEventRouter) Emit(ctx context.Context, event model.Event) {
 		r.mu.Unlock()
 		emitToAll(ctx, buses, event)
 	default:
-		r.mu.Lock()
-		buses := r.targetsLocked(nil)
-		r.mu.Unlock()
-		emitToAll(ctx, buses, event)
+		return
 	}
 }
 
@@ -722,14 +719,10 @@ func (r *approvalEventRouter) Emit(ctx context.Context, event model.Event) {
 // registered bus. Approval events carry no secrets beyond the pending command;
 // an unroutable event is delivered rather than dropped.
 func (r *approvalEventRouter) targetsLocked(preferred *agentevent.Bus) []*agentevent.Bus {
-	if preferred != nil {
-		return []*agentevent.Bus{preferred}
+	if preferred == nil {
+		return nil
 	}
-	buses := make([]*agentevent.Bus, 0, len(r.all))
-	for bus := range r.all {
-		buses = append(buses, bus)
-	}
-	return buses
+	return []*agentevent.Bus{preferred}
 }
 
 type kernelStoreAdapter struct{ *sqlite.Store }

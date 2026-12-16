@@ -1228,7 +1228,67 @@ func (cp *ControlPlane) runDeliveryWorker(ctx context.Context) {
 			return
 		case <-ticker.C:
 			cp.processReadyDeliveries(ctx)
+			cp.processApprovalNotifications(ctx)
 		}
+	}
+}
+
+func (cp *ControlPlane) processApprovalNotifications(ctx context.Context) {
+	items, err := cp.host.Store.ListApprovalNotifications(ctx, 50)
+	if err != nil {
+		if ctx.Err() == nil {
+			cp.logger.Warn("could not list approval notifications", observability.Component("app.gateway_control_plane"), observability.Err(err))
+		}
+		return
+	}
+	for _, item := range items {
+		if item.Resolved {
+			_ = cp.host.Store.MarkApprovalNotificationDone(ctx, item.ApprovalID, time.Now().UTC())
+			continue
+		}
+		if item.State != "pending" {
+			continue
+		}
+		spec := cp.specs[strings.ToLower(item.Channel)]
+		if spec == nil {
+			continue
+		}
+		principalRecord, err := cp.host.Store.GatewayPrincipal(ctx, item.PrincipalID)
+		if err != nil {
+			continue
+		}
+		bindingRecord, err := cp.host.Store.GatewayBinding(ctx, item.BindingID)
+		if err != nil {
+			continue
+		}
+		principal := gateway.PrincipalFromRecord(principalRecord)
+		binding := gateway.BindingFromRecord(bindingRecord)
+		text := fmt.Sprintf("Approval required for %s", item.ToolName)
+		if item.Risk != "" {
+			text += " (" + item.Risk + ")"
+		}
+		if item.Command != "" {
+			text += ":\n" + TruncateGatewayRunes(strings.TrimSpace(item.Command), 1500)
+		}
+		envelope := gateway.Envelope{
+			DeliveryID: item.ApprovalID,
+			Origin: gateway.Origin{Channel: item.Channel, ChannelKind: gateway.ChannelExternal,
+				Account: item.AccountID, Peer: item.PeerID, Thread: item.ThreadID,
+				PlatformMessageID: item.ApprovalID, ReceivedAt: time.Now().UTC()},
+			Principal: principal,
+			Target: gateway.Target{BindingID: binding.ID, SessionKey: item.SessionKey,
+				AgentProfile: item.AgentProfile, Delivery: gateway.DeliveryTarget{
+					Channel: item.Channel, Peer: item.PeerID, Thread: item.ThreadID}},
+		}
+		if _, err := cp.enqueueReplyStrictID(ctx, spec, envelope, principal, binding,
+			gateway.KindApprovalRequest, text, nil, "", gateway.Trace{},
+			"approval:"+item.ApprovalID); err != nil {
+			cp.logger.Warn("could not enqueue approval notification",
+				observability.Component("app.gateway_control_plane"),
+				slog.String("approval_id", item.ApprovalID), observability.Err(err))
+			continue
+		}
+		_ = cp.host.Store.MarkApprovalNotificationSent(ctx, item.ApprovalID, time.Now().UTC())
 	}
 }
 

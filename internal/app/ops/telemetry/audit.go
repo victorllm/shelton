@@ -169,6 +169,7 @@ func (a *AuditSink) RecordApprovalRequest(ctx context.Context, event model.Event
 			slog.String("approval_id", payload.ApprovalID),
 			observability.Err(err))
 	}
+	_ = a.store.RecordApprovalNotification(writeCtx, payload.ApprovalID, event.SessionID, event.At)
 	a.Write(observability.AuditEvent{
 		Time:       event.At,
 		Type:       "approval.request",
