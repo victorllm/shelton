@@ -31,18 +31,19 @@ const (
 // Event is the normalized in-process event payload. Extra structured data uses
 // Data so the common fields remain stable for logging and SSE.
 type Event struct {
-	Type           EventType       `json:"type"`
-	At             time.Time       `json:"at"`
-	SessionID      string          `json:"session_id,omitempty"`
-	ConversationID string          `json:"conversation_id,omitempty"`
-	TurnID         string          `json:"turn_id,omitempty"`
-	ToolCallID     string          `json:"tool_call_id,omitempty"`
-	ToolName       string          `json:"tool_name,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	Status         string          `json:"status,omitempty"`
-	Usage          *Usage          `json:"usage,omitempty"`
-	Error          *Error          `json:"error,omitempty"`
-	Data           json.RawMessage `json:"data,omitempty"`
+	Type            EventType       `json:"type"`
+	At              time.Time       `json:"at"`
+	SessionID       string          `json:"session_id,omitempty"`
+	StableSessionID string          `json:"-"`
+	ConversationID  string          `json:"conversation_id,omitempty"`
+	TurnID          string          `json:"turn_id,omitempty"`
+	ToolCallID      string          `json:"tool_call_id,omitempty"`
+	ToolName        string          `json:"tool_name,omitempty"`
+	Text            string          `json:"text,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	Usage           *Usage          `json:"usage,omitempty"`
+	Error           *Error          `json:"error,omitempty"`
+	Data            json.RawMessage `json:"data,omitempty"`
 }
 
 // Validate checks the event envelope.

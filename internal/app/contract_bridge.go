@@ -73,6 +73,7 @@ type internalEventStream struct {
 	inner   localapi.EventStream
 	out     chan contract.InternalEvent
 	done    chan struct{}
+	closeCh chan struct{}
 	once    sync.Once
 	errMu   sync.Mutex
 	err     error
@@ -81,7 +82,7 @@ type internalEventStream struct {
 
 func newInternalEventStream(inner localapi.EventStream, resolve func(model.Event) string) *internalEventStream {
 	stream := &internalEventStream{inner: inner, out: make(chan contract.InternalEvent, 64),
-		done: make(chan struct{}), resolve: resolve}
+		done: make(chan struct{}), closeCh: make(chan struct{}), resolve: resolve}
 	go stream.copy()
 	return stream
 }
@@ -102,7 +103,10 @@ func (s *internalEventStream) copy() {
 	cache := make(map[string]string)
 	for event := range s.inner.Events() {
 		converted := convertInternalEvent(event)
-		if s.resolve != nil && (event.SessionID != "" || event.ConversationID != "") {
+		if converted.ID == "" && event.StableSessionID != "" {
+			converted.ID = event.StableSessionID
+		}
+		if converted.ID == "" && s.resolve != nil && (event.SessionID != "" || event.ConversationID != "") {
 			cacheKey := event.SessionID + "\x00" + event.ConversationID
 			if id, ok := cache[cacheKey]; ok {
 				converted.ID = id
@@ -111,7 +115,14 @@ func (s *internalEventStream) copy() {
 				converted.ID = id
 			}
 		}
-		s.out <- converted
+		select {
+		case s.out <- converted:
+		case <-s.closeCh:
+			s.errMu.Lock()
+			s.err = context.Canceled
+			s.errMu.Unlock()
+			return
+		}
 	}
 }
 
@@ -123,6 +134,7 @@ func (s *internalEventStream) Err() error {
 }
 func (s *internalEventStream) Close() {
 	s.once.Do(func() {
+		close(s.closeCh)
 		s.inner.Close()
 		<-s.done
 	})
@@ -131,6 +143,7 @@ func (s *internalEventStream) Close() {
 func convertInternalEvent(event model.Event) contract.InternalEvent {
 	out := contract.InternalEvent{
 		Event: contract.Event{
+			ID:   event.StableSessionID,
 			Type: string(event.Type), TurnID: event.TurnID,
 			ToolCallID: event.ToolCallID, ToolName: event.ToolName, Text: event.Text,
 			Status: event.Status, Data: append([]byte(nil), event.Data...),

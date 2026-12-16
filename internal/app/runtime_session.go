@@ -33,7 +33,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.model",
 			"session tools are no longer available")
 	}
-	sink := &sessionEventSink{bus: s.events, observe: s.observeEventSession, onEvent: s.observeTurnEvent}
+	sink := &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession, onEvent: s.observeTurnEvent}
 	return s.runtime.buildRunner(modelSpec, &turnStateSink{
 		next:   sink,
 		store:  s.runtime.store,
@@ -77,7 +77,7 @@ func (s *runtimeSession) watch() {
 // session bus and audit pipeline as turn events.
 func (s *runtimeSession) emitTitleEvent(event model.Event) {
 	sink := &auditEventSink{
-		next:  &sessionEventSink{bus: s.events, observe: s.observeEventSession},
+		next:  &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession},
 		audit: s.runtime.audit,
 	}
 	sink.Emit(context.Background(), event)

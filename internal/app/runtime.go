@@ -57,6 +57,7 @@ type Runtime struct {
 	logger          *slog.Logger
 	store           *sqlite.Store
 	sessionResolver *kernel.SessionResolver
+	eventStableIDs  sync.Map
 	router          *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
@@ -613,6 +614,9 @@ type runtimeSession struct {
 const backgroundCompactionTimeout = 5 * time.Minute
 
 func (s *sessionEventSink) Emit(ctx context.Context, event model.Event) {
+	if s.runtime != nil {
+		s.runtime.stampStableEventID(&event)
+	}
 	if s.observe != nil && event.SessionID != "" {
 		s.observe(event.SessionID)
 	}

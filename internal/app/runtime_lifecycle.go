@@ -579,7 +579,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		lastUsed:       time.Now(),
 		toolVersion:    toolVersion,
 	}
-	sink := &sessionEventSink{bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
+	sink := &sessionEventSink{runtime: r, bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &turnStateSink{
 		next:   sink,
 		store:  r.store,
