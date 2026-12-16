@@ -168,7 +168,6 @@
     ]
   },
   "wrappers": [
-    "ops_compat.go",
     "sessionadmin_compat.go"
   ]
 }

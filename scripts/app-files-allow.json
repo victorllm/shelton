@@ -17,18 +17,10 @@
     "always_grants.go",
     "approval_policy.go",
     "attachments.go",
-    "audit_events.go",
-    "audit_query.go",
-    "budget_status.go",
     "config_reload.go",
     "contract_services.go",
     "dashboard.go",
-    "deprecated_paths.go",
-    "health.go",
-    "limits.go",
-    "metrics.go",
     "model_state.go",
-    "retention.go",
     "runtime.go",
     "runtime_cache.go",
     "runtime_curator.go",
@@ -42,10 +34,10 @@
     "session_queue.go",
     "session_state.go",
     "turnstate.go",
-    "runtime_tools.go"
+    "runtime_tools.go",
+    "runtime_ops.go"
   ],
   "compat": [
-    "ops_compat.go",
     "sessionadmin_compat.go"
   ],
   "forbidden": [
@@ -69,14 +61,24 @@
     "subagent_control_plane.go",
     "cron.go",
     "cron_control_plane.go",
-    "curator.go"
+    "curator.go",
+    "health.go",
+    "metrics.go",
+    "limits.go",
+    "retention.go",
+    "audit_events.go",
+    "audit_query.go",
+    "deprecated_paths.go",
+    "budget_status.go",
+    "ops_compat.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
     "kernel_compat.go",
     "gatewaycp_compat.go",
     "chatrt_compat.go",
-    "agentops_compat.go"
+    "agentops_compat.go",
+    "ops_compat.go"
   ],
   "target_files": [
     "agentops_compat.go",
@@ -131,6 +133,7 @@
     "tools.go",
     "turnstate.go",
     "workspace_stack.go",
-    "runtime_tools.go"
+    "runtime_tools.go",
+    "runtime_ops.go"
   ]
 }

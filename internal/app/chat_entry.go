@@ -210,7 +210,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	})
 	janitor.start()
 	defer janitor.stop()
-	approvalSink := &auditEventSink{next: events, audit: audit}
+	approvalSink := &agentops.AuditEventSink{Next: events, Audit: audit}
 	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit,
 		newFileSessionGrantStore(res.Paths.RunDir()), alwaysGrantStoreFor(cfg, res.Paths.RunDir()),
 		logger, interactive && !opts.OneShot)
@@ -309,7 +309,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 			MaxTokens:     cfg.Model.MaxOutputTokens,
 			Temperature:   &temperature,
 			Logger:        logger,
-			EventSink:     &auditEventSink{next: &turnStateSink{next: events, store: store, logger: logger}, audit: audit},
+			EventSink:     &agentops.AuditEventSink{Next: &turnStateSink{next: events, store: store, logger: logger}, Audit: audit},
 			Workspace:     cfg.Agent.Workspace,
 			Home:          res.Paths.Home(),
 			Memory:        memories,

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"shelton/internal/agent"
+	"shelton/internal/app/agentops"
 	"shelton/internal/approval"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
@@ -76,9 +77,9 @@ func (s *runtimeSession) watch() {
 // emitTitleEvent forwards title-generated budget events through the same
 // session bus and audit pipeline as turn events.
 func (s *runtimeSession) emitTitleEvent(event model.Event) {
-	sink := &auditEventSink{
-		next:  &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession},
-		audit: s.runtime.audit,
+	sink := &agentops.AuditEventSink{
+		Next:  &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession},
+		Audit: s.runtime.audit,
 	}
 	sink.Emit(context.Background(), event)
 }

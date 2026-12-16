@@ -654,7 +654,7 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 		MaxTokens:     r.config().Model.MaxOutputTokens,
 		Temperature:   &temperature,
 		Logger:        r.logger,
-		EventSink:     &auditEventSink{next: sink, audit: r.audit},
+		EventSink:     &agentops.AuditEventSink{Next: sink, Audit: r.audit},
 		Workspace:     workspace,
 		Home:          r.paths.Home(),
 		Memory:        r.memories,

@@ -283,7 +283,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		SessionGrantStore: newFileSessionGrantStore(res.Paths.RunDir()),
 		AlwaysGrantStore:  alwaysGrantStoreFor(cfg, res.Paths.RunDir()),
 		AlwaysGrantTTL:    alwaysGrantTTL(cfg),
-		EventSink:         &auditEventSink{next: approvalRouter, audit: audit},
+		EventSink:         &agentops.AuditEventSink{Next: approvalRouter, Audit: audit},
 		Audit:             audit,
 		Logger:            logger,
 	})
