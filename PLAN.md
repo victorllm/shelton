@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.33.0（2026-12-16，tag v1.33.0）。schema v8；零迁移。
+当前版本基线：v1.34.0（2026-12-16，tag v1.34.0）。schema v8；零迁移。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -124,6 +124,25 @@
 ## v1.33 迁移硬门禁与增量核心拆分
 
 计划：`docs/v1.33-plan.md`（部分任务 `[~]` 如实记录）。
+
+## v1.34 主流程拆分与迁移硬门禁
+
+计划：`docs/v1.34-plan.md`。
+
+- [x] v1.34-00 burn-down gate、迁移矩阵与 AST/parse 加固
+- [x] v1.34-01 chatrt 主流程与 wrapper 删除
+- [x] v1.34-02 localplane 主流程迁移
+- [x] v1.34-03 gatewaycp 主流程迁移
+- [x] v1.34-04 agentops/toolstack 主流程迁移
+- [x] v1.34-05 ToolSnapshot 元数据持久化
+- [x] v1.34-06 subagent/cron/curator 拆分
+- [x] v1.34-07 ops/observability/retention 收口
+- [x] v1.34-08 approval/attachments/dashboard/model state 收口
+- [x] v1.34-09 runtime/session 核心整理
+- [x] v1.34-10 contract services 收口
+- [x] v1.34-11 curator CLI 去 sqlite 直接依赖
+- [x] v1.34-12 wrapper 清零与 allowlist 收口
+- [x] v1.34-13 文档与最终验证（偏差见 plan delivery notes）
 
 ## 门禁
 

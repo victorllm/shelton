@@ -17,6 +17,28 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.34.0] - 2026-12-16
+
+v1.34.0 主流程拆分、迁移硬门禁与 ToolSnapshot 持久化。
+
+### Added
+
+- `chatrt`/`localplane`/`gatewaycp`/`agentops`/`cronrt`/`curatorrt` 承接更多主流程与后台服务；
+- app-files allowlist、forbidden/removed wrapper 清单与 `check-migration --final`、AST 边界守卫；
+- ToolSnapshot 元数据写入 `state_meta`（version、config revision、runtime started、MCP server 状态）。
+
+### Changed
+
+- 删除 standalone chat、local command plane、gateway control plane、tool stack、subagent/cron/curator、approval/audit/health/metrics/retention/dashboard 等旧 `internal/app` 文件；
+- 删除全部兼容 wrapper，运行核心与 contract services 合并到 `runtime_core.go`；
+- 文档同步 v1.34 迁移矩阵、完成记录与偏差说明。
+
+### Limits
+
+- Runtime/session/contract 核心仍 consolidated 在 `internal/app/runtime_core.go`，尚未迁入 `kernel`；
+- `localapi` 仍保留 Runtime 依赖用于剩余端点；多个子包仍直接依赖 `store/sqlite`；
+- 零迁移，schema 仍 v8；无新增依赖/cgo/schema/config 键。
+
 ## [1.33.0] - 2026-12-16
 
 v1.33.0 迁移硬门禁与增量核心拆分。

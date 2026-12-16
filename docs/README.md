@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.33.0（2026-12-16，schema v8，零迁移）。
-> 最新发布：迁移硬门禁（app 文件 allowlist/check-migration/AST）、MCP 状态真实化与继续核心拆分。
+> 当前版本：v1.34.0（2026-12-16，schema v8，零迁移）。
+> 最新发布：主流程拆分收口、迁移硬门禁、ToolSnapshot 元数据持久化与 wrapper 清零。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.34.md](./release-notes-v1.34.md) | v1.34.0 主流程拆分、迁移硬门禁与 ToolSnapshot 持久化 |
 | [release-notes-v1.33.md](./release-notes-v1.33.md) | v1.33.0 迁移硬门禁与增量核心拆分 |
 | [release-notes-v1.32.md](./release-notes-v1.32.md) | v1.32.0 localapi 收口、事件身份与继续核心拆分 |
 | [release-notes-v1.31.md](./release-notes-v1.31.md) | v1.31.0 contract/localapi 边界收口与依赖 allowlist |

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"shelton/internal/app/localplane"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,6 +11,7 @@ import (
 	"os/signal"
 	"shelton/internal/app/agentops"
 	"shelton/internal/app/chatrt"
+	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
 	"strings"
 	"time"
