@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.31.0（2026-12-16，schema v8，零迁移）。
-> 最新发布：contract/localapi 边界收口、SettingsStore、完整依赖 allowlist 与 MCP snapshot 元数据修复。
+> 当前版本：v1.32.0（2026-12-16，schema v8，零迁移）。
+> 最新发布：contract bridge 去 localapi、legacy adapters 移入 localapitest、源端事件身份与配置显式 Clone。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.32.md](./release-notes-v1.32.md) | v1.32.0 localapi 收口、事件身份与继续核心拆分 |
 | [release-notes-v1.31.md](./release-notes-v1.31.md) | v1.31.0 contract/localapi 边界收口与依赖 allowlist |
 | [release-notes-v1.30.md](./release-notes-v1.30.md) | v1.30.0 契约/状态收口与依赖边界强化 |
 | [release-notes-v1.29.md](./release-notes-v1.29.md) | v1.29.0 internal/app 模块化拆解 |

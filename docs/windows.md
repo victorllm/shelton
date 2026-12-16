@@ -1,6 +1,6 @@
 # Windows 支持与限制
 
-> 状态：当前平台文档（Windows 支持自 M4/M6 起；当前版本 v1.31.0，schema v8）。
+> 状态：当前平台文档（Windows 支持自 M4/M6 起；当前版本 v1.32.0，schema v8）。
 > Windows 构建为“尽力支持”（best effort）；完整功能的推荐运行方式是 WSL2。
 > 跨平台构建与发布流程见 [`release.md`](./release.md)。
 

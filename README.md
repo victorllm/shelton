@@ -10,14 +10,14 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**v1.31.0 已发布**（2026-12-16；schema v8，零迁移）。本版本收口
-contract/localapi 边界：`NewServer` 显式注入 contract 服务、`contract_services`
-移除 localapi 类型依赖、引入不可变 `kernel.SettingsStore`、完整依赖 allowlist 与
-wrapper 冻结清单，并修复 MCP ToolSnapshot 元数据推断；同时保留 v1.30 事件身份分离、
-共享 DTO 与 v1.29 `internal/app` 子包拆分。
+当前状态：**v1.32.0 已发布**（2026-12-16；schema v8，零迁移）。本版本移除
+`contract_bridge.go` 的 localapi 依赖、把 legacy runtime adapters 移入显式
+`localapitest`、增加事件源端稳定身份与配置显式 Clone，并继续迁移
+localplane/chatrt/gatewaycp/agentops/kernel helper；同时保持完整依赖 allowlist
+与 wrapper 冻结/递减。
 
 完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
-[docs/release-notes-v1.31.md](./docs/release-notes-v1.31.md) 与
+[docs/release-notes-v1.32.md](./docs/release-notes-v1.32.md) 与
 [docs/archive/README.md](./docs/archive/README.md)。
 
 ## 能做什么
@@ -388,7 +388,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/doc-governance.md](./docs/doc-governance.md) | 文档治理基线、事实来源与检查规则 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更时间线 |
 | [PLAN.md](./PLAN.md) | 当前任务与基线 |
-| [docs/release-notes-v1.31.md](./docs/release-notes-v1.31.md) | 最新版本发布说明 |
+| [docs/release-notes-v1.32.md](./docs/release-notes-v1.32.md) | 最新版本发布说明 |
 | [docs/README.md](./docs/README.md) | 完整文档索引 |
 | [docs/archive/README.md](./docs/archive/README.md) | 历史版本、计划、报告与设计归档 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |

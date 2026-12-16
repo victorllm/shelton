@@ -17,6 +17,31 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.32.0] - 2026-12-16
+
+v1.32.0 localapi/contract 边界收口与事件身份改进。
+
+### Added
+
+- 源端稳定事件身份；
+- `config.Config.Clone()`；
+- `kernel.Binding`、`ResolveConversation`、`NewActiveSessionState`；
+- `internal/localapi/localapitest` 显式兼容包。
+
+### Changed
+
+- `contract_bridge.go` 去除 localapi 依赖；
+- localapi 生产源码移除 runtime adapters；
+- `internalEventStream` 关闭/错误语义修复；
+- localplane/chatrt/gatewaycp/agentops/kernel 继续迁移 helper；
+- 删除 `kernel_compat.go`；
+- 文档事实源统一。
+
+### Limits
+
+- 核心主流程仍部分留在 internal/app；`localapi.NewServer` 仍需要 Runtime 服务剩余端点；
+- 零迁移，schema 仍 v8。
+
 ## [1.31.0] - 2026-12-16
 
 v1.31.0 contract/localapi 边界收口与完整依赖 allowlist。
