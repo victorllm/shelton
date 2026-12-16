@@ -25,8 +25,8 @@ const checkpointUsage = `Usage:
 Inspect the shadow git repository that records pre-operation snapshots of the
 workspace. Rollback restores the files a checkpointed file write or terminal
 command changed; rollback-session restores every path touched by a session to
-its earliest checkpoint. The profile lock is not taken, so these commands work
-while shelton serve is running.
+its earliest checkpoint. Rollback commands take the exclusive profile lock, so
+stop "shelton serve" first; list and audit remain lock-free read-only views.
 
 Flags:
   --workspace DIR     Workspace root (default: agent.workspace)
@@ -205,6 +205,12 @@ func runCheckpointRollback(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: shelton checkpoint rollback [flags] <checkpoint-id>")
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.config)
+	if err != nil {
+		fmt.Fprintf(errOut, "checkpoint rollback: %v\n", err)
+		return 1
+	}
+	defer release()
 	manager, err := flags.open()
 	if err != nil {
 		fmt.Fprintf(errOut, "checkpoint rollback: %v\n", err)
@@ -232,6 +238,12 @@ func runCheckpointRollbackSession(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: shelton checkpoint rollback-session [flags] <session-id>")
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.config)
+	if err != nil {
+		fmt.Fprintf(errOut, "checkpoint rollback-session: %v\n", err)
+		return 1
+	}
+	defer release()
 	manager, err := flags.open()
 	if err != nil {
 		fmt.Fprintf(errOut, "checkpoint rollback-session: %v\n", err)

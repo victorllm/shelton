@@ -249,6 +249,12 @@ func runCuratorReview(args []string, out, errOut io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.config)
+	if err != nil {
+		fmt.Fprintf(errOut, "curator review: %v\n", err)
+		return 1
+	}
+	defer release()
 	service, err := flags.open()
 	if err != nil {
 		fmt.Fprintf(errOut, "curator review: %v\n", err)
@@ -314,6 +320,12 @@ func runCuratorMutation(name string, args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "usage: shelton curator %s <id>\n", name)
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.config)
+	if err != nil {
+		fmt.Fprintf(errOut, "curator %s: %v\n", name, err)
+		return 1
+	}
+	defer release()
 	service, err := flags.open()
 	if err != nil {
 		fmt.Fprintf(errOut, "curator %s: %v\n", name, err)

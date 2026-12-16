@@ -28,8 +28,10 @@ const skillsUsage = `Usage:
 
 Manage profile skills and skill bundles offline. Hub imports are staged in
 skills/.hub/quarantine, scanned, hashed, recorded in skills/.hub/lock.json and
-audited in skills/.hub/audit.log. No profile lock is taken; a running serve
-process sees newly installed skills at its next prompt snapshot or reload.
+audited in skills/.hub/audit.log. Mutating commands take the exclusive profile
+lock, so stop "shelton serve" first; read-only list/verify commands stay
+lock-free. A running serve process sees newly installed skills at its next
+prompt snapshot or reload.
 
 Sources:
   https://example.com/path/SKILL.md   one SKILL.md document
@@ -178,6 +180,12 @@ func runSkillsInstall(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills install requires exactly one source")
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.configFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
+		return 1
+	}
+	defer release()
 	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
@@ -224,6 +232,12 @@ func runSkillsLock(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "unexpected argument %q\n", operands[0])
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.configFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
+		return 1
+	}
+	defer release()
 	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
@@ -451,6 +465,12 @@ func runSkillsBundleCreate(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills bundle create requires at least one --skill")
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.configFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
+		return 1
+	}
+	defer release()
 	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
@@ -485,6 +505,12 @@ func runSkillsBundleDelete(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills bundle delete requires exactly one bundle name")
 		return 2
 	}
+	release, err := lockProfileMutation(flags.home, flags.profile, flags.configFile)
+	if err != nil {
+		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
+		return 1
+	}
+	defer release()
 	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)

@@ -30,7 +30,8 @@ type SkillsCLIService struct {
 }
 
 // OpenSkillsCLI loads profile configuration and constructs the offline skill
-// service. Hub writes use their own file lock, so no profile lock is needed.
+// service. Callers that mutate profile files hold the exclusive profile lock;
+// the service itself does not acquire it.
 func OpenSkillsCLI(options SkillsCLIOptions) (*SkillsCLIService, error) {
 	res, err := config.LoadAndValidate(config.Options{
 		Home:       options.Home,

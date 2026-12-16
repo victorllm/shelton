@@ -174,7 +174,18 @@ func TestM3GateDemo(t *testing.T) {
 		t.Error("dashboard config response leaked a provider API key")
 	}
 
-	// 4. Skill import: official catalog succeeds and is locked/audited; a
+	// 4. Graceful shutdown, then offline skill/usage/audit/checkpoint verification.
+	if err := process.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("interrupt serve: %v", err)
+	}
+	if code, waitErr := waitCrashProcess(t, process); code != 0 {
+		t.Fatalf("serve exit code = %d (%v), want 0; stderr:\n%s", code, waitErr, process.stderr.String())
+	}
+	if calls, err := os.ReadFile(dockerLog); err != nil || !strings.Contains(string(calls), "rm -f") {
+		t.Errorf("docker cleanup missing after shutdown (err=%v):\n%s", err, calls)
+	}
+
+	// 5. Offline skill import after serve releases the profile lock: official catalog succeeds and is locked/audited; a
 	// loopback URL is rejected before any connection (SSRF guard).
 	install := runE2EBinary(t, binary, home, "", "skills", "install", "--json", "official/meta/skill-authoring")
 	if install.code != 0 {
@@ -224,17 +235,6 @@ func TestM3GateDemo(t *testing.T) {
 		t.Errorf("loopback skill server received %d requests; the dial guard should block before connecting", hits)
 	}
 	assertM3RejectedAudit(t, home)
-
-	// 5. Graceful shutdown, then offline usage/audit/checkpoint verification.
-	if err := process.cmd.Process.Signal(os.Interrupt); err != nil {
-		t.Fatalf("interrupt serve: %v", err)
-	}
-	if code, waitErr := waitCrashProcess(t, process); code != 0 {
-		t.Fatalf("serve exit code = %d (%v), want 0; stderr:\n%s", code, waitErr, process.stderr.String())
-	}
-	if calls, err := os.ReadFile(dockerLog); err != nil || !strings.Contains(string(calls), "rm -f") {
-		t.Errorf("docker cleanup missing after shutdown (err=%v):\n%s", err, calls)
-	}
 
 	usageRun := runE2EBinary(t, binary, home, "", "usage", "--json")
 	if usageRun.code != 0 {

@@ -36,7 +36,13 @@ func runApprovalsRevoke(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: shelton approvals revoke <command>")
 		return 2
 	}
-	err := app.RevokeAlwaysGrantCLI(context.Background(), app.SessionCLIOptions{
+	release, err := lockProfileMutation(*home, *profile, *config)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: %v\n", err)
+		return 1
+	}
+	defer release()
+	err = app.RevokeAlwaysGrantCLI(context.Background(), app.SessionCLIOptions{
 		Home: *home, Profile: *profile, ConfigFile: *config, Version: version,
 	}, fs.Arg(0))
 	if err != nil {
