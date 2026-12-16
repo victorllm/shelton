@@ -9,6 +9,7 @@ import (
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/app/agentops"
 	"shelton/internal/app/kernel"
+	"shelton/internal/app/sessiontitles"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
 	"shelton/internal/config"
@@ -93,7 +94,7 @@ type Runtime struct {
 	// metrics holds low-cardinality duration histograms for /local/metrics.
 	metrics *metricsHistograms
 	// titles generates automatic conversation titles in the background.
-	titles *titleGenerator
+	titles *sessiontitles.Generator
 	// curator records skill usage and runs debounced idle reviews.
 	curator            *curator.Service
 	curatorReviewDelay time.Duration
@@ -443,7 +444,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 	}
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(&RuntimeSettings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
-	runtime.titles = newTitleGenerator(titleGeneratorOptions{
+	runtime.titles = sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     titleTarget,
 		Logger:     logger,

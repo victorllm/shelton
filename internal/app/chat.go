@@ -15,6 +15,7 @@ import (
 
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/app/sessiontitles"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
 	"shelton/internal/command"
@@ -356,7 +357,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	if err != nil {
 		return result, model.WrapError(model.CodeInvalidInput, "app.chat.auxiliary", err)
 	}
-	titles := newTitleGenerator(titleGeneratorOptions{
+	titles := sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     titleTarget,
 		Logger:     logger,
@@ -429,7 +430,7 @@ type chatRuntime struct {
 	// conversationID and titles drive automatic session titles for the
 	// standalone chat session.
 	conversationID    string
-	titles            *titleGenerator
+	titles            *sessiontitles.Generator
 	modelSpec         string
 	in                io.Reader
 	out               io.Writer

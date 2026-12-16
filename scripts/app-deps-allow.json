@@ -97,7 +97,6 @@
     "gatewaycp_compat.go",
     "kernel_compat.go",
     "ops_compat.go",
-    "sessionadmin_compat.go",
-    "sessiontitles_compat.go"
+    "sessionadmin_compat.go"
   ]
 }

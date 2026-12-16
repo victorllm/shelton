@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"shelton/internal/agent"
+	"shelton/internal/app/sessiontitles"
 	"shelton/internal/model"
 	"shelton/internal/provider"
 	"shelton/internal/store/sqlite"
@@ -142,7 +143,7 @@ func TestTitleGeneratorFallbackWritesOnce(t *testing.T) {
 	seedTitleSession(t, store, "conv-fallback", "sess-fallback", model.SourceCLI,
 		"Plan the launch\nwith details", "Here is the plan.")
 
-	generator := newTitleGenerator(titleGeneratorOptions{Store: store})
+	generator := sessiontitles.New(sessiontitles.Options{Store: store})
 	defer generator.Close()
 	generator.Schedule("conv-fallback", "sess-fallback", "turn-1", nil)
 	waitConversationTitle(t, store, "conv-fallback", "Plan the launch")
@@ -170,7 +171,7 @@ func TestTitleGeneratorUsesModelAndRecordsUsage(t *testing.T) {
 		},
 	}
 	budgets := &agent.BudgetCounters{}
-	generator := newTitleGenerator(titleGeneratorOptions{
+	generator := sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model", Info: *fake.info},
 		Budgets:    budgets,
@@ -219,7 +220,7 @@ func TestTitleGeneratorFallsBackOnModelFailureAndEmptyOutput(t *testing.T) {
 			seedTitleSession(t, store, conversationID, sessionID, model.SourceCLI,
 				"fallback title text", "answer")
 
-			generator := newTitleGenerator(titleGeneratorOptions{
+			generator := sessiontitles.New(sessiontitles.Options{
 				Store:  store,
 				Target: &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model"},
 			})
@@ -239,7 +240,7 @@ func TestTitleGeneratorHonorsExistingTitle(t *testing.T) {
 	}
 
 	fake := &titleFakeProvider{output: "replacement"}
-	generator := newTitleGenerator(titleGeneratorOptions{
+	generator := sessiontitles.New(sessiontitles.Options{
 		Store:  store,
 		Target: &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model"},
 	})
@@ -264,7 +265,7 @@ func TestTitleGeneratorSkipsNonCLISources(t *testing.T) {
 				"cron prompt", "cron answer")
 
 			fake := &titleFakeProvider{output: "should not be used"}
-			generator := newTitleGenerator(titleGeneratorOptions{
+			generator := sessiontitles.New(sessiontitles.Options{
 				Store:  store,
 				Target: &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model"},
 			})
@@ -289,7 +290,7 @@ func TestTitleGeneratorSingleFlight(t *testing.T) {
 		release: make(chan struct{}),
 		started: make(chan struct{}),
 	}
-	generator := newTitleGenerator(titleGeneratorOptions{
+	generator := sessiontitles.New(sessiontitles.Options{
 		Store:  store,
 		Target: &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model"},
 	})
@@ -318,7 +319,7 @@ func TestTitleGeneratorScheduleAfterCloseIsNoop(t *testing.T) {
 	seedTitleSession(t, store, "conv-closed", "sess-closed", model.SourceCLI,
 		"late conversation", "late answer")
 	fake := &titleFakeProvider{output: "Late title"}
-	generator := newTitleGenerator(titleGeneratorOptions{
+	generator := sessiontitles.New(sessiontitles.Options{
 		Store:  store,
 		Target: &provider.Target{Provider: fake, ProviderName: "fake", Model: "title-model"},
 	})
@@ -339,7 +340,7 @@ func TestTitleGeneratorCostUnknownEvent(t *testing.T) {
 	fake := &titleFakeProvider{output: "Unpriced title", usage: model.Usage{InputTokens: 10, OutputTokens: 2}}
 	budgets := &agent.BudgetCounters{}
 	events := make(chan model.Event, 4)
-	generator := newTitleGenerator(titleGeneratorOptions{
+	generator := sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     &provider.Target{Provider: fake, ProviderName: "fake", Model: "unpriced"},
 		Budgets:    budgets,
@@ -381,8 +382,8 @@ func TestCleanConversationTitle(t *testing.T) {
 		"":                          "",
 	}
 	for input, want := range cases {
-		if got := cleanConversationTitle(input); got != want {
-			t.Errorf("cleanConversationTitle(%q) = %q, want %q", input, got, want)
+		if got := sessiontitles.CleanConversationTitle(input); got != want {
+			t.Errorf("sessiontitles.CleanConversationTitle(%q) = %q, want %q", input, got, want)
 		}
 	}
 }
@@ -396,8 +397,8 @@ func TestDeterministicConversationTitle(t *testing.T) {
 		strings.Repeat("ab", 100): strings.Repeat("ab", 20),
 	}
 	for input, want := range cases {
-		if got := deterministicConversationTitle(input); got != want {
-			t.Errorf("deterministicConversationTitle(%q) = %q, want %q", input, got, want)
+		if got := sessiontitles.DeterministicConversationTitle(input); got != want {
+			t.Errorf("sessiontitles.DeterministicConversationTitle(%q) = %q, want %q", input, got, want)
 		}
 	}
 }
