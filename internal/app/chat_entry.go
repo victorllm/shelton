@@ -295,41 +295,25 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
+	stackFactory := &agentops.ExecutionStackFactory{
+		Cfg: cfg, Paths: res.Paths, Router: router, Store: store,
+		ConversationUsage: store, Memories: memories, SkillsManager: skills,
+		Approvals: approvals, ProfileEnv: res.Env, Version: opts.Version,
+		Searcher: store, Logger: logger, Audit: audit,
+		BudgetCounters: budgetCounters,
+	}
 	buildRunner := func(modelSpec string) (*agent.Runner, error) {
-		target, err := router.Resolve(modelSpec)
-		if err != nil {
-			return nil, err
-		}
-		summaryTarget, err := factory.AuxiliaryTarget(router, cfg.Auxiliary["compression"])
-		if err != nil {
-			return nil, model.WrapError(model.CodeInvalidInput, "app.chat.auxiliary", err)
-		}
-		temperature := cfg.Model.Temperature
-		return agent.NewRunner(store, target, agent.Options{
-			MaxIterations: cfg.Agent.MaxIterations,
-			MaxTokens:     cfg.Model.MaxOutputTokens,
-			Temperature:   &temperature,
-			Logger:        logger,
-			EventSink:     &agentops.AuditEventSink{Next: &turnStateSink{next: events, store: store, logger: logger}, Audit: audit},
-			Workspace:     cfg.Agent.Workspace,
-			Home:          res.Paths.Home(),
-			Memory:        memories,
-			Skills:        skills,
-			Notices:       subagents,
-			Attachments:   attachmentResolver{store: attachmentStore},
-
-			ProtectLastN:           cfg.Context.ProtectLastN,
-			PreflightThreshold:     cfg.Context.PreflightThreshold,
-			MicroCompactChars:      cfg.Context.MicroCompactChars,
-			ArtifactsDir:           res.Paths.ArtifactsDir(),
-			Tools:                  availableTools,
-			ToolAudit:              audit,
-			SummaryTarget:          summaryTarget,
-			MaxTokensPerTurn:       cfg.Agent.MaxTokensPerTurn,
-			MaxConversationCostUSD: cfg.Agent.MaxCostPerSessionUSD,
-			ConversationUsage:      store,
-			BudgetCounters:         budgetCounters,
-		})
+		profile := agentops.DefaultProfile("chat", cfg.Agent.Workspace, res.Paths.Home())
+		profile.Memory = memories
+		profile.Skills = skills
+		profile.Notices = subagents
+		profile.Attachments = attachmentResolver{store: attachmentStore}
+		profile.EventSink = &agentops.AuditEventSink{Next: &turnStateSink{next: events, store: store, logger: logger}, Audit: audit}
+		profile.ToolAudit = audit
+		profile.Tools = availableTools
+		profile.MaxIterations = cfg.Agent.MaxIterations
+		runner, _, err := stackFactory.BuildRunner(parent, modelSpec, profile)
+		return runner, err
 	}
 	runner, err := buildRunner(cfg.Model.Default)
 	if err != nil {

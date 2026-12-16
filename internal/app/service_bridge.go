@@ -83,6 +83,7 @@ func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) 
 		Skills: runtime.skills, Approvals: runtime.cronApprovals, MCP: runtime.mcp,
 		Logger: runtime.Logger(), Audit: runtime.audit,
 		BudgetCounters: runtime.budgetCounters, Metrics: runtime.metrics,
+		ProfileEnv: runtime.settings().Env,
 	}
 	engine, err := cron.NewEngine(cron.EngineOptions{
 		Store: runtime.store, Executor: executor, Deliverer: deliverer,

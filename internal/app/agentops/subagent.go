@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"shelton/internal/agent"
@@ -17,19 +16,12 @@ import (
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/policy"
 	"shelton/internal/provider"
-	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/subagent"
 	"shelton/internal/tool"
 	delegatetools "shelton/internal/tool/builtin/delegate"
-	filetools "shelton/internal/tool/builtin/file"
-	processtools "shelton/internal/tool/builtin/process"
-	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
-	skilltools "shelton/internal/tool/builtin/skills"
-	terminaltools "shelton/internal/tool/builtin/terminal"
 )
 
 const subagentToolCleanupTimeout = 5 * time.Second
@@ -134,11 +126,28 @@ func (e *SubagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	if err != nil {
 		return subagent.Execution{}, err
 	}
-	tools, cleanup, err := e.buildTools(ctx, request.InheritedTools)
+	allowed := InheritedSubagentTools(request.InheritedTools)
+	workspace := strings.TrimSpace(e.Cfg.Agent.Workspace)
+	if workspace == "" {
+		workspace = "."
+	}
+	var conversationUsage agent.ConversationUsageReader = e.Store
+	if rootID := strings.TrimSpace(request.ParentConversationID); rootID != "" {
+		conversationUsage = rootConversationUsageReader{store: e.Store, conversationID: rootID}
+	}
+	profile := StackProfile{
+		Name: "subagent", Workspace: workspace, Home: "", Memory: e.Memories, Skills: e.Skills,
+		EventSink: &AuditEventSink{Next: &TurnStateSink{Store: e.Store, Logger: e.Logger}, Audit: e.Audit},
+		ToolAudit: e.Audit, BuildTools: true, AllowedToolNames: allowed,
+		RegisterSkills: e.Skills != nil, SharedMCP: true, MCP: e.MCP,
+		MaxIterations:     e.Cfg.Delegation.MaxIterations,
+		ConversationUsage: conversationUsage, BudgetTree: request.TreeBudget,
+	}
+	runner, tools, err := e.stackFactory().BuildRunner(ctx, modelSpec, profile)
 	if err != nil {
 		return subagent.Execution{}, err
 	}
-	defer cleanup()
+	defer tools.Close()
 
 	conversationID, sessionID, err := e.createSession(ctx, request, modelSpec)
 	if err != nil {
@@ -158,49 +167,6 @@ func (e *SubagentExecutor) Execute(ctx context.Context, request subagent.Executo
 			"task_index="+strconv.Itoa(request.TaskIndex))
 	}()
 
-	target, err := e.Router.Resolve(modelSpec)
-	if err != nil {
-		return execution, err
-	}
-	summaryTarget, err := factory.AuxiliaryTarget(e.Router, e.Cfg.Auxiliary["compression"])
-	if err != nil {
-		return execution, model.WrapError(model.CodeInvalidInput, "app.subagent.auxiliary", err)
-	}
-	temperature := e.Cfg.Model.Temperature
-	var conversationUsage agent.ConversationUsageReader = e.Store
-	if rootID := strings.TrimSpace(request.ParentConversationID); rootID != "" {
-		conversationUsage = rootConversationUsageReader{store: e.Store, conversationID: rootID}
-	}
-	runner, err := agent.NewRunner(e.Store, target, agent.Options{
-		MaxIterations: e.Cfg.Delegation.MaxIterations,
-		MaxTokens:     e.Cfg.Model.MaxOutputTokens,
-		Temperature:   &temperature,
-		Logger:        e.Logger,
-		// Child turns are headless: no parent event stream. The turn marker is
-		// still written so an unclean shutdown marks the child session.
-		EventSink:              &AuditEventSink{Next: &TurnStateSink{Store: e.Store, Logger: e.Logger}, Audit: e.Audit},
-		Workspace:              e.Cfg.Agent.Workspace,
-		Home:                   "", // children never load SOUL.md
-		Memory:                 e.Memories,
-		Skills:                 e.Skills,
-		ProtectLastN:           e.Cfg.Context.ProtectLastN,
-		PreflightThreshold:     e.Cfg.Context.PreflightThreshold,
-		MicroCompactChars:      e.Cfg.Context.MicroCompactChars,
-		ArtifactsDir:           e.Paths.ArtifactsDir(),
-		Tools:                  tools,
-		ToolAudit:              e.Audit,
-		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       e.Cfg.Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: e.Cfg.Agent.MaxCostPerSessionUSD,
-		ConversationUsage:      conversationUsage,
-		BudgetCounters:         e.BudgetCounters,
-		BudgetTree:             request.TreeBudget,
-		Metrics:                e.Metrics,
-		MetricsSource:          "subagent",
-	})
-	if err != nil {
-		return execution, model.WrapError(model.CodeInternal, "app.subagent", err)
-	}
 	result, runErr := runner.RunTurn(ctx, agent.TurnInput{
 		SessionID: sessionID,
 		Text:      ChildPrompt(request),
@@ -284,92 +250,29 @@ func (e *SubagentExecutor) createSession(ctx context.Context, request subagent.E
 	return conversationID, sessionID, nil
 }
 
-// buildTools creates the child's isolated execution environment and resolves
-// the intersection of the parent's frozen tools and the subagent exclusion
-// list. Unknown names are skipped.
-func (e *SubagentExecutor) buildTools(ctx context.Context, inherited []string) (*tool.Set, func(), error) {
-	allowed := InheritedSubagentTools(inherited)
-	if len(allowed) == 0 {
-		return nil, nil, model.NewError(model.CodeInvalidInput, "app.subagent.tools",
-			"no inheritable tools remain for the child agent")
+func (e *SubagentExecutor) stackFactory() *ExecutionStackFactory {
+	return &ExecutionStackFactory{
+		Cfg: e.Cfg, Paths: e.Paths, Router: e.Router, Store: e.Store,
+		ConversationUsage: e.Store, Memories: e.Memories, SkillsManager: e.Skills,
+		Approvals: e.Approvals, Searcher: e.Store, Logger: e.Logger, Audit: e.Audit,
+		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics,
 	}
+}
+
+func (e *SubagentExecutor) buildTools(ctx context.Context, inherited []string) (*tool.Set, func(), error) {
 	workspace := strings.TrimSpace(e.Cfg.Agent.Workspace)
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, containerBackend, err := NewExecutionEnvironment(ctx, e.Cfg, e.Paths, workspace)
-	if err != nil {
-		return nil, nil, err
-	}
-	checkpoints, err := NewCheckpointManager(e.Cfg, e.Paths, workspace, e.Logger)
-	if err != nil {
-		_ = environment.Close()
-		return nil, nil, err
-	}
-	processes := processtools.NewManager(processtools.ManagerOptions{})
-	var cleanupOnce sync.Once
-	cleanup := func() {
-		cleanupOnce.Do(func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), subagentToolCleanupTimeout)
-			defer cancel()
-			_ = processes.Close(closeCtx)
-			_ = environment.Close()
-		})
-	}
-
-	registry := tool.NewRegistry(tool.Options{
-		ArtifactsDir: e.Paths.ArtifactsDir(),
-		Logger:       e.Logger,
-		Policy:       policy.NewAuthorizer(e.Approvals),
-		Backend:      PolicyBackend(e.Cfg, containerBackend),
+	tools, set, err := e.stackFactory().BuildTools(ctx, StackProfile{
+		Name: "subagent", Workspace: workspace, Memory: e.Memories, Skills: e.Skills,
+		BuildTools: true, AllowedToolNames: InheritedSubagentTools(inherited),
+		RegisterSkills: e.Skills != nil, SharedMCP: true, MCP: e.MCP,
 	})
-	fail := func(err error) (*tool.Set, func(), error) {
-		cleanup()
-		return nil, nil, model.WrapError(model.CodeInternal, "app.subagent.tools", err)
-	}
-	if err := terminaltools.Register(registry, terminaltools.Options{
-		Environment:    environment,
-		Processes:      processes,
-		DefaultTimeout: time.Duration(e.Cfg.Terminal.TimeoutSeconds) * time.Second,
-		// Children are headless; the broker denies anything the allowlist does
-		// not cover and can never bypass the hard blacklist. Container children
-		// skip host prompts because the container is the boundary.
-		Approvals:        e.Approvals,
-		ContainerBackend: containerBackend,
-		Checkpoints:      checkpoints,
-	}); err != nil {
-		return fail(err)
-	}
-	if err := processtools.Register(registry, processtools.Options{Processes: processes}); err != nil {
-		return fail(err)
-	}
-	if err := filetools.Register(registry, filetools.Options{
-		Environment:    environment,
-		MaxOutputChars: e.Cfg.Terminal.MaxOutputChars,
-		Checkpoints:    checkpoints,
-	}); err != nil {
-		return fail(err)
-	}
-	// session_search is read-only and remains available to children; the
-	// parent's frozen tool list decides whether it is inherited.
-	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.Store}); err != nil {
-		return fail(err)
-	}
-	if e.MCP != nil {
-		if _, err := e.MCP.RegisterTools(registry, e.Approvals); err != nil {
-			return fail(err)
-		}
-	}
-	if e.Skills != nil {
-		if err := skilltools.Register(registry, skilltools.Options{Manager: e.Skills}); err != nil {
-			return fail(err)
-		}
-	}
-	set, err := registry.FreezeNames(ctx, allowed)
 	if err != nil {
-		return fail(err)
+		return nil, nil, err
 	}
-	return set, cleanup, nil
+	return set, func() { tools.Close() }, nil
 }
 
 func InheritedSubagentTools(inherited []string) []string {

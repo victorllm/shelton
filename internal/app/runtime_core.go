@@ -1747,43 +1747,28 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	return managed, nil
 }
 
-func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace string, tools *tool.Set) (*agent.Runner, error) {
-	target, err := r.router.Resolve(modelSpec)
-	if err != nil {
-		return nil, err
+func (r *Runtime) stackFactory() *agentops.ExecutionStackFactory {
+	return &agentops.ExecutionStackFactory{
+		Cfg: r.config(), Paths: r.paths, Router: r.router, Store: r.store,
+		ConversationUsage: r.store, Memories: r.memories, SkillsManager: r.skills,
+		Approvals: r.approvals, ProfileEnv: r.settings().Env, Version: r.version,
+		Searcher: r.store, Logger: r.logger, Audit: r.audit,
+		BudgetCounters: r.budgetCounters, Metrics: r.metrics,
 	}
-	summaryTarget, err := factory.AuxiliaryTarget(r.router, r.config().Auxiliary["compression"])
-	if err != nil {
-		return nil, model.WrapError(model.CodeInvalidInput, "app.runtime.auxiliary", err)
-	}
-	temperature := r.config().Model.Temperature
-	return agent.NewRunner(r.store, target, agent.Options{
-		MaxIterations: r.config().Agent.MaxIterations,
-		MaxTokens:     r.config().Model.MaxOutputTokens,
-		Temperature:   &temperature,
-		Logger:        r.logger,
-		EventSink:     &agentops.AuditEventSink{Next: sink, Audit: r.audit},
-		Workspace:     workspace,
-		Home:          r.paths.Home(),
-		Memory:        r.memories,
-		Skills:        r.skills,
-		Notices:       r.subagents,
-		Attachments:   attachmentResolver{store: r.attachments},
+}
 
-		ProtectLastN:           r.config().Context.ProtectLastN,
-		PreflightThreshold:     r.config().Context.PreflightThreshold,
-		MicroCompactChars:      r.config().Context.MicroCompactChars,
-		ArtifactsDir:           r.paths.ArtifactsDir(),
-		Tools:                  tools,
-		ToolAudit:              r.audit,
-		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       r.config().Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: r.config().Agent.MaxCostPerSessionUSD,
-		ConversationUsage:      r.store,
-		BudgetCounters:         r.budgetCounters,
-		Metrics:                r.metrics,
-		MetricsSource:          "runtime",
-	})
+func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace string, tools *tool.Set) (*agent.Runner, error) {
+	profile := agentops.DefaultProfile("runtime", workspace, r.paths.Home())
+	profile.Memory = r.memories
+	profile.Skills = r.skills
+	profile.Notices = r.subagents
+	profile.Attachments = attachmentResolver{store: r.attachments}
+	profile.EventSink = &agentops.AuditEventSink{Next: sink, Audit: r.audit}
+	profile.ToolAudit = r.audit
+	profile.Tools = tools
+	profile.MaxIterations = r.config().Agent.MaxIterations
+	runner, _, err := r.stackFactory().BuildRunner(context.Background(), modelSpec, profile)
+	return runner, err
 }
 
 // currentModel returns the model the session's runner is configured with.

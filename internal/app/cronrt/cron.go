@@ -10,7 +10,6 @@ import (
 	"shelton/internal/app/ops/backup"
 	"shelton/internal/app/ops/telemetry"
 	"strings"
-	"sync"
 	"time"
 
 	"shelton/internal/agent"
@@ -21,17 +20,10 @@ import (
 	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/policy"
 	"shelton/internal/provider"
-	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/tool"
-	filetools "shelton/internal/tool/builtin/file"
-	processtools "shelton/internal/tool/builtin/process"
-	sessionsearch "shelton/internal/tool/builtin/sessionsearch"
-	skilltools "shelton/internal/tool/builtin/skills"
-	terminaltools "shelton/internal/tool/builtin/terminal"
 )
 
 const (
@@ -65,6 +57,7 @@ type Executor struct {
 	Audit          *telemetry.AuditSink
 	BudgetCounters *agent.BudgetCounters
 	Metrics        agentops.RuntimeMetrics
+	ProfileEnv     map[string]string
 }
 
 // Execute implements cron.Executor.
@@ -160,21 +153,29 @@ func (e *Executor) runScript(ctx context.Context, job model.CronJob, workdir str
 	return execution, nil
 }
 
+func (e *Executor) stackFactory() *agentops.ExecutionStackFactory {
+	return &agentops.ExecutionStackFactory{
+		Cfg: e.Cfg, Paths: e.Paths, Router: e.Router, Store: e.Store,
+		ConversationUsage: e.Store, SkillsManager: e.Skills, Approvals: e.Approvals,
+		ProfileEnv: e.ProfileEnv, Searcher: e.Store, Logger: e.Logger, Audit: e.Audit,
+		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics,
+	}
+}
+
 func (e *Executor) runAgent(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
 	execution := cron.Execution{}
-	target, err := e.Router.Resolve(e.Cfg.Model.Default)
+	profile := agentops.StackProfile{
+		Name: "cron", Workspace: workdir, Home: e.Paths.Home(), Memory: nil, Skills: e.Skills,
+		EventSink: &agentops.AuditEventSink{Audit: e.Audit}, ToolAudit: e.Audit,
+		BuildTools: true, ToolPreset: "cron", RegisterSkills: e.Skills != nil,
+		SharedMCP: true, MCP: e.MCP, MaxIterations: e.Cfg.Agent.MaxIterations,
+		ConversationUsage: e.Store,
+	}
+	runner, tools, err := e.stackFactory().BuildRunner(ctx, e.Cfg.Model.Default, profile)
 	if err != nil {
 		return execution, err
 	}
-	summaryTarget, err := factory.AuxiliaryTarget(e.Router, e.Cfg.Auxiliary["compression"])
-	if err != nil {
-		return execution, model.WrapError(model.CodeInvalidInput, "app.cron.auxiliary", err)
-	}
-	tools, cleanup, err := e.BuildTools(ctx, workdir)
-	if err != nil {
-		return execution, err
-	}
-	defer cleanup()
+	defer tools.Close()
 
 	// Compose before creating the conversation so a missing skill does not leave
 	// an empty cron session behind.
@@ -189,37 +190,6 @@ func (e *Executor) runAgent(ctx context.Context, job model.CronJob, workdir stri
 	}
 	execution.SessionID = sessionID
 
-	temperature := e.Cfg.Model.Temperature
-	runner, err := agent.NewRunner(e.Store, target, agent.Options{
-		MaxIterations: e.Cfg.Agent.MaxIterations,
-		MaxTokens:     e.Cfg.Model.MaxOutputTokens,
-		Temperature:   &temperature,
-		Logger:        e.Logger,
-		// Cron turns are headless: no frontend event sink, no shared memory
-		// writes, and no parent history. Turn events still go to the audit log.
-		EventSink: &agentops.AuditEventSink{Audit: e.Audit},
-		Workspace: workdir,
-		Home:      e.Paths.Home(),
-		Memory:    nil,
-		Skills:    e.Skills,
-
-		ProtectLastN:           e.Cfg.Context.ProtectLastN,
-		PreflightThreshold:     e.Cfg.Context.PreflightThreshold,
-		MicroCompactChars:      e.Cfg.Context.MicroCompactChars,
-		ArtifactsDir:           e.Paths.ArtifactsDir(),
-		Tools:                  tools,
-		ToolAudit:              e.Audit,
-		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       e.Cfg.Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: e.Cfg.Agent.MaxCostPerSessionUSD,
-		ConversationUsage:      e.Store,
-		BudgetCounters:         e.BudgetCounters,
-		Metrics:                e.Metrics,
-		MetricsSource:          "cron",
-	})
-	if err != nil {
-		return execution, err
-	}
 	result, runErr := runner.RunTurn(ctx, agent.TurnInput{SessionID: sessionID, Text: text})
 	execution.SessionID = result.SessionID
 	execution.Output = result.Message.Text()
@@ -247,82 +217,19 @@ func (e *Executor) runAgent(ctx context.Context, job model.CronJob, workdir stri
 	return execution, nil
 }
 
-// buildTools creates a per-run registry rooted at workdir so file and terminal
-// tools cannot escape the job's configured directory. The cronjob and memory
-// tools are excluded by the "cron" preset.
+// BuildTools creates a per-run registry rooted at workdir through the shared
+// execution stack factory. The cronjob and memory tools are excluded by the
+// "cron" preset.
 func (e *Executor) BuildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
-	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.Cfg, e.Paths, workdir)
-	if err != nil {
-		return nil, nil, err
-	}
-	checkpoints, err := agentops.NewCheckpointManager(e.Cfg, e.Paths, workdir, e.Logger)
-	if err != nil {
-		_ = environment.Close()
-		return nil, nil, err
-	}
-	processes := processtools.NewManager(processtools.ManagerOptions{})
-	var cleanupOnce sync.Once
-	cleanup := func() {
-		cleanupOnce.Do(func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), cronToolCleanupTimeout)
-			defer cancel()
-			_ = processes.Close(closeCtx)
-			_ = environment.Close()
-		})
-	}
-
-	registry := tool.NewRegistry(tool.Options{
-		ArtifactsDir: e.Paths.ArtifactsDir(),
-		Logger:       e.Logger,
-		Policy:       policy.NewAuthorizer(e.Approvals),
-		Backend:      agentops.PolicyBackend(e.Cfg, containerBackend),
+	tools, set, err := e.stackFactory().BuildTools(ctx, agentops.StackProfile{
+		Name: "cron", Workspace: workdir, Home: e.Paths.Home(), Skills: e.Skills,
+		BuildTools: true, ToolPreset: "cron", RegisterSkills: e.Skills != nil,
+		SharedMCP: true, MCP: e.MCP,
 	})
-	fail := func(err error) (*tool.Set, func(), error) {
-		cleanup()
-		return nil, nil, model.WrapError(model.CodeInternal, "app.cron.tools", err)
-	}
-	if err := terminaltools.Register(registry, terminaltools.Options{
-		Environment:      environment,
-		Processes:        processes,
-		DefaultTimeout:   time.Duration(e.Cfg.Terminal.TimeoutSeconds) * time.Second,
-		Approvals:        e.Approvals,
-		ContainerBackend: containerBackend,
-		Checkpoints:      checkpoints,
-	}); err != nil {
-		return fail(err)
-	}
-	if err := processtools.Register(registry, processtools.Options{Processes: processes}); err != nil {
-		return fail(err)
-	}
-	if err := filetools.Register(registry, filetools.Options{
-		Environment:    environment,
-		MaxOutputChars: e.Cfg.Terminal.MaxOutputChars,
-		Checkpoints:    checkpoints,
-	}); err != nil {
-		return fail(err)
-	}
-	// Cron jobs may search past conversations; the "memory" tool itself stays
-	// excluded by the cron preset.
-	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.Store}); err != nil {
-		return fail(err)
-	}
-	if e.MCP != nil {
-		// Cron has no frontend: headless deny rejects every MCP call, while
-		// allow_safe permits only tools the server marks read-only.
-		if _, err := e.MCP.RegisterTools(registry, e.Approvals); err != nil {
-			return fail(err)
-		}
-	}
-	if e.Skills != nil {
-		if err := skilltools.Register(registry, skilltools.Options{Manager: e.Skills}); err != nil {
-			return fail(err)
-		}
-	}
-	set, err := registry.Freeze(ctx, "cron")
 	if err != nil {
-		return fail(err)
+		return nil, nil, err
 	}
-	return set, cleanup, nil
+	return set, func() { tools.Close() }, nil
 }
 
 func (e *Executor) createSession(ctx context.Context) (string, string, error) {

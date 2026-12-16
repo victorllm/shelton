@@ -146,8 +146,10 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	}); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
-	if err := memorytools.Register(registry, memorytools.Options{Manager: memories}); err != nil {
-		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+	if memories != nil {
+		if err := memorytools.Register(registry, memorytools.Options{Manager: memories}); err != nil {
+			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
+		}
 	}
 	if searcher != nil {
 		if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: searcher}); err != nil {
