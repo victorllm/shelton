@@ -14,23 +14,8 @@
     "service_bridge.go"
   ],
   "pending_removal": [
-    "config_reload.go",
     "contract_services.go",
-    "runtime.go",
-    "runtime_cache.go",
-    "runtime_curator.go",
-    "runtime_events.go",
-    "runtime_lifecycle.go",
-    "runtime_session.go",
-    "runtime_submit.go",
-    "session_delete.go",
-    "session_delete_online.go",
-    "session_lifecycle.go",
-    "session_queue.go",
-    "session_state.go",
-    "turnstate.go",
-    "runtime_tools.go",
-    "runtime_ops.go"
+    "runtime_core.go"
   ],
   "compat": [
     "sessionadmin_compat.go"
@@ -70,7 +55,23 @@
     "approval_policy.go",
     "attachments.go",
     "dashboard.go",
-    "model_state.go"
+    "model_state.go",
+    "runtime.go",
+    "runtime_cache.go",
+    "runtime_curator.go",
+    "runtime_events.go",
+    "runtime_lifecycle.go",
+    "runtime_session.go",
+    "runtime_submit.go",
+    "runtime_tools.go",
+    "runtime_ops.go",
+    "session_delete.go",
+    "session_delete_online.go",
+    "session_lifecycle.go",
+    "session_queue.go",
+    "session_state.go",
+    "config_reload.go",
+    "turnstate.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
@@ -134,6 +135,7 @@
     "turnstate.go",
     "workspace_stack.go",
     "runtime_tools.go",
-    "runtime_ops.go"
+    "runtime_ops.go",
+    "runtime_core.go"
   ]
 }
