@@ -313,12 +313,12 @@ func TestStartCronDisabledAndScriptDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	runtime.Config().Cron.Enabled = false
+	runtime.settings().Config.Cron.Enabled = false
 	engine, err := startCron(ctx, runtime, nil)
 	if err != nil || engine != nil {
 		t.Fatalf("disabled startCron() = %v, %v", engine, err)
 	}
-	runtime.Config().Cron.Enabled = true
+	runtime.settings().Config.Cron.Enabled = true
 
 	job, err := runtime.cronService.Create(ctx, cron.CreateRequest{
 		Name:         "delivery script",

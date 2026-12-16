@@ -51,7 +51,7 @@ const (
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
-	settingsPtr     atomic.Pointer[RuntimeSettings]
+	settingsStore   *kernel.SettingsStore
 	paths           config.Paths
 	logger          *slog.Logger
 	store           *sqlite.Store
@@ -442,7 +442,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		sessionIdleTimeout: effectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds),
 	}
 	now := time.Now().UTC()
-	runtime.settingsPtr.Store(&RuntimeSettings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
+	runtime.settingsStore = kernel.NewSettingsStore(&RuntimeSettings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
 	runtime.titles = newTitleGenerator(titleGeneratorOptions{
 		Store:      store,
 		Target:     titleTarget,
@@ -463,7 +463,13 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 }
 
 // Config returns the effective configuration. Callers must not mutate it.
-func (r *Runtime) Config() *config.Config { return r.config() }
+func (r *Runtime) Config() *config.Config {
+	cfg := r.config()
+	if cfg == nil {
+		return nil
+	}
+	return cloneConfig(cfg)
+}
 
 func (r *Runtime) config() *config.Config {
 	if settings := r.settings(); settings != nil {
