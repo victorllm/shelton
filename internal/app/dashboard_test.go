@@ -17,6 +17,7 @@ import (
 	"shelton/internal/cron"
 	"shelton/internal/dashboard"
 	"shelton/internal/localapi"
+	"shelton/internal/localapi/localapitest"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/testutil"
@@ -30,7 +31,7 @@ func startDashboardAPI(t *testing.T, runtime *Runtime) *httptest.Server {
 	if err != nil {
 		t.Fatalf("dashboard.New() error = %v", err)
 	}
-	api, err := localapi.NewLegacyServer(localapi.Options{
+	api, err := localapitest.NewLegacyServer(localapi.Options{
 		Runtime:   runtime,
 		Token:     dashboardTestToken,
 		Version:   "test",
@@ -39,7 +40,7 @@ func startDashboardAPI(t *testing.T, runtime *Runtime) *httptest.Server {
 		Dashboard: dash,
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
+		t.Fatalf("localapitest.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)

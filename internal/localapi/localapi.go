@@ -570,25 +570,6 @@ type Server struct {
 }
 
 // NewServer validates options and builds the HTTP handler.
-// NewLegacyServer is the explicit compatibility constructor for Runtime-only
-// callers and tests. Production composition should pass contract services to
-// NewServer directly.
-func NewLegacyServer(options Options) (*Server, error) {
-	if options.Runtime == nil {
-		return nil, errors.New("localapi: runtime is nil")
-	}
-	if options.ContractSession == nil {
-		options.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
-	}
-	if options.ContractModel == nil {
-		options.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
-	}
-	if options.ContractCommand == nil && options.Commands != nil {
-		options.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
-	}
-	return NewServer(options)
-}
-
 func NewServer(options Options) (*Server, error) {
 	if options.Runtime == nil {
 		return nil, errors.New("localapi: runtime is nil")

@@ -7,13 +7,15 @@ import (
 	"time"
 
 	"shelton/internal/localapi"
+
+	"shelton/internal/localapi/localapitest"
 )
 
 func TestLocalAPIContractMatchesRuntime(t *testing.T) {
 	home := t.TempDir()
 	writeChatConfig(t, home, newFakeChatServer(t).URL)
 	runtime := openTestRuntime(t, home)
-	server, err := localapi.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapi.Options{
 		Runtime:         runtime,
 		ContractSession: runtime.ContractSessionService(),
 		ContractModel:   runtime.ContractModelService(),

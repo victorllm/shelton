@@ -1,4 +1,4 @@
-package localapi
+package localapitest
 
 import (
 	"context"
@@ -9,14 +9,33 @@ import (
 	"time"
 
 	"shelton/internal/contract"
+	"shelton/internal/localapi"
 	"shelton/internal/model"
 )
 
-// runtimeSessionAdapter keeps Runtime-only callers (old tests and embedded
-// clients) on the single contract path during the v1.24 transition.
-type runtimeSessionAdapter struct{ runtime Runtime }
+// NewLegacyServer is the explicit test/embedding compatibility constructor.
+// Production code must use localapi.NewServer with explicit contract services.
+func NewLegacyServer(options localapi.Options) (*localapi.Server, error) {
+	if options.Runtime == nil {
+		return nil, errors.New("localapi: runtime is nil")
+	}
+	if options.ContractSession == nil {
+		options.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
+	}
+	if options.ContractModel == nil {
+		options.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
+	}
+	if options.ContractCommand == nil && options.Commands != nil {
+		options.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
+	}
+	return localapi.NewServer(options)
+}
 
-func pendingFromLocal(items []PendingApproval) []contract.PendingApproval {
+// runtimeSessionAdapter keeps localapi.Runtime-only callers (old tests and embedded
+// clients) on the single contract path during the v1.24 transition.
+type runtimeSessionAdapter struct{ runtime localapi.Runtime }
+
+func pendingFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {
 	out := make([]contract.PendingApproval, 0, len(items))
 	for _, item := range items {
 		out = append(out, contract.PendingApproval{ID: item.ID, ToolName: item.ToolName, Command: item.Command})
@@ -24,18 +43,18 @@ func pendingFromLocal(items []PendingApproval) []contract.PendingApproval {
 	return out
 }
 
-func refFromStatus(status SessionStatus) contract.SessionRef {
+func refFromStatus(status localapi.SessionStatus) contract.SessionRef {
 	return contract.SessionRef{PendingApprovals: pendingFromLocal(status.PendingApprovals),
 		ID: status.SessionID, Key: status.Key,
 		Workspace: status.Workspace, Model: status.Model, Status: status.Status,
 		State: status.State, QueueMode: status.QueueMode, Queued: status.Queued,
 		MessageCount: status.Messages, Active: true}
 }
-func refFromResolve(r SessionResolve) contract.SessionRef {
+func refFromResolve(r localapi.SessionResolve) contract.SessionRef {
 	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey,
 		Source: r.Source, Status: r.Status, Active: r.Active}
 }
-func refFromLifecycle(r SessionLifecycleResult) contract.SessionRef {
+func refFromLifecycle(r localapi.SessionLifecycleResult) contract.SessionRef {
 	return contract.SessionRef{ID: r.SessionID, Key: r.SessionKey,
 		Archived: r.Archived, Created: r.Created, FollowedCompression: r.FollowedCompression,
 		MessageCount: r.MessageCount, Active: true}
@@ -57,7 +76,7 @@ func (a runtimeSessionAdapter) Open(ctx context.Context, key, ws string) (contra
 }
 func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input contract.SessionInput) (contract.Submission, error) {
 	if len(input.Attachments) > 0 {
-		if cr, ok := a.runtime.(ContentRuntime); ok {
+		if cr, ok := a.runtime.(localapi.ContentRuntime); ok {
 			parts := make([]model.ContentPart, 0, len(input.Attachments))
 			for _, ref := range input.Attachments {
 				parts = append(parts, model.ContentPart{Type: model.ContentFile, Ref: ref})
@@ -112,21 +131,21 @@ func (a runtimeSessionAdapter) Compact(context.Context, string) (string, error) 
 	return "", errors.New("localapi.contract: compact is not available on legacy runtime adapter")
 }
 func (a runtimeSessionAdapter) Resume(ctx context.Context, id string, req contract.ResumeRequest) (contract.SessionRef, error) {
-	r, err := a.runtime.ResumeSession(ctx, id, SessionResumeRequest{Key: req.Key, Switch: req.Switch})
+	r, err := a.runtime.ResumeSession(ctx, id, localapi.SessionResumeRequest{Key: req.Key, Switch: req.Switch})
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
 	return refFromLifecycle(r), nil
 }
 func (a runtimeSessionAdapter) Fork(ctx context.Context, id string, req contract.ForkRequest) (contract.SessionRef, error) {
-	r, err := a.runtime.ForkSession(ctx, id, SessionForkRequest{Key: req.Key, Title: req.Title, BeforeMessageID: req.BeforeMessageID})
+	r, err := a.runtime.ForkSession(ctx, id, localapi.SessionForkRequest{Key: req.Key, Title: req.Title, BeforeMessageID: req.BeforeMessageID})
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
 	return refFromLifecycle(r), nil
 }
 func (a runtimeSessionAdapter) Archive(ctx context.Context, id string, req contract.ArchiveRequest) (contract.SessionRef, error) {
-	r, err := a.runtime.ArchiveSession(ctx, id, SessionArchiveRequest{Reason: req.Reason})
+	r, err := a.runtime.ArchiveSession(ctx, id, localapi.SessionArchiveRequest{Reason: req.Reason})
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
@@ -141,13 +160,13 @@ func (a runtimeSessionAdapter) Unarchive(ctx context.Context, id string) (contra
 }
 
 type contractStreamAdapter struct {
-	inner EventStream
+	inner localapi.EventStream
 	out   chan contract.Event
 	done  chan struct{}
 	once  sync.Once
 }
 
-func newContractStreamAdapter(inner EventStream) *contractStreamAdapter {
+func newContractStreamAdapter(inner localapi.EventStream) *contractStreamAdapter {
 	s := &contractStreamAdapter{inner: inner, out: make(chan contract.Event, 64), done: make(chan struct{})}
 	go func() {
 		defer close(s.out)
@@ -173,10 +192,10 @@ func (s *contractStreamAdapter) Events() <-chan contract.Event { return s.out }
 func (s *contractStreamAdapter) Close()                        { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 func (s *contractStreamAdapter) Err() error                    { return nil }
 
-type runtimeModelAdapter struct{ runtime Runtime }
+type runtimeModelAdapter struct{ runtime localapi.Runtime }
 
 func (a runtimeModelAdapter) Catalog(ctx context.Context) (contract.ModelCatalog, error) {
-	r, ok := a.runtime.(ModelCatalogRuntime)
+	r, ok := a.runtime.(localapi.ModelCatalogRuntime)
 	if !ok {
 		return contract.ModelCatalog{}, model.NewError(model.CodeNotFound, "localapi.contract", "model catalog unavailable")
 	}
@@ -191,7 +210,7 @@ func (a runtimeModelAdapter) Catalog(ctx context.Context) (contract.ModelCatalog
 	return out, nil
 }
 func (a runtimeModelAdapter) State(ctx context.Context, key string) (contract.ModelState, error) {
-	if sr, ok := a.runtime.(SessionModelStateRuntime); ok {
+	if sr, ok := a.runtime.(localapi.SessionModelStateRuntime); ok {
 		st, err := sr.SessionModelState(ctx, key)
 		if err != nil {
 			return contract.ModelState{}, err
@@ -205,7 +224,7 @@ func (a runtimeModelAdapter) State(ctx context.Context, key string) (contract.Mo
 	return contract.ModelState{Model: st.Model, SessionID: st.SessionID, Busy: st.State != "idle" || st.Queued > 0, Source: "session"}, nil
 }
 func (a runtimeModelAdapter) Switch(ctx context.Context, key, spec string) (contract.ModelState, error) {
-	r, ok := a.runtime.(ModelRuntime)
+	r, ok := a.runtime.(localapi.ModelRuntime)
 	if !ok {
 		return contract.ModelState{}, model.NewError(model.CodeNotFound, "localapi.contract", "model switching unavailable")
 	}
@@ -214,7 +233,7 @@ func (a runtimeModelAdapter) Switch(ctx context.Context, key, spec string) (cont
 	}
 	return a.State(ctx, key)
 }
-func contractModelState(s SessionModelResponse) contract.ModelState {
+func contractModelState(s localapi.SessionModelResponse) contract.ModelState {
 	out := contract.ModelState{Model: s.Model, SessionID: s.SessionID, Provider: s.Provider, Source: s.Source, Busy: s.Busy, Archived: s.Archived}
 	if s.ModelInfo != nil {
 		out.Info = &contract.ModelInfo{ID: s.ModelInfo.ID, Provider: s.ModelInfo.Provider, Model: s.ModelInfo.Model, DisplayName: s.ModelInfo.DisplayName, ContextWindow: s.ModelInfo.ContextWindow, MaxOutputTokens: s.ModelInfo.MaxOutputTokens, SupportsTools: s.ModelInfo.SupportsTools, SupportsVision: s.ModelInfo.SupportsVision, SupportsReasoning: s.ModelInfo.SupportsReasoning, Priced: s.ModelInfo.Priced, Available: s.ModelInfo.Available}
@@ -225,7 +244,7 @@ func contractModelState(s SessionModelResponse) contract.ModelState {
 	return out
 }
 
-type commandRuntimeAdapter struct{ inner CommandRuntime }
+type commandRuntimeAdapter struct{ inner localapi.CommandRuntime }
 
 func (a commandRuntimeAdapter) Execute(ctx context.Context, req contract.CommandRequest) (contract.CommandResult, error) {
 	key := req.Session.Key

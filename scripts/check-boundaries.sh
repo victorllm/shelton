@@ -9,10 +9,6 @@ if grep -nE 'metadata\.hermes|allowed-tools' internal/skill/importer/normalize.g
   echo "importer normalization missing" >&2
   exit 1
 fi
-if ! grep -q 'runtimeSessionAdapter' internal/localapi/contract_adapters.go; then
-  echo "localapi contract adapter missing" >&2
-  exit 1
-fi
 session_sql=$(grep -RInE '(FROM|JOIN|INTO|UPDATE|DELETE FROM)[[:space:]]+(sessions|session_bindings)\b|active_session_id' internal cmd --include='*.go' \
   | grep -v '^internal/store/sqlite/' | grep -v '_test.go' \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)

@@ -18,6 +18,7 @@ import (
 	"shelton/internal/command"
 	"shelton/internal/gateway"
 	"shelton/internal/localapi"
+	"shelton/internal/localapi/localapitest"
 	"shelton/internal/session"
 )
 
@@ -452,7 +453,7 @@ func TestAttachControlPlaneSessionIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newLocalCommandPlane() error = %v", err)
 	}
-	api, err := localapi.NewLegacyServer(localapi.Options{
+	api, err := localapitest.NewLegacyServer(localapi.Options{
 		Runtime:  runtime,
 		Commands: plane,
 		Token:    "test-token",
@@ -460,7 +461,7 @@ func TestAttachControlPlaneSessionIsolation(t *testing.T) {
 		Logger:   runtime.Logger(),
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
+		t.Fatalf("localapitest.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
@@ -1079,7 +1080,7 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newLocalCommandPlane() error = %v", err)
 	}
-	api, err := localapi.NewLegacyServer(localapi.Options{
+	api, err := localapitest.NewLegacyServer(localapi.Options{
 		Runtime:  runtime,
 		Commands: plane,
 		Token:    "test-token",
@@ -1087,7 +1088,7 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 		Logger:   runtime.Logger(),
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
+		t.Fatalf("localapitest.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)

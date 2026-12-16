@@ -14,6 +14,7 @@ import (
 
 	"shelton/internal/gateway"
 	"shelton/internal/localapi"
+	"shelton/internal/localapi/localapitest"
 	"shelton/internal/model"
 	"shelton/internal/store/sqlite"
 )
@@ -34,7 +35,7 @@ func newGatewayEventsAPI(t *testing.T, store *sqlite.Store, enabled bool) *httpt
 		}
 		options.GatewayEvents = localGatewayEventReader{cursor: cursor}
 	}
-	server, err := localapi.NewLegacyServer(options)
+	server, err := localapitest.NewLegacyServer(options)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
