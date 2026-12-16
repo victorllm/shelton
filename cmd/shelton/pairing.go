@@ -81,6 +81,14 @@ func runPairing(args []string, out, errOut io.Writer) int {
 		}
 	}
 
+	if action != "list" {
+		release, err := lockProfileMutation(*home, *profile, "")
+		if err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
+			return 1
+		}
+		defer release()
+	}
 	paths, err := config.ResolvePaths(config.PathOptions{Home: *home, Profile: *profile})
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)

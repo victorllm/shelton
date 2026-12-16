@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"shelton/internal/app/ops/backup"
+	"shelton/internal/config"
 	"shelton/internal/gateway/pairing"
 )
 
@@ -160,5 +162,26 @@ func TestRunPairingProfileFlag(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "user 7") {
 		t.Errorf("approve output = %q", out.String())
+	}
+}
+
+func TestPairingMutationHonorsProfileLock(t *testing.T) {
+	home := t.TempDir()
+	res, err := config.Load(config.Options{Home: home})
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if err := res.Paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	lock, err := backup.AcquireProfileLock(res.Paths, "test")
+	if err != nil {
+		t.Fatalf("AcquireProfileLock: %v", err)
+	}
+	defer func() { _ = lock.Close() }()
+	var out, errOut bytes.Buffer
+	code := runPairing([]string{"revoke", "telegram", "user-1", "--home", home}, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "already served") {
+		t.Fatalf("pairing revoke code=%d stderr=%q", code, errOut.String())
 	}
 }
