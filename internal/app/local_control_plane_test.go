@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"shelton/internal/app/kernel"
+	"shelton/internal/app/localplane"
 	"strings"
 	"sync"
 	"testing"
@@ -953,9 +954,9 @@ func TestPrivateOnlyCommandPolicy(t *testing.T) {
 		Content: gateway.Content{Metadata: json.RawMessage(`{"chat_type":"group"}`)},
 	}}
 	handlers := map[string]func(context.Context, gateway.CommandRequest, command.Invocation) (string, error){
-		"skills": (&localCommandPlane{}).handleSkills,
-		"memory": (&localCommandPlane{}).handleMemory,
-		"model":  (&localCommandPlane{}).handleModel,
+		"skills": (&localplane.CommandPlane{}).HandleSkills,
+		"memory": (&localplane.CommandPlane{}).HandleMemory,
+		"model":  (&localplane.CommandPlane{}).HandleModel,
 	}
 	for name, handler := range handlers {
 		text, err := handler(context.Background(), group, command.Invocation{Args: []string{"reload"}})

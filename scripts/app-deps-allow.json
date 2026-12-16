@@ -54,9 +54,14 @@
       "shelton/internal/model"
     ],
     "shelton/internal/app/localplane": [
+      "shelton/internal/app/ops",
       "shelton/internal/approval",
+      "shelton/internal/command",
+      "shelton/internal/config",
       "shelton/internal/gateway",
-      "shelton/internal/model"
+      "shelton/internal/memory",
+      "shelton/internal/model",
+      "shelton/internal/skill"
     ],
     "shelton/internal/app/ops": [
       "shelton/internal/app/ops/backup",
