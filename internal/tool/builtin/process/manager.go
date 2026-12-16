@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"shelton/internal/approval"
 	"shelton/internal/env"
 )
 
@@ -49,6 +51,7 @@ type Status struct {
 
 type record struct {
 	id         string
+	owner      string
 	command    string
 	handle     env.ProcessHandle
 	started    time.Time
@@ -121,7 +124,8 @@ func (m *Manager) Start(ctx context.Context, environment env.Environment, spec e
 		return Status{}, ErrClosed
 	}
 	started := time.Now()
-	item := &record{id: id, command: spec.Command, handle: handle, started: started}
+	owner := strings.TrimSpace(approval.SessionFromContext(ctx))
+	item := &record{id: id, owner: owner, command: spec.Command, handle: handle, started: started}
 	m.records[id] = item
 	status := m.statusLocked(item, false)
 	m.mu.Unlock()
@@ -138,9 +142,13 @@ func (m *Manager) List(ctx context.Context) ([]Status, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
 	m.mu.Lock()
 	items := make([]Status, 0, len(m.records))
 	for _, item := range m.records {
+		if sessionID != "" && item.owner != sessionID {
+			continue
+		}
 		items = append(items, m.statusLocked(item, false))
 	}
 	m.mu.Unlock()
@@ -271,6 +279,46 @@ func (m *Manager) Len() int {
 	return len(m.records)
 }
 
+// CloseSession terminates and removes every process owned by sessionID. It is
+// used when a session closes or is evicted from the runtime cache; processes
+// owned by other sessions sharing the same workspace stack are untouched.
+func (m *Manager) CloseSession(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		return errors.New("process close_session: context is nil")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	items := make([]*record, 0)
+	for id, item := range m.records {
+		if item.owner == sessionID {
+			items = append(items, item)
+			delete(m.records, id)
+		}
+	}
+	m.mu.Unlock()
+	var firstErr error
+	for _, item := range items {
+		if isDone(item.handle) {
+			continue
+		}
+		if err := item.handle.Kill(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		select {
+		case <-item.handle.Done():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return firstErr
+}
+
 func (m *Manager) lookup(ctx context.Context, id string) (*record, error) {
 	if ctx == nil {
 		return nil, errors.New("process lookup: context is nil")
@@ -278,8 +326,12 @@ func (m *Manager) lookup(ctx context.Context, id string) (*record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
 	m.mu.Lock()
 	item, ok := m.records[id]
+	if ok && sessionID != "" && item.owner != sessionID {
+		ok = false
+	}
 	m.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrNotFound, id)

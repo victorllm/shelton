@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"shelton/internal/approval"
 	"shelton/internal/env"
 )
 
@@ -507,5 +508,44 @@ func TestManagerCloseDuringStart(t *testing.T) {
 	}
 	if manager.Len() != 0 {
 		t.Fatalf("Len = %d, want 0", manager.Len())
+	}
+}
+
+func TestManagerScopesProcessesBySession(t *testing.T) {
+	environment := &fakeEnvironment{}
+	manager := NewManager(ManagerOptions{})
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	ctxA := approval.WithSession(context.Background(), "session-a")
+	ctxB := approval.WithSession(context.Background(), "session-b")
+	a, err := manager.Start(ctxA, environment, env.ExecSpec{Command: "a"})
+	if err != nil {
+		t.Fatalf("Start A: %v", err)
+	}
+	b, err := manager.Start(ctxB, environment, env.ExecSpec{Command: "b"})
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	listA, err := manager.List(ctxA)
+	if err != nil || len(listA) != 1 || listA[0].ID != a.ID {
+		t.Fatalf("List A = %+v err=%v", listA, err)
+	}
+	if _, err := manager.Poll(ctxA, b.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Poll B from A error = %v, want ErrNotFound", err)
+	}
+	if _, err := manager.Kill(ctxA, b.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Kill B from A error = %v, want ErrNotFound", err)
+	}
+	if err := manager.CloseSession(ctxA, "session-a"); err != nil {
+		t.Fatalf("CloseSession A: %v", err)
+	}
+	if handle := environment.handleAt(0); handle.killCount.Load() != 1 {
+		t.Fatalf("A process kill count = %d, want 1", handle.killCount.Load())
+	}
+	if handle := environment.handleAt(1); handle.killCount.Load() != 0 {
+		t.Fatalf("B process kill count = %d, want 0", handle.killCount.Load())
+	}
+	listB, err := manager.List(ctxB)
+	if err != nil || len(listB) != 1 || listB[0].ID != b.ID {
+		t.Fatalf("List B after closing A = %+v err=%v", listB, err)
 	}
 }

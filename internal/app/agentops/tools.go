@@ -2,6 +2,7 @@ package agentops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -289,6 +290,22 @@ func (c *ChatTools) Freeze(ctx context.Context) (*tool.Set, error) {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 	}
 	return set, nil
+}
+
+// CloseSessionProcesses terminates only the background processes owned by the
+// listed session ids. The default workspace stack is shared by many sessions,
+// so closing one session must never kill another session's jobs.
+func (c *ChatTools) CloseSessionProcesses(ctx context.Context, sessionIDs []string) error {
+	if c == nil || c.processes == nil {
+		return nil
+	}
+	var errs []error
+	for _, sessionID := range sessionIDs {
+		if err := c.processes.CloseSession(ctx, sessionID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Close stops MCP servers, kills background processes, then removes the

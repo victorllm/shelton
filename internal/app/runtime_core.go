@@ -2157,6 +2157,18 @@ func (s *runtimeSession) close(ctx context.Context) error {
 	case <-s.watchDone:
 	case <-ctx.Done():
 	}
+	if s.stack != nil && s.stack.tools != nil {
+		ids := make([]string, 0)
+		for id := range s.knownSessionIDs() {
+			ids = append(ids, id)
+		}
+		if err := s.stack.tools.CloseSessionProcesses(ctx, ids); err != nil {
+			s.runtime.logger.Warn("close session background processes",
+				observability.Component("app.runtime.session"),
+				observability.SessionID(s.key),
+				observability.Err(err))
+		}
+	}
 	s.runtime.releaseWorkspaceStack(s.stack)
 	s.stack = nil
 	return closeErr
