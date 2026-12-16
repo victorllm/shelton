@@ -1,129 +1,89 @@
-// Command check-migration enforces the internal/app allowed-file allowlist and
-// wrapper burn-down manifest.
+// Command check-migration enforces coupling-oriented architecture rules
+// instead of a file-location allowlist.
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
-type appFiles struct {
-	Allowed         []string `json:"allowed"`
-	Bootstrap       []string `json:"bootstrap"`
-	PendingRemoval  []string `json:"pending_removal"`
-	Compat          []string `json:"compat"`
-	Forbidden       []string `json:"forbidden"`
-	RemovedWrappers []string `json:"removed_wrappers"`
-	TargetFiles     []string `json:"target_files"`
-}
-
-type depsAllow struct {
-	Wrappers []string `json:"wrappers"`
+func failf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "check-migration: "+format+"\n", args...)
+	os.Exit(1)
 }
 
 func main() {
-	finalMode := len(os.Args) > 1 && os.Args[1] == "--final"
-	raw, err := os.ReadFile("scripts/app-files-allow.json")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "check-migration: read allowlist: %v\n", err)
-		os.Exit(1)
+	if _, err := os.Stat("internal/app/runtime_core.go"); err == nil {
+		failf("internal/app/runtime_core.go reappeared; keep Runtime split into cohesive services")
 	}
-	var app appFiles
-	if err := json.Unmarshal(raw, &app); err != nil {
-		fmt.Fprintf(os.Stderr, "check-migration: decode allowlist: %v\n", err)
-		os.Exit(1)
-	}
-	rawDeps, err := os.ReadFile("scripts/app-deps-allow.json")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "check-migration: read deps manifest: %v\n", err)
-		os.Exit(1)
-	}
-	var deps depsAllow
-	if err := json.Unmarshal(rawDeps, &deps); err != nil {
-		fmt.Fprintf(os.Stderr, "check-migration: decode deps manifest: %v\n", err)
-		os.Exit(1)
-	}
-	allowed := make(map[string]bool, len(app.Allowed))
-	for _, name := range app.Allowed {
-		allowed[name] = true
-	}
-	for _, list := range [][]string{app.Bootstrap, app.PendingRemoval, app.Compat} {
-		for _, name := range list {
-			allowed[name] = true
-		}
-	}
-	forbidden := make(map[string]bool, len(app.Forbidden))
-	for _, name := range app.Forbidden {
-		forbidden[name] = true
-	}
-	removedWrappers := make(map[string]bool, len(app.RemovedWrappers))
-	for _, name := range app.RemovedWrappers {
-		removedWrappers[name] = true
-	}
-	failed := false
 	entries, err := os.ReadDir("internal/app")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "check-migration: read internal/app: %v\n", err)
-		os.Exit(1)
+		failf("read internal/app: %v", err)
 	}
-	var actual []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		actual = append(actual, name)
-		if forbidden[name] {
-			fmt.Fprintf(os.Stderr, "check-migration: forbidden app file exists: %s\n", name)
-			failed = true
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		if !allowed[name] {
-			fmt.Fprintf(os.Stderr, "check-migration: unregistered internal/app file: %s\n", name)
-			failed = true
+		if strings.HasSuffix(name, "_compat.go") {
+			failf("compatibility wrapper %s is forbidden", name)
 		}
-		if removedWrappers[name] {
-			fmt.Fprintf(os.Stderr, "check-migration: removed wrapper reappeared: %s\n", name)
-			failed = true
+		path := filepath.Join("internal/app", name)
+		info, err := os.Stat(path)
+		if err != nil {
+			failf("stat %s: %v", path, err)
 		}
-	}
-	sort.Strings(actual)
-	wrapperSet := make(map[string]bool, len(deps.Wrappers))
-	for _, name := range deps.Wrappers {
-		wrapperSet[name] = true
-		if !allowed[name] {
-			fmt.Fprintf(os.Stderr, "check-migration: wrapper not in app allowlist: %s\n", name)
-			failed = true
+		_ = info
+		data, err := os.ReadFile(path)
+		if err != nil {
+			failf("read %s: %v", path, err)
+		}
+		lines := strings.Count(string(data), "\n") + 1
+		if lines > 5000 {
+			failf("%s has %d lines; split it into cohesive responsibility files", path, lines)
 		}
 	}
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), "_compat.go") && !wrapperSet[entry.Name()] {
-			fmt.Fprintf(os.Stderr, "check-migration: unregistered compat wrapper: %s\n", entry.Name())
-			failed = true
+	// Runner construction is owned by one execution-stack factory.
+	err = filepath.WalkDir("internal", func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return walkErr
+		}
+		if path == "internal/app/agentops/execution_stack.go" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "agent.NewRunner(") {
+			failf("%s constructs agent.NewRunner directly; use ExecutionStackFactory", path)
+		}
+		return nil
+	})
+	if err != nil {
+		failf("walk internal: %v", err)
+	}
+	// Local API must expose focused ports, not an aggregate Runtime interface.
+	localapiFiles, err := filepath.Glob("internal/localapi/*.go")
+	if err != nil {
+		failf("glob localapi: %v", err)
+	}
+	for _, path := range localapiFiles {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			failf("read %s: %v", path, err)
+		}
+		if strings.Contains(string(data), "type Runtime interface") {
+			failf("%s reintroduced an aggregate Runtime interface", path)
 		}
 	}
-	if finalMode {
-		if len(app.PendingRemoval) != 0 {
-			fmt.Fprintf(os.Stderr, "check-migration: pending_removal must be empty in final mode (%d remaining)\n", len(app.PendingRemoval))
-			failed = true
-		}
-		if len(app.Compat) != 0 || len(deps.Wrappers) != 0 {
-			fmt.Fprintf(os.Stderr, "check-migration: compatibility wrappers must be empty in final mode\n")
-			failed = true
-		}
-		for _, name := range app.TargetFiles {
-			if !forbidden[name] {
-				fmt.Fprintf(os.Stderr, "check-migration: target file %s is not forbidden\n", name)
-				failed = true
-			}
-		}
-	}
-	if failed {
-		os.Exit(1)
-	}
-	_ = filepath.Separator
 	fmt.Println("check-migration: PASS")
 }
