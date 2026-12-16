@@ -76,7 +76,11 @@ func (s contractSessionService) Subscribe(ctx context.Context, key string) (cont
 // SubscribeInternal exposes the runtime's internal segment identity to
 // trusted delivery adapters without serializing it on public streams.
 func (s contractSessionService) SubscribeInternal(ctx context.Context, key string) (contract.InternalEventStream, error) {
-	return s.runtime.contractSubscribeInternal(ctx, key)
+	stream, err := s.runtime.Subscribe(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return kernel.NewInternalEventStream(stream), nil
 }
 
 func (s contractSessionService) Stop(ctx context.Context, key string) (bool, error) {

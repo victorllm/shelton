@@ -14,7 +14,6 @@
     "chat_stream.go",
     "chatrt_compat.go",
     "config_reload.go",
-    "contract_bridge.go",
     "contract_services.go",
     "cron.go",
     "cron_control_plane.go",
