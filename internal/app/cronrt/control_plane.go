@@ -12,7 +12,6 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/session"
-	"shelton/internal/store/sqlite"
 )
 
 const (
@@ -43,7 +42,7 @@ type InternalDeliverer struct {
 // system principal owns a job-scoped binding (`cron:<job id>`); the job's
 // delivery target travels on the outbound Envelope, so the gateway never
 // mints a binding on the external route.
-func NewInternalDeliverer(store *sqlite.Store, logger *slog.Logger) (*InternalDeliverer, error) {
+func NewInternalDeliverer(store ControlPlaneStore, logger *slog.Logger) (*InternalDeliverer, error) {
 	if store == nil {
 		return nil, model.NewError(model.CodeInternal, "app.cron_control_plane", "store is nil")
 	}
@@ -163,7 +162,7 @@ func cronDeliveryTarget(job model.CronJob) (gateway.DeliveryTarget, error) {
 // Enabling the control plane with such a run inside the recovery window can
 // deliver it once through the new path. The flag is a development switch until
 // the M5-12 release cutover.
-func RecoverCronDeliveries(ctx context.Context, store *sqlite.Store, logger *slog.Logger, deliverer cron.RunDeliverer) error {
+func RecoverCronDeliveries(ctx context.Context, store ControlPlaneStore, logger *slog.Logger, deliverer cron.RunDeliverer) error {
 	if store == nil {
 		return model.NewError(model.CodeInternal, "app.cron_recovery", "store is nil")
 	}

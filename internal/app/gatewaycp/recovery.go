@@ -9,7 +9,6 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/store/sqlite"
 )
 
 const subagentInternalChannel = "subagent"
@@ -17,7 +16,7 @@ const subagentInternalChannel = "subagent"
 // NewRecoveryCoordinator assembles the store, managers and reconcilers.
 // The subagent notice reconciler is the only automatic inbox reconciliation:
 // other unknown rows cannot be proven finished without re-executing a turn.
-func NewRecoveryCoordinator(store *sqlite.Store, retention gateway.RetentionPolicy,
+func NewRecoveryCoordinator(store Store, retention gateway.RetentionPolicy,
 	logger *slog.Logger,
 ) (*gateway.RecoveryCoordinator, error) {
 	const op = "app.gateway_recovery"
@@ -54,7 +53,7 @@ func NewRecoveryCoordinator(store *sqlite.Store, retention gateway.RetentionPoli
 // delivered_at stamp is written in the same transaction as the parent-session
 // messages, so this check never re-appends a notice.
 type SubagentNoticeReconciler struct {
-	Store *sqlite.Store
+	Store Store
 }
 
 // ReconcileUnknownInbox implements gateway.InboxReconciler.

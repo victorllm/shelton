@@ -123,10 +123,45 @@ func recoverCronDeliveries(ctx context.Context, runtime *Runtime, deliverer cron
 	return cronrt.RecoverCronDeliveries(ctx, runtime.store, runtime.Logger(), deliverer)
 }
 
-type CronCLIOptions = cronrt.CronCLIOptions
+// CronCLIOptions configures offline cron management.
+type CronCLIOptions struct {
+	Home       string
+	Profile    string
+	ConfigFile string
+	Version    string
+}
 
+// CronCLI opens the profile for offline cron management and calls fn with a
+// service. It holds the profile lock and never starts the scheduler.
 func CronCLI(ctx context.Context, options CronCLIOptions, fn func(context.Context, *cron.Service) error) error {
-	return cronrt.CronCLI(ctx, options, fn)
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "app.cron.cli", "context is nil")
+	}
+	if fn == nil {
+		return model.NewError(model.CodeInvalidInput, "app.cron.cli", "callback is nil")
+	}
+	res, err := config.LoadAndValidate(config.Options{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile})
+	if err != nil {
+		return err
+	}
+	if err := res.Paths.EnsureDirs(); err != nil {
+		return model.WrapError(model.CodeInternal, "app.cron.cli", err)
+	}
+	lock, err := backup.AcquireProfileLock(res.Paths, options.Version)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	store, err := sqlite.Open(ctx, res.Paths.StateDB())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	service, err := cron.NewService(cron.ServiceOptions{Store: store})
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "app.cron.cli", err)
+	}
+	return fn(ctx, service)
 }
 
 type EventSink = agentops.EventSink

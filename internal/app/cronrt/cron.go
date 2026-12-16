@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"shelton/internal/app/agentops"
-	"shelton/internal/app/ops/backup"
 	"shelton/internal/app/ops/telemetry"
 	"strings"
 	"time"
@@ -22,7 +21,6 @@ import (
 	"shelton/internal/observability"
 	"shelton/internal/provider"
 	skillstore "shelton/internal/skill"
-	"shelton/internal/store/sqlite"
 	"shelton/internal/tool"
 )
 
@@ -35,7 +33,7 @@ const (
 )
 
 // newCronService builds the management surface used by the cronjob tool.
-func NewService(store *sqlite.Store) (*cron.Service, error) {
+func NewService(store cron.Store) (*cron.Service, error) {
 	service, err := cron.NewService(cron.ServiceOptions{Store: store})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.cron", err)
@@ -48,7 +46,7 @@ func NewService(store *sqlite.Store) (*cron.Service, error) {
 type Executor struct {
 	Cfg            *config.Config
 	Paths          config.Paths
-	Store          *sqlite.Store
+	Store          ExecutorStore
 	Router         *provider.Router
 	Skills         *skillstore.Manager
 	Approvals      *approval.Broker
@@ -296,58 +294,6 @@ func (e *Executor) composePrompt(job model.CronJob) (string, error) {
 	out.WriteString("Task:\n")
 	out.WriteString(task)
 	return out.String(), nil
-}
-
-// CronCLIOptions configures offline cron management.
-type CronCLIOptions struct {
-	Home       string
-	Profile    string
-	ConfigFile string
-	Version    string
-}
-
-// CronCLI opens the profile for offline cron management and calls fn with a
-// service. It holds the profile lock so it cannot race a running serve
-// process; the scheduler is never started here.
-func CronCLI(ctx context.Context, options CronCLIOptions, fn func(context.Context, *cron.Service) error) error {
-	if ctx == nil {
-		return model.NewError(model.CodeInvalidInput, "app.cron.cli", "context is nil")
-	}
-	if fn == nil {
-		return model.NewError(model.CodeInvalidInput, "app.cron.cli", "callback is nil")
-	}
-	return withCronService(ctx, options, fn)
-}
-
-func withCronService(ctx context.Context, options CronCLIOptions, fn func(context.Context, *cron.Service) error) error {
-	res, err := config.LoadAndValidate(config.Options{
-		Home:       options.Home,
-		Profile:    options.Profile,
-		ConfigFile: options.ConfigFile,
-	})
-	if err != nil {
-		return err
-	}
-	if err := res.Paths.EnsureDirs(); err != nil {
-		return model.WrapError(model.CodeInternal, "app.cron.cli", err)
-	}
-	lock, err := backup.AcquireProfileLock(res.Paths, options.Version)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-
-	store, err := sqlite.Open(ctx, res.Paths.StateDB())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = store.Close() }()
-
-	service, err := cron.NewService(cron.ServiceOptions{Store: store})
-	if err != nil {
-		return model.WrapError(model.CodeInternal, "app.cron.cli", err)
-	}
-	return fn(ctx, service)
 }
 
 var _ cron.Executor = (*Executor)(nil)

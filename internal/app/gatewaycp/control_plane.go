@@ -18,7 +18,6 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/store/sqlite"
 )
 
 // EventSource is the internal event stream shape needed by gateway subscriptions.
@@ -34,7 +33,7 @@ type CommandPlane interface {
 
 // Host is the consumer-side port implemented by the composition root.
 type Host struct {
-	Store          *sqlite.Store
+	Store          Store
 	Config         func() *config.Config
 	SettingsEnv    func() map[string]string
 	Paths          config.Paths
