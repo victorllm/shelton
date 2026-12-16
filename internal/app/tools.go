@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"time"
 
@@ -303,12 +304,5 @@ func (c *chatTools) Close() {
 }
 
 func cloneBoolMap(source map[string]bool) map[string]bool {
-	if source == nil {
-		return nil
-	}
-	cloned := make(map[string]bool, len(source))
-	for key, value := range source {
-		cloned[key] = value
-	}
-	return cloned
+	return agentops.CloneBoolMap(source)
 }
