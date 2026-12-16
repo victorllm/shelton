@@ -91,3 +91,24 @@ func GatewayToModelError(op string, err error) error {
 	}
 	return model.NewError(modelCode, op, err.Error())
 }
+
+// FindPendingApproval returns one pending approval by id.
+func FindPendingApproval(pending []approval.Request, id string) (approval.Request, bool) {
+	for _, request := range pending {
+		if request.ID == id {
+			return request, true
+		}
+	}
+	return approval.Request{}, false
+}
+
+// IsApprovalMode reports whether value is an explicit approval decision mode.
+func IsApprovalMode(value string) bool {
+	switch value {
+	case string(approval.DecisionOnce), string(approval.DecisionSession),
+		string(approval.DecisionAlways), "confirm":
+		return true
+	default:
+		return false
+	}
+}

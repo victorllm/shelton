@@ -788,12 +788,7 @@ func (g *runtimeApprovalGate) ResolveApproval(ctx context.Context, sessionKey, p
 }
 
 func findPendingApproval(pending []approval.Request, id string) (approval.Request, bool) {
-	for _, request := range pending {
-		if request.ID == id {
-			return request, true
-		}
-	}
-	return approval.Request{}, false
+	return localplane.FindPendingApproval(pending, id)
 }
 
 func mapApprovalGatewayError(err error) error {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"shelton/internal/agent"
+	"shelton/internal/app/localplane"
 	"shelton/internal/approval"
 	"shelton/internal/command"
 	"shelton/internal/config"
@@ -586,15 +587,7 @@ func hasPendingApproval(pending []approval.Request, id string) bool {
 	return false
 }
 
-func isApprovalMode(value string) bool {
-	switch value {
-	case string(approval.DecisionOnce), string(approval.DecisionSession),
-		string(approval.DecisionAlways), "confirm":
-		return true
-	default:
-		return false
-	}
-}
+func isApprovalMode(value string) bool { return localplane.IsApprovalMode(value) }
 
 func (c *chatRuntime) clearApprovalSession(sessionID string) {
 	if c.broker != nil {
