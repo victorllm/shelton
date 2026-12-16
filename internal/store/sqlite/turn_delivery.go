@@ -149,14 +149,20 @@ func (s *Store) TransitionTurnDelivery(ctx context.Context, id string,
 		case model.TurnDeliveryOutboxQueued:
 			ts := now
 			current.OutboxAt = &ts
+			current.LeaseOwner = ""
+			current.LeaseUntil = nil
 		case model.TurnDeliveryDelivered:
 			ts := now
 			current.DeliveredAt = &ts
+			current.LeaseOwner = ""
+			current.LeaseUntil = nil
 		case model.TurnDeliveryFailed, model.TurnDeliveryCanceled:
 			if current.ResultAt == nil {
 				ts := now
 				current.ResultAt = &ts
 			}
+			current.LeaseOwner = ""
+			current.LeaseUntil = nil
 		}
 		ids, err := current.MarshalResultMessageIDs()
 		if err != nil {
@@ -168,12 +174,12 @@ func (s *Store) TransitionTurnDelivery(ctx context.Context, id string,
 		}
 		result, err := tx.ExecContext(ctx, `
 			UPDATE turn_deliveries SET
-				session_key = ?, conversation_id = ?, target = ?, state = ?,
+				session_key = ?, conversation_id = ?, outbox_id = ?, target = ?, state = ?,
 				terminal_status = ?, result_message_ids = ?, error_code = ?, error_summary = ?,
 				attempts = ?, lease_owner = ?, lease_until = ?, updated_at = ?,
 				dispatched_at = ?, result_at = ?, outbox_at = ?, delivered_at = ?
 			WHERE id = ? AND state = ?`,
-			current.SessionKey, current.ConversationID, target, string(current.State),
+			current.SessionKey, current.ConversationID, current.OutboxID, target, string(current.State),
 			current.TerminalStatus, ids, current.ErrorCode, truncate(current.ErrorSummary, 500),
 			current.Attempts, current.LeaseOwner, nullableUnix(current.LeaseUntil),
 			current.UpdatedAt.UTC().Unix(), nullableUnix(current.DispatchedAt),
@@ -241,6 +247,9 @@ func (s *Store) ListTurnDeliveries(ctx context.Context, states []model.TurnDeliv
 }
 
 func applyTurnDeliveryUpdate(d *model.TurnDelivery, update model.TurnDeliveryUpdate, now time.Time) {
+	if update.OutboxID != "" {
+		d.OutboxID = update.OutboxID
+	}
 	if update.TerminalStatus != "" {
 		d.TerminalStatus = update.TerminalStatus
 	}
@@ -266,7 +275,7 @@ func applyTurnDeliveryUpdate(d *model.TurnDelivery, update model.TurnDeliveryUpd
 	}
 }
 
-const turnDeliverySelect = `SELECT id, queue_message_id, session_key, conversation_id, target, state,
+const turnDeliverySelect = `SELECT id, queue_message_id, session_key, conversation_id, outbox_id, target, state,
 	terminal_status, result_message_ids, error_code, error_summary, attempts,
 	lease_owner, lease_until, created_at, updated_at, dispatched_at, result_at,
 	outbox_at, delivered_at FROM turn_deliveries`
@@ -281,7 +290,7 @@ func scanTurnDelivery(scanner turnDeliveryScanner) (model.TurnDelivery, error) {
 	var leaseUntil, dispatchedAt, resultAt, outboxAt, deliveredAt sql.NullInt64
 	var createdAt, updatedAt int64
 	if err := scanner.Scan(&out.ID, &out.QueueMessageID, &out.SessionKey, &out.ConversationID,
-		&targetRaw, &state, &out.TerminalStatus, &idsRaw, &out.ErrorCode, &out.ErrorSummary,
+		&out.OutboxID, &targetRaw, &state, &out.TerminalStatus, &idsRaw, &out.ErrorCode, &out.ErrorSummary,
 		&out.Attempts, &out.LeaseOwner, &leaseUntil, &createdAt, &updatedAt,
 		&dispatchedAt, &resultAt, &outboxAt, &deliveredAt); err != nil {
 		return model.TurnDelivery{}, err
@@ -609,4 +618,56 @@ func (s *Store) RecoverTurnDeliveries(ctx context.Context, now time.Time) (int, 
 		return nil
 	})
 	return affected, err
+}
+
+// ClaimTurnDeliveries leases ready deliveries to one worker. Entries whose lease
+// expired are reclaimable, so a crash during outbox enqueue is recoverable.
+func (s *Store) ClaimTurnDeliveries(ctx context.Context, owner string, now time.Time,
+	lease time.Duration, limit int,
+) ([]model.TurnDelivery, error) {
+	if ctx == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "store.turn_delivery.claim", "context is nil")
+	}
+	if owner == "" || lease <= 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "store.turn_delivery.claim", "owner and lease are required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	now = normalizeNow(now)
+	var claimed []model.TurnDelivery
+	err := s.withWriteTx(ctx, "store.turn_delivery.claim", func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, turnDeliverySelect+`
+			WHERE state = ? AND (lease_until IS NULL OR lease_until <= ?)
+			ORDER BY created_at ASC, id ASC LIMIT ?`,
+			string(model.TurnDeliveryResultReady), now.Unix(), limit)
+		if err != nil {
+			return classifyError("store.turn_delivery.claim", err)
+		}
+		for rows.Next() {
+			delivery, err := scanTurnDelivery(rows)
+			if err != nil {
+				_ = rows.Close()
+				return classifyError("store.turn_delivery.claim", err)
+			}
+			claimed = append(claimed, delivery)
+		}
+		if err := rows.Close(); err != nil {
+			return classifyError("store.turn_delivery.claim", err)
+		}
+		until := now.Add(lease)
+		for i := range claimed {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE turn_deliveries SET lease_owner = ?, lease_until = ?, updated_at = ?
+				WHERE id = ? AND state = ? AND (lease_until IS NULL OR lease_until <= ?)`,
+				owner, until.Unix(), now.Unix(), claimed[i].ID,
+				string(model.TurnDeliveryResultReady), now.Unix()); err != nil {
+				return classifyError("store.turn_delivery.claim", err)
+			}
+			claimed[i].LeaseOwner = owner
+			claimed[i].LeaseUntil = &until
+		}
+		return nil
+	})
+	return claimed, err
 }

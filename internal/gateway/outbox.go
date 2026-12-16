@@ -162,6 +162,7 @@ func (m *OutboxManager) EnqueueEnvelope(ctx context.Context, envelope Envelope) 
 	record := model.GatewayOutbox{
 		ID:             id,
 		IdempotencyKey: envelope.IdempotencyKey,
+		DeliveryID:     envelope.DeliveryID,
 		EventID:        envelope.EventID,
 		Channel:        envelope.Target.Delivery.Channel,
 		AccountID:      envelope.Origin.Account,

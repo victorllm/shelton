@@ -69,7 +69,8 @@ const (
 	controlPlaneEnqueueTimeout = 10 * time.Second
 	// controlPlaneDeliveryPoll is how often ready durable turn deliveries are
 	// converted into outbox rows.
-	controlPlaneDeliveryPoll = 250 * time.Millisecond
+	controlPlaneDeliveryPoll  = 250 * time.Millisecond
+	controlPlaneDeliveryLease = 30 * time.Second
 )
 
 // ControlPlane is the v1.1 composition root for external channels. It
@@ -720,8 +721,9 @@ func (cp *ControlPlane) enqueueReply(ctx context.Context, spec *ExternalChannelS
 	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
 	replyTo string, trace gateway.Trace, idempotencyKey string,
 ) error {
-	return cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
+	_, err := cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
 		attachments, replyTo, trace, idempotencyKey, false)
+	return err
 }
 
 // enqueueReplyStrict is used by the durable delivery worker: an outbox write
@@ -731,6 +733,16 @@ func (cp *ControlPlane) enqueueReplyStrict(ctx context.Context, spec *ExternalCh
 	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
 	replyTo string, trace gateway.Trace, idempotencyKey string,
 ) error {
+	_, err := cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
+		attachments, replyTo, trace, idempotencyKey, true)
+	return err
+}
+
+func (cp *ControlPlane) enqueueReplyStrictID(ctx context.Context, spec *ExternalChannelSpec,
+	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
+	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
+	replyTo string, trace gateway.Trace, idempotencyKey string,
+) (string, error) {
 	return cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
 		attachments, replyTo, trace, idempotencyKey, true)
 }
@@ -739,26 +751,27 @@ func (cp *ControlPlane) enqueueReplyMode(ctx context.Context, spec *ExternalChan
 	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
 	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
 	replyTo string, trace gateway.Trace, idempotencyKey string, strict bool,
-) error {
+) (string, error) {
 	if ctx == nil {
 		ctx = cp.ctx
 	}
 	text = gateway.SanitizeOutboundText(text)
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
-		return nil
+		return "", nil
 	}
 	channel := cp.channels[envelope.Origin.Channel]
 	if channel == nil {
-		return model.NewError(model.CodeUnavailable, "app.gateway_control_plane",
+		return "", model.NewError(model.CodeUnavailable, "app.gateway_control_plane",
 			"reply channel is not running")
 	}
 	eventID, err := gateway.NewEventID()
 	if err != nil {
-		return err
+		return "", err
 	}
 	outbound := gateway.Envelope{
 		EventID:        eventID,
 		IdempotencyKey: idempotencyKey,
+		DeliveryID:     envelope.DeliveryID,
 		Direction:      gateway.DirectionOutbound,
 		Kind:           kind,
 		Origin:         OutboundOrigin(envelope.Origin, eventID),
@@ -783,18 +796,19 @@ func (cp *ControlPlane) enqueueReplyMode(ctx context.Context, spec *ExternalChan
 	}
 	enqueueCtx, cancel := context.WithTimeout(ctx, controlPlaneEnqueueTimeout)
 	defer cancel()
-	if _, err := cp.outbox.Enqueue(enqueueCtx, outbound); err != nil {
+	outboxID, err := cp.outbox.Enqueue(enqueueCtx, outbound)
+	if err != nil {
 		cp.logger.Warn("could not enqueue the gateway reply",
 			observability.Component("app.gateway_control_plane"),
 			slog.String("channel", envelope.Origin.Channel),
 			slog.String("session_key", binding.SessionKey),
 			observability.Err(err))
 		if strict {
-			return err
+			return "", err
 		}
-		return nil
+		return "", nil
 	}
-	return nil
+	return outboxID, nil
 }
 
 // replyDirect sends a pre-admission response through the legacy delivery
@@ -1219,8 +1233,9 @@ func (cp *ControlPlane) runDeliveryWorker(ctx context.Context) {
 }
 
 func (cp *ControlPlane) processReadyDeliveries(ctx context.Context) {
-	deliveries, err := cp.host.Store.ListTurnDeliveries(ctx,
-		[]model.TurnDeliveryState{model.TurnDeliveryResultReady}, 50)
+	owner := fmt.Sprintf("delivery-%d-%d", os.Getpid(), time.Now().UnixNano())
+	deliveries, err := cp.host.Store.ClaimTurnDeliveries(ctx, owner, time.Now().UTC(),
+		controlPlaneDeliveryLease, 50)
 	if err != nil {
 		if ctx.Err() == nil {
 			cp.logger.Warn("could not list ready turn deliveries",
@@ -1264,7 +1279,7 @@ func (cp *ControlPlane) deliverTurnDelivery(ctx context.Context, delivery model.
 		PlatformMessageID: target.ReplyTo, ReceivedAt: time.Now().UTC(),
 	}
 	envelope := gateway.Envelope{
-		Origin: origin, Principal: principal,
+		Origin: origin, Principal: principal, DeliveryID: delivery.ID,
 		Target: gateway.Target{
 			BindingID: binding.ID, SessionKey: delivery.SessionKey,
 			AgentProfile: binding.AgentProfile,
@@ -1287,10 +1302,14 @@ func (cp *ControlPlane) deliverTurnDelivery(ctx context.Context, delivery model.
 		if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 			continue
 		}
-		if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+		outboxID, err := cp.enqueueReplyStrictID(ctx, spec, envelope, principal, binding,
 			gateway.KindMessage, text, attachments, "", gateway.Trace{},
-			"reply:"+delivery.ID+":"+message.ID); err != nil {
+			"reply:"+delivery.ID+":"+message.ID)
+		if err != nil {
 			return err
+		}
+		if outboxID != "" {
+			delivery.OutboxID = outboxID
 		}
 		deliveredAny = true
 	}
@@ -1306,18 +1325,22 @@ func (cp *ControlPlane) deliverTurnDelivery(ctx context.Context, delivery model.
 			if strings.TrimSpace(delivery.ErrorSummary) != "" {
 				text = "The turn failed: " + delivery.ErrorSummary
 			}
-			if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+			outboxID, err := cp.enqueueReplyStrictID(ctx, spec, envelope, principal, binding,
 				gateway.KindMessage, text, nil, "", gateway.Trace{},
-				"reply:"+delivery.ID+":failed"); err != nil {
+				"reply:"+delivery.ID+":failed")
+			if err != nil {
 				return err
 			}
+			delivery.OutboxID = outboxID
 		case "budget_exceeded":
-			if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+			outboxID, err := cp.enqueueReplyStrictID(ctx, spec, envelope, principal, binding,
 				gateway.KindMessage,
 				"The turn stopped because it reached its configured budget.", nil,
-				"", gateway.Trace{}, "reply:"+delivery.ID+":budget"); err != nil {
+				"", gateway.Trace{}, "reply:"+delivery.ID+":budget")
+			if err != nil {
 				return err
 			}
+			delivery.OutboxID = outboxID
 		default:
 			cp.markDeliveryFailed(ctx, delivery, "empty_result", "turn produced no deliverable reply")
 			return nil
@@ -1325,7 +1348,7 @@ func (cp *ControlPlane) deliverTurnDelivery(ctx context.Context, delivery model.
 	}
 	_, err = cp.host.Store.TransitionTurnDelivery(ctx, delivery.ID,
 		model.TurnDeliveryResultReady, model.TurnDeliveryOutboxQueued,
-		model.TurnDeliveryUpdate{}, time.Now().UTC())
+		model.TurnDeliveryUpdate{OutboxID: delivery.OutboxID}, time.Now().UTC())
 	return err
 }
 

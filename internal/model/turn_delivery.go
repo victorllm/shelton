@@ -82,6 +82,7 @@ type TurnDelivery struct {
 	QueueMessageID   string
 	SessionKey       string
 	ConversationID   string
+	OutboxID         string
 	Target           TurnDeliveryTarget
 	State            TurnDeliveryState
 	TerminalStatus   string
@@ -101,6 +102,7 @@ type TurnDelivery struct {
 
 // TurnDeliveryUpdate contains optional fields applied by a state transition.
 type TurnDeliveryUpdate struct {
+	OutboxID         string
 	TerminalStatus   string
 	ResultMessageIDs []string
 	ErrorCode        string

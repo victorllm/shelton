@@ -429,3 +429,31 @@ func TestMigration0010UpgradesV9Database(t *testing.T) {
 		t.Fatalf("schema version = %d err=%v, want >= 10", version, err)
 	}
 }
+
+func TestClaimTurnDeliveriesLeaseAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateTurnDelivery(ctx, model.TurnDelivery{
+		ID: "d-lease", QueueMessageID: "q-lease", SessionKey: "gw:telegram:private:1",
+		ConversationID: "c-lease", State: model.TurnDeliveryResultReady, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	first, err := store.ClaimTurnDeliveries(ctx, "worker-a", now, time.Minute, 10)
+	if err != nil || len(first) != 1 || first[0].LeaseOwner != "worker-a" {
+		t.Fatalf("first claim = %+v err=%v", first, err)
+	}
+	second, err := store.ClaimTurnDeliveries(ctx, "worker-b", now.Add(30*time.Second), time.Minute, 10)
+	if err != nil || len(second) != 0 {
+		t.Fatalf("second claim during lease = %+v err=%v", second, err)
+	}
+	reclaimed, err := store.ClaimTurnDeliveries(ctx, "worker-b", now.Add(2*time.Minute), time.Minute, 10)
+	if err != nil || len(reclaimed) != 1 || reclaimed[0].LeaseOwner != "worker-b" {
+		t.Fatalf("reclaim after expiry = %+v err=%v", reclaimed, err)
+	}
+}

@@ -305,6 +305,7 @@ func ValidGatewayOutboxStatus(status string) bool {
 type GatewayOutbox struct {
 	ID             string
 	IdempotencyKey string
+	DeliveryID     string
 	EventID        string
 	Channel        string
 	AccountID      string

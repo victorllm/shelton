@@ -12,7 +12,7 @@ import (
 )
 
 const gatewayOutboxColumns = `
-	id, idempotency_key, event_id, channel, account_id, peer_id, thread_id,
+	id, idempotency_key, delivery_id, event_id, channel, account_id, peer_id, thread_id,
 	binding_id, session_key, payload, status, priority, lease_owner, lease_until,
 	attempts, max_attempts, next_attempt_at, receipt, error_code, error_summary,
 	created_at, updated_at, sent_at`
@@ -62,12 +62,12 @@ func (s *Store) CreateGatewayOutbox(ctx context.Context, outbox model.GatewayOut
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO gateway_outbox
-				(id, idempotency_key, event_id, channel, account_id, peer_id,
+				(id, idempotency_key, delivery_id, event_id, channel, account_id, peer_id,
 				 thread_id, binding_id, session_key, payload, status, priority,
 				 lease_owner, lease_until, attempts, max_attempts, next_attempt_at,
 				 receipt, error_code, error_summary, created_at, updated_at, sent_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			outbox.ID, outbox.IdempotencyKey, outbox.EventID, outbox.Channel,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			outbox.ID, outbox.IdempotencyKey, outbox.DeliveryID, outbox.EventID, outbox.Channel,
 			outbox.AccountID, outbox.PeerID, outbox.ThreadID, outbox.BindingID,
 			outbox.SessionKey, string(outbox.Payload), outbox.Status,
 			outbox.Priority, outbox.LeaseOwner, unixOrZero(outbox.LeaseUntil),
@@ -622,7 +622,7 @@ func scanGatewayOutbox(row gatewayRowScanner) (model.GatewayOutbox, error) {
 		sentAt        int64
 	)
 	if err := row.Scan(
-		&outbox.ID, &outbox.IdempotencyKey, &outbox.EventID, &outbox.Channel,
+		&outbox.ID, &outbox.IdempotencyKey, &outbox.DeliveryID, &outbox.EventID, &outbox.Channel,
 		&outbox.AccountID, &outbox.PeerID, &outbox.ThreadID, &outbox.BindingID,
 		&outbox.SessionKey, &payload, &outbox.Status, &outbox.Priority,
 		&outbox.LeaseOwner, &leaseUntil, &outbox.Attempts, &outbox.MaxAttempts,

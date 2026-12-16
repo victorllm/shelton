@@ -242,6 +242,7 @@ func (t Trace) Validate() error {
 type Envelope struct {
 	EventID        string       `json:"event_id"`
 	IdempotencyKey string       `json:"idempotency_key"`
+	DeliveryID     string       `json:"delivery_id,omitempty"`
 	Direction      Direction    `json:"direction"`
 	Kind           EnvelopeKind `json:"kind"`
 	Origin         Origin       `json:"origin"`
