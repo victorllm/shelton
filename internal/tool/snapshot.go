@@ -87,6 +87,18 @@ func (s *SnapshotStore) Publish(workspace string, set *Set, sources []ToolSource
 }
 
 // Current returns the current snapshot for workspace.
+// SetNext advances the version counter after restoring persisted metadata.
+func (s *SnapshotStore) SetNext(next uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next > s.next {
+		s.next = next
+	}
+}
+
 func (s *SnapshotStore) Current(workspace string) *ToolSnapshot {
 	if s == nil {
 		return nil

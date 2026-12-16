@@ -20,7 +20,7 @@ func (r *Runtime) publishToolSnapshot(workspace string, tools *agentops.ChatTool
 	if tools != nil && tools.MCP() != nil {
 		mcpStates = tools.MCP().ServerStates()
 	}
-	return r.snapshots.PublishBuiltinWithServerStates(workspace, set, mcpStates)
+	return r.snapshots.PublishBuiltinWithServerStates(context.Background(), workspace, set, mcpStates)
 }
 
 // ToolSnapshot returns the current snapshot for workspace.
@@ -300,7 +300,7 @@ func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResp
 			return localapi.MCPReloadResponse{}, err
 		}
 		r.toolSet = set
-		snapshot, err := r.snapshots.Publish(r.defaultWorkspace, set, sources, mcpStates)
+		snapshot, err := r.snapshots.Publish(ctx, r.defaultWorkspace, set, sources, mcpStates)
 		if err != nil {
 			return localapi.MCPReloadResponse{}, err
 		}
@@ -319,7 +319,7 @@ func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResp
 			return localapi.MCPReloadResponse{}, err
 		}
 		stack.set = set
-		snapshot, err := r.snapshots.Publish(stack.workspace, set, sources, mcpStates)
+		snapshot, err := r.snapshots.Publish(ctx, stack.workspace, set, sources, mcpStates)
 		if err != nil {
 			return localapi.MCPReloadResponse{}, err
 		}

@@ -445,6 +445,9 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	}
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(&kernel.Settings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
+	if err := runtime.snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.snapshot_meta", err)
+	}
 	runtime.titles = sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     titleTarget,
