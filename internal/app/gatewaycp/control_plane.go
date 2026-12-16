@@ -2,7 +2,6 @@ package gatewaycp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,7 +13,6 @@ import (
 
 	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
-	"shelton/internal/command"
 	"shelton/internal/config"
 	"shelton/internal/contract"
 	"shelton/internal/gateway"
@@ -98,10 +96,6 @@ type ControlPlane struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	logger *slog.Logger
-
-	mu     sync.Mutex
-	subs   map[string]*controlPlaneSubscription
-	closed bool
 
 	stopMu   sync.Mutex
 	stopDone bool
@@ -198,7 +192,6 @@ func NewControlPlane(ctx context.Context, host Host, plane CommandPlane, specs [
 		ctx:        cpCtx,
 		cancel:     cancel,
 		logger:     host.Logger,
-		subs:       make(map[string]*controlPlaneSubscription),
 	}
 	for _, spec := range specs {
 		channel, err := gateway.NewPlatformChannel(gateway.PlatformChannelOptions{
@@ -282,16 +275,6 @@ func (cp *ControlPlane) Stop() error {
 
 func (cp *ControlPlane) stopInternal() error {
 	cp.cancel()
-	cp.mu.Lock()
-	cp.closed = true
-	subs := make([]*controlPlaneSubscription, 0, len(cp.subs))
-	for _, sub := range cp.subs {
-		subs = append(subs, sub)
-	}
-	cp.mu.Unlock()
-	for _, sub := range subs {
-		sub.close()
-	}
 
 	done := make(chan struct{})
 	go func() {
@@ -597,11 +580,6 @@ func (cp *ControlPlane) Handle(ctx context.Context, item model.GatewayInbox) err
 		binding.PrincipalID = principal.ID
 	}
 
-	if _, err := cp.ensureSubscription(envelope, principal, binding); err != nil {
-		return cp.replyFailure(ctx, spec, envelope, binding,
-			"The agent session is unavailable. Try again in a moment.", err)
-	}
-
 	effect := &localplane.Effect{}
 	result, err := cp.plane.Execute(ctx,
 		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding}, effect)
@@ -616,13 +594,6 @@ func (cp *ControlPlane) Handle(ctx context.Context, item model.GatewayInbox) err
 			gateway.KindMessage, result.Text, nil, envelope.Origin.PlatformMessageID,
 			gateway.Trace{}, "command:"+item.ID)
 	case gateway.CommandOutcomeHandled:
-		if result.Name == command.NameNew {
-			cp.dropSubscription(binding.SessionKey)
-			if _, err := cp.ensureSubscription(envelope, principal, binding); err != nil {
-				return cp.replyFailure(ctx, spec, envelope, binding,
-					"The agent session is unavailable. Try again in a moment.", err)
-			}
-		}
 		return cp.enqueueReply(ctx, spec, envelope, principal, binding,
 			gateway.KindMessage, result.Text, nil, envelope.Origin.PlatformMessageID,
 			gateway.Trace{}, "command:"+item.ID)
@@ -828,394 +799,6 @@ func (cp *ControlPlane) replyDirect(ctx context.Context, spec *ExternalChannelSp
 			slog.String("channel", spec.Channel),
 			observability.Err(err))
 	}
-}
-
-// ensureSubscription returns the live session subscription, creating it and
-// seeding known assistant ids so history is not replayed.
-func (cp *ControlPlane) ensureSubscription(envelope gateway.Envelope,
-	principal gateway.Principal, binding gateway.Binding,
-) (*controlPlaneSubscription, error) {
-	cp.mu.Lock()
-	if cp.closed {
-		cp.mu.Unlock()
-		return nil, model.NewError(model.CodeConflict, "app.gateway_control_plane",
-			"control plane is shutting down")
-	}
-	if existing := cp.subs[binding.SessionKey]; existing != nil {
-		existing.updateIdentity(envelope.Origin, principal, binding)
-		cp.mu.Unlock()
-		return existing, nil
-	}
-	cp.mu.Unlock()
-
-	var stream gateway.EventStream
-	var err error
-	if cp.sessions != nil {
-		if internal, ok := cp.sessions.(interface {
-			SubscribeInternal(context.Context, string) (contract.InternalEventStream, error)
-		}); ok {
-			contractStream, cErr := internal.SubscribeInternal(cp.ctx, binding.SessionKey)
-			if cErr != nil {
-				return nil, cErr
-			}
-			stream = newContractGatewayInternalStream(contractStream)
-		} else {
-			contractStream, cErr := cp.sessions.Subscribe(cp.ctx, binding.SessionKey)
-			if cErr != nil {
-				return nil, cErr
-			}
-			stream = newContractGatewayStream(contractStream)
-		}
-	} else {
-		stream, err = cp.host.Subscribe(cp.ctx, binding.SessionKey)
-		if err != nil {
-			return nil, err
-		}
-	}
-	sub := newControlPlaneSubscription(cp, binding.SessionKey, stream)
-	sub.updateIdentity(envelope.Origin, principal, binding)
-	if page, err := cp.seedMessages(cp.ctx, binding.SessionKey); err == nil {
-		sub.seed(page)
-	} else {
-		cp.logger.Warn("could not seed gateway history",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("session_key", binding.SessionKey),
-			observability.Err(err))
-	}
-
-	cp.mu.Lock()
-	if cp.closed {
-		cp.mu.Unlock()
-		sub.close()
-		return nil, model.NewError(model.CodeConflict, "app.gateway_control_plane",
-			"control plane is shutting down")
-	}
-	if existing := cp.subs[binding.SessionKey]; existing != nil {
-		cp.mu.Unlock()
-		sub.close()
-		return existing, nil
-	}
-	cp.subs[binding.SessionKey] = sub
-	cp.mu.Unlock()
-
-	cp.wg.Add(1)
-	go func() {
-		defer cp.wg.Done()
-		cp.consume(sub)
-	}()
-	return sub, nil
-}
-
-// dropSubscription synchronously removes and closes a session subscription.
-// `/new` uses it so the next message subscribes to the new session instead of
-// racing the old bus closure.
-func (cp *ControlPlane) dropSubscription(key string) {
-	cp.mu.Lock()
-	sub := cp.subs[key]
-	delete(cp.subs, key)
-	cp.mu.Unlock()
-	if sub != nil {
-		sub.close()
-	}
-}
-
-func (cp *ControlPlane) removeSubscription(sub *controlPlaneSubscription) {
-	cp.mu.Lock()
-	if cp.subs[sub.key] == sub {
-		delete(cp.subs, sub.key)
-	}
-	cp.mu.Unlock()
-	sub.close()
-}
-
-func (cp *ControlPlane) consume(sub *controlPlaneSubscription) {
-	defer cp.removeSubscription(sub)
-	events := sub.stream.Events()
-	for {
-		select {
-		case <-cp.ctx.Done():
-			return
-		case event, ok := <-events:
-			if !ok {
-				return
-			}
-			if sub.isClosed() {
-				return
-			}
-			cp.handleSessionEvent(sub, event)
-		}
-	}
-}
-
-func (cp *ControlPlane) handleSessionEvent(sub *controlPlaneSubscription, event model.Event) {
-	switch event.Type {
-	case model.EventTurnFinished:
-		// With a contract session service, final replies are delivered by the
-		// durable turn_deliveries worker. The live subscription is only a
-		// compatibility path for legacy hosts without one.
-		if cp.sessions == nil {
-			cp.deliverTurn(sub, event)
-		}
-	case model.EventApprovalRequested:
-		cp.deliverApproval(sub, event)
-	case model.EventApprovalResolved:
-		cp.recordApprovalEvent(sub, event)
-	case model.EventSessionError:
-		if cp.sessions == nil {
-			if text := EventErrorText(event); text != "" {
-				cp.sendSessionText(sub, "The session reported an error: "+text,
-					"session-error:"+event.SessionID+":"+event.At.UTC().Format(time.RFC3339Nano))
-			}
-		}
-	}
-}
-
-func (cp *ControlPlane) deliverTurn(sub *controlPlaneSubscription, event model.Event) {
-	switch event.Status {
-	case "completed":
-		cp.deliverAssistantMessages(sub, event)
-	case "budget_exceeded":
-		// A budget termination persists a deterministic summary as the final
-		// assistant message. Deliver it like a normal reply; only fall back to
-		// a generic notice if nothing new was persisted.
-		if !cp.deliverAssistantMessages(sub, event) {
-			key := fmt.Sprintf("budget:%s:%s", event.SessionID, event.TurnID)
-			cp.sendSessionText(sub,
-				"The turn stopped because it reached its configured budget.", key)
-		}
-	case "failed":
-		text := EventErrorText(event)
-		if text == "" {
-			text = "The turn failed."
-		}
-		key := fmt.Sprintf("turn:%s:%s:%s", event.SessionID, event.TurnID, event.Status)
-		cp.sendSessionText(sub, text, key)
-	case "canceled":
-		// The turn keeps its tool results in history but has no final reply.
-	}
-}
-
-// deliverAssistantMessages enqueues assistant messages that were persisted by
-// the finished turn and not delivered before. It reports whether at least one
-// message was enqueued so callers can fall back to a synthetic notice.
-func (cp *ControlPlane) deliverAssistantMessages(sub *controlPlaneSubscription, event model.Event) bool {
-	sessionID := strings.TrimSpace(event.SessionID)
-	var page gateway.Messages
-	var err error
-	if cp.sessions == nil {
-		return false
-	}
-	if sessionID != "" {
-		page, err = ContractMessagesToGateway(cp.sessions.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage))
-	} else {
-		page, err = ContractMessagesToGateway(cp.sessions.Messages(cp.ctx, sub.key, controlPlaneMessagePage))
-	}
-	if err != nil {
-		cp.logger.Warn("could not read the finished turn",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("session_key", sub.key),
-			observability.Err(err))
-		return false
-	}
-	spec := sub.latestSpec()
-	if spec == nil {
-		return false
-	}
-	delivered := false
-	for _, message := range page.Messages {
-		if message.Role != "assistant" {
-			continue
-		}
-		if !sub.remember(message.ID) {
-			continue
-		}
-		if message.HasToolCalls || strings.TrimSpace(message.Text) == "" {
-			continue
-		}
-		text, attachments := gateway.ParseOutboundContent(message.Text,
-			spec.MediaMounts, gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
-		if strings.TrimSpace(text) == "" && len(attachments) == 0 {
-			continue
-		}
-		principal, binding, origin, ok := sub.identity()
-		if !ok {
-			continue
-		}
-		if err := cp.enqueueForIdentity(sub, spec, principal, binding, origin,
-			gateway.KindMessage, text, attachments,
-			"reply:"+event.SessionID+":"+message.ID,
-			gateway.Trace{TurnID: event.TurnID}); err != nil {
-			cp.logger.Warn("could not enqueue the assistant reply",
-				observability.Component("app.gateway_control_plane"),
-				slog.String("session_key", sub.key),
-				observability.Err(err))
-			continue
-		}
-		delivered = true
-	}
-	return delivered
-}
-
-func (cp *ControlPlane) deliverApproval(sub *controlPlaneSubscription, event model.Event) {
-	var data struct {
-		ApprovalID string   `json:"approval_id"`
-		Command    string   `json:"command"`
-		Risk       string   `json:"risk"`
-		Reasons    []string `json:"reasons"`
-	}
-	if len(event.Data) == 0 || json.Unmarshal(event.Data, &data) != nil || data.ApprovalID == "" {
-		cp.logger.Warn("could not decode an approval request event",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("session_key", sub.key))
-		return
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "Approval required for %s", event.ToolName)
-	if data.Risk != "" {
-		fmt.Fprintf(&out, " (risk: %s)", data.Risk)
-	}
-	out.WriteString(":\n")
-	if commandText := TruncateGatewayRunes(strings.TrimSpace(data.Command), 1500); commandText != "" {
-		out.WriteString(commandText)
-		out.WriteString("\n")
-	}
-	if len(data.Reasons) > 0 {
-		out.WriteString("Reasons: ")
-		out.WriteString(strings.Join(data.Reasons, ", "))
-		out.WriteString("\n")
-	}
-	fmt.Fprintf(&out, "\nApprove: /approve %s [once|session|always]\nDeny: /deny %s",
-		data.ApprovalID, data.ApprovalID)
-
-	spec := sub.latestSpec()
-	principal, binding, origin, ok := sub.identity()
-	if spec == nil || !ok {
-		return
-	}
-	if err := cp.enqueueForIdentity(sub, spec, principal, binding, origin,
-		gateway.KindApprovalRequest, out.String(), nil,
-		"approval:"+data.ApprovalID+":request",
-		gateway.Trace{TurnID: event.TurnID, ToolCallID: event.ToolCallID,
-			ApprovalID: data.ApprovalID}); err != nil {
-		cp.logger.Warn("could not enqueue an approval request",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("session_key", sub.key),
-			observability.Err(err))
-	}
-	cp.recordApprovalProjection(sub, "gateway.approval.requested", data.ApprovalID,
-		event.ToolName)
-}
-
-func (cp *ControlPlane) recordApprovalEvent(sub *controlPlaneSubscription, event model.Event) {
-	var data struct {
-		ApprovalID string `json:"approval_id"`
-		Decision   string `json:"decision"`
-	}
-	if len(event.Data) == 0 || json.Unmarshal(event.Data, &data) != nil || data.ApprovalID == "" {
-		return
-	}
-	cp.recordApprovalProjection(sub, "gateway.approval.resolved", data.ApprovalID, data.Decision)
-}
-
-// recordApprovalProjection appends the observability row for an approval
-// lifecycle event. The summary carries the approval id and decision only, never
-// the command text.
-func (cp *ControlPlane) recordApprovalProjection(sub *controlPlaneSubscription,
-	eventType, approvalID, detail string,
-) {
-	principal, binding, _, ok := sub.identity()
-	if !ok {
-		return
-	}
-	summary := approvalID
-	if detail != "" {
-		summary += " " + detail
-	}
-	if err := cp.host.Store.RecordGatewayEvent(context.WithoutCancel(cp.ctx),
-		model.GatewayEvent{
-			Type:        eventType,
-			Channel:     binding.Channel,
-			PrincipalID: principal.ID,
-			SessionKey:  binding.SessionKey,
-			Summary:     TruncateGatewayRunes(summary, 512),
-		}); err != nil {
-		cp.logger.Warn("could not record an approval projection",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("event_type", eventType),
-			observability.Err(err))
-	}
-}
-
-// sendSessionText enqueues a text reply attributed to the subscription's last
-// origin. Used for terminal failures and session errors.
-func (cp *ControlPlane) sendSessionText(sub *controlPlaneSubscription, text, key string) {
-	spec := sub.latestSpec()
-	principal, binding, origin, ok := sub.identity()
-	if spec == nil || !ok {
-		return
-	}
-	if err := cp.enqueueForIdentity(sub, spec, principal, binding, origin,
-		gateway.KindMessage, text, nil, key, gateway.Trace{}); err != nil {
-		cp.logger.Warn("could not enqueue a gateway message",
-			observability.Component("app.gateway_control_plane"),
-			slog.String("session_key", sub.key),
-			observability.Err(err))
-	}
-}
-
-// enqueueForIdentity builds an outbound reply from stored subscription
-// identity. The idempotency key is supplied by the caller and is stable for the
-// same logical reply, so an outbox replay never duplicates it.
-func (cp *ControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
-	spec *ExternalChannelSpec, principal gateway.Principal, binding gateway.Binding,
-	origin gateway.Origin, kind gateway.EnvelopeKind, text string,
-	attachments []gateway.ContentAttachment, idempotencyKey string, trace gateway.Trace,
-) error {
-	if cp == nil || cp.ctx == nil {
-		return model.NewError(model.CodeUnavailable, "app.gateway_control_plane",
-			"control plane is not running")
-	}
-	text = gateway.SanitizeOutboundText(text)
-	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
-		return nil
-	}
-	channel := cp.channels[origin.Channel]
-	if channel == nil {
-		return model.NewError(model.CodeUnavailable, "app.gateway_control_plane",
-			"reply channel is not running")
-	}
-	eventID, err := gateway.NewEventID()
-	if err != nil {
-		return err
-	}
-	outbound := gateway.Envelope{
-		EventID:        eventID,
-		IdempotencyKey: idempotencyKey,
-		Direction:      gateway.DirectionOutbound,
-		Kind:           kind,
-		Origin:         OutboundOrigin(origin, eventID),
-		Principal:      principal,
-		Target: gateway.Target{
-			BindingID:    binding.ID,
-			SessionKey:   binding.SessionKey,
-			AgentProfile: binding.AgentProfile,
-			Delivery: gateway.DeliveryTarget{
-				Channel: origin.Channel,
-				Peer:    origin.Peer,
-				Thread:  origin.Thread,
-			},
-		},
-		Content: gateway.Content{
-			Text:        text,
-			Attachments: attachments,
-		},
-		Capabilities: channel.Capabilities(),
-		Trace:        trace,
-	}
-	ctx, cancel := context.WithTimeout(cp.ctx, controlPlaneEnqueueTimeout)
-	defer cancel()
-	_, err = cp.outbox.Enqueue(ctx, outbound)
-	return err
 }
 
 func (cp *ControlPlane) runDeliveryWorker(ctx context.Context) {
@@ -1427,114 +1010,6 @@ func (cp *ControlPlane) markDeliveryFailed(ctx context.Context, delivery model.T
 	}
 }
 
-// controlPlaneSubscription receives session events and enqueues outbound
-// replies. Identity is refreshed on every admitted message so a shared group
-// route always replies to the most recent verified sender.
-type controlPlaneSubscription struct {
-	cp     *ControlPlane
-	key    string
-	stream gateway.EventStream
-
-	mu           sync.Mutex
-	delivered    map[string]bool
-	order        []string
-	origin       gateway.Origin
-	principal    gateway.Principal
-	binding      gateway.Binding
-	spec         *ExternalChannelSpec
-	haveIdentity bool
-	closed       bool
-}
-
-func newControlPlaneSubscription(cp *ControlPlane, key string,
-	stream gateway.EventStream,
-) *controlPlaneSubscription {
-	return &controlPlaneSubscription{
-		cp:        cp,
-		key:       key,
-		stream:    stream,
-		delivered: make(map[string]bool),
-	}
-}
-
-func (s *controlPlaneSubscription) updateIdentity(origin gateway.Origin,
-	principal gateway.Principal, binding gateway.Binding,
-) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.origin = origin
-	s.principal = principal
-	s.binding = binding
-	s.spec = s.cp.specs[origin.Channel]
-	s.haveIdentity = true
-}
-
-func (s *controlPlaneSubscription) identity() (gateway.Principal, gateway.Binding, gateway.Origin, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.haveIdentity {
-		return gateway.Principal{}, gateway.Binding{}, gateway.Origin{}, false
-	}
-	return s.principal, s.binding, s.origin, true
-}
-
-func (s *controlPlaneSubscription) latestSpec() *ExternalChannelSpec {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.spec
-}
-
-func (s *controlPlaneSubscription) seed(messages []gateway.Message) {
-	for _, message := range messages {
-		if message.Role == "assistant" {
-			s.remember(message.ID)
-		}
-	}
-}
-
-func (s *controlPlaneSubscription) remember(id string) bool {
-	if strings.TrimSpace(id) == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.delivered[id] {
-		return false
-	}
-	s.delivered[id] = true
-	s.order = append(s.order, id)
-	for len(s.order) > controlPlaneDeliveredLimit {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		delete(s.delivered, oldest)
-	}
-	return true
-}
-
-func (s *controlPlaneSubscription) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
-
-func (s *controlPlaneSubscription) close() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	s.mu.Unlock()
-	if s.stream != nil {
-		s.stream.Close()
-	}
-}
-
-// controlPlaneChannelSender adapts a started PlatformChannel to the outbox
-// sender contract. It splits text per the channel's advertised limit and sends
-// attachments separately, mirroring legacy Delivery. Once any part of a
-// message has been sent, a later failure is Unknown: retrying the row could
-// duplicate the delivered prefix.
 type controlPlaneChannelSender struct {
 	channel *gateway.PlatformChannel
 	name    string
