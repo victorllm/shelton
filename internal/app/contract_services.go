@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"shelton/internal/app/kernel"
 	"shelton/internal/contract"
 	"shelton/internal/model"
 )
@@ -70,7 +71,7 @@ func (s contractSessionService) Subscribe(ctx context.Context, key string) (cont
 	if err != nil {
 		return nil, err
 	}
-	return newPublicEventStream(internal), nil
+	return kernel.NewPublicEventStream(internal), nil
 }
 
 // SubscribeInternal exposes the runtime's internal segment identity to
@@ -243,34 +244,6 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 		}
 	}
 	return ref
-}
-
-// publicEventStream drops internal segment/conversation identity.
-type publicEventStream struct {
-	inner contract.InternalEventStream
-	out   chan contract.Event
-	done  chan struct{}
-	once  sync.Once
-}
-
-func newPublicEventStream(inner contract.InternalEventStream) *publicEventStream {
-	s := &publicEventStream{inner: inner, out: make(chan contract.Event, 64), done: make(chan struct{})}
-	go func() {
-		defer close(s.out)
-		defer close(s.done)
-		for event := range inner.Events() {
-			s.out <- event.Event
-		}
-	}()
-	return s
-}
-func (s *publicEventStream) Events() <-chan contract.Event { return s.out }
-func (s *publicEventStream) Err() error                    { return s.inner.Err() }
-func (s *publicEventStream) Close() {
-	s.once.Do(func() {
-		s.inner.Close()
-		<-s.done
-	})
 }
 
 type contractCommandService struct {
