@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
-	"time"
 
 	"shelton/internal/contract"
 	"shelton/internal/localapi"
@@ -261,5 +259,3 @@ func (a commandRuntimeAdapter) Execute(ctx context.Context, req contract.Command
 var _ contract.SessionService = runtimeSessionAdapter{}
 var _ contract.ModelService = runtimeModelAdapter{}
 var _ contract.CommandService = commandRuntimeAdapter{}
-var _ = strings.TrimSpace
-var _ = time.Now
