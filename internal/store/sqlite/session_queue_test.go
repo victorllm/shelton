@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,5 +125,54 @@ func TestSessionQueueKeyStatsReportsCountsAndOldest(t *testing.T) {
 	global, err := store.SessionQueueStats(ctx)
 	if err != nil || global.Queued != 1 || global.Terminal != 1 || global.OldestQueuedAt == nil {
 		t.Fatalf("global = %+v err=%v", global, err)
+	}
+}
+
+func TestEnqueueSessionMessageLimitedIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now().UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-limit", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for index := 0; index < workers; index++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			message := model.SessionQueueMessage{
+				ID: "q-" + string(rune('a'+index)), SessionKey: "cli:local:limit",
+				ConversationID: "conv-limit", Text: "hello", State: model.SessionQueueQueued,
+				Priority: 50, CreatedAt: now,
+			}
+			errs <- store.EnqueueSessionMessageLimited(ctx, message, 3)
+		}(index)
+	}
+	wg.Wait()
+	close(errs)
+	success, full := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			success++
+		case model.IsCode(err, model.CodeQueueFull):
+			full++
+		default:
+			t.Fatalf("unexpected enqueue error: %v", err)
+		}
+	}
+	if success != 3 || full != workers-3 {
+		t.Fatalf("success=%d full=%d, want 3/%d", success, full, workers-3)
+	}
+	if depth, err := store.SessionQueueDepth(ctx, "cli:local:limit"); err != nil || depth != 3 {
+		t.Fatalf("depth=%d err=%v", depth, err)
 	}
 }

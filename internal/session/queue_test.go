@@ -2,19 +2,22 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
+	"shelton/internal/agent"
 	"shelton/internal/model"
 	"shelton/internal/session"
 )
 
 type fakeQueueStore struct {
-	mu        sync.Mutex
-	enqueued  []string
-	claimed   []string
-	finished  []string
-	finishErr []model.SessionQueueState
+	mu            sync.Mutex
+	enqueued      []string
+	claimed       []string
+	finished      []string
+	finishErr     []model.SessionQueueState
+	claimFailures int
 }
 
 func (f *fakeQueueStore) Enqueue(_ context.Context, text string, _ []model.ContentPart) (string, error) {
@@ -28,6 +31,10 @@ func (f *fakeQueueStore) Claim(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claimed = append(f.claimed, id)
+	if f.claimFailures > 0 {
+		f.claimFailures--
+		return errors.New("transient claim failure")
+	}
 	return nil
 }
 
@@ -77,6 +84,29 @@ func TestActorRestoreQueuedDoesNotReenqueue(t *testing.T) {
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
 	if len(queue.enqueued) != 0 || len(queue.claimed) != 1 || queue.claimed[0] != "q-restored" {
+		t.Fatalf("queue = %+v", queue)
+	}
+}
+
+func TestActorClaimFailureRequeuesWithoutDroppingMessage(t *testing.T) {
+	queue := &fakeQueueStore{claimFailures: 1}
+	runner := &fakeRunner{}
+	actor := newActor(t, runner, func(options *session.Options) {
+		options.QueueStore = queue
+	})
+	if err := actor.Submit(context.Background(), "retry me"); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	outcome := receive(t, actor)
+	if outcome.Err != nil || outcome.Turn.Status != agent.TurnStatusCompleted {
+		t.Fatalf("outcome = %#v", outcome)
+	}
+	if runner.callCount() != 1 {
+		t.Fatalf("runner calls = %d, want 1", runner.callCount())
+	}
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	if len(queue.claimed) != 2 || len(queue.finished) != 1 {
 		t.Fatalf("queue = %+v", queue)
 	}
 }

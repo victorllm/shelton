@@ -456,12 +456,35 @@ func (a *Actor) run() {
 			if next.ID != "" && a.queueStore != nil {
 				if claimErr := a.queueStore.Claim(turnCtx, next.ID); claimErr != nil {
 					cancel()
-					continue
+					a.mu.Lock()
+					if a.closed {
+						a.mu.Unlock()
+						return
+					}
+					// The row is still queued in durable storage. Keep the
+					// submission in memory at the head and retry instead of
+					// silently dropping it or spinning.
+					a.queue = append([]submission{next}, a.queue...)
+					a.turnCancel = nil
+					a.state = StateIdle
+					a.mu.Unlock()
+					timer := time.NewTimer(100 * time.Millisecond)
+					select {
+					case <-timer.C:
+					case <-a.ctx.Done():
+						timer.Stop()
+						return
+					}
+					select {
+					case a.wake <- struct{}{}:
+					default:
+					}
+					break
 				}
 			}
 
 			result, err := a.runTurn(turnCtx, runner, agent.TurnInput{
-				SessionID: sessionID, Text: next.Text, Attachments: next.Attachments,
+				SessionID: sessionID, QueueID: next.ID, Text: next.Text, Attachments: next.Attachments,
 				ConfigRevision:      next.Versions.ConfigRevision,
 				ToolSnapshotVersion: next.Versions.ToolSnapshotVersion,
 				RuntimeStartedAt:    next.Versions.RuntimeStartedAt,
@@ -537,7 +560,11 @@ func (a *Actor) cancelQueued(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = a.queueStore.Finish(ctx, id, model.SessionQueueCanceled, "submit_rejected", "")
+	if err := a.queueStore.Finish(ctx, id, model.SessionQueueCanceled, "submit_rejected", ""); err != nil {
+		a.logger.Warn("could not cancel rejected queued message",
+			observability.Component("session.actor"),
+			observability.Err(err))
+	}
 }
 
 func (a *Actor) finishQueued(next submission, result agent.TurnResult, err error) {
@@ -560,7 +587,11 @@ func (a *Actor) finishQueued(next submission, result agent.TurnResult, err error
 	_ = result
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = a.queueStore.Finish(ctx, next.ID, state, code, summary)
+	if finishErr := a.queueStore.Finish(ctx, next.ID, state, code, summary); finishErr != nil {
+		a.logger.Warn("could not finish queued message",
+			observability.Component("session.actor"),
+			observability.Err(finishErr))
+	}
 }
 
 // RestoreQueued appends durable queued messages without writing new rows. The

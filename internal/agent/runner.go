@@ -252,6 +252,7 @@ func (s TurnStatus) Valid() bool {
 // TurnInput is one user turn.
 type TurnInput struct {
 	SessionID           string
+	QueueID             string
 	Text                string
 	Attachments         []model.ContentPart
 	ConfigRevision      uint64

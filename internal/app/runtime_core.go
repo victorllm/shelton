@@ -1833,12 +1833,8 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		return nil, err
 	}
 	managed.runner = runner
-	var queueStore session.QueueStore
-	var durableQueue *runtimeQueueStore
-	if !strings.HasPrefix(key, "gw:") {
-		durableQueue = newRuntimeQueueStore(r.store, key, conversationID, r.metrics)
-		queueStore = durableQueue
-	}
+	durableQueue := newRuntimeQueueStore(r.store, key, conversationID, r.metrics)
+	queueStore := session.QueueStore(durableQueue)
 	actor, err := session.New(session.Options{
 		SessionID:        sessionID,
 		Key:              key,
@@ -2226,6 +2222,10 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
+	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	if err != nil {
+		return localapi.Submitted{}, err
+	}
 	settings := r.settings()
 	versions := agent.AuditVersions{ConfigRevision: settings.Revision,
 		ToolSnapshotVersion: managed.toolVersion, RuntimeStartedAt: settings.StartedAt}
@@ -2238,10 +2238,6 @@ func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 	}
 	if submitErr != nil {
 		return localapi.Submitted{}, submitErr
-	}
-	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
-	if err != nil {
-		return localapi.Submitted{}, err
 	}
 	return localapi.Submitted{
 		Key:       managed.key,
@@ -5558,19 +5554,14 @@ func queueSourceFor(key string) string {
 		return "acp"
 	case strings.HasPrefix(key, "api:"):
 		return "api"
+	case strings.HasPrefix(key, "gw:"):
+		return "gateway"
 	default:
 		return "local"
 	}
 }
 
 func (q *runtimeQueueStore) Enqueue(ctx context.Context, text string, attachments []model.ContentPart) (string, error) {
-	depth, err := q.store.SessionQueueDepth(ctx, q.key)
-	if err != nil {
-		return "", err
-	}
-	if depth >= 16 {
-		return "", model.NewError(model.CodeQueueFull, "app.runtime.queue", "session queue is full")
-	}
 	id, err := newID("q")
 	if err != nil {
 		return "", err
@@ -5581,7 +5572,7 @@ func (q *runtimeQueueStore) Enqueue(ctx context.Context, text string, attachment
 		Source: q.source, State: model.SessionQueueQueued, Priority: 50,
 		CreatedAt: time.Now().UTC(),
 	}
-	if err := q.store.EnqueueSessionMessage(ctx, message); err != nil {
+	if err := q.store.EnqueueSessionMessageLimited(ctx, message, 16); err != nil {
 		return "", err
 	}
 	q.mu.Lock()

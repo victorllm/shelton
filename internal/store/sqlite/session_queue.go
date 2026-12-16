@@ -17,6 +17,20 @@ const (
 
 // EnqueueSessionMessage inserts one durable queued message.
 func (s *Store) EnqueueSessionMessage(ctx context.Context, message model.SessionQueueMessage) error {
+	return s.enqueueSessionMessage(ctx, message, 0)
+}
+
+// EnqueueSessionMessageLimited inserts a queued message only when the current
+// queued depth for the session is below maxDepth. The check and insert share
+// one write transaction so concurrent submissions cannot exceed the limit.
+func (s *Store) EnqueueSessionMessageLimited(ctx context.Context, message model.SessionQueueMessage, maxDepth int) error {
+	if maxDepth <= 0 {
+		return model.NewError(model.CodeInvalidInput, "store.session_queue.enqueue", "max depth must be positive")
+	}
+	return s.enqueueSessionMessage(ctx, message, maxDepth)
+}
+
+func (s *Store) enqueueSessionMessage(ctx context.Context, message model.SessionQueueMessage, maxDepth int) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "store.session_queue", "context is nil")
 	}
@@ -40,6 +54,18 @@ func (s *Store) EnqueueSessionMessage(ctx context.Context, message model.Session
 		return model.WrapError(model.CodeInternal, "store.session_queue", err)
 	}
 	return s.withWriteTx(ctx, "store.session_queue.enqueue", func(ctx context.Context, tx *sql.Tx) error {
+		if maxDepth > 0 {
+			var depth int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM session_queue WHERE session_key = ? AND state = ?`,
+				message.SessionKey, string(model.SessionQueueQueued)).Scan(&depth); err != nil {
+				return classifyError("store.session_queue.enqueue", err)
+			}
+			if depth >= maxDepth {
+				return model.NewError(model.CodeQueueFull, "store.session_queue.enqueue",
+					"session queue is full")
+			}
+		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO session_queue
 				(id, session_key, conversation_id, text, attachments, source, state,
