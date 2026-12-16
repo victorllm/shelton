@@ -1157,3 +1157,61 @@ func TestRunnerSkillsIndexFailureDoesNotPersistTurn(t *testing.T) {
 		t.Fatalf("skills failure persisted history: %+v", history)
 	}
 }
+
+func TestRunnerCompletesTurnDeliveryWithFinalMessage(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	now := time.Now().UTC()
+	delivery := model.TurnDelivery{
+		ID: "gwd-runner", QueueMessageID: "q-runner", SessionKey: "gw:telegram:private:1",
+		ConversationID: testConversationID, State: model.TurnDeliveryAccepted, CreatedAt: now,
+	}
+	if err := store.CreateTurnDelivery(ctx, delivery); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	if _, err := store.TransitionTurnDelivery(ctx, delivery.ID, model.TurnDeliveryAccepted,
+		model.TurnDeliveryRunning, model.TurnDeliveryUpdate{}, now); err != nil {
+		t.Fatalf("transition: %v", err)
+	}
+	providerStub := fake.New("fake", provider.Response{Message: model.AssistantMessage("delivered reply")})
+	runner := newTestRunner(t, store, providerStub, agent.Options{})
+	result, err := runner.RunTurn(ctx, agent.TurnInput{
+		SessionID: testSessionID, QueueID: "q-runner", Text: "hello",
+	})
+	if err != nil || result.Status != agent.TurnStatusCompleted {
+		t.Fatalf("RunTurn = %+v err=%v", result, err)
+	}
+	got, err := store.TurnDelivery(ctx, delivery.ID)
+	if err != nil || got.State != model.TurnDeliveryResultReady || got.TerminalStatus != "completed" ||
+		len(got.ResultMessageIDs) != 1 || got.ResultMessageIDs[0] != result.Message.ID {
+		t.Fatalf("delivery = %+v err=%v", got, err)
+	}
+}
+
+func TestRunnerRecordsFailedTurnDeliveryWithoutMessage(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	now := time.Now().UTC()
+	delivery := model.TurnDelivery{
+		ID: "gwd-fail", QueueMessageID: "q-fail", SessionKey: "gw:telegram:private:1",
+		ConversationID: testConversationID, State: model.TurnDeliveryRunning, CreatedAt: now,
+	}
+	if err := store.CreateTurnDelivery(ctx, delivery); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	providerStub := &scriptedProvider{stream: func(context.Context, int, provider.Request) (<-chan provider.Event, error) {
+		return nil, errors.New("provider offline")
+	}}
+	runner := newTestRunner(t, store, providerStub, agent.Options{})
+	result, err := runner.RunTurn(ctx, agent.TurnInput{
+		SessionID: testSessionID, QueueID: "q-fail", Text: "hello",
+	})
+	if err == nil || result.Status != agent.TurnStatusFailed {
+		t.Fatalf("RunTurn = %+v err=%v", result, err)
+	}
+	got, err := store.TurnDelivery(ctx, delivery.ID)
+	if err != nil || got.State != model.TurnDeliveryResultReady || got.TerminalStatus != "failed" ||
+		got.ErrorCode == "" || len(got.ResultMessageIDs) != 0 {
+		t.Fatalf("delivery = %+v err=%v", got, err)
+	}
+}

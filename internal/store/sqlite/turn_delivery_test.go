@@ -98,3 +98,83 @@ func TestListTurnDeliveriesByRecoverableState(t *testing.T) {
 		t.Fatalf("ListTurnDeliveries = %+v err=%v", items, err)
 	}
 }
+
+func TestAppendFinalMessageAndDeliveryCompleteAtomically(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-final", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := store.CreateSession(ctx, model.Session{
+		ID: "sess-final", ConversationID: "conv-final", Source: model.SourceCLI,
+		Model: "test", Status: model.SessionActive, StartedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	delivery := model.TurnDelivery{
+		ID: "gwd-final", QueueMessageID: "q-final", SessionKey: "gw:telegram:private:1",
+		ConversationID: "conv-final", State: model.TurnDeliveryAccepted, CreatedAt: now,
+	}
+	if err := store.CreateTurnDelivery(ctx, delivery); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	// A failing append must roll back the delivery transition as well.
+	if _, err := store.AppendMessageAndCompleteTurnDelivery(ctx, "missing-session",
+		model.AssistantMessage("reply"), "q-final", "completed", "", ""); err == nil {
+		t.Fatal("AppendMessageAndCompleteTurnDelivery succeeded for missing session")
+	}
+	still, err := store.TurnDelivery(ctx, delivery.ID)
+	if err != nil || still.State != model.TurnDeliveryAccepted {
+		t.Fatalf("delivery after rolled back append = %+v err=%v", still, err)
+	}
+	stored, err := store.AppendMessageAndCompleteTurnDelivery(ctx, "sess-final",
+		model.AssistantMessage("reply"), "q-final", "completed", "", "")
+	if err != nil {
+		t.Fatalf("AppendMessageAndCompleteTurnDelivery: %v", err)
+	}
+	got, err := store.TurnDelivery(ctx, delivery.ID)
+	if err != nil || got.State != model.TurnDeliveryResultReady ||
+		got.TerminalStatus != "completed" || len(got.ResultMessageIDs) != 1 ||
+		got.ResultMessageIDs[0] != stored.ID || got.ResultAt == nil {
+		t.Fatalf("delivery = %+v err=%v", got, err)
+	}
+	// Second/fallback completion is idempotent and leaves the result unchanged.
+	if err := store.CompleteTurnDelivery(ctx, "q-final", "failed", "internal", "late"); err != nil {
+		t.Fatalf("CompleteTurnDelivery: %v", err)
+	}
+	again, _ := store.TurnDelivery(ctx, delivery.ID)
+	if again.State != model.TurnDeliveryResultReady || again.TerminalStatus != "completed" {
+		t.Fatalf("delivery changed on idempotent completion: %+v", again)
+	}
+}
+
+func TestCompleteTurnDeliveryWithoutMessage(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateTurnDelivery(ctx, model.TurnDelivery{
+		ID: "gwd-cancel", QueueMessageID: "q-cancel", SessionKey: "gw:telegram:private:1",
+		ConversationID: "conv-cancel", State: model.TurnDeliveryRunning, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateTurnDelivery: %v", err)
+	}
+	if err := store.CompleteTurnDelivery(ctx, "q-cancel", "canceled", "canceled", "user stopped"); err != nil {
+		t.Fatalf("CompleteTurnDelivery: %v", err)
+	}
+	got, err := store.TurnDelivery(ctx, "gwd-cancel")
+	if err != nil || got.State != model.TurnDeliveryResultReady || got.TerminalStatus != "canceled" ||
+		len(got.ResultMessageIDs) != 0 {
+		t.Fatalf("delivery = %+v err=%v", got, err)
+	}
+}

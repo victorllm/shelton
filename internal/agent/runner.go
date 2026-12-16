@@ -58,6 +58,15 @@ type Store interface {
 	CompactSession(ctx context.Context, parentSessionID string, child model.Session, tail []model.Message) ([]model.Message, error)
 }
 
+// TurnDeliveryRecorder is the optional persistence port that atomically records
+// a final turn result together with the durable delivery row keyed by the
+// session queue message id.
+type TurnDeliveryRecorder interface {
+	AppendMessageAndCompleteTurnDelivery(ctx context.Context, sessionID string, message model.Message,
+		queueMessageID, terminalStatus, errorCode, errorSummary string) (model.Message, error)
+	CompleteTurnDelivery(ctx context.Context, queueMessageID, terminalStatus, errorCode, errorSummary string) error
+}
+
 // UsageRecorder is the optional per-call usage persistence used when a store
 // can atomically update session totals and append a usage event. A store that
 // does not implement it falls back to AddSessionUsage without per-call rows.
@@ -1245,6 +1254,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		finished.Status = string(result.Status)
 		finished.Usage = &usage
 		finished.Error = eventError(err)
+		r.completeTurnDelivery(ctx, input.QueueID, result, err)
 		r.emitEvent(ctx, finished)
 		release()
 	}()
@@ -1336,7 +1346,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 			return turnFailure(result, model.WrapError(model.CodeCanceled, "agent.turn", err))
 		}
 		if dimension, used, limit, over := budget.exceeded(); over {
-			return r.finishBudget(ctx, result, session, turnID, nil, dimension, used, limit)
+			return r.finishBudget(ctx, result, session, turnID, input.QueueID, nil, dimension, used, limit)
 		}
 		iterations++
 		result.Iterations = iterations
@@ -1376,7 +1386,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		// Compaction may have crossed the budget with its summary call; stop
 		// before spending another model call.
 		if dimension, used, limit, over := budget.exceeded(); over {
-			return r.finishBudget(ctx, result, session, turnID, nil, dimension, used, limit)
+			return r.finishBudget(ctx, result, session, turnID, input.QueueID, nil, dimension, used, limit)
 		}
 		requestEstimate := r.estimateRequest(snapshot, requestHistory)
 		providerHistory, err := r.providerHistory(ctx, requestHistory, r.target.Info.SupportsVision)
@@ -1459,7 +1469,8 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		if !response.Message.HasToolCalls() {
 			// A final answer completes even when this call crossed the budget;
 			// the cap only prevents further model calls and tool executions.
-			stored, err := r.store.AppendMessage(ctx, sessionID, response.Message)
+			stored, err := r.appendFinalMessage(ctx, input.QueueID, sessionID, response.Message,
+				TurnStatusCompleted, "", "")
 			if err != nil {
 				return turnFailure(result, err)
 			}
@@ -1472,7 +1483,7 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 		// this call. Persist the assistant request with CANCELED results so
 		// the history stays valid, then close the turn without running tools.
 		if dimension, used, limit, over := budget.exceeded(); over {
-			return r.finishBudget(ctx, result, session, turnID, &response.Message, dimension, used, limit)
+			return r.finishBudget(ctx, result, session, turnID, input.QueueID, &response.Message, dimension, used, limit)
 		}
 
 		// Persist the complete assistant tool-call message before executing so
@@ -1505,7 +1516,8 @@ func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (result TurnResul
 
 		if iterations >= r.maxIterations {
 			summary := model.AssistantMessage(budgetSummary(iterations))
-			storedSummary, err := r.store.AppendMessage(ctx, sessionID, summary)
+			storedSummary, err := r.appendFinalMessage(ctx, input.QueueID, sessionID, summary,
+				TurnStatusBudgetExceeded, "", "")
 			if err != nil {
 				return turnFailure(result, err)
 			}
@@ -2142,7 +2154,7 @@ func (r *Runner) noteCostUnknown(ctx context.Context, budget *turnBudget, sessio
 // one CANCELED result per call are persisted first, keeping the history valid.
 // The returned status reuses the iteration-budget state, so no schema changes
 // are needed.
-func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session model.Session, turnID string,
+func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session model.Session, turnID, queueID string,
 	assistant *model.Message, dimension string, used, limit float64) (TurnResult, error) {
 	if assistant != nil {
 		if _, err := r.store.AppendMessage(ctx, session.ID, *assistant); err != nil {
@@ -2160,7 +2172,8 @@ func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session mo
 		}
 	}
 	summary := model.AssistantMessage(budgetSummaryFor(dimension, used, limit))
-	stored, err := r.store.AppendMessage(ctx, session.ID, summary)
+	stored, err := r.appendFinalMessage(ctx, queueID, session.ID, summary,
+		TurnStatusBudgetExceeded, "", "")
 	if err != nil {
 		return turnFailure(result, err)
 	}
@@ -2176,6 +2189,51 @@ func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session mo
 	result.Status = TurnStatusBudgetExceeded
 	result.Message = stored
 	return result, nil
+}
+
+func (r *Runner) appendFinalMessage(ctx context.Context, queueID, sessionID string,
+	message model.Message, status TurnStatus, errorCode, errorSummary string,
+) (model.Message, error) {
+	if queueID != "" {
+		if recorder, ok := r.store.(TurnDeliveryRecorder); ok {
+			return recorder.AppendMessageAndCompleteTurnDelivery(ctx, sessionID, message,
+				queueID, string(status), errorCode, errorSummary)
+		}
+	}
+	return r.store.AppendMessage(ctx, sessionID, message)
+}
+
+func (r *Runner) completeTurnDelivery(ctx context.Context, queueID string, result TurnResult, runErr error) {
+	if strings.TrimSpace(queueID) == "" {
+		return
+	}
+	recorder, ok := r.store.(TurnDeliveryRecorder)
+	if !ok {
+		return
+	}
+	errorCode := ""
+	errorSummary := ""
+	if runErr != nil {
+		errorCode = string(model.CodeOf(runErr))
+		errorSummary = boundDeliverySummary(observability.RedactString(runErr.Error()))
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolResultPersistTimeout)
+	defer cancel()
+	if err := recorder.CompleteTurnDelivery(persistCtx, queueID, string(result.Status), errorCode, errorSummary); err != nil {
+		r.logger.Warn("could not record turn delivery result",
+			observability.Component("agent"),
+			observability.SessionID(result.SessionID),
+			observability.TurnID(result.TurnID),
+			observability.Err(err))
+	}
+}
+
+func boundDeliverySummary(value string) string {
+	runes := []rune(strings.TrimSpace(value))
+	if len(runes) > 500 {
+		return string(runes[:500])
+	}
+	return string(runes)
 }
 
 func cloneTemperature(value *float64) *float64 {

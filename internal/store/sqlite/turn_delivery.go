@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"shelton/internal/model"
@@ -331,4 +332,144 @@ func containsAny(text string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// AppendMessageAndCompleteTurnDelivery appends a final assistant message and
+// records its delivery result in one write transaction. If no delivery exists
+// for the queue message (local CLI/Web/ACP/chat turns), it behaves like
+// AppendMessage.
+func (s *Store) AppendMessageAndCompleteTurnDelivery(ctx context.Context, sessionID string,
+	message model.Message, queueMessageID, terminalStatus, errorCode, errorSummary string,
+) (model.Message, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return model.Message{}, model.NewError(model.CodeInvalidInput,
+			"store.append_final_message", "session id is empty")
+	}
+	if strings.TrimSpace(string(message.Role)) == "" {
+		return model.Message{}, model.NewError(model.CodeInvalidInput,
+			"store.append_final_message", "message role is empty")
+	}
+	now := time.Now().UTC()
+	prepared, err := prepareMessage(message, now)
+	if err != nil {
+		return model.Message{}, err
+	}
+	var stored model.Message
+	err = s.withWriteTx(ctx, "store.append_final_message", func(ctx context.Context, tx *sql.Tx) error {
+		inserted, err := appendPreparedMessagesTx(ctx, tx, "store.append_final_message", sessionID,
+			[]preparedMessage{prepared}, len(prepared.message.ToolCalls), prepared.message.CreatedAt.Unix())
+		if err != nil {
+			return err
+		}
+		stored = inserted[0]
+		if strings.TrimSpace(queueMessageID) == "" {
+			return nil
+		}
+		return completeTurnDeliveryTx(ctx, tx, queueMessageID, sessionID,
+			[]string{stored.ID}, terminalStatus, errorCode, errorSummary, now)
+	})
+	if err != nil {
+		return model.Message{}, err
+	}
+	return stored, nil
+}
+
+// CompleteTurnDelivery records a terminal turn result when the turn did not
+// produce a final message (for example a canceled or failed turn). A missing
+// delivery is a no-op so local turns need no database row.
+func (s *Store) CompleteTurnDelivery(ctx context.Context, queueMessageID,
+	terminalStatus, errorCode, errorSummary string,
+) error {
+	if strings.TrimSpace(queueMessageID) == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	return s.withWriteTx(ctx, "store.complete_turn_delivery", func(ctx context.Context, tx *sql.Tx) error {
+		return completeTurnDeliveryTx(ctx, tx, queueMessageID, "", nil,
+			terminalStatus, errorCode, errorSummary, now)
+	})
+}
+
+func completeTurnDeliveryTx(ctx context.Context, tx *sql.Tx, queueMessageID, sessionID string,
+	messageIDs []string, terminalStatus, errorCode, errorSummary string, now time.Time,
+) error {
+	row := tx.QueryRowContext(ctx, turnDeliverySelect+` WHERE queue_message_id = ?`, queueMessageID)
+	delivery, err := scanTurnDelivery(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return classifyError("store.turn_delivery.complete", err)
+	}
+	if delivery.State == model.TurnDeliveryResultReady ||
+		delivery.State == model.TurnDeliveryOutboxQueued ||
+		delivery.State == model.TurnDeliveryDelivered ||
+		delivery.State == model.TurnDeliveryFailed ||
+		delivery.State == model.TurnDeliveryCanceled {
+		return nil
+	}
+	_ = sessionID
+	delivery.State = model.TurnDeliveryResultReady
+	delivery.TerminalStatus = terminalStatus
+	if messageIDs != nil {
+		delivery.ResultMessageIDs = append([]string(nil), messageIDs...)
+	}
+	delivery.ErrorCode = errorCode
+	if errorSummary != "" {
+		delivery.ErrorSummary = truncate(errorSummary, 500)
+	}
+	delivery.UpdatedAt = now
+	if delivery.DispatchedAt == nil {
+		ts := now
+		delivery.DispatchedAt = &ts
+	}
+	ts := now
+	delivery.ResultAt = &ts
+	ids, err := delivery.MarshalResultMessageIDs()
+	if err != nil {
+		return err
+	}
+	target, err := delivery.MarshalTarget()
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE turn_deliveries SET
+			conversation_id = ?, target = ?, state = ?, terminal_status = ?,
+			result_message_ids = ?, error_code = ?, error_summary = ?, updated_at = ?,
+			dispatched_at = ?, result_at = ?
+		WHERE id = ? AND state = ?`,
+		delivery.ConversationID, target, string(delivery.State), delivery.TerminalStatus,
+		ids, delivery.ErrorCode, delivery.ErrorSummary, now.Unix(),
+		nullableUnix(delivery.DispatchedAt), nullableUnix(delivery.ResultAt),
+		delivery.ID, string(model.TurnDeliveryAccepted))
+	if err != nil {
+		return classifyError("store.turn_delivery.complete", err)
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 1 {
+		return nil
+	}
+	result, err = tx.ExecContext(ctx, `
+		UPDATE turn_deliveries SET
+			conversation_id = ?, target = ?, state = ?, terminal_status = ?,
+			result_message_ids = ?, error_code = ?, error_summary = ?, updated_at = ?,
+			dispatched_at = ?, result_at = ?
+		WHERE id = ? AND state = ?`,
+		delivery.ConversationID, target, string(delivery.State), delivery.TerminalStatus,
+		ids, delivery.ErrorCode, delivery.ErrorSummary, now.Unix(),
+		nullableUnix(delivery.DispatchedAt), nullableUnix(delivery.ResultAt),
+		delivery.ID, string(model.TurnDeliveryRunning))
+	if err != nil {
+		return classifyError("store.turn_delivery.complete", err)
+	}
+	affected, err = result.RowsAffected()
+	if err != nil {
+		return classifyError("store.turn_delivery.complete", err)
+	}
+	if affected != 1 {
+		return model.NewError(model.CodeConflict, "store.turn_delivery.complete",
+			"delivery state changed concurrently")
+	}
+	return nil
 }
