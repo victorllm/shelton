@@ -30,4 +30,5 @@ if grep -RInE '^[[:space:]]*"shelton/internal/app"' internal/app --include='*.go
   exit 1
 fi
 go run ./scripts/check-deps.go
+if ! grep -RInE '^[[:space:]]*"shelton/internal/localapi"' internal/app/kernel internal/app/localplane internal/app/chatrt internal/app/gatewaycp internal/app/agentops --include='*.go' >/dev/null 2>&1; then :; else echo "core subpackage imports localapi" >&2; exit 1; fi
 echo "check-boundaries: PASS"
