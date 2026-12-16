@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -88,7 +87,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 		bindings:   bindings,
 		limiter:    limiter,
 	}
-	plane.gate = &runtimeApprovalGate{runtime: runtime}
+	plane.gate = newRuntimeApprovalGate(runtime)
 	service, err := gateway.NewCommandService(gateway.CommandServiceOptions{
 		Handlers: map[command.Name]gateway.CommandHandler{
 			command.NameNew:      gateway.CommandHandlerFunc(plane.handleNew),
@@ -687,104 +686,42 @@ func approvalPrincipalFromContext(ctx context.Context) string {
 }
 
 // runtimeApprovalGate binds approval decisions to a session key and the
-// verified principal. approval.Broker remains the only decision point; this
-// gate is the session/principal membership check in front of it.
+// verified principal. approval.Broker remains the only decision point.
 type runtimeApprovalGate struct {
-	runtime *Runtime
+	inner *localplane.ApprovalGate
 }
 
-// PendingApprovals lists only approvals whose session segment belongs to the
-// requested local session key.
+func newRuntimeApprovalGate(runtime *Runtime) *runtimeApprovalGate {
+	return &runtimeApprovalGate{inner: &localplane.ApprovalGate{
+		Pending: func() []approval.Request { return runtime.approvals.Pending() },
+		Lookup: func(sessionKey string) (map[string]struct{}, bool) {
+			managed := runtime.lookupSession(sessionKey)
+			if managed == nil {
+				return nil, false
+			}
+			return managed.knownSessionIDs(), true
+		},
+		ResolveDecision: func(id string, decision approval.Decision) error {
+			return runtime.approvals.Resolve(id, decision)
+		},
+		ConfirmAlways: func(ctx context.Context, id string) error {
+			return runtime.approvals.ConfirmAlways(ctx, id)
+		},
+	}}
+}
+
 func (g *runtimeApprovalGate) PendingApprovals(ctx context.Context, sessionKey string) ([]gateway.CommandApproval, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, gateway.WrapError(gateway.ErrorCodeInternal, "app.local_command.approval",
-			"context ended before listing approvals", err)
-	}
-	principalID := approvalPrincipalFromContext(ctx)
-	if principalID == "" {
-		return nil, gateway.NewError(gateway.ErrorCodeUnauthorized, "app.local_command.approval",
-			"principal has not been verified for this call")
-	}
-	managed := g.runtime.lookupSession(sessionKey)
-	if managed == nil {
+	if g == nil || g.inner == nil {
 		return nil, nil
 	}
-	known := managed.knownSessionIDs()
-	pending := g.runtime.approvals.Pending()
-	approvals := make([]gateway.CommandApproval, 0, len(pending))
-	for _, request := range pending {
-		if _, ok := known[request.SessionID]; !ok {
-			continue
-		}
-		approvals = append(approvals, gateway.CommandApproval{
-			ID:          request.ID,
-			SessionKey:  sessionKey,
-			PrincipalID: principalID,
-			ToolName:    request.ToolName,
-			Command:     request.Command,
-		})
-	}
-	return approvals, nil
+	return g.inner.PendingApprovals(ctx, sessionKey)
 }
 
-// ResolveApproval verifies that the approval still belongs to this session and
-// principal before touching the Broker. A stale pending list cannot approve
-// another session's request.
 func (g *runtimeApprovalGate) ResolveApproval(ctx context.Context, sessionKey, principalID, approvalID, decision string) (gateway.CommandApprovalDecision, error) {
-	const op = "app.local_command.approval"
-	if err := ctx.Err(); err != nil {
-		return gateway.CommandApprovalDecision{}, gateway.WrapError(gateway.ErrorCodeInternal, op,
-			"context ended before resolving the approval", err)
+	if g == nil || g.inner == nil {
+		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, "app.local_command.approval", "approval gate unavailable")
 	}
-	if principalID == "" || principalID != approvalPrincipalFromContext(ctx) {
-		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
-			"approval does not belong to the verified principal")
-	}
-	managed := g.runtime.lookupSession(sessionKey)
-	if managed == nil {
-		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
-			"no such session")
-	}
-	known := managed.knownSessionIDs()
-	request, found := findPendingApproval(g.runtime.approvals.Pending(), approvalID)
-	if !found {
-		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeNotFound, op,
-			"approval is no longer pending")
-	}
-	if _, ok := known[request.SessionID]; !ok {
-		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeUnauthorized, op,
-			"approval does not belong to this session")
-	}
-
-	decision = strings.ToLower(strings.TrimSpace(decision))
-	switch decision {
-	case string(approval.DecisionOnce), string(approval.DecisionSession), string(approval.DecisionDeny):
-		if err := g.runtime.approvals.Resolve(approvalID, approval.Decision(decision)); err != nil {
-			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
-		}
-		return gateway.CommandApprovalDecision{ApprovalID: approvalID, Decision: decision}, nil
-	case string(approval.DecisionAlways):
-		err := g.runtime.approvals.Resolve(approvalID, approval.DecisionAlways)
-		if errors.Is(err, approval.ErrConfirmationRequired) {
-			return gateway.CommandApprovalDecision{
-				ApprovalID: approvalID, Decision: decision, ConfirmationRequired: true,
-			}, nil
-		}
-		if err != nil {
-			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
-		}
-		return gateway.CommandApprovalDecision{ApprovalID: approvalID, Decision: decision}, nil
-	case "confirm":
-		if err := g.runtime.approvals.ConfirmAlways(ctx, approvalID); err != nil {
-			return gateway.CommandApprovalDecision{}, mapApprovalGatewayError(err)
-		}
-		return gateway.CommandApprovalDecision{
-			ApprovalID: approvalID, Decision: string(approval.DecisionAlways),
-		}, nil
-	default:
-		return gateway.CommandApprovalDecision{}, gateway.NewError(gateway.ErrorCodeInvalidEnvelope, op,
-			fmt.Sprintf("unsupported approval decision %q", decision))
-	}
+	return g.inner.ResolveApproval(ctx, sessionKey, principalID, approvalID, decision)
 }
 
 func findPendingApproval(pending []approval.Request, id string) (approval.Request, bool) {
