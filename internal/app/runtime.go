@@ -470,7 +470,7 @@ func (r *Runtime) Config() *config.Config {
 	if cfg == nil {
 		return nil
 	}
-	return cloneConfig(cfg)
+	return cfg.Clone()
 }
 
 func (r *Runtime) config() *config.Config {
