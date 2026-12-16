@@ -11,7 +11,6 @@ import (
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/session"
-	"shelton/internal/store/sqlite"
 )
 
 // ResumeSession continues a conversation and rebinds a session key to its
@@ -132,7 +131,7 @@ func (r *Runtime) archiveSession(ctx context.Context, identifier string,
 	}
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
-	conversationID, _, key, err := resolveRuntimeConversation(ctx, r.store, identifier)
+	conversationID, _, key, err := r.sessionResolver.ResolveConversation(ctx, identifier)
 	if err != nil {
 		return kernel.SessionLifecycleResult{}, err
 	}
@@ -166,7 +165,7 @@ func (r *Runtime) unarchiveSession(ctx context.Context, identifier string) (kern
 	if err := r.store.UnarchiveConversation(ctx, identifier); err != nil {
 		return kernel.SessionLifecycleResult{}, err
 	}
-	conversationID, sessionID, key, resolveErr := resolveRuntimeConversation(ctx, r.store, identifier)
+	conversationID, sessionID, key, resolveErr := r.sessionResolver.ResolveConversation(ctx, identifier)
 	if resolveErr != nil {
 		return kernel.SessionLifecycleResult{Archived: false}, nil
 	}
@@ -194,7 +193,7 @@ func (r *Runtime) checkLifecycleKeyIdle(key string) error {
 }
 
 func (r *Runtime) checkConversationIdle(ctx context.Context, identifier string) error {
-	conversationID, _, _, err := resolveRuntimeConversation(ctx, r.store, identifier)
+	conversationID, _, _, err := r.sessionResolver.ResolveConversation(ctx, identifier)
 	if err != nil {
 		return err
 	}
@@ -242,10 +241,6 @@ func (r *Runtime) closeConversationActors(ctx context.Context, conversationID st
 	for _, managed := range closing {
 		_ = managed.close(ctx)
 	}
-}
-
-func resolveRuntimeConversation(ctx context.Context, store *sqlite.Store, identifier string) (string, string, string, error) {
-	return kernel.NewSessionResolver(kernelStoreAdapter{Store: store}).ResolveConversation(ctx, identifier)
 }
 
 func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
