@@ -50,9 +50,19 @@ func main() {
 				break
 			}
 		}
-		isDecoupledCore := strings.HasPrefix(pkg.ImportPath, "shelton/internal/app/kernel") ||
-			strings.HasPrefix(pkg.ImportPath, "shelton/internal/app/sessionregistry") ||
-			strings.HasPrefix(pkg.ImportPath, "shelton/internal/app/toolruntime")
+		isDecoupledCore := false
+		for _, prefix := range []string{
+			"shelton/internal/app/kernel", "shelton/internal/app/sessionregistry",
+			"shelton/internal/app/toolruntime", "shelton/internal/app/sessionlifecycle",
+			"shelton/internal/app/agentops", "shelton/internal/app/cronrt",
+			"shelton/internal/app/gatewaycp", "shelton/internal/app/chatrt",
+			"shelton/internal/app/localplane", "shelton/internal/app/ops/telemetry",
+		} {
+			if pkg.ImportPath == prefix || strings.HasPrefix(pkg.ImportPath, prefix+"/") {
+				isDecoupledCore = true
+				break
+			}
+		}
 		for _, imp := range imports {
 			if !strings.HasPrefix(imp, "shelton/internal/") {
 				continue

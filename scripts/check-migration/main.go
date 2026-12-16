@@ -68,6 +68,31 @@ func main() {
 	if err != nil {
 		failf("walk internal: %v", err)
 	}
+	// Tool stack construction must go through ExecutionStackFactory.
+	badChatTools := 0
+	_ = filepath.WalkDir("internal", func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return walkErr
+		}
+		if path == "internal/app/agentops/execution_stack.go" || path == "internal/app/agentops/tools.go" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "agentops.NewChatTools(") {
+			badChatTools++
+			failf("%s calls agentops.NewChatTools directly; use ExecutionStackFactory", path)
+		}
+		return nil
+	})
+	_ = badChatTools
+	// Local API test compatibility must not expose an aggregate Runtime interface.
+	legacy, err := os.ReadFile("internal/localapi/localapitest/legacy.go")
+	if err == nil && strings.Contains(string(legacy), "type Runtime interface") {
+		failf("localapitest reintroduced an exported aggregate Runtime interface")
+	}
 	// Local API must expose focused ports, not an aggregate Runtime interface.
 	localapiFiles, err := filepath.Glob("internal/localapi/*.go")
 	if err != nil {
