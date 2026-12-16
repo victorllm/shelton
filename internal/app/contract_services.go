@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"time"
 
 	"shelton/internal/app/kernel"
 	"shelton/internal/contract"
@@ -77,16 +76,7 @@ func (s contractSessionService) Subscribe(ctx context.Context, key string) (cont
 // SubscribeInternal exposes the runtime's internal segment identity to
 // trusted delivery adapters without serializing it on public streams.
 func (s contractSessionService) SubscribeInternal(ctx context.Context, key string) (contract.InternalEventStream, error) {
-	resolve := func(event model.Event) string {
-		queryCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		id, err := s.runtime.sessionStableEventID(queryCtx, event.SessionID, event.ConversationID)
-		if err != nil {
-			return ""
-		}
-		return id
-	}
-	return s.runtime.contractSubscribeInternal(ctx, key, resolve)
+	return s.runtime.contractSubscribeInternal(ctx, key)
 }
 
 func (s contractSessionService) Stop(ctx context.Context, key string) (bool, error) {

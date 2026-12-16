@@ -22,44 +22,28 @@ type internalEventStream struct {
 	once    sync.Once
 	errMu   sync.Mutex
 	err     error
-	resolve func(model.Event) string
 }
 
-func newInternalEventStream(inner eventSource, resolve func(model.Event) string) *internalEventStream {
+func newInternalEventStream(inner eventSource) *internalEventStream {
 	stream := &internalEventStream{inner: inner, out: make(chan contract.InternalEvent, 64),
-		done: make(chan struct{}), closeCh: make(chan struct{}), resolve: resolve}
+		done: make(chan struct{}), closeCh: make(chan struct{})}
 	go stream.copy()
 	return stream
 }
 
-func (r *Runtime) contractSubscribeInternal(ctx context.Context, key string,
-	resolve func(model.Event) string,
-) (contract.InternalEventStream, error) {
+func (r *Runtime) contractSubscribeInternal(ctx context.Context, key string) (contract.InternalEventStream, error) {
 	stream, err := r.Subscribe(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	return newInternalEventStream(stream, resolve), nil
+	return newInternalEventStream(stream), nil
 }
 
 func (s *internalEventStream) copy() {
 	defer close(s.out)
 	defer close(s.done)
-	cache := make(map[string]string)
 	for event := range s.inner.Events() {
 		converted := convertInternalEvent(event)
-		if converted.ID == "" && event.StableSessionID != "" {
-			converted.ID = event.StableSessionID
-		}
-		if converted.ID == "" && s.resolve != nil && (event.SessionID != "" || event.ConversationID != "") {
-			cacheKey := event.SessionID + "\x00" + event.ConversationID
-			if id, ok := cache[cacheKey]; ok {
-				converted.ID = id
-			} else if id := s.resolve(event); id != "" {
-				cache[cacheKey] = id
-				converted.ID = id
-			}
-		}
 		select {
 		case s.out <- converted:
 		case <-s.closeCh:
