@@ -538,3 +538,21 @@ func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
 		t.Fatalf("evaluated=%v calls=%d, want true/1", seen, authorizer.calls)
 	}
 }
+
+func TestRegistryFailsClosedWhenPolicyOmittedForPolicyTool(t *testing.T) {
+	registry := newRegistry(tool.Options{})
+	probe := &policyProbeTool{
+		fakeTool: newFakeTool("terminal", "core"),
+		request: policy.Request{IsShell: true, Command: "rm -rf ./x",
+			AssessmentRisk: policy.RiskDangerous, Backend: policy.HostBackend()},
+	}
+	registerAll(t, registry, probe)
+	set := freeze(t, registry, "core")
+	result, err := set.Execute(context.Background(), tool.Call{
+		ID: "call-nopolicy", Name: "terminal", Arguments: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("Set.Execute: %v", err)
+	}
+	assertErrorCode(t, result, tool.CodeApprovalRequired)
+}

@@ -476,8 +476,14 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 	if validationErr := validateArguments(item.schema, call.Arguments); validationErr != nil {
 		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
 	}
-	if r.options.Policy != nil {
-		decision, err := r.authorize(ctx, item, call)
+	policyAuthorizer := r.options.Policy
+	if policyAuthorizer == nil {
+		if _, needsPolicy := item.tool.(PolicyRequestProvider); needsPolicy {
+			policyAuthorizer = policy.NewAuthorizer(nil)
+		}
+	}
+	if policyAuthorizer != nil {
+		decision, err := r.authorizeWith(policyAuthorizer, ctx, item, call)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Result{}, toolContextError(operationExecute, ctxErr)
@@ -533,7 +539,7 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 	return finalizeResult(ctx, r.options, call, result), nil
 }
 
-func (r *Registry) authorize(ctx context.Context, item *frozenTool, call Call) (policy.Decision, error) {
+func (r *Registry) authorizeWith(authorizer policy.Authorizer, ctx context.Context, item *frozenTool, call Call) (policy.Decision, error) {
 	request := policy.Request{
 		SessionID:      approval.SessionFromContext(ctx),
 		ToolCallID:     call.ID,
@@ -572,7 +578,7 @@ func (r *Registry) authorize(ctx context.Context, item *frozenTool, call Call) (
 			request.Backend = provided.Backend
 		}
 	}
-	return r.options.Policy.Authorize(ctx, request)
+	return authorizer.Authorize(ctx, request)
 }
 
 func (r *Registry) snapshot() []*registeredTool {
