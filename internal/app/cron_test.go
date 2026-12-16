@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"shelton/internal/app/kernel"
 	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/cron"
@@ -313,12 +314,16 @@ func TestStartCronDisabledAndScriptDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	runtime.settings().Config.Cron.Enabled = false
+	originalSettings := runtime.settings()
+	disabledCfg := originalSettings.Config()
+	disabledCfg.Cron.Enabled = false
+	runtime.publishSettings(kernel.NewSettings(disabledCfg, originalSettings.Env(), originalSettings.Revision+1,
+		originalSettings.StartedAt, time.Now().UTC()))
 	engine, err := startCron(ctx, runtime, nil)
 	if err != nil || engine != nil {
 		t.Fatalf("disabled startCron() = %v, %v", engine, err)
 	}
-	runtime.settings().Config.Cron.Enabled = true
+	runtime.publishSettings(originalSettings)
 
 	job, err := runtime.cronService.Create(ctx, cron.CreateRequest{
 		Name:         "delivery script",

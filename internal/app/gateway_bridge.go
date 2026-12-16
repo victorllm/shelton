@@ -55,7 +55,7 @@ func runtimeGatewayHost(runtime *Runtime) gatewaycp.Host {
 		Config: runtime.config,
 		SettingsEnv: func() map[string]string {
 			if s := runtime.settings(); s != nil {
-				return s.Env
+				return s.Env()
 			}
 			return nil
 		},

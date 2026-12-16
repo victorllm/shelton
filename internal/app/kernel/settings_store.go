@@ -24,5 +24,5 @@ func (s *SettingsStore) Publish(settings *Settings) {
 	if s == nil || settings == nil {
 		return
 	}
-	s.current.Store(settings)
+	s.current.Store(settings.clone())
 }

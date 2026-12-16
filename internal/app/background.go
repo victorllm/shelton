@@ -937,8 +937,11 @@ func (j *retentionJanitor) runOnce(ctx context.Context) {
 func (j *retentionJanitor) liveArtifactTTL() time.Duration {
 	ttl := j.artifactTTL
 	if j.runtime != nil {
-		if settings := j.runtime.settings(); settings != nil && settings.Config != nil {
-			ttl = time.Duration(settings.Config.Context.ArtifactTTLDays) * 24 * time.Hour
+		if settings := j.runtime.settings(); settings != nil {
+			cfg := settings.Config()
+			if cfg != nil {
+				ttl = time.Duration(cfg.Context.ArtifactTTLDays) * 24 * time.Hour
+			}
 		}
 	}
 	return ttl
@@ -947,15 +950,18 @@ func (j *retentionJanitor) liveArtifactTTL() time.Duration {
 func (j *retentionJanitor) liveKeepDays() (int, int) {
 	auditDays, cronDays := j.auditKeepDays, j.cronRunKeepDays
 	if j.runtime != nil {
-		if settings := j.runtime.settings(); settings != nil && settings.Config != nil {
-			auditDays = settings.Config.Logging.AuditRetentionDays
-			cronDays = settings.Config.Cron.RunRetentionDays
-			if auditDays <= 0 {
-				auditDays = defaultAuditRetentionDays
+		if settings := j.runtime.settings(); settings != nil {
+			cfg := settings.Config()
+			if cfg != nil {
+				auditDays = cfg.Logging.AuditRetentionDays
+				cronDays = cfg.Cron.RunRetentionDays
 			}
-			if cronDays <= 0 {
-				cronDays = defaultCronRunRetentionDays
-			}
+		}
+		if auditDays <= 0 {
+			auditDays = defaultAuditRetentionDays
+		}
+		if cronDays <= 0 {
+			cronDays = defaultCronRunRetentionDays
 		}
 	}
 	return auditDays, cronDays

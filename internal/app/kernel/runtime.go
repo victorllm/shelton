@@ -24,13 +24,63 @@ type Options struct {
 }
 
 // Settings is an immutable snapshot of configuration and derived hot
-// operational values. Readers load one snapshot per operation/turn.
+// operational values. Config and Env are private and copied on construction
+// and read so callers cannot mutate a published snapshot.
 type Settings struct {
-	Config    *config.Config
-	Env       map[string]string
+	cfg       *config.Config
+	env       map[string]string
 	Revision  uint64
 	StartedAt time.Time
 	LoadedAt  time.Time
+}
+
+// NewSettings deep-copies configuration and environment into an immutable
+// snapshot.
+func NewSettings(cfg *config.Config, env map[string]string, revision uint64,
+	startedAt, loadedAt time.Time,
+) *Settings {
+	var cloned *config.Config
+	if cfg != nil {
+		cloned = cfg.Clone()
+	}
+	return &Settings{
+		cfg: cloned, env: cloneStringMap(env), Revision: revision,
+		StartedAt: startedAt, LoadedAt: loadedAt,
+	}
+}
+
+// Config returns an isolated copy of the snapshot configuration.
+func (s *Settings) Config() *config.Config {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	return s.cfg.Clone()
+}
+
+// Env returns an isolated copy of the resolved environment snapshot.
+func (s *Settings) Env() map[string]string {
+	if s == nil {
+		return nil
+	}
+	return cloneStringMap(s.env)
+}
+
+func (s *Settings) clone() *Settings {
+	if s == nil {
+		return nil
+	}
+	return NewSettings(s.cfg, s.env, s.Revision, s.StartedAt, s.LoadedAt)
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if source == nil {
+		return nil
+	}
+	out := make(map[string]string, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
 }
 
 // SessionCacheStats reports resident session cache counters without keys.

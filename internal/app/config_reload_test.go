@@ -26,7 +26,7 @@ func TestRuntimeReloadConfigHotAndRejected(t *testing.T) {
 	if err != nil || len(result.Applied) != 1 || result.Applied[0] != "Logging.Level" {
 		t.Fatalf("reload result=%+v err=%v", result, err)
 	}
-	if runtime.settings().Config.Logging.Level != "debug" {
+	if runtime.settings().Config().Logging.Level != "debug" {
 		t.Fatalf("level=%q", runtime.Config().Logging.Level)
 	}
 	write("logging:\n  level: debug\nserver:\n  session_cache_size: 64\n")
@@ -34,7 +34,7 @@ func TestRuntimeReloadConfigHotAndRejected(t *testing.T) {
 	if err == nil || len(result.RestartRequired) != 1 || result.RestartRequired[0] != "Server.SessionCacheSize" {
 		t.Fatalf("restart result=%+v err=%v", result, err)
 	}
-	if runtime.settings().Config.Server.SessionCacheSize == 64 {
+	if runtime.settings().Config().Server.SessionCacheSize == 64 {
 		t.Fatal("restart-required change was applied")
 	}
 }

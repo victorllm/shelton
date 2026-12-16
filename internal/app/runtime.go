@@ -437,7 +437,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	}
 	runtime.eventStableIDs = newBoundedIDCache(4096)
 	now := time.Now().UTC()
-	runtime.settingsStore = kernel.NewSettingsStore(&kernel.Settings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
+	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
 	if err := snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.snapshot_meta", err)
 	}
@@ -508,7 +508,7 @@ func (r *Runtime) publishSettings(settings *kernel.Settings) {
 
 func (r *Runtime) config() *config.Config {
 	if settings := r.settings(); settings != nil {
-		return settings.Config
+		return settings.Config()
 	}
 	return nil
 }
@@ -1755,7 +1755,7 @@ func (r *Runtime) stackFactory() *agentops.ExecutionStackFactory {
 	return &agentops.ExecutionStackFactory{
 		Cfg: r.config(), Paths: r.paths, Router: r.router, Store: r.store,
 		ConversationUsage: r.store, Memories: r.memories, SkillsManager: r.skills,
-		Approvals: r.approvals, ProfileEnv: r.settings().Env, Version: r.version,
+		Approvals: r.approvals, ProfileEnv: r.settings().Env(), Version: r.version,
 		Searcher: r.store, Logger: r.logger, Audit: r.audit,
 		BudgetCounters: r.budgetCounters, Metrics: r.metrics,
 	}
@@ -2492,7 +2492,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 // buildWorkspaceTools is the ToolRuntime callback for non-default workspaces.
 func (r *Runtime) buildWorkspaceTools(ctx context.Context, workspace string) (*agentops.ChatTools, *tool.Set, error) {
 	built, err := agentops.NewChatTools(ctx, r.config(), r.paths, r.memories, r.approvals, r.cronService, r.store,
-		r.settings().Env, r.version, r.logger, agentops.ChatToolsConfig{
+		r.settings().Env(), r.version, r.logger, agentops.ChatToolsConfig{
 			Workspace: workspace, SharedMCP: true, MCP: r.mcp,
 		})
 	if err != nil {
@@ -2681,10 +2681,14 @@ func (r *Runtime) controlPlaneLimits() controlPlaneLimits {
 		return ops.LimitsFrom(config.ControlPlaneLimits{})
 	}
 	settings := r.settings()
-	if settings == nil || settings.Config == nil {
+	if settings == nil {
 		return ops.LimitsFrom(config.ControlPlaneLimits{})
 	}
-	return ops.LimitsFrom(settings.Config.Gateway.ControlPlane.Limits)
+	cfg := settings.Config()
+	if cfg == nil {
+		return ops.LimitsFrom(config.ControlPlaneLimits{})
+	}
+	return ops.LimitsFrom(cfg.Gateway.ControlPlane.Limits)
 }
 
 // AuditCLI queries redacted tool/approval records over a read-only store.
@@ -3900,12 +3904,14 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 		return localapi.ConfigReloadResponse{}, model.WrapError(model.CodeInvalidInput, "app.config_reload", err)
 	}
 	current := r.settings()
-	if len(current.Env) > 0 && !reflect.DeepEqual(current.Env, loaded.Env) {
+	currentCfg := current.Config()
+	currentEnv := current.Env()
+	if len(currentEnv) > 0 && !reflect.DeepEqual(currentEnv, loaded.Env) {
 		r.configReloadRejected.Add(1)
 		return localapi.ConfigReloadResponse{Forbidden: []string{"env"}},
 			model.NewError(model.CodeConflict, "app.config_reload", "environment/.env changes require restart")
 	}
-	plan := config.ClassifyChanges(current.Config, loaded.Config)
+	plan := config.ClassifyChanges(currentCfg, loaded.Config)
 	result := localapi.ConfigReloadResponse{Applied: append([]string(nil), plan.Hot...),
 		RestartRequired: append([]string(nil), plan.RestartRequired...),
 		Forbidden:       append([]string(nil), plan.Forbidden...)}
@@ -3926,8 +3932,8 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 	if levelErr != nil {
 		return result, model.WrapError(model.CodeInvalidInput, "app.config_reload", levelErr)
 	}
-	r.publishSettings(&kernel.Settings{Config: loaded.Config, Env: loaded.Env,
-		Revision: current.Revision + 1, StartedAt: current.StartedAt, LoadedAt: time.Now().UTC()})
+	r.publishSettings(kernel.NewSettings(loaded.Config, loaded.Env,
+		current.Revision+1, current.StartedAt, time.Now().UTC()))
 	if r.leveler != nil {
 		r.leveler.Set(level)
 	}
