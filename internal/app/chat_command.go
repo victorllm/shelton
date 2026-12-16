@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"shelton/internal/agent"
+	"shelton/internal/app/chatrt"
 	"shelton/internal/app/localplane"
 	"shelton/internal/approval"
 	"shelton/internal/command"
@@ -24,13 +25,13 @@ const (
 	statusMemoryEntry   = 200
 )
 
-type commandAction int
+type commandAction = chatrt.Action
 
 const (
-	commandNotCommand commandAction = iota
-	commandHandled
-	commandSubmit
-	commandExit
+	commandNotCommand = chatrt.ActionNotCommand
+	commandHandled    = chatrt.ActionHandled
+	commandSubmit     = chatrt.ActionSubmit
+	commandExit       = chatrt.ActionExit
 )
 
 type commandResult struct {
