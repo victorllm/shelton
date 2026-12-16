@@ -465,18 +465,21 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		Budgets:    budgetCounters,
 		CostCapUSD: cfg.Agent.MaxCostPerSessionUSD,
 	})
-	runtime.startCuratorReviewer()
-	runtime.startSessionReaper()
 	if err := runtime.recoverSessionQueue(ctx); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
 	}
 	if err := runtime.recoverTurnDeliveries(ctx); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.delivery", err)
 	}
-	ok = true
+	// Publish the default snapshot before any background goroutine starts so a
+	// failure here follows the normal deferred cleanup path and releases the
+	// lock, store and tool stacks.
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
 	}
+	runtime.startCuratorReviewer()
+	runtime.startSessionReaper()
+	ok = true
 	return runtime, nil
 }
 
