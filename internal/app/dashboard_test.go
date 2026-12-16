@@ -30,7 +30,7 @@ func startDashboardAPI(t *testing.T, runtime *Runtime) *httptest.Server {
 	if err != nil {
 		t.Fatalf("dashboard.New() error = %v", err)
 	}
-	api, err := localapi.NewServer(localapi.Options{
+	api, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime:   runtime,
 		Token:     dashboardTestToken,
 		Version:   "test",
@@ -39,7 +39,7 @@ func startDashboardAPI(t *testing.T, runtime *Runtime) *httptest.Server {
 		Dashboard: dash,
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewServer() error = %v", err)
+		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)

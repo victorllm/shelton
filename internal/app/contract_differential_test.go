@@ -13,7 +13,7 @@ func TestLocalAPIContractMatchesRuntime(t *testing.T) {
 	home := t.TempDir()
 	writeChatConfig(t, home, newFakeChatServer(t).URL)
 	runtime := openTestRuntime(t, home)
-	server, err := localapi.NewServer(localapi.Options{
+	server, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime:         runtime,
 		ContractSession: runtime.ContractSessionService(),
 		ContractModel:   runtime.ContractModelService(),

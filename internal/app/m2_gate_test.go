@@ -131,14 +131,14 @@ func TestRuntimeRecoversFromProviderRateLimitAndNetworkLoss(t *testing.T) {
 	defer cancel()
 
 	runtime := openTestRuntime(t, home)
-	api, err := localapi.NewServer(localapi.Options{
+	api, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime: runtime,
 		Version: "test",
 		Logger:  runtime.Logger(),
 		Health:  healthReporter{runtime: runtime},
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewServer() error = %v", err)
+		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)

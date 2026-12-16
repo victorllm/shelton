@@ -452,7 +452,7 @@ func TestAttachControlPlaneSessionIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newLocalCommandPlane() error = %v", err)
 	}
-	api, err := localapi.NewServer(localapi.Options{
+	api, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime:  runtime,
 		Commands: plane,
 		Token:    "test-token",
@@ -460,7 +460,7 @@ func TestAttachControlPlaneSessionIsolation(t *testing.T) {
 		Logger:   runtime.Logger(),
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewServer() error = %v", err)
+		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
@@ -1079,7 +1079,7 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newLocalCommandPlane() error = %v", err)
 	}
-	api, err := localapi.NewServer(localapi.Options{
+	api, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime:  runtime,
 		Commands: plane,
 		Token:    "test-token",
@@ -1087,7 +1087,7 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 		Logger:   runtime.Logger(),
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewServer() error = %v", err)
+		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)

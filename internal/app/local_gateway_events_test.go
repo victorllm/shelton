@@ -34,7 +34,7 @@ func newGatewayEventsAPI(t *testing.T, store *sqlite.Store, enabled bool) *httpt
 		}
 		options.GatewayEvents = localGatewayEventReader{cursor: cursor}
 	}
-	server, err := localapi.NewServer(options)
+	server, err := localapi.NewLegacyServer(options)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}

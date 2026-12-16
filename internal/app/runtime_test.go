@@ -28,13 +28,13 @@ func openTestRuntime(t *testing.T, home string) *Runtime {
 
 func startTestAPI(t *testing.T, runtime *Runtime) (*httptest.Server, *localapi.Client) {
 	t.Helper()
-	api, err := localapi.NewServer(localapi.Options{
+	api, err := localapi.NewLegacyServer(localapi.Options{
 		Runtime: runtime,
 		Version: "test",
 		Logger:  runtime.Logger(),
 	})
 	if err != nil {
-		t.Fatalf("localapi.NewServer() error = %v", err)
+		t.Fatalf("localapi.NewLegacyServer() error = %v", err)
 	}
 	server := httptest.NewServer(api.Handler())
 	t.Cleanup(server.Close)
@@ -385,7 +385,7 @@ func TestTCPEndpointRequiresTokenAndWritesTokenFile(t *testing.T) {
 		t.Errorf("token file mode = %o, want 600", info.Mode().Perm())
 	}
 
-	api, err := localapi.NewServer(localapi.Options{Runtime: runtime, Token: token})
+	api, err := localapi.NewLegacyServer(localapi.Options{Runtime: runtime, Token: token})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
