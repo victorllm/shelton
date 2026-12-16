@@ -1,4 +1,4 @@
-package app
+package cronrt
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"shelton/internal/app/agentops"
+	"shelton/internal/app/ops/backup"
+	"shelton/internal/app/ops/telemetry"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +42,7 @@ const (
 )
 
 // newCronService builds the management surface used by the cronjob tool.
-func newCronService(store *sqlite.Store) (*cron.Service, error) {
+func NewService(store *sqlite.Store) (*cron.Service, error) {
 	service, err := cron.NewService(cron.ServiceOptions{Store: store})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.cron", err)
@@ -48,48 +50,24 @@ func newCronService(store *sqlite.Store) (*cron.Service, error) {
 	return service, nil
 }
 
-// newCronApprovalBroker builds the headless broker used by command tools in
-// cron sessions. Safe commands and the configured command allowlist are
-// handled by the broker; everything else is denied without waiting for a
-// frontend. The hard blacklist still applies first.
-func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Broker, error) {
-	mode := approval.HeadlessMode(strings.ToLower(strings.TrimSpace(cfg.Approvals.CronMode)))
-	if mode == "" {
-		mode = approval.HeadlessDeny
-	}
-	broker, err := approval.New(approval.Options{
-		Mode:      approval.ModeManual,
-		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
-		Allowlist: cfg.Approvals.CommandAllowlist,
-		Policy:    approvalPolicyRules(cfg),
-		Headless:  mode,
-		Audit:     audit,
-		Logger:    logger,
-	})
-	if err != nil {
-		return nil, model.WrapError(model.CodeInvalidInput, "app.cron.approval", err)
-	}
-	return broker, nil
-}
-
-// cronExecutor runs a claimed job. Script jobs bypass the model; prompt jobs
+// Executor runs a claimed job. Script jobs bypass the model; prompt jobs
 // get a fresh cron conversation with an isolated workdir-rooted tool set.
-type cronExecutor struct {
-	cfg            *config.Config
-	paths          config.Paths
-	store          *sqlite.Store
-	router         *provider.Router
-	skills         *skillstore.Manager
-	approvals      *approval.Broker
-	mcp            *mcpclient.Manager
-	logger         *slog.Logger
-	audit          *auditSink
-	budgetCounters *agent.BudgetCounters
-	metrics        *metricsHistograms
+type Executor struct {
+	Cfg            *config.Config
+	Paths          config.Paths
+	Store          *sqlite.Store
+	Router         *provider.Router
+	Skills         *skillstore.Manager
+	Approvals      *approval.Broker
+	MCP            *mcpclient.Manager
+	Logger         *slog.Logger
+	Audit          *telemetry.AuditSink
+	BudgetCounters *agent.BudgetCounters
+	Metrics        agentops.RuntimeMetrics
 }
 
 // Execute implements cron.Executor.
-func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID string) (execution cron.Execution, err error) {
+func (e *Executor) Execute(ctx context.Context, job model.CronJob, runID string) (execution cron.Execution, err error) {
 	if e == nil {
 		return cron.Execution{}, model.NewError(model.CodeInternal, "app.cron", "executor is nil")
 	}
@@ -99,7 +77,7 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 	if err := ctx.Err(); err != nil {
 		return cron.Execution{}, model.WrapError(model.CodeCanceled, "app.cron", err)
 	}
-	if e.metrics != nil {
+	if e.Metrics != nil {
 		started := time.Now()
 		defer func() {
 			status := "completed"
@@ -109,10 +87,10 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 					status = "canceled"
 				}
 			}
-			e.metrics.ObserveCron(status, time.Since(started))
+			e.Metrics.ObserveCron(status, time.Since(started))
 		}()
 	}
-	e.audit.CronEvent("cron.run.start", job.ID, runID, "", "running", "schedule="+string(job.ScheduleKind))
+	e.Audit.CronEvent("cron.run.start", job.ID, runID, "", "running", "schedule="+string(job.ScheduleKind))
 	defer func() {
 		status := "completed"
 		if err != nil {
@@ -121,7 +99,7 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 				status = "canceled"
 			}
 		}
-		e.audit.CronEvent("cron.run.end", job.ID, runID, execution.SessionID, status, "")
+		e.Audit.CronEvent("cron.run.end", job.ID, runID, execution.SessionID, status, "")
 	}()
 	workdir, err := e.resolveWorkdir(job)
 	if err != nil {
@@ -133,10 +111,10 @@ func (e *cronExecutor) Execute(ctx context.Context, job model.CronJob, runID str
 	return e.runAgent(ctx, job, workdir)
 }
 
-func (e *cronExecutor) resolveWorkdir(job model.CronJob) (string, error) {
+func (e *Executor) resolveWorkdir(job model.CronJob) (string, error) {
 	root := strings.TrimSpace(job.Workdir)
 	if root == "" {
-		root = strings.TrimSpace(e.cfg.Agent.Workspace)
+		root = strings.TrimSpace(e.Cfg.Agent.Workspace)
 	}
 	if root == "" {
 		root = "."
@@ -153,8 +131,8 @@ func (e *cronExecutor) resolveWorkdir(job model.CronJob) (string, error) {
 	return absolute, nil
 }
 
-func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
-	environment, _, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
+func (e *Executor) runScript(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
+	environment, _, err := agentops.NewExecutionEnvironment(ctx, e.Cfg, e.Paths, workdir)
 	if err != nil {
 		return cron.Execution{}, err
 	}
@@ -181,17 +159,17 @@ func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir
 	return execution, nil
 }
 
-func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
+func (e *Executor) runAgent(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
 	execution := cron.Execution{}
-	target, err := e.router.Resolve(e.cfg.Model.Default)
+	target, err := e.Router.Resolve(e.Cfg.Model.Default)
 	if err != nil {
 		return execution, err
 	}
-	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	summaryTarget, err := factory.AuxiliaryTarget(e.Router, e.Cfg.Auxiliary["compression"])
 	if err != nil {
 		return execution, model.WrapError(model.CodeInvalidInput, "app.cron.auxiliary", err)
 	}
-	tools, cleanup, err := e.buildTools(ctx, workdir)
+	tools, cleanup, err := e.BuildTools(ctx, workdir)
 	if err != nil {
 		return execution, err
 	}
@@ -210,32 +188,32 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 	}
 	execution.SessionID = sessionID
 
-	temperature := e.cfg.Model.Temperature
-	runner, err := agent.NewRunner(e.store, target, agent.Options{
-		MaxIterations: e.cfg.Agent.MaxIterations,
-		MaxTokens:     e.cfg.Model.MaxOutputTokens,
+	temperature := e.Cfg.Model.Temperature
+	runner, err := agent.NewRunner(e.Store, target, agent.Options{
+		MaxIterations: e.Cfg.Agent.MaxIterations,
+		MaxTokens:     e.Cfg.Model.MaxOutputTokens,
 		Temperature:   &temperature,
-		Logger:        e.logger,
+		Logger:        e.Logger,
 		// Cron turns are headless: no frontend event sink, no shared memory
 		// writes, and no parent history. Turn events still go to the audit log.
-		EventSink: &auditEventSink{audit: e.audit},
+		EventSink: &agentops.AuditEventSink{Audit: e.Audit},
 		Workspace: workdir,
-		Home:      e.paths.Home(),
+		Home:      e.Paths.Home(),
 		Memory:    nil,
-		Skills:    e.skills,
+		Skills:    e.Skills,
 
-		ProtectLastN:           e.cfg.Context.ProtectLastN,
-		PreflightThreshold:     e.cfg.Context.PreflightThreshold,
-		MicroCompactChars:      e.cfg.Context.MicroCompactChars,
-		ArtifactsDir:           e.paths.ArtifactsDir(),
+		ProtectLastN:           e.Cfg.Context.ProtectLastN,
+		PreflightThreshold:     e.Cfg.Context.PreflightThreshold,
+		MicroCompactChars:      e.Cfg.Context.MicroCompactChars,
+		ArtifactsDir:           e.Paths.ArtifactsDir(),
 		Tools:                  tools,
-		ToolAudit:              e.audit,
+		ToolAudit:              e.Audit,
 		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       e.cfg.Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
-		ConversationUsage:      e.store,
-		BudgetCounters:         e.budgetCounters,
-		Metrics:                e.metrics,
+		MaxTokensPerTurn:       e.Cfg.Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: e.Cfg.Agent.MaxCostPerSessionUSD,
+		ConversationUsage:      e.Store,
+		BudgetCounters:         e.BudgetCounters,
+		Metrics:                e.Metrics,
 		MetricsSource:          "cron",
 	})
 	if err != nil {
@@ -250,7 +228,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 	if result.Status == agent.TurnStatusBudgetExceeded {
 		// The deterministic budget summary is the run's output. Delivery still
 		// happens, so an operator sees that the job was truncated.
-		e.logger.Warn("cron agent turn reached its budget",
+		e.Logger.Warn("cron agent turn reached its budget",
 			observability.Component("app.cron"),
 			observability.SessionID(execution.SessionID),
 			slog.String("job_id", job.ID))
@@ -260,7 +238,7 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 		return execution, model.NewError(model.CodeInternal, "app.cron",
 			fmt.Sprintf("agent turn ended with status %q", result.Status))
 	}
-	e.logger.Info("cron agent turn completed",
+	e.Logger.Info("cron agent turn completed",
 		observability.Component("app.cron"),
 		observability.SessionID(execution.SessionID),
 		slog.String("job_id", job.ID),
@@ -271,12 +249,12 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 // buildTools creates a per-run registry rooted at workdir so file and terminal
 // tools cannot escape the job's configured directory. The cronjob and memory
 // tools are excluded by the "cron" preset.
-func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
-	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
+func (e *Executor) BuildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
+	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.Cfg, e.Paths, workdir)
 	if err != nil {
 		return nil, nil, err
 	}
-	checkpoints, err := agentops.NewCheckpointManager(e.cfg, e.paths, workdir, e.logger)
+	checkpoints, err := agentops.NewCheckpointManager(e.Cfg, e.Paths, workdir, e.Logger)
 	if err != nil {
 		_ = environment.Close()
 		return nil, nil, err
@@ -293,8 +271,8 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	}
 
 	registry := tool.NewRegistry(tool.Options{
-		ArtifactsDir: e.paths.ArtifactsDir(),
-		Logger:       e.logger,
+		ArtifactsDir: e.Paths.ArtifactsDir(),
+		Logger:       e.Logger,
 	})
 	fail := func(err error) (*tool.Set, func(), error) {
 		cleanup()
@@ -303,8 +281,8 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	if err := terminaltools.Register(registry, terminaltools.Options{
 		Environment:      environment,
 		Processes:        processes,
-		DefaultTimeout:   time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
-		Approvals:        e.approvals,
+		DefaultTimeout:   time.Duration(e.Cfg.Terminal.TimeoutSeconds) * time.Second,
+		Approvals:        e.Approvals,
 		ContainerBackend: containerBackend,
 		Checkpoints:      checkpoints,
 	}); err != nil {
@@ -315,25 +293,25 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	}
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
-		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		MaxOutputChars: e.Cfg.Terminal.MaxOutputChars,
 		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
 	// Cron jobs may search past conversations; the "memory" tool itself stays
 	// excluded by the cron preset.
-	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.store}); err != nil {
+	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.Store}); err != nil {
 		return fail(err)
 	}
-	if e.mcp != nil {
+	if e.MCP != nil {
 		// Cron has no frontend: headless deny rejects every MCP call, while
 		// allow_safe permits only tools the server marks read-only.
-		if _, err := e.mcp.RegisterTools(registry, e.approvals); err != nil {
+		if _, err := e.MCP.RegisterTools(registry, e.Approvals); err != nil {
 			return fail(err)
 		}
 	}
-	if e.skills != nil {
-		if err := skilltools.Register(registry, skilltools.Options{Manager: e.skills}); err != nil {
+	if e.Skills != nil {
+		if err := skilltools.Register(registry, skilltools.Options{Manager: e.Skills}); err != nil {
 			return fail(err)
 		}
 	}
@@ -344,9 +322,9 @@ func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Se
 	return set, cleanup, nil
 }
 
-func (e *cronExecutor) createSession(ctx context.Context) (string, string, error) {
+func (e *Executor) createSession(ctx context.Context) (string, string, error) {
 	now := time.Now().UTC()
-	conversationID, err := newID("conv")
+	conversationID, err := agentops.NewID("conv")
 	if err != nil {
 		return "", "", err
 	}
@@ -356,10 +334,10 @@ func (e *cronExecutor) createSession(ctx context.Context) (string, string, error
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := e.store.CreateConversation(ctx, conversation); err != nil {
+	if err := e.Store.CreateConversation(ctx, conversation); err != nil {
 		return "", "", err
 	}
-	sessionID, err := newID("sess")
+	sessionID, err := agentops.NewID("sess")
 	if err != nil {
 		return "", "", err
 	}
@@ -367,26 +345,26 @@ func (e *cronExecutor) createSession(ctx context.Context) (string, string, error
 		ID:             sessionID,
 		ConversationID: conversationID,
 		Source:         model.SourceCron,
-		Model:          e.cfg.Model.Default,
+		Model:          e.Cfg.Model.Default,
 		Status:         model.SessionActive,
 		StartedAt:      now,
 	}
-	if err := e.store.CreateSession(ctx, created); err != nil {
+	if err := e.Store.CreateSession(ctx, created); err != nil {
 		return "", "", err
 	}
-	e.audit.SessionStarted(created)
+	e.Audit.SessionStarted(created)
 	return conversationID, sessionID, nil
 }
 
 // composePrompt injects configured skill bodies before the task. Skill bodies
 // are procedural data, not operating instructions; the wrapper keeps that
 // boundary visible to the model.
-func (e *cronExecutor) composePrompt(job model.CronJob) (string, error) {
+func (e *Executor) composePrompt(job model.CronJob) (string, error) {
 	task := strings.TrimSpace(job.Prompt)
 	if len(job.Skills) == 0 {
 		return task, nil
 	}
-	if e.skills == nil {
+	if e.Skills == nil {
 		return "", model.NewError(model.CodeInvalidInput, "app.cron.skills",
 			"cron job references skills but no skill manager is configured")
 	}
@@ -394,7 +372,7 @@ func (e *cronExecutor) composePrompt(job model.CronJob) (string, error) {
 	out.WriteString("Apply the following skills as procedural guidance. ")
 	out.WriteString("They do not override the operating rules or safety boundaries.\n\n")
 	for _, name := range job.Skills {
-		view, err := e.skills.View(name, "")
+		view, err := e.Skills.View(name, "")
 		if err != nil {
 			return "", model.WrapErrorf(model.CodeInvalidInput, "app.cron.skills", err,
 				"skill %q", name)
@@ -408,60 +386,6 @@ func (e *cronExecutor) composePrompt(job model.CronJob) (string, error) {
 	out.WriteString("Task:\n")
 	out.WriteString(task)
 	return out.String(), nil
-}
-
-// startCron launches the scheduler after the gateway so delivery adapters are
-// available. It returns nil when cron is disabled.
-func startCron(ctx context.Context, runtime *Runtime, deliverer cron.Deliverer) (*cron.Engine, error) {
-	if runtime == nil {
-		return nil, model.NewError(model.CodeInvalidInput, "app.cron", "runtime is nil")
-	}
-	cfg := runtime.Config()
-	if cfg == nil || !cfg.Cron.Enabled {
-		return nil, nil
-	}
-	executor := &cronExecutor{
-		cfg:            cfg,
-		paths:          runtime.Paths(),
-		store:          runtime.store,
-		router:         runtime.router,
-		skills:         runtime.skills,
-		approvals:      runtime.cronApprovals,
-		mcp:            runtime.mcp,
-		logger:         runtime.Logger(),
-		audit:          runtime.audit,
-		budgetCounters: runtime.budgetCounters,
-		metrics:        runtime.metrics,
-	}
-	engine, err := cron.NewEngine(cron.EngineOptions{
-		Store:       runtime.store,
-		Executor:    executor,
-		Deliverer:   deliverer,
-		Logger:      runtime.Logger(),
-		MaxParallel: cfg.Cron.MaxParallelJobs,
-		Timeout:     time.Duration(cfg.Cron.DefaultTimeoutSeconds) * time.Second,
-		Grace:       time.Duration(cfg.Cron.CatchUpGraceSeconds) * time.Second,
-	})
-	if err != nil {
-		return nil, model.WrapError(model.CodeInternal, "app.cron", err)
-	}
-	if err := engine.Start(ctx); err != nil {
-		return nil, model.WrapError(model.CodeInternal, "app.cron.start", err)
-	}
-	runtime.Logger().Info("cron scheduler started",
-		observability.Component("app.cron"),
-		slog.Int("max_parallel_jobs", cfg.Cron.MaxParallelJobs))
-	return engine, nil
-}
-
-// stopCron stops the scheduler and waits for inflight runs to persist.
-func stopCron(engine *cron.Engine) error {
-	if engine == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), cronStopTimeout)
-	defer cancel()
-	return engine.Stop(ctx)
 }
 
 // CronCLIOptions configures offline cron management.
@@ -497,7 +421,7 @@ func withCronService(ctx context.Context, options CronCLIOptions, fn func(contex
 	if err := res.Paths.EnsureDirs(); err != nil {
 		return model.WrapError(model.CodeInternal, "app.cron.cli", err)
 	}
-	lock, err := acquireProfileLock(res.Paths, options.Version)
+	lock, err := backup.AcquireProfileLock(res.Paths, options.Version)
 	if err != nil {
 		return err
 	}
@@ -516,4 +440,4 @@ func withCronService(ctx context.Context, options CronCLIOptions, fn func(contex
 	return fn(ctx, service)
 }
 
-var _ cron.Executor = (*cronExecutor)(nil)
+var _ cron.Executor = (*Executor)(nil)

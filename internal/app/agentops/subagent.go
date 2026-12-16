@@ -1,16 +1,16 @@
-package app
+package agentops
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"shelton/internal/app/agentops"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"shelton/internal/agent"
+	"shelton/internal/app/ops/telemetry"
 	"shelton/internal/approval"
 	"shelton/internal/config"
 	mcpclient "shelton/internal/mcp"
@@ -35,10 +35,10 @@ const subagentToolCleanupTimeout = 5 * time.Second
 
 // setupSubagentDelegation builds the process-wide child worker pool and
 // registers delegate_task. It returns nil when delegation is disabled.
-func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
+func SetupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
 	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager,
-	audit *auditSink, budgetCounters *agent.BudgetCounters, metrics *metricsHistograms) (*subagent.Manager, error) {
+	audit *telemetry.AuditSink, budgetCounters *agent.BudgetCounters, metrics RuntimeMetrics) (*subagent.Manager, error) {
 	if cfg == nil || store == nil || router == nil || registry == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.subagent", "incomplete dependencies")
 	}
@@ -49,30 +49,22 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 	// same headless approval policy as cron: safe commands and (with
 	// allow_safe) the command allowlist are permitted; everything else is
 	// denied, and the hard blacklist always wins.
-	headless, err := newCronApprovalBroker(cfg, logger, audit)
+	headless, err := NewCronApprovalBroker(cfg, logger, audit)
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.subagent.approval", err)
 	}
-	executor := &subagentExecutor{
-		cfg:            cfg,
-		paths:          paths,
-		store:          store,
-		router:         router,
-		memories:       memories,
-		skills:         skills,
-		approvals:      headless,
-		mcp:            mcpManager,
-		logger:         logger,
-		audit:          audit,
-		budgetCounters: budgetCounters,
-		metrics:        metrics,
+	executor := &SubagentExecutor{
+		Cfg: cfg, Paths: paths, Store: store, Router: router,
+		Memories: memories, Skills: skills, Approvals: headless,
+		MCP: mcpManager, Logger: logger, Audit: audit,
+		BudgetCounters: budgetCounters, Metrics: metrics,
 	}
 	// With the control plane enabled, completion notices are admitted through
 	// the durable gateway inbox before they reach the parent session. The
 	// deliverer still falls back to the direct path for unbound sessions.
 	var notices subagent.NoticeDeliverer
 	if cfg.Gateway.ControlPlane.Enabled {
-		deliverer, err := newSubagentNoticeDeliverer(store, logger)
+		deliverer, err := NewNoticeDeliverer(store, logger)
 		if err != nil {
 			return nil, model.WrapError(model.CodeInternal, "app.subagent.control_plane", err)
 		}
@@ -99,7 +91,7 @@ func setupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 	return manager, nil
 }
 
-// subagentExecutor runs one child turn in a fresh conversation. Each child has
+// SubagentExecutor runs one child turn in a fresh conversation. Each child has
 // its own local environment, process manager and headless approval broker, so
 // child processes die with the child and cannot use the parent's grants.
 type rootConversationUsageReader struct {
@@ -111,23 +103,23 @@ func (r rootConversationUsageReader) ConversationUsage(ctx context.Context, _ st
 	return r.store.ConversationUsage(ctx, r.conversationID)
 }
 
-type subagentExecutor struct {
-	cfg            *config.Config
-	paths          config.Paths
-	store          *sqlite.Store
-	router         *provider.Router
-	memories       *memorystore.Manager
-	skills         *skillstore.Manager
-	approvals      *approval.Broker
-	mcp            *mcpclient.Manager
-	logger         *slog.Logger
-	audit          *auditSink
-	budgetCounters *agent.BudgetCounters
-	metrics        *metricsHistograms
+type SubagentExecutor struct {
+	Cfg            *config.Config
+	Paths          config.Paths
+	Store          *sqlite.Store
+	Router         *provider.Router
+	Memories       *memorystore.Manager
+	Skills         *skillstore.Manager
+	Approvals      *approval.Broker
+	MCP            *mcpclient.Manager
+	Logger         *slog.Logger
+	Audit          *telemetry.AuditSink
+	BudgetCounters *agent.BudgetCounters
+	Metrics        RuntimeMetrics
 }
 
 // Execute implements subagent.Executor.
-func (e *subagentExecutor) Execute(ctx context.Context, request subagent.ExecutorRequest) (execution subagent.Execution, err error) {
+func (e *SubagentExecutor) Execute(ctx context.Context, request subagent.ExecutorRequest) (execution subagent.Execution, err error) {
 	if e == nil {
 		return subagent.Execution{}, model.NewError(model.CodeInternal, "app.subagent", "executor is nil")
 	}
@@ -160,49 +152,49 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 				status = "canceled"
 			}
 		}
-		e.audit.SubagentEvent("subagent.completed", request.JobID,
+		e.Audit.SubagentEvent("subagent.completed", request.JobID,
 			request.ParentConversationID, sessionID, status,
 			"task_index="+strconv.Itoa(request.TaskIndex))
 	}()
 
-	target, err := e.router.Resolve(modelSpec)
+	target, err := e.Router.Resolve(modelSpec)
 	if err != nil {
 		return execution, err
 	}
-	summaryTarget, err := factory.AuxiliaryTarget(e.router, e.cfg.Auxiliary["compression"])
+	summaryTarget, err := factory.AuxiliaryTarget(e.Router, e.Cfg.Auxiliary["compression"])
 	if err != nil {
 		return execution, model.WrapError(model.CodeInvalidInput, "app.subagent.auxiliary", err)
 	}
-	temperature := e.cfg.Model.Temperature
-	var conversationUsage agent.ConversationUsageReader = e.store
+	temperature := e.Cfg.Model.Temperature
+	var conversationUsage agent.ConversationUsageReader = e.Store
 	if rootID := strings.TrimSpace(request.ParentConversationID); rootID != "" {
-		conversationUsage = rootConversationUsageReader{store: e.store, conversationID: rootID}
+		conversationUsage = rootConversationUsageReader{store: e.Store, conversationID: rootID}
 	}
-	runner, err := agent.NewRunner(e.store, target, agent.Options{
-		MaxIterations: e.cfg.Delegation.MaxIterations,
-		MaxTokens:     e.cfg.Model.MaxOutputTokens,
+	runner, err := agent.NewRunner(e.Store, target, agent.Options{
+		MaxIterations: e.Cfg.Delegation.MaxIterations,
+		MaxTokens:     e.Cfg.Model.MaxOutputTokens,
 		Temperature:   &temperature,
-		Logger:        e.logger,
+		Logger:        e.Logger,
 		// Child turns are headless: no parent event stream. The turn marker is
 		// still written so an unclean shutdown marks the child session.
-		EventSink:              &auditEventSink{next: &turnStateSink{store: e.store, logger: e.logger}, audit: e.audit},
-		Workspace:              e.cfg.Agent.Workspace,
+		EventSink:              &AuditEventSink{Next: &TurnStateSink{Store: e.Store, Logger: e.Logger}, Audit: e.Audit},
+		Workspace:              e.Cfg.Agent.Workspace,
 		Home:                   "", // children never load SOUL.md
-		Memory:                 e.memories,
-		Skills:                 e.skills,
-		ProtectLastN:           e.cfg.Context.ProtectLastN,
-		PreflightThreshold:     e.cfg.Context.PreflightThreshold,
-		MicroCompactChars:      e.cfg.Context.MicroCompactChars,
-		ArtifactsDir:           e.paths.ArtifactsDir(),
+		Memory:                 e.Memories,
+		Skills:                 e.Skills,
+		ProtectLastN:           e.Cfg.Context.ProtectLastN,
+		PreflightThreshold:     e.Cfg.Context.PreflightThreshold,
+		MicroCompactChars:      e.Cfg.Context.MicroCompactChars,
+		ArtifactsDir:           e.Paths.ArtifactsDir(),
 		Tools:                  tools,
-		ToolAudit:              e.audit,
+		ToolAudit:              e.Audit,
 		SummaryTarget:          summaryTarget,
-		MaxTokensPerTurn:       e.cfg.Agent.MaxTokensPerTurn,
-		MaxConversationCostUSD: e.cfg.Agent.MaxCostPerSessionUSD,
+		MaxTokensPerTurn:       e.Cfg.Agent.MaxTokensPerTurn,
+		MaxConversationCostUSD: e.Cfg.Agent.MaxCostPerSessionUSD,
 		ConversationUsage:      conversationUsage,
-		BudgetCounters:         e.budgetCounters,
+		BudgetCounters:         e.BudgetCounters,
 		BudgetTree:             request.TreeBudget,
-		Metrics:                e.metrics,
+		Metrics:                e.Metrics,
 		MetricsSource:          "subagent",
 	})
 	if err != nil {
@@ -210,7 +202,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	}
 	result, runErr := runner.RunTurn(ctx, agent.TurnInput{
 		SessionID: sessionID,
-		Text:      childPrompt(request),
+		Text:      ChildPrompt(request),
 	})
 	if runErr != nil {
 		return execution, runErr
@@ -225,7 +217,7 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 			summary = "budget reached"
 		}
 		execution.Summary = "[budget reached] " + summary
-		e.logger.Info("subagent turn reached its budget",
+		e.Logger.Info("subagent turn reached its budget",
 			observability.Component("app.subagent"),
 			observability.SessionID(sessionID),
 			slog.String("job_id", request.JobID))
@@ -240,30 +232,30 @@ func (e *subagentExecutor) Execute(ctx context.Context, request subagent.Executo
 	return execution, nil
 }
 
-func (e *subagentExecutor) childModel(ctx context.Context, request subagent.ExecutorRequest) (string, error) {
-	if modelSpec := strings.TrimSpace(e.cfg.Delegation.Model); modelSpec != "" {
+func (e *SubagentExecutor) childModel(ctx context.Context, request subagent.ExecutorRequest) (string, error) {
+	if modelSpec := strings.TrimSpace(e.Cfg.Delegation.Model); modelSpec != "" {
 		return modelSpec, nil
 	}
 	if modelSpec := strings.TrimSpace(request.Model); modelSpec != "" {
 		return modelSpec, nil
 	}
 	if sessionID := strings.TrimSpace(request.ParentSessionID); sessionID != "" {
-		parent, err := e.store.GetSession(ctx, sessionID)
+		parent, err := e.Store.GetSession(ctx, sessionID)
 		if err == nil && strings.TrimSpace(parent.Model) != "" {
 			return strings.TrimSpace(parent.Model), nil
 		}
 	}
-	return e.cfg.Model.Default, nil
+	return e.Cfg.Model.Default, nil
 }
 
-func (e *subagentExecutor) createSession(ctx context.Context, request subagent.ExecutorRequest,
+func (e *SubagentExecutor) createSession(ctx context.Context, request subagent.ExecutorRequest,
 	modelSpec string) (string, string, error) {
 	now := time.Now().UTC()
-	conversationID, err := newID("conv")
+	conversationID, err := NewID("conv")
 	if err != nil {
 		return "", "", err
 	}
-	if err := e.store.CreateConversation(ctx, model.Conversation{
+	if err := e.Store.CreateConversation(ctx, model.Conversation{
 		ID:        conversationID,
 		Kind:      model.ConversationSubagent,
 		CreatedAt: now,
@@ -271,7 +263,7 @@ func (e *subagentExecutor) createSession(ctx context.Context, request subagent.E
 	}); err != nil {
 		return "", "", err
 	}
-	sessionID, err := newID("sess")
+	sessionID, err := NewID("sess")
 	if err != nil {
 		return "", "", err
 	}
@@ -284,31 +276,31 @@ func (e *subagentExecutor) createSession(ctx context.Context, request subagent.E
 		Status:          model.SessionActive,
 		StartedAt:       now,
 	}
-	if err := e.store.CreateSession(ctx, created); err != nil {
+	if err := e.Store.CreateSession(ctx, created); err != nil {
 		return "", "", err
 	}
-	e.audit.SessionStarted(created)
+	e.Audit.SessionStarted(created)
 	return conversationID, sessionID, nil
 }
 
 // buildTools creates the child's isolated execution environment and resolves
 // the intersection of the parent's frozen tools and the subagent exclusion
 // list. Unknown names are skipped.
-func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (*tool.Set, func(), error) {
-	allowed := inheritedSubagentTools(inherited)
+func (e *SubagentExecutor) buildTools(ctx context.Context, inherited []string) (*tool.Set, func(), error) {
+	allowed := InheritedSubagentTools(inherited)
 	if len(allowed) == 0 {
 		return nil, nil, model.NewError(model.CodeInvalidInput, "app.subagent.tools",
 			"no inheritable tools remain for the child agent")
 	}
-	workspace := strings.TrimSpace(e.cfg.Agent.Workspace)
+	workspace := strings.TrimSpace(e.Cfg.Agent.Workspace)
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workspace)
+	environment, containerBackend, err := NewExecutionEnvironment(ctx, e.Cfg, e.Paths, workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	checkpoints, err := agentops.NewCheckpointManager(e.cfg, e.paths, workspace, e.logger)
+	checkpoints, err := NewCheckpointManager(e.Cfg, e.Paths, workspace, e.Logger)
 	if err != nil {
 		_ = environment.Close()
 		return nil, nil, err
@@ -325,8 +317,8 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	}
 
 	registry := tool.NewRegistry(tool.Options{
-		ArtifactsDir: e.paths.ArtifactsDir(),
-		Logger:       e.logger,
+		ArtifactsDir: e.Paths.ArtifactsDir(),
+		Logger:       e.Logger,
 	})
 	fail := func(err error) (*tool.Set, func(), error) {
 		cleanup()
@@ -335,11 +327,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if err := terminaltools.Register(registry, terminaltools.Options{
 		Environment:    environment,
 		Processes:      processes,
-		DefaultTimeout: time.Duration(e.cfg.Terminal.TimeoutSeconds) * time.Second,
+		DefaultTimeout: time.Duration(e.Cfg.Terminal.TimeoutSeconds) * time.Second,
 		// Children are headless; the broker denies anything the allowlist does
 		// not cover and can never bypass the hard blacklist. Container children
 		// skip host prompts because the container is the boundary.
-		Approvals:        e.approvals,
+		Approvals:        e.Approvals,
 		ContainerBackend: containerBackend,
 		Checkpoints:      checkpoints,
 	}); err != nil {
@@ -350,23 +342,23 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	}
 	if err := filetools.Register(registry, filetools.Options{
 		Environment:    environment,
-		MaxOutputChars: e.cfg.Terminal.MaxOutputChars,
+		MaxOutputChars: e.Cfg.Terminal.MaxOutputChars,
 		Checkpoints:    checkpoints,
 	}); err != nil {
 		return fail(err)
 	}
 	// session_search is read-only and remains available to children; the
 	// parent's frozen tool list decides whether it is inherited.
-	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.store}); err != nil {
+	if err := sessionsearch.Register(registry, sessionsearch.Options{Searcher: e.Store}); err != nil {
 		return fail(err)
 	}
-	if e.mcp != nil {
-		if _, err := e.mcp.RegisterTools(registry, e.approvals); err != nil {
+	if e.MCP != nil {
+		if _, err := e.MCP.RegisterTools(registry, e.Approvals); err != nil {
 			return fail(err)
 		}
 	}
-	if e.skills != nil {
-		if err := skilltools.Register(registry, skilltools.Options{Manager: e.skills}); err != nil {
+	if e.Skills != nil {
+		if err := skilltools.Register(registry, skilltools.Options{Manager: e.Skills}); err != nil {
 			return fail(err)
 		}
 	}
@@ -377,7 +369,7 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	return set, cleanup, nil
 }
 
-func inheritedSubagentTools(inherited []string) []string {
+func InheritedSubagentTools(inherited []string) []string {
 	excluded := make(map[string]bool)
 	for _, name := range tool.SubagentExcludedTools() {
 		excluded[name] = true
@@ -395,7 +387,7 @@ func inheritedSubagentTools(inherited []string) []string {
 	return out
 }
 
-func childPrompt(request subagent.ExecutorRequest) string {
+func ChildPrompt(request subagent.ExecutorRequest) string {
 	var builder strings.Builder
 	builder.WriteString("You are a subagent executing one delegated task. ")
 	builder.WriteString("Work autonomously: you cannot ask the parent questions, and the parent cannot see your ")
@@ -409,4 +401,4 @@ func childPrompt(request subagent.ExecutorRequest) string {
 	return builder.String()
 }
 
-var _ subagent.Executor = (*subagentExecutor)(nil)
+var _ subagent.Executor = (*SubagentExecutor)(nil)

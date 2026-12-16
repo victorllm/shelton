@@ -25,13 +25,13 @@ func newTestCronExecutor(t *testing.T, runtime *Runtime) *cronExecutor {
 		t.Fatalf("newCronApprovalBroker() error = %v", err)
 	}
 	return &cronExecutor{
-		cfg:       runtime.Config(),
-		paths:     runtime.Paths(),
-		store:     runtime.store,
-		router:    runtime.router,
-		skills:    runtime.skills,
-		approvals: broker,
-		logger:    runtime.Logger(),
+		Cfg:       runtime.Config(),
+		Paths:     runtime.Paths(),
+		Store:     runtime.store,
+		Router:    runtime.router,
+		Skills:    runtime.skills,
+		Approvals: broker,
+		Logger:    runtime.Logger(),
 	}
 }
 
@@ -197,7 +197,7 @@ func TestCronExecutorBuildToolsExcludesCronAutomation(t *testing.T) {
 	runtime := openTestRuntime(t, home)
 	executor := newTestCronExecutor(t, runtime)
 
-	set, cleanup, err := executor.buildTools(context.Background(), t.TempDir())
+	set, cleanup, err := executor.BuildTools(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("buildTools() error = %v", err)
 	}
@@ -224,7 +224,7 @@ func TestCronExecutorRejectsUnsupportedBackend(t *testing.T) {
 	writeChatConfig(t, home, "http://127.0.0.1:1")
 	runtime := openTestRuntime(t, home)
 	executor := newTestCronExecutor(t, runtime)
-	executor.cfg.Terminal.Backend = "firecracker"
+	executor.Cfg.Terminal.Backend = "firecracker"
 	_, err := executor.Execute(context.Background(), model.CronJob{
 		ID: "job-unsupported", Prompt: "task", Workdir: t.TempDir(),
 	}, "run-1")

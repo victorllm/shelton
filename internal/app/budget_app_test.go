@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"sync"
 	"testing"
@@ -228,8 +229,8 @@ func TestBudgetCronRunUsesSummaryAsOutput(t *testing.T) {
 
 	runtime := openTestRuntime(t, home)
 	executor := newTestCronExecutor(t, runtime)
-	executor.audit = runtime.audit
-	executor.budgetCounters = runtime.budgetCounters
+	executor.Audit = runtime.audit
+	executor.BudgetCounters = runtime.budgetCounters
 
 	job := model.CronJob{ID: "job-budget", Prompt: "summarize the day", Workdir: t.TempDir()}
 	execution, err := executor.Execute(context.Background(), job, "run-budget")
@@ -257,18 +258,18 @@ func TestBudgetSubagentTerminatesIndependently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newCronApprovalBroker() error = %v", err)
 	}
-	executor := &subagentExecutor{
-		cfg:            runtime.Config(),
-		paths:          runtime.Paths(),
-		store:          runtime.store,
-		router:         runtime.router,
-		memories:       runtime.memories,
-		skills:         runtime.skills,
-		approvals:      broker,
-		mcp:            runtime.mcp,
-		logger:         runtime.Logger(),
-		audit:          runtime.audit,
-		budgetCounters: runtime.budgetCounters,
+	executor := &agentops.SubagentExecutor{
+		Cfg:            runtime.Config(),
+		Paths:          runtime.Paths(),
+		Store:          runtime.store,
+		Router:         runtime.router,
+		Memories:       runtime.memories,
+		Skills:         runtime.skills,
+		Approvals:      broker,
+		MCP:            runtime.mcp,
+		Logger:         runtime.Logger(),
+		Audit:          runtime.audit,
+		BudgetCounters: runtime.budgetCounters,
 	}
 	execution, err := executor.Execute(context.Background(), subagent.ExecutorRequest{
 		JobID:          "job-budget",
@@ -398,11 +399,11 @@ func TestBudgetSubagentUsesParentConversationTreeUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newCronApprovalBroker: %v", err)
 	}
-	executor := &subagentExecutor{
-		cfg: runtime.Config(), paths: runtime.Paths(), store: runtime.store,
-		router: runtime.router, memories: runtime.memories, skills: runtime.skills,
-		approvals: broker, mcp: runtime.mcp, logger: runtime.Logger(),
-		audit: runtime.audit, budgetCounters: runtime.budgetCounters,
+	executor := &agentops.SubagentExecutor{
+		Cfg: runtime.Config(), Paths: runtime.Paths(), Store: runtime.store,
+		Router: runtime.router, Memories: runtime.memories, Skills: runtime.skills,
+		Approvals: broker, MCP: runtime.mcp, Logger: runtime.Logger(),
+		Audit: runtime.audit, BudgetCounters: runtime.budgetCounters,
 	}
 	execution, err := executor.Execute(ctx, subagent.ExecutorRequest{
 		JobID: "job-tree", ParentConversationID: "conv-root", ParentSessionID: "sess-root",

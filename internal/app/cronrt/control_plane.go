@@ -1,4 +1,4 @@
-package app
+package cronrt
 
 import (
 	"context"
@@ -6,11 +6,13 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/app/localplane"
 	"shelton/internal/cron"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/session"
+	"shelton/internal/store/sqlite"
 )
 
 const (
@@ -28,11 +30,11 @@ const (
 	cronRecoveryLimit = 500
 )
 
-// cronInternalDeliverer hands finished cron runs to the gateway internal
+// InternalDeliverer hands finished cron runs to the gateway internal
 // origin. It implements both cron interfaces: the engine prefers DeliverRun so
 // the outbox idempotency key includes the run identity, and the plain Deliver
 // method exists only to fail loudly if a caller bypasses that path.
-type cronInternalDeliverer struct {
+type InternalDeliverer struct {
 	router *gateway.InternalOriginRouter
 	logger *slog.Logger
 }
@@ -41,18 +43,18 @@ type cronInternalDeliverer struct {
 // system principal owns a job-scoped binding (`cron:<job id>`); the job's
 // delivery target travels on the outbound Envelope, so the gateway never
 // mints a binding on the external route.
-func newCronInternalDeliverer(runtime *Runtime) (*cronInternalDeliverer, error) {
-	if runtime == nil {
-		return nil, model.NewError(model.CodeInternal, "app.cron_control_plane", "runtime is nil")
+func NewInternalDeliverer(store *sqlite.Store, logger *slog.Logger) (*InternalDeliverer, error) {
+	if store == nil {
+		return nil, model.NewError(model.CodeInternal, "app.cron_control_plane", "store is nil")
 	}
 	principals, err := gateway.NewStorePrincipalResolver(gateway.StorePrincipalResolverOptions{
-		Store: runtime.store,
+		Store: store,
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.cron_control_plane", err)
+		return nil, localplane.GatewayToModelError("app.cron_control_plane", err)
 	}
 	bindings, err := gateway.NewStoreBindingResolver(gateway.StoreBindingResolverOptions{
-		Store: runtime.store,
+		Store: store,
 		Policy: func(_ gateway.Principal, origin gateway.Origin) (gateway.BindingPolicy, error) {
 			key, err := session.BuildKey(origin.Channel, origin.Peer)
 			if err != nil {
@@ -65,11 +67,11 @@ func newCronInternalDeliverer(runtime *Runtime) (*cronInternalDeliverer, error) 
 		},
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.cron_control_plane", err)
+		return nil, localplane.GatewayToModelError("app.cron_control_plane", err)
 	}
-	manager, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{Store: runtime.store})
+	manager, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{Store: store})
 	if err != nil {
-		return nil, gatewayToModelError("app.cron_control_plane", err)
+		return nil, localplane.GatewayToModelError("app.cron_control_plane", err)
 	}
 	router, err := gateway.NewInternalOriginRouter(gateway.InternalOriginRouterOptions{
 		Channel:    cronInternalChannel,
@@ -79,15 +81,15 @@ func newCronInternalDeliverer(runtime *Runtime) (*cronInternalDeliverer, error) 
 		Outbox:     manager,
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.cron_control_plane", err)
+		return nil, localplane.GatewayToModelError("app.cron_control_plane", err)
 	}
-	return &cronInternalDeliverer{router: router, logger: runtime.Logger()}, nil
+	return &InternalDeliverer{router: router, logger: logger}, nil
 }
 
 // Deliver implements cron.Deliverer. Control-plane delivery needs the job and
 // run identity for a stable idempotency key, so this legacy shape is refused
 // instead of guessing one.
-func (d *cronInternalDeliverer) Deliver(ctx context.Context, platform, chatID, threadID, text string) error {
+func (d *InternalDeliverer) Deliver(ctx context.Context, platform, chatID, threadID, text string) error {
 	return model.NewError(model.CodeInternal, "app.cron_control_plane",
 		"cron delivery requires the run identity; use DeliverRun")
 }
@@ -95,7 +97,7 @@ func (d *cronInternalDeliverer) Deliver(ctx context.Context, platform, chatID, t
 // DeliverRun implements cron.RunDeliverer. The outbox row is written before
 // any send attempt; a duplicate completion (live attempt plus startup
 // recovery) resolves to the same idempotency key and never sends twice.
-func (d *cronInternalDeliverer) DeliverRun(ctx context.Context, job model.CronJob, run model.CronRun, text string) error {
+func (d *InternalDeliverer) DeliverRun(ctx context.Context, job model.CronJob, run model.CronRun, text string) error {
 	if d == nil || d.router == nil {
 		return model.NewError(model.CodeInternal, "app.cron_control_plane", "deliverer is not initialized")
 	}
@@ -145,7 +147,7 @@ func cronDeliveryTarget(job model.CronJob) (gateway.DeliveryTarget, error) {
 	}
 	if err := target.Validate(); err != nil {
 		return gateway.DeliveryTarget{}, model.WrapErrorf(model.CodeInvalidInput,
-			"app.cron_control_plane", gatewayToModelError("app.cron_control_plane", err),
+			"app.cron_control_plane", localplane.GatewayToModelError("app.cron_control_plane", err),
 			"job %q delivery target", job.ID)
 	}
 	return target, nil
@@ -161,22 +163,22 @@ func cronDeliveryTarget(job model.CronJob) (gateway.DeliveryTarget, error) {
 // Enabling the control plane with such a run inside the recovery window can
 // deliver it once through the new path. The flag is a development switch until
 // the M5-12 release cutover.
-func recoverCronDeliveries(ctx context.Context, runtime *Runtime, deliverer cron.RunDeliverer) error {
-	if runtime == nil {
-		return model.NewError(model.CodeInternal, "app.cron_recovery", "runtime is nil")
+func RecoverCronDeliveries(ctx context.Context, store *sqlite.Store, logger *slog.Logger, deliverer cron.RunDeliverer) error {
+	if store == nil {
+		return model.NewError(model.CodeInternal, "app.cron_recovery", "store is nil")
 	}
 	if deliverer == nil {
 		return nil
 	}
 	since := time.Now().UTC().Add(-cronRecoveryWindow)
-	runs, err := runtime.store.RecoverableCronRuns(ctx, since, cronRecoveryLimit)
+	runs, err := store.RecoverableCronRuns(ctx, since, cronRecoveryLimit)
 	if err != nil {
 		return err
 	}
 	if len(runs) == 0 {
 		return nil
 	}
-	jobs, err := runtime.store.ListCronJobs(ctx)
+	jobs, err := store.ListCronJobs(ctx)
 	if err != nil {
 		return err
 	}
@@ -200,19 +202,19 @@ func recoverCronDeliveries(ctx context.Context, runtime *Runtime, deliverer cron
 		text := cron.DeliveryText(job, run.Status, run.Output, run.Error)
 		if err := deliverer.DeliverRun(ctx, job, run, text); err != nil {
 			failed++
-			runtime.Logger().Warn("recover cron delivery failed",
+			logger.Warn("recover cron delivery failed",
 				observability.Component("app.cron"),
 				slog.String("job_id", job.ID),
 				slog.String("run_id", run.ID),
 				observability.Err(err))
 		}
 	}
-	runtime.Logger().Info("cron delivery recovery finished",
+	logger.Info("cron delivery recovery finished",
 		observability.Component("app.cron"),
 		slog.Int("runs", len(runs)),
 		slog.Int("failed", failed))
 	return nil
 }
 
-var _ cron.RunDeliverer = (*cronInternalDeliverer)(nil)
-var _ cron.Deliverer = (*cronInternalDeliverer)(nil)
+var _ cron.RunDeliverer = (*InternalDeliverer)(nil)
+var _ cron.Deliverer = (*InternalDeliverer)(nil)

@@ -1,7 +1,9 @@
 {
   "allowed": {
     "shelton/internal/app/agentops": [
+      "shelton/internal/agent",
       "shelton/internal/app/localplane",
+      "shelton/internal/app/ops/telemetry",
       "shelton/internal/approval",
       "shelton/internal/checkpoint",
       "shelton/internal/config",
@@ -14,6 +16,8 @@
       "shelton/internal/memory",
       "shelton/internal/model",
       "shelton/internal/observability",
+      "shelton/internal/provider",
+      "shelton/internal/provider/factory",
       "shelton/internal/security",
       "shelton/internal/skill",
       "shelton/internal/skill/hub",
@@ -21,6 +25,7 @@
       "shelton/internal/subagent",
       "shelton/internal/tool",
       "shelton/internal/tool/builtin/cronjob",
+      "shelton/internal/tool/builtin/delegate",
       "shelton/internal/tool/builtin/file",
       "shelton/internal/tool/builtin/memory",
       "shelton/internal/tool/builtin/process",
@@ -122,6 +127,44 @@
       "shelton/internal/observability",
       "shelton/internal/provider",
       "shelton/internal/security"
+    ],
+    "shelton/internal/app/cronrt": [
+      "shelton/internal/agent",
+      "shelton/internal/app/agentops",
+      "shelton/internal/app/localplane",
+      "shelton/internal/app/ops/backup",
+      "shelton/internal/app/ops/telemetry",
+      "shelton/internal/approval",
+      "shelton/internal/config",
+      "shelton/internal/cron",
+      "shelton/internal/env",
+      "shelton/internal/gateway",
+      "shelton/internal/localplane",
+      "shelton/internal/mcp",
+      "shelton/internal/model",
+      "shelton/internal/observability",
+      "shelton/internal/provider",
+      "shelton/internal/provider/factory",
+      "shelton/internal/session",
+      "shelton/internal/skill",
+      "shelton/internal/store/sqlite",
+      "shelton/internal/tool",
+      "shelton/internal/tool/builtin/delegate",
+      "shelton/internal/tool/builtin/file",
+      "shelton/internal/tool/builtin/process",
+      "shelton/internal/tool/builtin/sessionsearch",
+      "shelton/internal/tool/builtin/skills",
+      "shelton/internal/tool/builtin/terminal"
+    ],
+    "shelton/internal/app/curatorrt": [
+      "shelton/internal/config",
+      "shelton/internal/curator",
+      "shelton/internal/memory",
+      "shelton/internal/model",
+      "shelton/internal/provider",
+      "shelton/internal/provider/factory",
+      "shelton/internal/skill",
+      "shelton/internal/store/sqlite"
     ]
   },
   "wrappers": [

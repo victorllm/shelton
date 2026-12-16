@@ -10,7 +10,8 @@
     "signals_windows.go",
     "chat_entry.go",
     "local_plane_bridge.go",
-    "gateway_bridge.go"
+    "gateway_bridge.go",
+    "service_bridge.go"
   ],
   "pending_removal": [
     "always_grants.go",
@@ -21,9 +22,6 @@
     "budget_status.go",
     "config_reload.go",
     "contract_services.go",
-    "cron.go",
-    "cron_control_plane.go",
-    "curator.go",
     "dashboard.go",
     "deprecated_paths.go",
     "health.go",
@@ -43,8 +41,6 @@
     "session_lifecycle.go",
     "session_queue.go",
     "session_state.go",
-    "subagent.go",
-    "subagent_control_plane.go",
     "turnstate.go",
     "runtime_tools.go"
   ],
@@ -68,7 +64,12 @@
     "tools.go",
     "tool_snapshots.go",
     "workspace_stack.go",
-    "mcp_reload.go"
+    "mcp_reload.go",
+    "subagent.go",
+    "subagent_control_plane.go",
+    "cron.go",
+    "cron_control_plane.go",
+    "curator.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
