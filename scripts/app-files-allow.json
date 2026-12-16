@@ -11,14 +11,11 @@
     "chat_entry.go",
     "local_plane_bridge.go",
     "gateway_bridge.go",
-    "service_bridge.go"
-  ],
-  "pending_removal": [
+    "service_bridge.go",
     "runtime_core.go"
   ],
-  "compat": [
-    "sessionadmin_compat.go"
-  ],
+  "pending_removal": [],
+  "compat": [],
   "forbidden": [
     "chat.go",
     "chat_command.go",
@@ -71,7 +68,9 @@
     "session_state.go",
     "config_reload.go",
     "turnstate.go",
-    "contract_services.go"
+    "contract_services.go",
+    "agentops_compat.go",
+    "sessionadmin_compat.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
@@ -79,7 +78,8 @@
     "gatewaycp_compat.go",
     "chatrt_compat.go",
     "agentops_compat.go",
-    "ops_compat.go"
+    "ops_compat.go",
+    "sessionadmin_compat.go"
   ],
   "target_files": [
     "agentops_compat.go",
@@ -135,7 +135,6 @@
     "turnstate.go",
     "workspace_stack.go",
     "runtime_tools.go",
-    "runtime_ops.go",
-    "runtime_core.go"
+    "runtime_ops.go"
   ]
 }

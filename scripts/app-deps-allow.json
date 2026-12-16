@@ -166,7 +166,5 @@
       "shelton/internal/skill"
     ]
   },
-  "wrappers": [
-    "sessionadmin_compat.go"
-  ]
+  "wrappers": []
 }
