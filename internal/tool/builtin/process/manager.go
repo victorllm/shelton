@@ -27,11 +27,16 @@ var (
 	// ErrClosed reports that the manager has been closed and no longer accepts
 	// new processes.
 	ErrClosed = errors.New("process manager closed")
+	// ErrOwnerRequired reports that production managers require session scope.
+	ErrOwnerRequired = errors.New("process session owner is required")
 )
 
 // ManagerOptions configures a process Manager.
 type ManagerOptions struct {
 	MaxProcesses int
+	// RequireOwner rejects calls without an explicit session owner, preventing
+	// unscoped tools from listing or signalling another session's processes.
+	RequireOwner bool
 }
 
 // Status is one process snapshot. Output is only populated by Log, Wait and
@@ -61,12 +66,13 @@ type record struct {
 // Manager tracks background processes in memory. It is safe for concurrent
 // use. Persistence across restarts is a later milestone.
 type Manager struct {
-	mu       sync.Mutex
-	records  map[string]*record
-	next     uint64
-	starting int
-	max      int
-	closed   bool
+	mu           sync.Mutex
+	records      map[string]*record
+	next         uint64
+	starting     int
+	max          int
+	closed       bool
+	requireOwner bool
 }
 
 // NewManager creates an empty manager.
@@ -76,8 +82,9 @@ func NewManager(options ManagerOptions) *Manager {
 		max = DefaultMaxProcesses
 	}
 	return &Manager{
-		records: make(map[string]*record),
-		max:     max,
+		records:      make(map[string]*record),
+		max:          max,
+		requireOwner: options.RequireOwner,
 	}
 }
 
@@ -93,6 +100,10 @@ func (m *Manager) Start(ctx context.Context, environment env.Environment, spec e
 		return Status{}, errors.New("process start: environment is nil")
 	}
 
+	owner := strings.TrimSpace(approval.SessionFromContext(ctx))
+	if m.requireOwner && owner == "" {
+		return Status{}, ErrOwnerRequired
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -124,7 +135,6 @@ func (m *Manager) Start(ctx context.Context, environment env.Environment, spec e
 		return Status{}, ErrClosed
 	}
 	started := time.Now()
-	owner := strings.TrimSpace(approval.SessionFromContext(ctx))
 	item := &record{id: id, owner: owner, command: spec.Command, handle: handle, started: started}
 	m.records[id] = item
 	status := m.statusLocked(item, false)
@@ -143,6 +153,9 @@ func (m *Manager) List(ctx context.Context) ([]Status, error) {
 		return nil, err
 	}
 	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
+	if m.requireOwner && sessionID == "" {
+		return nil, ErrOwnerRequired
+	}
 	m.mu.Lock()
 	items := make([]Status, 0, len(m.records))
 	for _, item := range m.records {
@@ -327,6 +340,9 @@ func (m *Manager) lookup(ctx context.Context, id string) (*record, error) {
 		return nil, err
 	}
 	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
+	if m.requireOwner && sessionID == "" {
+		return nil, ErrOwnerRequired
+	}
 	m.mu.Lock()
 	item, ok := m.records[id]
 	if ok && sessionID != "" && item.owner != sessionID {

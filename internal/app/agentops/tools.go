@@ -98,7 +98,7 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		_ = environment.Close()
 		return nil, err
 	}
-	processes := processtools.NewManager(processtools.ManagerOptions{})
+	processes := processtools.NewManager(processtools.ManagerOptions{RequireOwner: true})
 	var mcpManager *mcpclient.Manager
 	var netGuard *security.NetGuard
 	ownsMCP := !toolsConfig.SharedMCP

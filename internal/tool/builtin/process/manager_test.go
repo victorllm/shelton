@@ -549,3 +549,14 @@ func TestManagerScopesProcessesBySession(t *testing.T) {
 		t.Fatalf("List B after closing A = %+v err=%v", listB, err)
 	}
 }
+
+func TestManagerRequireOwnerRejectsUnscopedAccess(t *testing.T) {
+	manager := NewManager(ManagerOptions{RequireOwner: true})
+	environment := &fakeEnvironment{}
+	if _, err := manager.Start(context.Background(), environment, env.ExecSpec{Command: "x"}); !errors.Is(err, ErrOwnerRequired) {
+		t.Fatalf("unscoped Start error = %v, want ErrOwnerRequired", err)
+	}
+	if _, err := manager.List(context.Background()); !errors.Is(err, ErrOwnerRequired) {
+		t.Fatalf("unscoped List error = %v, want ErrOwnerRequired", err)
+	}
+}
