@@ -69,7 +69,7 @@ type Runtime struct {
 	logger          *slog.Logger
 	store           *sqlite.Store
 	sessionResolver *kernel.SessionResolver
-	eventStableIDs  sync.Map
+	eventStableIDs  *boundedIDCache
 	router          *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
@@ -435,6 +435,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 			kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 			kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds)),
 	}
+	runtime.eventStableIDs = newBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(&kernel.Settings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
 	if err := snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
@@ -1131,8 +1132,8 @@ func (r *Runtime) stampStableEventID(event *model.Event) {
 		return
 	}
 	key := event.SessionID + "\x00" + event.ConversationID
-	if value, ok := r.eventStableIDs.Load(key); ok {
-		event.StableSessionID, _ = value.(string)
+	if value, ok := r.eventStableIDs.Get(key); ok {
+		event.StableSessionID = value
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1141,7 +1142,7 @@ func (r *Runtime) stampStableEventID(event *model.Event) {
 	if err != nil || id == "" {
 		return
 	}
-	r.eventStableIDs.Store(key, id)
+	r.eventStableIDs.Set(key, id)
 	event.StableSessionID = id
 }
 
@@ -1246,23 +1247,20 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 		return localapi.SessionResolve{}, model.WrapError(model.CodeCanceled,
 			"app.runtime.resolve_session", err)
 	}
-	resolved, err := r.store.ResolveActiveSession(ctx, identifier)
+	state, err := r.resolveSessionState(ctx, identifier)
 	if err != nil {
 		return localapi.SessionResolve{}, err
 	}
 	return localapi.SessionResolve{
-		SessionID:  resolved.StableSessionID,
-		SessionKey: resolved.SessionKey,
-		Source:     string(resolved.Source),
-		Status:     string(resolved.Status),
-		Active:     resolved.Active,
+		SessionID: state.ID, SessionKey: state.Key,
+		Source: state.Source, Status: state.Status, Active: state.Active,
 	}, nil
 }
 
 // publicSessionID resolves the stable session id bound to key. It is read-only
 // and returns "" when the key has no persisted binding yet.
 func (r *Runtime) publicSessionID(ctx context.Context, key string) string {
-	publicID, err := r.store.PublicSessionID(ctx, key)
+	publicID, err := r.sessionPublicID(ctx, key)
 	if err != nil {
 		return ""
 	}
@@ -2029,6 +2027,11 @@ func (s *runtimeSession) close(ctx context.Context) error {
 	select {
 	case <-s.watchDone:
 	case <-ctx.Done():
+	}
+	if s.runtime.eventStableIDs != nil {
+		for id := range s.knownSessionIDs() {
+			s.runtime.eventStableIDs.Delete(id + "\x00" + s.conversationID)
+		}
 	}
 	if s.stack != nil && s.stack.Tools != nil {
 		ids := make([]string, 0)
