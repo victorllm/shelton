@@ -45,7 +45,6 @@
     "runtime_events.go",
     "runtime_lifecycle.go",
     "runtime_session.go",
-    "runtime_settings.go",
     "runtime_submit.go",
     "serve.go",
     "session_delete.go",

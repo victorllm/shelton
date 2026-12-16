@@ -473,6 +473,20 @@ func (r *Runtime) Config() *config.Config {
 	return cfg.Clone()
 }
 
+func (r *Runtime) settings() *kernel.Settings {
+	if r == nil || r.settingsStore == nil {
+		return nil
+	}
+	return r.settingsStore.Current()
+}
+
+func (r *Runtime) publishSettings(settings *kernel.Settings) {
+	if r == nil || r.settingsStore == nil {
+		return
+	}
+	r.settingsStore.Publish(settings)
+}
+
 func (r *Runtime) config() *config.Config {
 	if settings := r.settings(); settings != nil {
 		return settings.Config
