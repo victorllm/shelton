@@ -146,10 +146,10 @@ approvals:
 
 func runTerminal(t *testing.T, managed *runtimeSession, command string) string {
 	t.Helper()
-	if managed == nil || managed.stack == nil || managed.stack.set == nil {
+	if managed == nil || managed.stack == nil || managed.stack.Set == nil {
 		t.Fatal("session has no tool stack")
 	}
-	result, err := managed.stack.set.Execute(context.Background(), tool.Call{
+	result, err := managed.stack.Set.Execute(context.Background(), tool.Call{
 		ID:        "call-workspace",
 		Name:      "terminal",
 		Arguments: json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)),
@@ -230,7 +230,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 		t.Fatalf("default workspace = %q", statusDefault.Workspace)
 	}
 	managedDefault := runtime.lookupSession("cli:local:default")
-	if !managedDefault.stack.shared || managedDefault.stack.tools != runtime.tools {
+	if !managedDefault.stack.Shared() || managedDefault.stack.Tools != runtime.toolRuntime.Default().Tools {
 		t.Fatal("default workspace did not reuse the startup tool stack")
 	}
 
@@ -358,10 +358,7 @@ func TestWorkspaceStackReleasedOnEviction(t *testing.T) {
 	if runtime.lookupSession("cli:local:alpha") != nil {
 		t.Fatal("alpha session was not evicted at capacity")
 	}
-	runtime.workspaceMu.Lock()
-	_, cached := runtime.workspaceStacks[agentops.PathKey(statusA.Workspace)]
-	runtime.workspaceMu.Unlock()
-	if cached {
+	if runtime.toolRuntime.Lookup(statusA.Workspace) != nil {
 		t.Fatal("evicted session's workspace stack is still cached")
 	}
 

@@ -36,7 +36,7 @@ func TestSessionBindsSnapshotAndRefreshesOnNextTurn(t *testing.T) {
 		t.Fatalf("toolVersion = 0")
 	}
 	current := runtime.ToolSnapshot(runtime.defaultWorkspace)
-	next, err := runtime.snapshots.Publish(context.Background(), runtime.defaultWorkspace, current.Set, nil, nil)
+	next, err := runtime.toolRuntime.Snapshots().Publish(context.Background(), runtime.defaultWorkspace, current.Set, nil, nil)
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}

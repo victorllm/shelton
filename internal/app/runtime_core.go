@@ -28,6 +28,7 @@ import (
 	"shelton/internal/app/ops"
 	"shelton/internal/app/sessionregistry"
 	"shelton/internal/app/sessiontitles"
+	"shelton/internal/app/toolruntime"
 	"shelton/internal/approval"
 	"shelton/internal/attachment"
 	"shelton/internal/config"
@@ -80,23 +81,18 @@ type Runtime struct {
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
 	attachments *attachment.Store
-	// toolSet is the frozen tool snapshot shared by every session runner that
-	// uses the default workspace.
-	toolSet   *tool.Set
-	snapshots *agentops.SnapshotService
-	leveler   *observability.DynamicLeveler
-	memories  *memorystore.Manager
-	skills    *skillstore.Manager
-	tools     *agentops.ChatTools
-	mcp       *mcpclient.Manager
+	// toolRuntime owns workspace tool stacks, snapshots and MCP reload.
+	toolRuntime *toolruntime.Runtime
+	leveler     *observability.DynamicLeveler
+	memories    *memorystore.Manager
+	skills      *skillstore.Manager
+	mcp         *mcpclient.Manager
 	// workspaces enforces the per-session workspace allowlist. Sessions bound
 	// to a non-default workspace get their own tool stack (environment,
 	// checkpoints, process manager and registry) while sharing the
 	// process-wide MCP manager.
 	workspaces       *agentops.WorkspacePolicy
 	defaultWorkspace string
-	workspaceMu      sync.Mutex
-	workspaceStacks  map[string]*workspaceStack
 	// audit persists tool/approval audit rows and the daily JSONL log.
 	audit *auditSink
 	// cronService backs the cronjob tool; cronApprovals is the headless broker
@@ -407,6 +403,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
+	snapshots := agentops.NewSnapshotService(8)
 
 	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
 	runtime := &Runtime{
@@ -418,12 +415,9 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		store:              store,
 		sessionResolver:    kernel.NewSessionResolver(kernelStoreAdapter{Store: store}),
 		router:             router,
-		toolSet:            availableTools,
 		leveler:            leveler,
-		snapshots:          agentops.NewSnapshotService(8),
 		memories:           memories,
 		skills:             skills,
-		tools:              composed,
 		mcp:                composed.MCP(),
 		audit:              audit,
 		cronService:        cronService,
@@ -434,7 +428,6 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		metrics:            newMetricsHistograms(),
 		workspaces:         workspaces,
 		defaultWorkspace:   workspaces.Default(),
-		workspaceStacks:    make(map[string]*workspaceStack),
 		lock:               lock,
 		logClose:           logClose,
 		version:            options.Version,
@@ -450,8 +443,21 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	}
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(&kernel.Settings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
-	if err := runtime.snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
+	if err := snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.snapshot_meta", err)
+	}
+	runtime.toolRuntime, err = toolruntime.New(toolruntime.Options{
+		DefaultWorkspace: runtime.defaultWorkspace,
+		DefaultTools:     composed,
+		DefaultSet:       availableTools,
+		Build:            runtime.buildWorkspaceTools,
+		Snapshots:        snapshots,
+		MCP:              composed.MCP(),
+		Approvals:        approvals,
+		OnStale:          runtime.markSessionToolsStale,
+	})
+	if err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.toolruntime", err)
 	}
 	runtime.titles = sessiontitles.New(sessiontitles.Options{
 		Store:      store,
@@ -548,7 +554,9 @@ func (r *Runtime) Close() error {
 				closeErr = err
 			}
 		}
-		r.closeWorkspaceStacks()
+		if r.toolRuntime != nil {
+			r.toolRuntime.Close()
+		}
 		if r.curatorCancel != nil {
 			r.curatorCancel()
 		}
@@ -570,9 +578,6 @@ func (r *Runtime) Close() error {
 			r.titles.Close()
 		}
 
-		if r.tools != nil {
-			r.tools.Close()
-		}
 		if r.store != nil {
 			if err := r.store.Close(); err != nil && closeErr == nil {
 				closeErr = err
@@ -603,7 +608,7 @@ type runtimeSession struct {
 	// workspace is the canonical directory this session's tools run in.
 	// stack is the matching tool stack and is released on close.
 	workspace string
-	stack     *workspaceStack
+	stack     *toolruntime.Stack
 
 	mu         sync.Mutex
 	sessionIDs map[string]struct{}
@@ -1675,7 +1680,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: runtimeSessionBuffer})
 	toolVersion := uint64(0)
-	if snapshot := r.ToolSnapshot(stack.workspace); snapshot != nil {
+	if snapshot := r.ToolSnapshot(stack.Workspace); snapshot != nil {
 		toolVersion = snapshot.Version
 	}
 	managed := &runtimeSession{
@@ -1683,7 +1688,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		key:            key,
 		conversationID: conversationID,
 		modelSpec:      modelSpec,
-		workspace:      stack.workspace,
+		workspace:      stack.Workspace,
 		stack:          stack,
 		sessionIDs:     map[string]struct{}{sessionID: {}},
 		current:        sessionID,
@@ -1698,7 +1703,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		store:  r.store,
 		logger: r.logger,
 		turns:  r.turnCounters,
-	}, stack.workspace, stack.set)
+	}, stack.Workspace, stack.Set)
 	if err != nil {
 		events.Close()
 		r.releaseWorkspaceStack(stack)
@@ -1798,7 +1803,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 		store:  s.runtime.store,
 		logger: s.runtime.logger,
 		turns:  s.runtime.turnCounters,
-	}, s.workspace, s.stack.set)
+	}, s.workspace, s.stack.Set)
 }
 
 func (s *runtimeSession) watch() {
@@ -2027,12 +2032,12 @@ func (s *runtimeSession) close(ctx context.Context) error {
 	case <-s.watchDone:
 	case <-ctx.Done():
 	}
-	if s.stack != nil && s.stack.tools != nil {
+	if s.stack != nil && s.stack.Tools != nil {
 		ids := make([]string, 0)
 		for id := range s.knownSessionIDs() {
 			ids = append(ids, id)
 		}
-		if err := s.stack.tools.CloseSessionProcesses(ctx, ids); err != nil {
+		if err := s.stack.Tools.CloseSessionProcesses(ctx, ids); err != nil {
 			s.runtime.logger.Warn("close session background processes",
 				observability.Component("app.runtime.session"),
 				observability.SessionID(s.key),
@@ -2403,22 +2408,18 @@ func (r *Runtime) recordModelChange(sessionID, conversationID, from, to string) 
 
 // publishToolSnapshot records a new immutable snapshot for a workspace.
 func (r *Runtime) publishToolSnapshot(workspace string, tools *agentops.ChatTools, set *tool.Set) (*tool.ToolSnapshot, error) {
-	if r.snapshots == nil {
-		r.snapshots = agentops.NewSnapshotService(8)
+	if r == nil || r.toolRuntime == nil {
+		return nil, nil
 	}
-	var mcpStates []tool.MCPServerState
-	if tools != nil && tools.MCP() != nil {
-		mcpStates = tools.MCP().ServerStates()
-	}
-	return r.snapshots.PublishBuiltinWithServerStates(context.Background(), workspace, set, mcpStates)
+	return r.toolRuntime.PublishSnapshot(context.Background(), workspace, tools, set)
 }
 
 // ToolSnapshot returns the current snapshot for workspace.
 func (r *Runtime) ToolSnapshot(workspace string) *tool.ToolSnapshot {
-	if r == nil || r.snapshots == nil {
+	if r == nil || r.toolRuntime == nil {
 		return nil
 	}
-	return r.snapshots.Current(workspace)
+	return r.toolRuntime.CurrentSnapshot(workspace)
 }
 
 func (r *Runtime) markSessionToolsStale(workspace string) {
@@ -2466,7 +2467,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	managed.switching.Store(true)
 	defer managed.switching.Store(false)
 	if managed.stack != nil {
-		managed.stack.set = snapshot.Set
+		managed.stack.Set = snapshot.Set
 	}
 	runner, err := managed.newRunner(managed.currentModel())
 	if err != nil {
@@ -2484,159 +2485,43 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	return nil
 }
 
-// workspaceStack is one workspace's tool stack: its own execution environment,
-// checkpoint manager, process manager, registry and frozen tool set. MCP
-// servers are process-wide, so secondary stacks register the shared manager
-// instead of starting their own. The default workspace reuses the stack built
-// at startup and is never reference-counted; other stacks are cached per
-// canonical workspace and closed when the last session releases them.
-type workspaceStack struct {
-	workspace string
-	tools     *agentops.ChatTools
-	set       *tool.Set
-	refs      int
-	closed    bool
-	// shared marks the default stack owned by Runtime. It is never closed here;
-	// Runtime.Close closes it after every session has been stopped.
-	shared bool
-}
-
-// acquireWorkspaceStack returns the stack for workspace, building and caching
-// one on first use for non-default workspaces. The caller must release the
-// returned stack.
-func (r *Runtime) acquireWorkspaceStack(ctx context.Context, workspace string) (*workspaceStack, error) {
-	if workspace == "" || agentops.SameWorkspace(workspace, r.defaultWorkspace) {
-		stack := &workspaceStack{
-			workspace: r.defaultWorkspace,
-			tools:     r.tools,
-			set:       r.toolSet,
-			shared:    true,
-		}
-		if stack.tools == nil || stack.set == nil {
-			return nil, model.NewError(model.CodeConflict, "app.runtime.workspace", "runtime is shutting down")
-		}
-		return stack, nil
-	}
-	key := agentops.PathKey(workspace)
-	r.workspaceMu.Lock()
-	if r.workspaceStacks == nil {
-		r.workspaceMu.Unlock()
-		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace", "runtime is shutting down")
-	}
-	if stack := r.workspaceStacks[key]; stack != nil {
-		stack.refs++
-		r.workspaceMu.Unlock()
-		return stack, nil
-	}
-	r.workspaceMu.Unlock()
-
-	stack, err := r.buildWorkspaceStack(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
-	r.workspaceMu.Lock()
-	if r.workspaceStacks == nil {
-		r.workspaceMu.Unlock()
-		stack.tools.Close()
-		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace", "runtime is shutting down")
-	}
-	if existing := r.workspaceStacks[key]; existing != nil {
-		// Another session built the same stack while this one was working.
-		existing.refs++
-		r.workspaceMu.Unlock()
-		stack.tools.Close()
-		return existing, nil
-	}
-	stack.refs = 1
-	r.workspaceStacks[key] = stack
-	r.workspaceMu.Unlock()
-	return stack, nil
-}
-
-// buildWorkspaceStack builds a complete tool stack rooted at workspace. It
-// shares the process-wide MCP manager with the default stack.
-func (r *Runtime) buildWorkspaceStack(ctx context.Context, workspace string) (*workspaceStack, error) {
+// buildWorkspaceTools is the ToolRuntime callback for non-default workspaces.
+func (r *Runtime) buildWorkspaceTools(ctx context.Context, workspace string) (*agentops.ChatTools, *tool.Set, error) {
 	built, err := agentops.NewChatTools(ctx, r.config(), r.paths, r.memories, r.approvals, r.cronService, r.store,
 		r.settings().Env, r.version, r.logger, agentops.ChatToolsConfig{
-			Workspace: workspace,
-			SharedMCP: true,
-			MCP:       r.mcp,
+			Workspace: workspace, SharedMCP: true, MCP: r.mcp,
 		})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := built.RegisterSkills(r.skills); err != nil {
 		built.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	set, err := built.Freeze(ctx)
 	if err != nil {
 		built.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	if r.snapshots != nil {
-		if _, err := r.publishToolSnapshot(workspace, built, set); err != nil {
-			built.Close()
-			return nil, err
-		}
-	}
-	return &workspaceStack{workspace: workspace, tools: built, set: set}, nil
+	return built, set, nil
 }
 
-// releaseWorkspaceStack drops one reference and closes a non-default stack
-// once no session uses it. Closing outside the lock keeps the teardown from
-// blocking other workspace acquisitions.
-func (r *Runtime) releaseWorkspaceStack(stack *workspaceStack) {
-	if stack == nil || stack.shared {
-		return
+// acquireWorkspaceStack delegates to the ToolRuntime.
+func (r *Runtime) acquireWorkspaceStack(ctx context.Context, workspace string) (*toolruntime.Stack, error) {
+	if r == nil || r.toolRuntime == nil {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace", "runtime is shutting down")
 	}
-	r.workspaceMu.Lock()
-	stack.refs--
-	if stack.refs > 0 {
-		r.workspaceMu.Unlock()
-		return
-	}
-	if r.workspaceStacks != nil {
-		key := agentops.PathKey(stack.workspace)
-		if r.workspaceStacks[key] == stack {
-			delete(r.workspaceStacks, key)
-		}
-	}
-	r.workspaceMu.Unlock()
-	r.closeWorkspaceStack(stack)
+	return r.toolRuntime.Acquire(ctx, workspace)
 }
 
-// closeWorkspaceStack closes a stack exactly once.
-func (r *Runtime) closeWorkspaceStack(stack *workspaceStack) {
-	r.workspaceMu.Lock()
-	if stack.closed {
-		r.workspaceMu.Unlock()
-		return
-	}
-	stack.closed = true
-	r.workspaceMu.Unlock()
-	stack.tools.Close()
-}
-
-// closeWorkspaceStacks closes every cached non-default stack. Sessions are
-// stopped before this runs; it is a safety net for stacks whose sessions were
-// already evicted.
-func (r *Runtime) closeWorkspaceStacks() {
-	r.workspaceMu.Lock()
-	stacks := make([]*workspaceStack, 0, len(r.workspaceStacks))
-	for _, stack := range r.workspaceStacks {
-		stacks = append(stacks, stack)
-	}
-	r.workspaceStacks = nil
-	r.workspaceMu.Unlock()
-	for _, stack := range stacks {
-		r.closeWorkspaceStack(stack)
+// releaseWorkspaceStack delegates reference counting to the ToolRuntime.
+func (r *Runtime) releaseWorkspaceStack(stack *toolruntime.Stack) {
+	if r != nil && r.toolRuntime != nil {
+		r.toolRuntime.Release(stack)
 	}
 }
 
 // ReloadMCP re-discovers MCP tools and publishes new immutable snapshots.
-// It never waits for running sessions: current turns keep their snapshot and
-// the next turn picks up the new version at a turn boundary.
 func (r *Runtime) ReloadMCP(ctx context.Context) ([]string, error) {
 	result, err := r.ReloadMCPDetailed(ctx)
 	if err != nil {
@@ -2645,81 +2530,27 @@ func (r *Runtime) ReloadMCP(ctx context.Context) ([]string, error) {
 	return result.Tools, nil
 }
 
-// ReloadMCPDetailed refreshes MCP tools and publishes snapshots without
-// requiring any resident session to be idle.
+// ReloadMCPDetailed delegates MCP reload to ToolRuntime and maps the result to
+// the public API response.
 func (r *Runtime) ReloadMCPDetailed(ctx context.Context) (localapi.MCPReloadResponse, error) {
-	if r == nil || r.mcp == nil {
+	if r == nil || r.toolRuntime == nil {
 		return localapi.MCPReloadResponse{}, model.NewError(model.CodeUnavailable, "app.runtime.mcp", "MCP is not configured")
 	}
 	if ctx == nil {
 		return localapi.MCPReloadResponse{}, model.NewError(model.CodeInvalidInput, "app.runtime.mcp", "context is nil")
 	}
-	reload, err := r.mcp.ReloadDetailed(ctx)
-	if err != nil {
-		return localapi.MCPReloadResponse{Version: 0, Tools: reload.Tools, Servers: serverStates(reload.Servers), Warnings: reload.Warnings},
-			model.WrapError(model.CodeUnavailable, "app.runtime.mcp", err)
-	}
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
-
-	mcpStates := agentops.MCPServerStatesFromReload(reload.Servers)
-	refresh := func(tools *agentops.ChatTools) (*tool.Set, []tool.ToolSource, error) {
-		if tools == nil {
-			return nil, nil, nil
-		}
-		tools.Registry().UnregisterToolsetPrefix("mcp:")
-		if _, err := r.mcp.RegisterTools(tools.Registry(), r.approvals); err != nil {
-			return nil, nil, model.WrapError(model.CodeInternal, "app.runtime.mcp", err)
-		}
-		set, err := tools.Freeze(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		sources := []tool.ToolSource{{Kind: "builtin", Count: len(set.Names())}}
-		if len(reload.Tools) > 0 {
-			sources = append(sources, tool.ToolSource{Kind: "mcp", Count: len(reload.Tools)})
-		}
-		return set, sources, nil
+	result, err := r.toolRuntime.ReloadMCP(ctx)
+	response := localapi.MCPReloadResponse{
+		Version: result.Version, Tools: result.Tools,
+		Servers: serverStates(result.Servers), Warnings: result.Warnings,
 	}
-	var version uint64
-	if r.tools != nil {
-		set, sources, err := refresh(r.tools)
-		if err != nil {
-			return localapi.MCPReloadResponse{}, err
-		}
-		r.toolSet = set
-		snapshot, err := r.snapshots.Publish(ctx, r.defaultWorkspace, set, sources, mcpStates)
-		if err != nil {
-			return localapi.MCPReloadResponse{}, err
-		}
-		version = snapshot.Version
-		r.markSessionToolsStale(r.defaultWorkspace)
+	if err != nil {
+		return response, model.WrapError(model.CodeUnavailable, "app.runtime.mcp", err)
 	}
-	r.workspaceMu.Lock()
-	stacks := make([]*workspaceStack, 0, len(r.workspaceStacks))
-	for _, stack := range r.workspaceStacks {
-		stacks = append(stacks, stack)
-	}
-	r.workspaceMu.Unlock()
-	for _, stack := range stacks {
-		set, sources, err := refresh(stack.tools)
-		if err != nil {
-			return localapi.MCPReloadResponse{}, err
-		}
-		stack.set = set
-		snapshot, err := r.snapshots.Publish(ctx, stack.workspace, set, sources, mcpStates)
-		if err != nil {
-			return localapi.MCPReloadResponse{}, err
-		}
-		if version == 0 || snapshot.Version > version {
-			version = snapshot.Version
-		}
-		r.markSessionToolsStale(stack.workspace)
-	}
-	return localapi.MCPReloadResponse{Version: version, Tools: reload.Tools, Servers: serverStates(reload.Servers), Warnings: reload.Warnings}, nil
+	return response, nil
 }
-
-var _ = strings.TrimSpace
 
 func serverStates(servers []mcpclient.ServerReloadResult) []localapi.MCPServerState {
 	out := make([]localapi.MCPServerState, 0, len(servers))
