@@ -112,3 +112,34 @@ func IsApprovalMode(value string) bool {
 		return false
 	}
 }
+
+// SkillExpander adapts the runtime skill manager to the command plane.
+type SkillExpander struct {
+	Expand func(ctx context.Context, name, args string) (string, bool, error)
+}
+
+func (e SkillExpander) ExpandSkill(ctx context.Context, name, args string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, model.WrapError(model.CodeCanceled, "app.local_command.skill", err)
+	}
+	if e.Expand == nil {
+		return "", false, nil
+	}
+	return e.Expand(ctx, name, args)
+}
+
+// CommandState resolves idle-only policy against the live session actor.
+type CommandState struct {
+	Lookup func(sessionKey string) (busy bool, queued int, known bool)
+}
+
+func (s CommandState) CommandSessionState(_ context.Context, sessionKey string) (gateway.CommandSessionState, error) {
+	if s.Lookup == nil {
+		return gateway.CommandSessionState{}, nil
+	}
+	busy, queued, known := s.Lookup(sessionKey)
+	if !known {
+		return gateway.CommandSessionState{}, nil
+	}
+	return gateway.CommandSessionState{Running: busy, Queued: queued}, nil
+}

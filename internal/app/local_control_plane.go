@@ -106,9 +106,20 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			command.NameSkills:   gateway.CommandHandlerFunc(plane.handleSkills),
 			command.NameMemory:   gateway.CommandHandlerFunc(plane.handleMemory),
 		},
-		Skills:     localSkillExpander{runtime: runtime},
-		Approvals:  plane.gate,
-		State:      localCommandState{runtime: runtime},
+		Skills: localSkillExpander{Expand: func(ctx context.Context, name, args string) (string, bool, error) {
+			if runtime.skills == nil {
+				return "", false, nil
+			}
+			return runtime.skills.Command(name, args)
+		}},
+		Approvals: plane.gate,
+		State: localCommandState{Lookup: func(key string) (bool, int, bool) {
+			managed := runtime.lookupSession(key)
+			if managed == nil {
+				return false, 0, false
+			}
+			return managed.actor.State() != session.StateIdle, managed.actor.Pending(), true
+		}},
 		Limiter:    limiter,
 		Audit:      runtime.audit,
 		HelpSuffix: "/resume and /exit are only available in standalone chat.",
@@ -649,29 +660,9 @@ func privateOnlyAllowed(request gateway.CommandRequest) bool {
 	return localplane.PrivateOnlyAllowed(request)
 }
 
-type localSkillExpander struct{ runtime *Runtime }
+type localSkillExpander = localplane.SkillExpander
 
-func (e localSkillExpander) ExpandSkill(ctx context.Context, name, args string) (string, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return "", false, model.WrapError(model.CodeCanceled, "app.local_command.skill", err)
-	}
-	if e.runtime.skills == nil {
-		return "", false, nil
-	}
-	return e.runtime.skills.Command(name, args)
-}
-
-// localCommandState resolves idle-only policy against the live actor.
-type localCommandState struct{ runtime *Runtime }
-
-func (s localCommandState) CommandSessionState(_ context.Context, sessionKey string) (gateway.CommandSessionState, error) {
-	managed := s.runtime.lookupSession(sessionKey)
-	if managed == nil {
-		return gateway.CommandSessionState{}, nil
-	}
-	busy := managed.actor.State() != session.StateIdle
-	return gateway.CommandSessionState{Running: busy, Queued: managed.actor.Pending()}, nil
-}
+type localCommandState = localplane.CommandState
 
 // approvalPrincipalKey carries the verified principal for one command call.
 // The gate never stores identity in a shared field: local and external planes
