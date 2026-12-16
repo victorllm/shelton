@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/app/kernel"
+	"shelton/internal/contract"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/session"
@@ -15,44 +17,44 @@ import (
 // ResumeSession continues a conversation and rebinds a session key to its
 // active segment. Old actors for the key are closed only after all idle/queue
 // checks pass.
-func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
-	request localapi.SessionResumeRequest,
-) (localapi.SessionLifecycleResult, error) {
+func (r *Runtime) resumeSession(ctx context.Context, identifier string,
+	request contract.ResumeRequest,
+) (kernel.SessionLifecycleResult, error) {
 	if ctx == nil {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.resume_session", "context is nil")
 	}
 	key := strings.TrimSpace(request.Key)
 	if err := session.ValidateKey(key); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.resume_session", "session identifier is required")
 	}
 
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 	if err := r.checkLifecycleKeyIdle(key); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	if err := r.checkConversationIdle(ctx, identifier); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	newSessionID, _ := newID("sess")
 	resumed, err := r.store.ResumeConversation(ctx, identifier, key, newSessionID, request.Switch, time.Now().UTC())
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	if err := r.closeKeyActor(ctx, key); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	publicID, err := r.store.StableSessionID(ctx, resumed.ConversationID)
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
-	return localapi.SessionLifecycleResult{
+	return kernel.SessionLifecycleResult{
 		SessionID: publicID, SessionKey: resumed.SessionKey, Created: resumed.Created,
 		FollowedCompression: resumed.FollowedCompression,
 	}, nil
@@ -60,39 +62,39 @@ func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
 
 // ForkSession copies a completed conversation transcript into a new
 // independent conversation and binds a new key.
-func (r *Runtime) ForkSession(ctx context.Context, identifier string,
-	request localapi.SessionForkRequest,
-) (localapi.SessionLifecycleResult, error) {
+func (r *Runtime) forkSession(ctx context.Context, identifier string,
+	request contract.ForkRequest,
+) (kernel.SessionLifecycleResult, error) {
 	if ctx == nil {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.fork_session", "context is nil")
 	}
 	key := strings.TrimSpace(request.Key)
 	if err := session.ValidateKey(key); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.fork_session", "session identifier is required")
 	}
 	if _, err := r.store.Binding(ctx, key); err == nil {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeConflict,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeConflict,
 			"app.runtime.fork_session", "target session key is already bound")
 	} else if !model.IsCode(err, model.CodeNotFound) {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 	if err := r.checkConversationIdle(ctx, identifier); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	var boundary int64
 	if raw := strings.TrimSpace(request.BeforeMessageID); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || parsed <= 0 {
-			return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+			return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 				"app.runtime.fork_session", "before_message_id must be a positive message id")
 		}
 		boundary = parsed
@@ -102,13 +104,13 @@ func (r *Runtime) ForkSession(ctx context.Context, identifier string,
 	forked, err := r.store.ForkConversation(ctx, identifier, conversationID, sessionID, key,
 		request.Title, boundary, time.Now().UTC())
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	publicID, err := r.store.StableSessionID(ctx, forked.ConversationID)
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
-	return localapi.SessionLifecycleResult{
+	return kernel.SessionLifecycleResult{
 		SessionID: publicID, SessionKey: forked.SessionKey, MessageCount: forked.MessageCount,
 	}, nil
 }
@@ -116,63 +118,63 @@ func (r *Runtime) ForkSession(ctx context.Context, identifier string,
 // ArchiveSession hides a conversation without deleting history. The key is
 // accepted as an id or binding key for the CLI/API; callers should prefer the
 // offline command for a stable key.
-func (r *Runtime) ArchiveSession(ctx context.Context, identifier string,
-	request localapi.SessionArchiveRequest,
-) (localapi.SessionLifecycleResult, error) {
+func (r *Runtime) archiveSession(ctx context.Context, identifier string,
+	request contract.ArchiveRequest,
+) (kernel.SessionLifecycleResult, error) {
 	if ctx == nil {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.archive_session", "context is nil")
 	}
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.archive_session", "session identifier is required")
 	}
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 	conversationID, _, key, err := resolveRuntimeConversation(ctx, r.store, identifier)
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	if err := r.checkConversationIdleByID(conversationID); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	if err := r.store.ArchiveConversation(ctx, conversationID, request.Reason, time.Now().UTC()); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	r.closeConversationActors(ctx, conversationID)
 	publicID, err := r.store.StableSessionID(ctx, conversationID)
 	if err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
-	return localapi.SessionLifecycleResult{
+	return kernel.SessionLifecycleResult{
 		SessionID: publicID, SessionKey: key, Archived: true,
 	}, nil
 }
 
 // UnarchiveSession restores visibility; it never resumes automatically.
-func (r *Runtime) UnarchiveSession(ctx context.Context, identifier string) (localapi.SessionLifecycleResult, error) {
+func (r *Runtime) unarchiveSession(ctx context.Context, identifier string) (kernel.SessionLifecycleResult, error) {
 	if ctx == nil {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.unarchive_session", "context is nil")
 	}
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
-		return localapi.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
+		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
 			"app.runtime.unarchive_session", "session identifier is required")
 	}
 	if err := r.store.UnarchiveConversation(ctx, identifier); err != nil {
-		return localapi.SessionLifecycleResult{}, err
+		return kernel.SessionLifecycleResult{}, err
 	}
 	conversationID, sessionID, key, resolveErr := resolveRuntimeConversation(ctx, r.store, identifier)
 	if resolveErr != nil {
-		return localapi.SessionLifecycleResult{Archived: false}, nil
+		return kernel.SessionLifecycleResult{Archived: false}, nil
 	}
 	stableID := sessionID
 	if id, stableErr := r.store.StableSessionID(ctx, conversationID); stableErr == nil {
 		stableID = id
 	}
-	return localapi.SessionLifecycleResult{
+	return kernel.SessionLifecycleResult{
 		SessionID: stableID, SessionKey: key, Archived: false,
 	}, nil
 }
@@ -269,4 +271,36 @@ func resolveRuntimeConversation(ctx context.Context, store *sqlite.Store, identi
 		}
 	}
 	return "", "", "", err
+}
+
+func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
+	request localapi.SessionResumeRequest,
+) (localapi.SessionLifecycleResult, error) {
+	result, err := r.resumeSession(ctx, identifier, contract.ResumeRequest{Key: request.Key, Switch: request.Switch})
+	return localapi.SessionLifecycleResult{SessionID: result.SessionID, SessionKey: result.SessionKey,
+		Created: result.Created, FollowedCompression: result.FollowedCompression,
+		MessageCount: result.MessageCount, Archived: result.Archived}, err
+}
+
+func (r *Runtime) ForkSession(ctx context.Context, identifier string,
+	request localapi.SessionForkRequest,
+) (localapi.SessionLifecycleResult, error) {
+	result, err := r.forkSession(ctx, identifier, contract.ForkRequest{Key: request.Key,
+		Title: request.Title, BeforeMessageID: request.BeforeMessageID})
+	return localapi.SessionLifecycleResult{SessionID: result.SessionID, SessionKey: result.SessionKey,
+		MessageCount: result.MessageCount, Archived: result.Archived}, err
+}
+
+func (r *Runtime) ArchiveSession(ctx context.Context, identifier string,
+	request localapi.SessionArchiveRequest,
+) (localapi.SessionLifecycleResult, error) {
+	result, err := r.archiveSession(ctx, identifier, contract.ArchiveRequest{Reason: request.Reason})
+	return localapi.SessionLifecycleResult{SessionID: result.SessionID, SessionKey: result.SessionKey,
+		Archived: result.Archived}, err
+}
+
+func (r *Runtime) UnarchiveSession(ctx context.Context, identifier string) (localapi.SessionLifecycleResult, error) {
+	result, err := r.unarchiveSession(ctx, identifier)
+	return localapi.SessionLifecycleResult{SessionID: result.SessionID, SessionKey: result.SessionKey,
+		Archived: result.Archived}, err
 }

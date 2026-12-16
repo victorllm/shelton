@@ -184,7 +184,8 @@ func (s contractSessionService) Compact(ctx context.Context, key string) (string
 }
 
 func (s contractSessionService) Resume(ctx context.Context, identifier string, request contract.ResumeRequest) (contract.SessionRef, error) {
-	key, sessionID, err := s.runtime.contractResume(ctx, identifier, request.Key, request.Switch)
+	result, err := s.runtime.resumeSession(ctx, identifier, request)
+	key, sessionID := result.SessionKey, result.SessionID
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
@@ -192,7 +193,8 @@ func (s contractSessionService) Resume(ctx context.Context, identifier string, r
 }
 
 func (s contractSessionService) Fork(ctx context.Context, identifier string, request contract.ForkRequest) (contract.SessionRef, error) {
-	key, sessionID, err := s.runtime.contractFork(ctx, identifier, request.Key, request.Title, request.BeforeMessageID)
+	result, err := s.runtime.forkSession(ctx, identifier, request)
+	key, sessionID := result.SessionKey, result.SessionID
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
@@ -200,7 +202,8 @@ func (s contractSessionService) Fork(ctx context.Context, identifier string, req
 }
 
 func (s contractSessionService) Archive(ctx context.Context, identifier string, request contract.ArchiveRequest) (contract.SessionRef, error) {
-	key, sessionID, err := s.runtime.contractArchive(ctx, identifier, request.Reason)
+	result, err := s.runtime.archiveSession(ctx, identifier, request)
+	key, sessionID := result.SessionKey, result.SessionID
 	if err != nil {
 		return contract.SessionRef{}, err
 	}
@@ -210,7 +213,8 @@ func (s contractSessionService) Archive(ctx context.Context, identifier string, 
 }
 
 func (s contractSessionService) Unarchive(ctx context.Context, identifier string) (contract.SessionRef, error) {
-	key, sessionID, err := s.runtime.contractUnarchive(ctx, identifier)
+	result, err := s.runtime.unarchiveSession(ctx, identifier)
+	key, sessionID := result.SessionKey, result.SessionID
 	if err != nil {
 		return contract.SessionRef{}, err
 	}

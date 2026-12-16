@@ -108,3 +108,13 @@ func (s SessionState) ContractRef() contract.SessionRef {
 		Created: s.Created, FollowedCompression: s.FollowedCompression,
 	}
 }
+
+// SessionLifecycleResult is the internal result of resume/fork/archive/unarchive.
+type SessionLifecycleResult struct {
+	SessionID           string
+	SessionKey          string
+	Created             bool
+	FollowedCompression bool
+	MessageCount        int
+	Archived            bool
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"shelton/internal/contract"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/provider"
@@ -164,3 +165,30 @@ func sameModelSpec(info localapi.ModelInfo, providerName, modelName string) bool
 }
 
 var _ = provider.Target{}
+
+func (r *Runtime) contractModelState(ctx context.Context, key string) (contract.ModelState, error) {
+	state, err := r.SessionModelState(ctx, key)
+	if err != nil {
+		return contract.ModelState{}, err
+	}
+	return convertModelState(state), nil
+}
+
+func convertModelState(state localapi.SessionModelResponse) contract.ModelState {
+	out := contract.ModelState{Model: state.Model, SessionID: state.SessionID,
+		Provider: state.Provider, Source: state.Source, Busy: state.Busy, Archived: state.Archived}
+	if state.ModelInfo != nil {
+		out.Info = &contract.ModelInfo{ID: state.ModelInfo.ID, Provider: state.ModelInfo.Provider,
+			Model: state.ModelInfo.Model, DisplayName: state.ModelInfo.DisplayName,
+			ContextWindow: state.ModelInfo.ContextWindow, MaxOutputTokens: state.ModelInfo.MaxOutputTokens,
+			SupportsTools: state.ModelInfo.SupportsTools, SupportsVision: state.ModelInfo.SupportsVision,
+			SupportsReasoning: state.ModelInfo.SupportsReasoning, Priced: state.ModelInfo.Priced,
+			Available: state.ModelInfo.Available}
+	}
+	if state.LastTurn != nil {
+		out.LastTurn = &contract.LastTurn{RequestedModel: state.LastTurn.RequestedModel,
+			ActualProvider: state.LastTurn.ActualProvider, ActualModel: state.LastTurn.ActualModel,
+			FallbackUsed: state.LastTurn.FallbackUsed, CompletedAt: state.LastTurn.CompletedAt}
+	}
+	return out
+}
