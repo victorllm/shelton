@@ -245,32 +245,7 @@ func (r *Runtime) closeConversationActors(ctx context.Context, conversationID st
 }
 
 func resolveRuntimeConversation(ctx context.Context, store *sqlite.Store, identifier string) (string, string, string, error) {
-	// ResolveActiveSession follows compression and also accepts a binding key.
-	resolved, err := store.ResolveActiveSession(ctx, identifier)
-	if err == nil {
-		sess, getErr := store.GetSession(ctx, resolved.SessionID)
-		if getErr != nil {
-			return "", "", "", getErr
-		}
-		return sess.ConversationID, resolved.SessionID, resolved.SessionKey, nil
-	}
-	// Ended conversations have no active segment; fall back to a stored session
-	// id and return its conversation id.
-	sess, getErr := store.GetSession(ctx, identifier)
-	if getErr == nil {
-		return sess.ConversationID, identifier, sess.ID, nil
-	}
-	binding, bindErr := store.Binding(ctx, identifier)
-	if bindErr == nil {
-		return binding.ConversationID, binding.ActiveSessionID, identifier, nil
-	}
-	if conversation, convErr := store.GetConversation(ctx, identifier); convErr == nil {
-		sessionID, stableErr := store.StableSessionID(ctx, conversation.ID)
-		if stableErr == nil {
-			return conversation.ID, sessionID, "", nil
-		}
-	}
-	return "", "", "", err
+	return kernel.NewSessionResolver(store).ResolveConversation(ctx, identifier)
 }
 
 func (r *Runtime) ResumeSession(ctx context.Context, identifier string,

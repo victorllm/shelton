@@ -118,3 +118,31 @@ type SessionLifecycleResult struct {
 	MessageCount        int
 	Archived            bool
 }
+
+// ResolveConversation resolves a session identifier to conversation, segment and key.
+func (s *SessionResolver) ResolveConversation(ctx context.Context, identifier string) (string, string, string, error) {
+	resolved, err := s.store.ResolveActiveSession(ctx, identifier)
+	if err == nil {
+		sess, getErr := s.store.GetSession(ctx, resolved.SessionID)
+		if getErr != nil {
+			return "", "", "", getErr
+		}
+		return sess.ConversationID, resolved.SessionID, resolved.SessionKey, nil
+	}
+	sess, getErr := s.store.GetSession(ctx, identifier)
+	if getErr == nil {
+		return sess.ConversationID, identifier, sess.ID, nil
+	}
+	binding, bindErr := s.store.Binding(ctx, identifier)
+	if bindErr == nil {
+		return binding.ConversationID, binding.ActiveSessionID, identifier, nil
+	}
+	conversation, convErr := s.store.GetConversation(ctx, identifier)
+	if convErr == nil {
+		sessionID, stableErr := s.store.StableSessionID(ctx, conversation.ID)
+		if stableErr == nil {
+			return conversation.ID, sessionID, "", nil
+		}
+	}
+	return "", "", "", err
+}
