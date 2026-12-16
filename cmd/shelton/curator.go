@@ -11,7 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"shelton/internal/app/curatorrt"
+	"shelton/internal/app"
 	"shelton/internal/curator"
 )
 
@@ -102,8 +102,8 @@ func (f *curatorFlags) register(fs *flag.FlagSet, withJSON bool) {
 	}
 }
 
-func (f *curatorFlags) open() (*curatorrt.CuratorCLIService, error) {
-	return curatorrt.OpenCuratorCLI(curatorrt.CuratorCLIOptions{
+func (f *curatorFlags) open() (*app.CuratorCLIService, error) {
+	return app.OpenCuratorCLI(app.CuratorCLIOptions{
 		Home:       f.home,
 		Profile:    f.profile,
 		ConfigFile: f.config,

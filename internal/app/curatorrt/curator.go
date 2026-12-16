@@ -1,17 +1,14 @@
 package curatorrt
 
 import (
-	"context"
-	"sync"
+	"shelton/internal/model"
 
 	"shelton/internal/config"
 	"shelton/internal/curator"
 	memorystore "shelton/internal/memory"
-	"shelton/internal/model"
 	"shelton/internal/provider"
 	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
-	"shelton/internal/store/sqlite"
 )
 
 // CuratorCLIOptions configures offline curator commands.
@@ -28,13 +25,12 @@ type CuratorCLIService struct {
 	Paths   config.Paths
 	Service *curator.Service
 
-	transcript   *lazyTranscript
 	modelWarning string
 }
 
 // OpenCuratorCLI loads profile configuration and constructs the offline
 // curator service.
-func OpenCuratorCLI(options CuratorCLIOptions) (*CuratorCLIService, error) {
+func OpenCuratorCLI(options CuratorCLIOptions, transcript curator.TranscriptSource) (*CuratorCLIService, error) {
 	res, err := config.LoadAndValidate(config.Options{
 		Home:       options.Home,
 		Profile:    options.Profile,
@@ -79,7 +75,6 @@ func OpenCuratorCLI(options CuratorCLIOptions) (*CuratorCLIService, error) {
 			}
 		}
 	}
-	transcript := &lazyTranscript{path: res.Paths.StateDB()}
 	service, err := curator.New(curator.Options{
 		Dir:        res.Paths.CuratorDir(),
 		Memories:   memories,
@@ -105,12 +100,7 @@ func OpenCuratorCLI(options CuratorCLIOptions) (*CuratorCLIService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CuratorCLIService{
-		Paths:        res.Paths,
-		Service:      service,
-		transcript:   transcript,
-		modelWarning: warning,
-	}, nil
+	return &CuratorCLIService{Paths: res.Paths, Service: service, modelWarning: warning}, nil
 }
 
 // ModelWarning reports a non-fatal auxiliary model configuration problem.
@@ -119,45 +109,4 @@ func (s *CuratorCLIService) ModelWarning() string {
 		return ""
 	}
 	return s.modelWarning
-}
-
-// Close releases the lazily opened read-only database.
-func (s *CuratorCLIService) Close() error {
-	if s == nil || s.transcript == nil {
-		return nil
-	}
-	return s.transcript.Close()
-}
-
-// lazyTranscript opens the state database read-only on first use. Serve may
-// hold the write lock; WAL readers still see committed history.
-type lazyTranscript struct {
-	path string
-
-	mu    sync.Mutex
-	store *sqlite.Store
-}
-
-func (l *lazyTranscript) RecentMessages(ctx context.Context, sessionID string, limit int) ([]model.Message, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.store == nil {
-		store, err := sqlite.OpenReadOnly(ctx, l.path)
-		if err != nil {
-			return nil, err
-		}
-		l.store = store
-	}
-	return l.store.RecentMessages(ctx, sessionID, limit)
-}
-
-func (l *lazyTranscript) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.store == nil {
-		return nil
-	}
-	err := l.store.Close()
-	l.store = nil
-	return err
 }

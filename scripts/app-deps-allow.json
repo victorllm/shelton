@@ -163,8 +163,7 @@
       "shelton/internal/model",
       "shelton/internal/provider",
       "shelton/internal/provider/factory",
-      "shelton/internal/skill",
-      "shelton/internal/store/sqlite"
+      "shelton/internal/skill"
     ]
   },
   "wrappers": [

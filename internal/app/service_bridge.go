@@ -4,14 +4,17 @@ import (
 	"context"
 	"log/slog"
 	"shelton/internal/app/localplane"
+	"shelton/internal/curator"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	skillstore "shelton/internal/skill"
+	"sync"
 	"time"
 
 	"shelton/internal/agent"
 	"shelton/internal/app/agentops"
 	"shelton/internal/app/cronrt"
+	"shelton/internal/app/curatorrt"
 	"shelton/internal/app/ops"
 	"shelton/internal/app/ops/backup"
 	"shelton/internal/app/ops/telemetry"
@@ -233,4 +236,67 @@ func approvalPolicyRules(cfg *config.Config) []approval.PolicyRule {
 }
 func RevokeAlwaysGrantCLI(ctx context.Context, options SessionCLIOptions, command string) error {
 	return localplane.RevokeAlwaysGrantCLI(ctx, localplane.RevokeOptions{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile}, command)
+}
+
+type lazyTranscript struct {
+	path  string
+	mu    sync.Mutex
+	store *sqlite.Store
+}
+
+func (l *lazyTranscript) RecentMessages(ctx context.Context, sessionID string, limit int) ([]model.Message, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.store == nil {
+		store, err := sqlite.OpenReadOnly(ctx, l.path)
+		if err != nil {
+			return nil, err
+		}
+		l.store = store
+	}
+	return l.store.RecentMessages(ctx, sessionID, limit)
+}
+func (l *lazyTranscript) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.store == nil {
+		return nil
+	}
+	err := l.store.Close()
+	l.store = nil
+	return err
+}
+
+type CuratorCLIOptions = curatorrt.CuratorCLIOptions
+type CuratorCLIService struct {
+	Paths      config.Paths
+	Service    *curator.Service
+	inner      *curatorrt.CuratorCLIService
+	transcript *lazyTranscript
+}
+
+func OpenCuratorCLI(options CuratorCLIOptions) (*CuratorCLIService, error) {
+	res, err := config.LoadAndValidate(config.Options{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile})
+	if err != nil {
+		return nil, err
+	}
+	tr := &lazyTranscript{path: res.Paths.StateDB()}
+	svc, err := curatorrt.OpenCuratorCLI(options, tr)
+	if err != nil {
+		tr.Close()
+		return nil, err
+	}
+	return &CuratorCLIService{Paths: svc.Paths, Service: svc.Service, inner: svc, transcript: tr}, nil
+}
+func (s *CuratorCLIService) ModelWarning() string {
+	if s == nil || s.inner == nil {
+		return ""
+	}
+	return s.inner.ModelWarning()
+}
+func (s *CuratorCLIService) Close() error {
+	if s == nil || s.transcript == nil {
+		return nil
+	}
+	return s.transcript.Close()
 }
