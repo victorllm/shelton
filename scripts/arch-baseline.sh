@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-runtime_core=internal/app/runtime_core.go
+runtime_core=internal/app/runtime.go
 if [[ -f "$runtime_core" ]]; then
   lines=$(wc -l <"$runtime_core")
   methods=$(grep -cE '^func \(r \*Runtime\)' "$runtime_core" || true)
@@ -22,3 +22,9 @@ printf 'runtime_core_methods=%s\n' "$methods"
 printf 'app_subpackages_importing_sqlite=%s\n' "$sqlite_imports"
 printf 'agent_new_runner_sites=%s\n' "$runner_sites"
 printf 'tool_local_approval_requests=%s\n' "$broker_calls"
+new_chat_tools_sites=$(grep -RIn 'NewChatTools(' internal/app --include='*.go' --exclude='*_test.go' | grep -v 'func NewChatTools' | wc -l || true)
+policy_fallback_sites=$(grep -RIn 'policy.Evaluated' internal/tool internal/mcp --include='*.go' --exclude='*_test.go' | wc -l || true)
+legacy_adapter_lines=$(wc -l < internal/localapi/localapitest/legacy.go 2>/dev/null || echo 0)
+printf 'new_chat_tools_sites=%s\n' "$new_chat_tools_sites"
+printf 'policy_fallback_sites=%s\n' "$policy_fallback_sites"
+printf 'legacy_adapter_lines=%s\n' "$legacy_adapter_lines"

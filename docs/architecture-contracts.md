@@ -140,3 +140,21 @@ workspace.
 - `internal/app` is the only composition root; runner/tool-stack construction
   happens in one execution-stack factory.
 - Compatibility wrappers may not be reintroduced to hide boundary violations.
+
+
+## v1.36 Delivery, Audit and Ownership Contracts
+
+- TurnDelivery and gateway_outbox are linked by durable ids (`delivery_id`/`outbox_id`).
+  A delivery is claimable with a lease and reaches `delivered`, `failed` or `canceled`
+  only through an atomic outbox terminal transition.
+- Approval notifications have a durable route/state record; external channels deliver
+  them from the database, not from an in-memory session subscription.
+- Audit writes use one canonical SQLite transaction. JSONL is an asynchronous export
+  with a cursor and never a read source or a request-path dependency.
+- Session lifecycle transitions have a single owner (`SessionLifecycle`) and all
+  identifier resolution passes through one `SessionResolver`.
+- Persistence ports are consumer-side interfaces. Production app service packages do
+  not import `store/sqlite`; only the composition root and an explicit storage adapter
+  may reference concrete SQLite types.
+- The tool Registry requires a policy authorizer; tools do not invoke the approval
+  broker directly. Profile-mutating commands acquire the profile lock.
