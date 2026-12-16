@@ -252,8 +252,12 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
-	composed, err := agentops.NewChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, opts.Version, logger, agentops.ChatToolsConfig{Workspace: cfg.Agent.Workspace})
+	startupFactory := &agentops.ExecutionStackFactory{
+		Cfg: cfg, Paths: res.Paths, Router: router, Store: store, ConversationUsage: store,
+		Memories: memories, Approvals: approvals, ProfileEnv: res.Env, Version: opts.Version,
+		Searcher: store, Logger: logger,
+	}
+	composed, err := startupFactory.NewChatTools(ctx, agentops.StackProfile{Workspace: cfg.Agent.Workspace, CronManager: cronService})
 	if err != nil {
 		return result, err
 	}
@@ -311,6 +315,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		profile.EventSink = &agentops.AuditEventSink{Next: &turnStateSink{next: events, store: store, logger: logger}, Audit: audit}
 		profile.ToolAudit = audit
 		profile.Tools = availableTools
+		profile.CronManager = cronService
 		profile.MaxIterations = cfg.Agent.MaxIterations
 		runner, _, err := stackFactory.BuildRunner(parent, modelSpec, profile)
 		return runner, err

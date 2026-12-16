@@ -74,6 +74,21 @@ type ExecutionStackFactory struct {
 	Metrics           agent.MetricsRecorder
 }
 
+// NewChatTools builds an unfrozen tool stack for one workspace. Callers that
+// need to register skills before freezing use this; otherwise BuildTools is the
+// preferred entry point.
+func (f *ExecutionStackFactory) NewChatTools(ctx context.Context, profile StackProfile) (*ChatTools, error) {
+	if f == nil || f.Cfg == nil {
+		return nil, model.NewError(model.CodeInternal, "app.stack", "factory is not configured")
+	}
+	if strings.TrimSpace(profile.Workspace) == "" {
+		return nil, model.NewError(model.CodeInvalidInput, "app.stack", "workspace is empty")
+	}
+	return NewChatTools(ctx, f.Cfg, f.Paths, f.Memories, f.Approvals,
+		profile.CronManager, f.Searcher, f.ProfileEnv, f.Version, f.Logger,
+		ChatToolsConfig{Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP})
+}
+
 // BuildTools constructs one immutable workspace stack for the requested
 // profile. The caller owns the returned ChatTools and must Close it.
 func (f *ExecutionStackFactory) BuildTools(ctx context.Context, profile StackProfile) (*ChatTools, *tool.Set, error) {
@@ -83,9 +98,7 @@ func (f *ExecutionStackFactory) BuildTools(ctx context.Context, profile StackPro
 	if strings.TrimSpace(profile.Workspace) == "" {
 		return nil, nil, model.NewError(model.CodeInvalidInput, "app.stack", "workspace is empty")
 	}
-	tools, err := NewChatTools(ctx, f.Cfg, f.Paths, f.Memories, f.Approvals,
-		profile.CronManager, f.Searcher, f.ProfileEnv, f.Version, f.Logger,
-		ChatToolsConfig{Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP})
+	tools, err := f.NewChatTools(ctx, profile)
 	if err != nil {
 		return nil, nil, err
 	}

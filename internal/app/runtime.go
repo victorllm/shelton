@@ -351,8 +351,12 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
-	composed, err := agentops.NewChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, options.Version, logger, agentops.ChatToolsConfig{Workspace: workspaces.Default()})
+	startupFactory := &agentops.ExecutionStackFactory{
+		Cfg: cfg, Paths: res.Paths, Router: router, Store: store, ConversationUsage: store,
+		Memories: memories, Approvals: approvals, ProfileEnv: res.Env, Version: options.Version,
+		Searcher: store, Logger: logger,
+	}
+	composed, err := startupFactory.NewChatTools(ctx, agentops.StackProfile{Workspace: workspaces.Default(), CronManager: cronService})
 	if err != nil {
 		return nil, err
 	}
@@ -2492,10 +2496,9 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 
 // buildWorkspaceTools is the ToolRuntime callback for non-default workspaces.
 func (r *Runtime) buildWorkspaceTools(ctx context.Context, workspace string) (*agentops.ChatTools, *tool.Set, error) {
-	built, err := agentops.NewChatTools(ctx, r.config(), r.paths, r.memories, r.approvals, r.cronService, r.store,
-		r.settings().Env(), r.version, r.logger, agentops.ChatToolsConfig{
-			Workspace: workspace, SharedMCP: true, MCP: r.mcp,
-		})
+	built, err := r.stackFactory().NewChatTools(ctx, agentops.StackProfile{
+		Workspace: workspace, SharedMCP: true, MCP: r.mcp, CronManager: r.cronService,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
