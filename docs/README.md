@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.35.0（2026-12-17，schema v11）。
-> 最新发布：持久化投递、统一策略门禁、Runtime 拆分、不可变配置与 SQLite 单一审计源。
+> 当前版本：v1.36.0（2026-12-17，schema v15）。
+> 最新发布：投递/outbox 终态闭合、审批通知持久化、异步审计导出、持久层端口与 Runtime 薄化。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.36.md](./release-notes-v1.36.md) | v1.36.0 状态闭环、持久端口与 Runtime 薄化 |
 | [release-notes-v1.35.md](./release-notes-v1.35.md) | v1.35.0 持久化投递、统一策略、Runtime 拆分与架构门禁 |
 | [release-notes-v1.34.md](./release-notes-v1.34.md) | v1.34.0 主流程拆分、迁移硬门禁与 ToolSnapshot 持久化 |
 | [release-notes-v1.33.md](./release-notes-v1.33.md) | v1.33.0 迁移硬门禁与增量核心拆分 |

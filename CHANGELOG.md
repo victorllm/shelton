@@ -17,6 +17,31 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.36.0] - 2026-12-17
+
+v1.36.0 状态闭环、持久层端口与 Runtime 薄化。
+
+### Added
+
+- TurnDelivery ↔ Outbox 关联（迁移 0012）、delivery lease claim 与 outbox 终态回写/对账；
+- 持久 approval notifications（迁移 0013）与 Gateway 数据库审批 worker；
+- 异步 JSONL audit 导出游标（迁移 0014）、canonical audit 复合事务写入；
+- gateway/cron/agentops/telemetry 的 consumer-side store ports 与 typed-nil 端口保护；
+- SessionLifecycle resolver、进程强制 session owner、后台 supervisor 与 v1.36 耦合度门禁；
+- 迁移 0015 approval notification 外键约束。
+
+### Changed
+
+- Gateway ControlPlane 移除事件订阅、旧回复/广播路径，仅依赖数据库 worker 与 channel；
+- Local API contract 服务与配置重载拆到 `runtime_contracts.go`；配置内部读取使用只读快照；
+- `localapitest` 移除导出聚合 Runtime/CommandRuntime 接口；`pairing` 写命令加入 profile 锁；
+- 工具栈装配统一经 `ExecutionStackFactory`。
+
+### Limits
+
+- `ops/backup`、`ops/doctor`、`sessionadmin` 仍作为显式 SQLite storage/diagnostic adapters；
+- 真实 Docker、Telegram、macOS/Windows 与 72h soak 仍需平台验收。
+
 ## [1.35.0] - 2026-12-17
 
 v1.35.0 正确性边界与 Runtime 模块化。

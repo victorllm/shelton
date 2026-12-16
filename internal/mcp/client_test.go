@@ -15,6 +15,7 @@ import (
 	"shelton/internal/approval"
 	"shelton/internal/mcp/mcptest"
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 )
 
@@ -203,6 +204,7 @@ func discardLogger() *slog.Logger {
 
 func registerAll(t *testing.T, manager *Manager, registry *tool.Registry, broker *approval.Broker) {
 	t.Helper()
+	registry.SetPolicy(policy.NewAuthorizer(broker))
 	if _, err := manager.RegisterTools(registry, broker); err != nil {
 		t.Fatalf("RegisterTools() error = %v", err)
 	}

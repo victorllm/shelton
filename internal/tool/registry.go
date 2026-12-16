@@ -150,6 +150,16 @@ func (r *Registry) Register(t Tool) (err error) {
 	return nil
 }
 
+// SetPolicy replaces the authorization gate for embedded/test registries.
+func (r *Registry) SetPolicy(authorizer policy.Authorizer) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.options.Policy = authorizer
+	r.mu.Unlock()
+}
+
 // Len reports the number of registered tools.
 func (r *Registry) Len() int {
 	r.mu.RLock()
