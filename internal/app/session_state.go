@@ -31,23 +31,15 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 	if err != nil {
 		return sessionState{}, err
 	}
-	return sessionState{
-		ID:               stableID,
-		Key:              managed.key,
-		ActiveSegmentID:  activeID,
-		ConversationID:   managed.conversationID,
-		ParentSegmentID:  stored.ParentSessionID,
-		Workspace:        managed.workspace,
-		Model:            managed.currentModel(),
-		Status:           string(stored.Status),
-		Source:           string(stored.Source),
-		State:            string(managed.actor.State()),
-		QueueMode:        managed.actor.QueueMode(),
-		Queued:           managed.actor.Pending(),
-		MessageCount:     stored.MessageCount,
-		Active:           true,
+	return kernel.NewActiveSessionState(kernel.ActiveSessionInput{
+		StableID: stableID, Key: managed.key, ActiveSegmentID: activeID,
+		ConversationID: managed.conversationID, ParentSegmentID: stored.ParentSessionID,
+		Workspace: managed.workspace, Model: managed.currentModel(),
+		Status: string(stored.Status), Source: string(stored.Source),
+		State: string(managed.actor.State()), QueueMode: managed.actor.QueueMode(),
+		Queued: managed.actor.Pending(), MessageCount: stored.MessageCount,
 		PendingApprovals: pendingContractFromLocal(managed.pendingApprovals(r.approvals.Pending())),
-	}, nil
+	}), nil
 }
 
 func pendingContractFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {

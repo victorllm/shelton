@@ -146,3 +146,32 @@ func (s *SessionResolver) ResolveConversation(ctx context.Context, identifier st
 	}
 	return "", "", "", err
 }
+
+// ActiveSessionInput carries runtime-owned fields for constructing the internal
+// active session view.
+type ActiveSessionInput struct {
+	StableID         string
+	Key              string
+	ActiveSegmentID  string
+	ConversationID   string
+	ParentSegmentID  string
+	Workspace        string
+	Model            string
+	Status           string
+	Source           string
+	State            string
+	QueueMode        bool
+	Queued           int
+	MessageCount     int
+	PendingApprovals []contract.PendingApproval
+}
+
+func NewActiveSessionState(in ActiveSessionInput) SessionState {
+	return SessionState{
+		ID: in.StableID, Key: in.Key, ActiveSegmentID: in.ActiveSegmentID,
+		ConversationID: in.ConversationID, ParentSegmentID: in.ParentSegmentID,
+		Workspace: in.Workspace, Model: in.Model, Status: in.Status, Source: in.Source,
+		State: in.State, QueueMode: in.QueueMode, Queued: in.Queued,
+		MessageCount: in.MessageCount, Active: true, PendingApprovals: in.PendingApprovals,
+	}
+}
