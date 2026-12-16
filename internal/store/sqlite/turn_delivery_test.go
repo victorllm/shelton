@@ -336,8 +336,12 @@ func TestMigration0009UpgradesV1_34Database(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	version, err := store.schemaVersion(ctx)
-	if err != nil || version != 9 {
-		t.Fatalf("schema version = %d err=%v, want 9", version, err)
+	latest, err := LatestSchemaVersion()
+	if err != nil {
+		t.Fatalf("LatestSchemaVersion: %v", err)
+	}
+	if err != nil || version != latest {
+		t.Fatalf("schema version = %d err=%v, want %d", version, err, latest)
 	}
 	conversation, err := store.GetConversation(ctx, "conv-v134")
 	if err != nil || conversation.Title != "v1.34 profile" {
@@ -348,5 +352,80 @@ func TestMigration0009UpgradesV1_34Database(t *testing.T) {
 		ConversationID: "conv-v134", State: model.TurnDeliveryAccepted, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("CreateTurnDelivery after upgrade: %v", err)
+	}
+}
+
+func TestMigration0010EnforcesBindingCascade(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-fk", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := store.CreateSession(ctx, model.Session{
+		ID: "sess-fk", ConversationID: "conv-fk", Source: model.SourceCLI,
+		Model: "test", Status: model.SessionActive, StartedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := store.BindSession(ctx, Binding{SessionKey: "cli:local:fk", ConversationID: "conv-fk", ActiveSessionID: "sess-fk", UpdatedAt: now}); err != nil {
+		t.Fatalf("BindSession: %v", err)
+	}
+	// Deleting the session must cascade to the binding.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, "sess-fk"); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_bindings WHERE session_key = ?`, "cli:local:fk").Scan(&count); err != nil {
+		t.Fatalf("count bindings: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("binding count after conversation delete = %d, want 0", count)
+	}
+	// Orphan bindings are rejected by the foreign key.
+	_, err = store.db.ExecContext(ctx, `INSERT INTO session_bindings(session_key, conversation_id, active_session_id, updated_at) VALUES('cli:local:orphan','missing','missing',1)`)
+	if err == nil {
+		t.Fatal("inserted orphan binding without foreign key failure")
+	}
+}
+
+func TestMigration0010UpgradesV9Database(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatalf("loadMigrations: %v", err)
+	}
+	var upToV9 []migration
+	for _, item := range migrations {
+		if item.version <= 9 {
+			upToV9 = append(upToV9, item)
+		}
+	}
+	db, err := sql.Open(driverName, dataSourceName(path))
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	if _, err := ensureSchemaVersion(ctx, db); err != nil {
+		t.Fatalf("ensure schema: %v", err)
+	}
+	if _, err := applyMigrations(ctx, db, path, upToV9, 0); err != nil {
+		t.Fatalf("apply up to v9: %v", err)
+	}
+	_ = db.Close()
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open upgraded: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	version, err := store.schemaVersion(ctx)
+	if err != nil || version < 10 {
+		t.Fatalf("schema version = %d err=%v, want >= 10", version, err)
 	}
 }
