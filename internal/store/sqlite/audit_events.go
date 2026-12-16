@@ -8,13 +8,11 @@ import (
 
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/store"
 )
 
-// AuditEventRow is one canonical audit row with its export cursor id.
-type AuditEventRow struct {
-	ID    int64
-	Event observability.AuditEvent
-}
+// AuditEventRow is the storage adapter alias for the store port row type.
+type AuditEventRow = store.AuditEventRow
 
 // RecordAuditEvent persists one canonical audit event projection.
 func (s *Store) RecordAuditEvent(ctx context.Context, event observability.AuditEvent) error {

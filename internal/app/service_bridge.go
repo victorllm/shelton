@@ -242,8 +242,24 @@ func healthDiagnostic(check localapi.HealthCheck) observability.DiagnosticCheck 
 type UsageCLIOptions = telemetry.UsageCLIOptions
 type UsageService = telemetry.UsageService
 
+// UsageCLI opens the profile read-only and delegates aggregation to telemetry.
 func UsageCLI(ctx context.Context, options UsageCLIOptions, fn func(context.Context, *UsageService) error) error {
-	return telemetry.UsageCLI(ctx, options, fn)
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "app.usage.cli", "context is nil")
+	}
+	if fn == nil {
+		return model.NewError(model.CodeInvalidInput, "app.usage.cli", "callback is nil")
+	}
+	res, err := config.Load(config.Options{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile})
+	if err != nil {
+		return err
+	}
+	store, err := sqlite.OpenReadOnly(ctx, res.Paths.StateDB())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	return fn(ctx, telemetry.NewUsageService(store))
 }
 
 type auditSink = telemetry.AuditSink

@@ -9,6 +9,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	storeport "shelton/internal/store"
 )
 
 const subagentInternalChannel = "subagent"
@@ -20,7 +21,7 @@ func NewRecoveryCoordinator(store Store, retention gateway.RetentionPolicy,
 	logger *slog.Logger,
 ) (*gateway.RecoveryCoordinator, error) {
 	const op = "app.gateway_recovery"
-	if store == nil {
+	if storeport.IsNil(store) {
 		return nil, model.NewError(model.CodeInvalidInput, op, "store is nil")
 	}
 	if logger == nil {
@@ -58,7 +59,7 @@ type SubagentNoticeReconciler struct {
 
 // ReconcileUnknownInbox implements gateway.InboxReconciler.
 func (r SubagentNoticeReconciler) ReconcileUnknownInbox(ctx context.Context, item model.GatewayInbox) (gateway.InboxReconciliation, error) {
-	if r.Store == nil {
+	if storeport.IsNil(r.Store) {
 		return gateway.InboxReconciliation{}, model.NewError(model.CodeInternal,
 			"app.gateway_recovery.reconcile", "store is nil")
 	}

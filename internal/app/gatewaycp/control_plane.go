@@ -18,6 +18,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	storeport "shelton/internal/store"
 )
 
 // EventSource is the internal event stream shape needed by gateway subscriptions.
@@ -106,7 +107,7 @@ type ControlPlane struct {
 // worker. The caller starts the outbox worker with this value as the sender
 // resolver. It returns (nil, nil) when no external channel is enabled.
 func StartControlPlane(ctx context.Context, host Host, plane CommandPlane) (*ControlPlane, error) {
-	if host.Store == nil {
+	if storeport.IsNil(host.Store) {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway_control_plane", "runtime is nil")
 	}
 	if ctx == nil {

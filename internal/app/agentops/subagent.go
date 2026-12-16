@@ -18,7 +18,6 @@ import (
 	"shelton/internal/observability"
 	"shelton/internal/provider"
 	skillstore "shelton/internal/skill"
-	"shelton/internal/store/sqlite"
 	"shelton/internal/subagent"
 	"shelton/internal/tool"
 	delegatetools "shelton/internal/tool/builtin/delegate"
@@ -28,7 +27,7 @@ const subagentToolCleanupTimeout = 5 * time.Second
 
 // setupSubagentDelegation builds the process-wide child worker pool and
 // registers delegate_task. It returns nil when delegation is disabled.
-func SetupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqlite.Store,
+func SetupSubagentDelegation(cfg *config.Config, paths config.Paths, store SubagentStore,
 	router *provider.Router, memories *memorystore.Manager, skills *skillstore.Manager,
 	logger *slog.Logger, registry *tool.Registry, mcpManager *mcpclient.Manager,
 	audit *telemetry.AuditSink, budgetCounters *agent.BudgetCounters, metrics RuntimeMetrics) (*subagent.Manager, error) {
@@ -87,8 +86,12 @@ func SetupSubagentDelegation(cfg *config.Config, paths config.Paths, store *sqli
 // SubagentExecutor runs one child turn in a fresh conversation. Each child has
 // its own local environment, process manager and headless approval broker, so
 // child processes die with the child and cannot use the parent's grants.
+type conversationUsageStore interface {
+	ConversationUsage(ctx context.Context, conversationID string) (model.Usage, error)
+}
+
 type rootConversationUsageReader struct {
-	store          *sqlite.Store
+	store          conversationUsageStore
 	conversationID string
 }
 
@@ -99,7 +102,7 @@ func (r rootConversationUsageReader) ConversationUsage(ctx context.Context, _ st
 type SubagentExecutor struct {
 	Cfg            *config.Config
 	Paths          config.Paths
-	Store          *sqlite.Store
+	Store          SubagentStore
 	Router         *provider.Router
 	Memories       *memorystore.Manager
 	Skills         *skillstore.Manager

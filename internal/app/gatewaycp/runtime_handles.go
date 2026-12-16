@@ -10,6 +10,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	storeport "shelton/internal/store"
 )
 
 const (
@@ -27,7 +28,7 @@ type RecoveryRuntime struct {
 }
 
 func StartRecoveryWithHost(ctx context.Context, host Host) (*RecoveryRuntime, error) {
-	if host.Store == nil {
+	if storeport.IsNil(host.Store) {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway_recovery", "runtime is not open")
 	}
 	retention := gateway.DefaultRetentionPolicy()

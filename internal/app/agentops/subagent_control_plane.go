@@ -9,7 +9,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/store/sqlite"
+	storeport "shelton/internal/store"
 	"shelton/internal/subagent"
 )
 
@@ -30,7 +30,7 @@ const (
 // session key and go through the durable inbox; unbound sessions (standalone
 // chat) keep the direct SQLite path so chat and its tests are unchanged.
 type NoticeDeliverer struct {
-	store  *sqlite.Store
+	store  SubagentNoticeStore
 	router *gateway.SubagentOriginRouter
 	direct subagent.StoreNoticeDeliverer
 	logger *slog.Logger
@@ -40,9 +40,9 @@ type NoticeDeliverer struct {
 // notices. The system principal owns a binding whose session key is the parent
 // session key; the parent-session append stays in the store, the gateway only
 // admits the event and tracks its lifecycle.
-func NewNoticeDeliverer(store *sqlite.Store, logger *slog.Logger) (*NoticeDeliverer, error) {
+func NewNoticeDeliverer(store SubagentNoticeStore, logger *slog.Logger) (*NoticeDeliverer, error) {
 	const op = "app.subagent_control_plane"
-	if store == nil {
+	if storeport.IsNil(store) {
 		return nil, model.NewError(model.CodeInvalidInput, op, "store is nil")
 	}
 	if logger == nil {
@@ -152,7 +152,7 @@ func (d *NoticeDeliverer) DeliverNotice(ctx context.Context, notice subagent.Bat
 // DeliverSubagentBatch is the single atomic write: it verifies the batch, adds
 // the messages and stamps delivered_at, so retries are idempotent.
 type subagentNoticeStoreSink struct {
-	store  *sqlite.Store
+	store  SubagentNoticeStore
 	logger *slog.Logger
 }
 
@@ -160,7 +160,7 @@ type subagentNoticeStoreSink struct {
 func (s subagentNoticeStoreSink) DeliverSubagentNotice(ctx context.Context,
 	notice gateway.SubagentNotice,
 ) (bool, error) {
-	if s.store == nil {
+	if storeport.IsNil(s.store) {
 		return false, model.NewError(model.CodeInternal, "app.subagent_control_plane",
 			"notice sink has no store")
 	}

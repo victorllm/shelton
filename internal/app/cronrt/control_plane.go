@@ -12,6 +12,7 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/session"
+	storeport "shelton/internal/store"
 )
 
 const (
@@ -43,7 +44,7 @@ type InternalDeliverer struct {
 // delivery target travels on the outbound Envelope, so the gateway never
 // mints a binding on the external route.
 func NewInternalDeliverer(store ControlPlaneStore, logger *slog.Logger) (*InternalDeliverer, error) {
-	if store == nil {
+	if storeport.IsNil(store) {
 		return nil, model.NewError(model.CodeInternal, "app.cron_control_plane", "store is nil")
 	}
 	principals, err := gateway.NewStorePrincipalResolver(gateway.StorePrincipalResolverOptions{
@@ -163,7 +164,7 @@ func cronDeliveryTarget(job model.CronJob) (gateway.DeliveryTarget, error) {
 // deliver it once through the new path. The flag is a development switch until
 // the M5-12 release cutover.
 func RecoverCronDeliveries(ctx context.Context, store ControlPlaneStore, logger *slog.Logger, deliverer cron.RunDeliverer) error {
-	if store == nil {
+	if storeport.IsNil(store) {
 		return model.NewError(model.CodeInternal, "app.cron_recovery", "store is nil")
 	}
 	if deliverer == nil {

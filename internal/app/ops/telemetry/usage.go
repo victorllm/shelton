@@ -3,9 +3,8 @@ package telemetry
 import (
 	"context"
 
-	"shelton/internal/config"
 	"shelton/internal/model"
-	"shelton/internal/store/sqlite"
+	"shelton/internal/store"
 )
 
 // UsageCLIOptions configures offline usage reporting.
@@ -19,7 +18,12 @@ type UsageCLIOptions struct {
 // database. It opens the database in read-only mode, so `shelton usage` works
 // while a serve process owns the profile.
 type UsageService struct {
-	store *sqlite.Store
+	store store.UsageReadStore
+}
+
+// NewUsageService wraps a read-only usage source.
+func NewUsageService(source store.UsageReadStore) *UsageService {
+	return &UsageService{store: source}
 }
 
 // Summary aggregates usage events matching the filter.
@@ -29,32 +33,4 @@ func (s *UsageService) Summary(ctx context.Context, filter model.UsageFilter) (m
 			"usage store is unavailable")
 	}
 	return s.store.QueryUsage(ctx, filter)
-}
-
-// UsageCLI opens the profile database read-only and calls fn with a usage
-// service. Unlike the cron and session CLIs it does not take the profile lock;
-// SQLite WAL readers can aggregate committed events while serve is running.
-func UsageCLI(ctx context.Context, options UsageCLIOptions, fn func(context.Context, *UsageService) error) error {
-	if ctx == nil {
-		return model.NewError(model.CodeInvalidInput, "app.usage.cli", "context is nil")
-	}
-	if fn == nil {
-		return model.NewError(model.CodeInvalidInput, "app.usage.cli", "callback is nil")
-	}
-	// Load (not LoadAndValidate): reporting should still work when a provider
-	// key or gateway setting is temporarily broken.
-	res, err := config.Load(config.Options{
-		Home:       options.Home,
-		Profile:    options.Profile,
-		ConfigFile: options.ConfigFile,
-	})
-	if err != nil {
-		return err
-	}
-	store, err := sqlite.OpenReadOnly(ctx, res.Paths.StateDB())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = store.Close() }()
-	return fn(ctx, &UsageService{store: store})
 }

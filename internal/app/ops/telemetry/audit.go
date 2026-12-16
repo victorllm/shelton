@@ -15,7 +15,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/store/sqlite"
+	"shelton/internal/store"
 )
 
 const (
@@ -32,13 +32,13 @@ const (
 // JSONL is a best-effort operator export and never a competing truth source.
 // It implements approval.AuditSink, agent.ToolAuditSink and gateway.AuditSink.
 type AuditSink struct {
-	store      *sqlite.Store
+	store      store.AuditStore
 	log        *observability.AuditLog
 	logger     *slog.Logger
 	syncExport bool
 }
 
-func NewAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, logger *slog.Logger) (*AuditSink, error) {
+func NewAuditSink(auditFile string, paths config.Paths, store store.AuditStore, logger *slog.Logger) (*AuditSink, error) {
 	if store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.audit", "store is nil")
 	}
