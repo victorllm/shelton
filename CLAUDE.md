@@ -30,7 +30,8 @@ internal/cron/subagent/mcp/skill/tool/security/observability
 
 - `model` 只依赖标准库；`store` 不依赖 agent/gateway；`provider` 不依赖 tool/session。
 - `app` 是唯一 composition root；入口只做协议/认证/ID/错误/展示适配。
-- `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；边界由 `scripts/check-deps.go` 强制。
+- `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；依赖 allowlist 由 `scripts/check-deps.go` + `scripts/app-deps-allow.json` 强制。
+- Runtime 配置快照由 `kernel.SettingsStore` 持有；`localapi.NewServer` 需要显式 contract 服务，runtime adapter 仅通过 `NewLegacyServer` 兼容测试。
 - 新入口与能力优先使用 `internal/contract` 服务，不重建业务逻辑。
 - 不要创建 `internal/context`，使用 `internal/ctxmgr`。
 - 单 profile 单 Runtime，必须持有 profile 锁；同 session key 由 Actor 串行。
