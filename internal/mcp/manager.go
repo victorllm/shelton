@@ -59,12 +59,14 @@ type Manager struct {
 	options ManagerOptions
 	logger  *slog.Logger
 
-	mu       sync.Mutex
-	clients  map[string]*Client
-	tools    []managedTool
-	started  bool
-	closed   bool
-	reloadMu sync.Mutex
+	mu                sync.Mutex
+	clients           map[string]*Client
+	tools             []managedTool
+	started           bool
+	closed            bool
+	reloadMu          sync.Mutex
+	serverStatus      map[string]string
+	serverLastSuccess map[string]time.Time
 }
 
 type managedTool struct {
@@ -95,9 +97,11 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		return nil, fmt.Errorf("mcp: environment lookup is nil")
 	}
 	manager := &Manager{
-		options: options,
-		logger:  logger,
-		clients: make(map[string]*Client, len(options.Servers)),
+		options:           options,
+		logger:            logger,
+		clients:           make(map[string]*Client, len(options.Servers)),
+		serverStatus:      make(map[string]string, len(options.Servers)),
+		serverLastSuccess: make(map[string]time.Time, len(options.Servers)),
 	}
 	for _, server := range options.Servers {
 		name := strings.TrimSpace(server.Name)
@@ -247,6 +251,9 @@ func (m *Manager) ReloadDetailed(ctx context.Context) (ReloadResult, error) {
 		discovered = append(discovered, prepared...)
 		servers = append(servers, ServerReloadResult{Name: name, Status: "ok", ToolCount: len(prepared)})
 	}
+	for _, server := range servers {
+		m.noteServerState(server.Name, server.Status)
+	}
 	if len(servers) > 0 && failed == len(servers) {
 		return ReloadResult{Tools: sortedToolNames(previous), Servers: servers, Warnings: warnings},
 			fmt.Errorf("mcp: all configured servers failed to reload")
@@ -255,6 +262,24 @@ func (m *Manager) ReloadDetailed(ctx context.Context) (ReloadResult, error) {
 	m.tools = discovered
 	m.mu.Unlock()
 	return ReloadResult{Tools: sortedToolNames(discovered), Servers: servers, Warnings: warnings}, nil
+}
+
+func (m *Manager) noteServerState(name, status string) {
+	if m == nil || name == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.serverStatus == nil {
+		m.serverStatus = make(map[string]string)
+	}
+	if m.serverLastSuccess == nil {
+		m.serverLastSuccess = make(map[string]time.Time)
+	}
+	m.serverStatus[name] = status
+	if status == "ok" {
+		m.serverLastSuccess[name] = time.Now().UTC()
+	}
+	m.mu.Unlock()
 }
 
 func sortedToolNames(tools []managedTool) []string {
@@ -288,11 +313,13 @@ func (m *Manager) discover(ctx context.Context) ([]managedTool, error) {
 				observability.Component("mcp"),
 				slog.String("server", name),
 				observability.Err(err))
+			m.noteServerState(name, "failed")
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			continue
 		}
+		m.noteServerState(name, "ok")
 		discovered = append(discovered, m.prepareTools(server, client, tools)...)
 	}
 	return discovered, nil
@@ -437,16 +464,22 @@ func (m *Manager) ServerStates() []tool.MCPServerState {
 		counts[item.client.options.Name]++
 	}
 	states := make([]tool.MCPServerState, 0, len(m.options.Servers))
-	now := time.Now().UTC()
 	for _, server := range m.options.Servers {
 		name := strings.TrimSpace(server.Name)
-		status := "ok"
+		status := m.serverStatus[name]
+		if status == "" {
+			if m.started {
+				status = "failed"
+			} else {
+				status = "pending"
+			}
+		}
 		p := m.clients[name]
 		if p == nil || p.closed {
 			status = "failed"
 		}
 		states = append(states, tool.MCPServerState{Name: name, Status: status,
-			ToolCount: counts[name], LastSuccessAt: now})
+			ToolCount: counts[name], LastSuccessAt: m.serverLastSuccess[name]})
 	}
 	sort.Slice(states, func(i, j int) bool { return states[i].Name < states[j].Name })
 	return states
