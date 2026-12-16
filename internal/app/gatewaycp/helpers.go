@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"shelton/internal/command"
+	"shelton/internal/contract"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 )
@@ -170,4 +171,16 @@ func EventErrorText(event model.Event) string {
 		return "Error: " + message
 	}
 	return "Error: " + event.Error.Error()
+}
+
+func ContractMessagesToGateway(page contract.Messages, err error) (gateway.Messages, error) {
+	if err != nil {
+		return gateway.Messages{}, err
+	}
+	out := gateway.Messages{SessionID: page.ID, Messages: make([]gateway.Message, 0, len(page.Messages))}
+	for _, item := range page.Messages {
+		out.Messages = append(out.Messages, gateway.Message{ID: item.ID, Role: item.Role,
+			Text: item.Text, HasToolCalls: item.HasToolCalls})
+	}
+	return out, nil
 }

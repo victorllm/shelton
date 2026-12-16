@@ -1359,15 +1359,7 @@ func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]
 }
 
 func contractMessagesToGateway(page contract.Messages, err error) (gateway.Messages, error) {
-	if err != nil {
-		return gateway.Messages{}, err
-	}
-	out := gateway.Messages{SessionID: page.ID, Messages: make([]gateway.Message, 0, len(page.Messages))}
-	for _, item := range page.Messages {
-		out.Messages = append(out.Messages, gateway.Message{ID: item.ID, Role: item.Role,
-			Text: item.Text, HasToolCalls: item.HasToolCalls})
-	}
-	return out, nil
+	return gatewaycp.ContractMessagesToGateway(page, err)
 }
 
 type contractGatewayStream struct {
