@@ -525,3 +525,88 @@ func (s *Store) MessagesByID(ctx context.Context, ids []string) ([]model.Message
 	}
 	return out, nil
 }
+
+// RecoverTurnDeliveries reconciles non-terminal deliveries after a restart.
+// Queued messages remain recoverable; interrupted/canceled/failed queue rows
+// and orphan deliveries are marked terminal so the gateway worker cannot spin.
+func (s *Store) RecoverTurnDeliveries(ctx context.Context, now time.Time) (int, error) {
+	now = normalizeNow(now)
+	affected := 0
+	err := s.withWriteTx(ctx, "store.turn_delivery.recover", func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT d.id, d.state, d.queue_message_id, q.state, q.error_code, q.error_summary
+			FROM turn_deliveries d
+			LEFT JOIN session_queue q ON q.id = d.queue_message_id
+			WHERE d.state IN (?, ?)`, string(model.TurnDeliveryAccepted), string(model.TurnDeliveryRunning))
+		if err != nil {
+			return classifyError("store.turn_delivery.recover", err)
+		}
+		type candidate struct {
+			id, state, queueID string
+			queueState         sql.NullString
+			errorCode          sql.NullString
+			errorSummary       sql.NullString
+		}
+		var candidates []candidate
+		for rows.Next() {
+			var item candidate
+			if err := rows.Scan(&item.id, &item.state, &item.queueID,
+				&item.queueState, &item.errorCode, &item.errorSummary); err != nil {
+				_ = rows.Close()
+				return classifyError("store.turn_delivery.recover", err)
+			}
+			candidates = append(candidates, item)
+		}
+		if err := rows.Close(); err != nil {
+			return classifyError("store.turn_delivery.recover", err)
+		}
+		for _, item := range candidates {
+			target := model.TurnDeliveryFailed
+			code := "recovery"
+			summary := "delivery queue state was lost"
+			if !item.queueState.Valid {
+				code = "queue_missing"
+			} else {
+				switch model.SessionQueueState(item.queueState.String) {
+				case model.SessionQueueQueued, model.SessionQueueDispatched:
+					continue
+				case model.SessionQueueCanceled:
+					target = model.TurnDeliveryCanceled
+					code = "queue_canceled"
+					summary = "session queue message was canceled"
+				case model.SessionQueueInterrupted:
+					target = model.TurnDeliveryFailed
+					code = "queue_interrupted"
+					summary = "session queue message was interrupted by restart"
+				case model.SessionQueueFailed:
+					target = model.TurnDeliveryFailed
+					code = "queue_failed"
+					if item.errorCode.Valid && item.errorCode.String != "" {
+						code = item.errorCode.String
+					}
+					if item.errorSummary.Valid && item.errorSummary.String != "" {
+						summary = item.errorSummary.String
+					}
+				case model.SessionQueueCompleted:
+					target = model.TurnDeliveryFailed
+					code = "result_missing"
+					summary = "queue completed without a recorded turn delivery result"
+				}
+			}
+			terminalStatus := string(target)
+			_, err := tx.ExecContext(ctx, `
+				UPDATE turn_deliveries
+				SET state = ?, terminal_status = ?, error_code = ?, error_summary = ?,
+				    updated_at = ?, result_at = COALESCE(result_at, ?)
+				WHERE id = ? AND state = ?`,
+				string(target), terminalStatus, code, truncate(summary, 500),
+				now.Unix(), now.Unix(), item.id, item.state)
+			if err != nil {
+				return classifyError("store.turn_delivery.recover", err)
+			}
+			affected++
+		}
+		return nil
+	})
+	return affected, err
+}

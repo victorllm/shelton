@@ -477,6 +477,9 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err := runtime.recoverSessionQueue(ctx); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
 	}
+	if err := runtime.recoverTurnDeliveries(ctx); err != nil {
+		return nil, model.WrapError(model.CodeInternal, "app.runtime.delivery", err)
+	}
 	ok = true
 	if _, err := runtime.publishToolSnapshot(runtime.defaultWorkspace, composed, availableTools); err != nil {
 		return nil, err
@@ -5680,6 +5683,22 @@ func (r *Runtime) recoverSessionQueue(ctx context.Context) error {
 	}
 	if _, err := r.store.PruneSessionQueue(ctx, time.Now().UTC().AddDate(0, 0, -retention)); err != nil {
 		return err
+	}
+	return nil
+}
+
+func (r *Runtime) recoverTurnDeliveries(ctx context.Context) error {
+	if r.store == nil {
+		return nil
+	}
+	count, err := r.store.RecoverTurnDeliveries(ctx, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		r.logger.Warn("reconciled non-terminal turn deliveries after restart",
+			observability.Component("app.runtime"),
+			slog.Int("count", count))
 	}
 	return nil
 }

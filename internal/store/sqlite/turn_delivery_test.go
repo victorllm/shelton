@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -227,5 +228,125 @@ func TestAcceptSessionMessageWithDeliveryIsAtomic(t *testing.T) {
 	// Canceling a still-queued pre-inserted message is supported.
 	if err := store.FinishSessionMessage(ctx, "q-accept", model.SessionQueueCanceled, "submit_rejected", ""); err != nil {
 		t.Fatalf("Finish queued message: %v", err)
+	}
+}
+
+func TestRecoverTurnDeliveriesClassifiesQueueStates(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-recover", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	for _, id := range []string{"q-queued", "q-dispatched", "q-canceled", "q-completed"} {
+		if err := store.EnqueueSessionMessage(ctx, model.SessionQueueMessage{
+			ID: id, SessionKey: "gw:telegram:private:1", ConversationID: "conv-recover",
+			Text: id, State: model.SessionQueueQueued, Priority: 50, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("Enqueue %s: %v", id, err)
+		}
+	}
+	deliveries := []string{"d-queued", "d-dispatched", "d-canceled", "d-completed", "d-orphan"}
+	for index, id := range deliveries {
+		queueID := "q-" + id[2:]
+		if id == "d-orphan" {
+			queueID = "q-missing"
+		}
+		if err := store.CreateTurnDelivery(ctx, model.TurnDelivery{
+			ID: id, QueueMessageID: queueID, SessionKey: "gw:telegram:private:1",
+			ConversationID: "conv-recover", State: model.TurnDeliveryAccepted,
+			CreatedAt: now.Add(time.Duration(index) * time.Second),
+		}); err != nil {
+			t.Fatalf("CreateTurnDelivery %s: %v", id, err)
+		}
+	}
+	if err := store.ClaimSessionMessage(ctx, "q-dispatched"); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if err := store.FinishSessionMessage(ctx, "q-canceled", model.SessionQueueCanceled, "submit_rejected", ""); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := store.FinishSessionMessage(ctx, "q-completed", model.SessionQueueCompleted, "", ""); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	// Recovery first interrupts in-flight queue rows, then classifies deliveries.
+	if _, err := store.RecoverSessionQueue(ctx, now); err != nil {
+		t.Fatalf("RecoverSessionQueue: %v", err)
+	}
+	count, err := store.RecoverTurnDeliveries(ctx, now)
+	if err != nil || count != 4 {
+		t.Fatalf("RecoverTurnDeliveries = %d err=%v, want 4", count, err)
+	}
+	want := map[string]model.TurnDeliveryState{
+		"d-queued": model.TurnDeliveryAccepted, "d-dispatched": model.TurnDeliveryFailed,
+		"d-canceled": model.TurnDeliveryCanceled, "d-completed": model.TurnDeliveryFailed,
+		"d-orphan": model.TurnDeliveryFailed,
+	}
+	for id, state := range want {
+		got, err := store.TurnDelivery(ctx, id)
+		if err != nil || got.State != state {
+			t.Fatalf("%s state = %q err=%v, want %q", id, got.State, err, state)
+		}
+	}
+}
+
+func TestMigration0009UpgradesV1_34Database(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatalf("loadMigrations: %v", err)
+	}
+	var upToV8 []migration
+	for _, item := range migrations {
+		if item.version <= 8 {
+			upToV8 = append(upToV8, item)
+		}
+	}
+	if len(upToV8) != 8 {
+		t.Fatalf("v8 migration set = %d, want 8", len(upToV8))
+	}
+	db, err := sql.Open(driverName, dataSourceName(path))
+	if err != nil {
+		t.Fatalf("open raw db: %v", err)
+	}
+	if _, err := ensureSchemaVersion(ctx, db); err != nil {
+		t.Fatalf("ensureSchemaVersion: %v", err)
+	}
+	if _, err := applyMigrations(ctx, db, path, upToV8, 0); err != nil {
+		t.Fatalf("apply up to v8: %v", err)
+	}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversations(id, kind, title, created_at, updated_at) VALUES(?, 'cli', 'v1.34 profile', ?, ?)`,
+		"conv-v134", now.Unix(), now.Unix()); err != nil {
+		t.Fatalf("insert conversation: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close raw db: %v", err)
+	}
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open upgraded store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	version, err := store.schemaVersion(ctx)
+	if err != nil || version != 9 {
+		t.Fatalf("schema version = %d err=%v, want 9", version, err)
+	}
+	conversation, err := store.GetConversation(ctx, "conv-v134")
+	if err != nil || conversation.Title != "v1.34 profile" {
+		t.Fatalf("existing conversation = %+v err=%v", conversation, err)
+	}
+	if err := store.CreateTurnDelivery(ctx, model.TurnDelivery{
+		ID: "d-upgrade", QueueMessageID: "q-upgrade", SessionKey: "gw:telegram:private:1",
+		ConversationID: "conv-v134", State: model.TurnDeliveryAccepted, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateTurnDelivery after upgrade: %v", err)
 	}
 }
