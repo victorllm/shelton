@@ -70,3 +70,73 @@ Legacy identifiers remain accepted at boundary resolvers:
 
 New clients should use the stable `session_id` (or session key where a routing
 key is required).
+
+
+## v1.35 Target Correctness and Boundary Contracts
+
+This section freezes the architectural invariants that v1.35 must enforce. It is
+normative for the implementation tasks in `docs/v1.35-plan.md`.
+
+### TurnDelivery state machine
+
+A gateway delivery is a durable record created before an external inbound item
+is acknowledged as handled. It survives process restarts and is not derived
+from the in-memory session event bus.
+
+States:
+
+- `accepted` — inbound message accepted and linked to a durable session queue id.
+- `running` — the queued message was claimed and its turn started.
+- `result_ready` — the turn reached a terminal state and recorded the final
+  message or deterministic failure summary.
+- `outbox_queued` — the outbound reply was written to `gateway_outbox`.
+- `delivered` — the outbox row reached a terminal successful state.
+- `failed` / `canceled` — terminal states with a bounded, redacted summary.
+
+Invariants:
+
+- `queue_message_id` is unique per delivery; replay must be idempotent.
+- A delivery must never move backwards; every transition is a conditional SQL
+  update with the expected previous state.
+- Persisting the final assistant message and `result_ready` happen in one
+  SQLite transaction.
+- The session event bus may wake workers and drive UI updates, but losing an
+  event must not lose a reply or skip an outbox row.
+- Recovery scans non-terminal deliveries and is safe to run concurrently with a
+  new runtime start.
+
+### Capability policy contract
+
+Tool execution has one policy decision point. A `CapabilityRequest` carries the
+session, principal/origin, workspace, tool name, normalized arguments and the
+execution backend capability. The policy returns one of `allow`, `deny`,
+`require_approval` or `blocked`.
+
+Invariants:
+
+- Individual tools do not call the approval broker directly.
+- Hard blacklists and protected-path rules are evaluated by the policy gate.
+- Execution backends advertise `host`, `container` or `ssh` isolation; the
+  policy decides whether isolation substitutes for host approval.
+- Every decision records the config revision and produces one audit event.
+
+### Resource scope hierarchy
+
+Resources have explicit ownership: profile -> workspace -> session -> turn.
+Process managers and interactive state are session-owned; execution
+environments, checkpoints and tool stacks are workspace- or stack-owned with
+reference counting; MCP configuration is process-wide and exposed through
+versioned, immutable tool snapshots. A session may not list, signal or mutate
+another session's processes or checkpoints merely because both use the default
+workspace.
+
+### Package dependency rules
+
+- Domain packages (`agent`, `session`, `tool`, `gateway`, `contract`, `model`)
+  do not import `store/sqlite`.
+- Application service packages depend on consumer-side ports, not concrete
+  SQLite types.
+- Entry adapters (`localapi`, `acp`, dashboard) do not import `internal/app`.
+- `internal/app` is the only composition root; runner/tool-stack construction
+  happens in one execution-stack factory.
+- Compatibility wrappers may not be reintroduced to hide boundary violations.
