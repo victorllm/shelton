@@ -97,3 +97,14 @@ func (s *SessionResolver) PublicID(ctx context.Context, identifier string) (stri
 func (s *SessionResolver) Messages(ctx context.Context, sessionID string) ([]model.Message, error) {
 	return s.store.Messages(ctx, sessionID)
 }
+
+// ContractRef projects the internal session state onto the public contract DTO.
+func (s SessionState) ContractRef() contract.SessionRef {
+	return contract.SessionRef{
+		ID: s.ID, Key: s.Key, Workspace: s.Workspace, Model: s.Model,
+		Status: s.Status, Source: s.Source, Archived: s.Archived, State: s.State,
+		QueueMode: s.QueueMode, Queued: s.Queued, MessageCount: s.MessageCount,
+		Active: s.Active, PendingApprovals: s.PendingApprovals,
+		Created: s.Created, FollowedCompression: s.FollowedCompression,
+	}
+}

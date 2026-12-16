@@ -37,23 +37,7 @@ func (s contractSessionService) Resolve(ctx context.Context, identifier string) 
 }
 
 func contractRefFromState(state sessionState) contract.SessionRef {
-	return contract.SessionRef{
-		ID:                  state.ID,
-		Key:                 state.Key,
-		Workspace:           state.Workspace,
-		Model:               state.Model,
-		Status:              state.Status,
-		Source:              state.Source,
-		Archived:            state.Archived,
-		State:               state.State,
-		QueueMode:           state.QueueMode,
-		Queued:              state.Queued,
-		MessageCount:        state.MessageCount,
-		Active:              state.Active,
-		PendingApprovals:    state.PendingApprovals,
-		Created:             state.Created,
-		FollowedCompression: state.FollowedCompression,
-	}
+	return state.ContractRef()
 }
 
 func (s contractSessionService) Open(ctx context.Context, key, workspace string) (contract.SessionRef, error) {
