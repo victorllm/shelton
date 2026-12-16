@@ -523,7 +523,7 @@ func (r *Runtime) publishSettings(settings *kernel.Settings) {
 
 func (r *Runtime) config() *config.Config {
 	if settings := r.settings(); settings != nil {
-		return settings.Config()
+		return settings.ReadConfig()
 	}
 	return nil
 }

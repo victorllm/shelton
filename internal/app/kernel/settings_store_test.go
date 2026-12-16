@@ -29,3 +29,14 @@ func TestSettingsSnapshotIsDeeplyImmutable(t *testing.T) {
 		t.Fatal("returned config mutated the snapshot")
 	}
 }
+
+func TestReadConfigAvoidsCloneForInternalPaths(t *testing.T) {
+	cfg := config.Defaults(config.Paths{})
+	snapshot := NewSettings(&cfg, nil, 1, time.Now(), time.Now())
+	if snapshot.ReadConfig() != snapshot.ReadConfig() {
+		t.Fatal("ReadConfig unexpectedly returned distinct clones")
+	}
+	if snapshot.ReadConfig() == snapshot.Config() {
+		t.Fatal("public Config returned the internal snapshot instead of a clone")
+	}
+}

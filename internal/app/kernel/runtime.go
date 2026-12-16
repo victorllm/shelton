@@ -57,6 +57,16 @@ func (s *Settings) Config() *config.Config {
 	return s.cfg.Clone()
 }
 
+// ReadConfig returns the internal read-only configuration snapshot for hot
+// internal paths. Callers must never mutate the returned struct; public callers
+// use Config(), which returns an isolated copy.
+func (s *Settings) ReadConfig() *config.Config {
+	if s == nil {
+		return nil
+	}
+	return s.cfg
+}
+
 // Env returns an isolated copy of the resolved environment snapshot.
 func (s *Settings) Env() map[string]string {
 	if s == nil {
