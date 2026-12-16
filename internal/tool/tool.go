@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"shelton/internal/model"
+	"shelton/internal/policy"
 )
 
 // Call is one model-requested tool invocation.
@@ -92,4 +93,10 @@ func RequiresApproval(ctx context.Context, t Tool, call Call) (required bool) {
 		}
 	}()
 	return policy.RequiresApproval(ctx, call)
+}
+
+// PolicyRequestProvider lets a tool describe its call in the normalized policy
+// vocabulary. The registry evaluates the request once before Execute.
+type PolicyRequestProvider interface {
+	PolicyRequest(ctx context.Context, call Call) (policy.Request, error)
 }

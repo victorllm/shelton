@@ -15,6 +15,7 @@ import (
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 	"shelton/internal/security"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/tool"
@@ -62,6 +63,19 @@ type ChatToolsConfig struct {
 // terminal commands use the optional interactive approval broker; without one
 // they fail closed. A container backend skips host-only approval prompts but
 // still enforces the hard blacklist. A nil cronManager omits the cronjob tool.
+// PolicyBackend maps a configured execution environment to the policy
+// capability descriptor. Container isolation substitutes for host approval;
+// SSH keeps host approvals.
+func PolicyBackend(cfg *config.Config, containerBackend bool) policy.BackendCapabilities {
+	if containerBackend {
+		return policy.ContainerBackend()
+	}
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Terminal.Backend), "ssh") {
+		return policy.SSHBackend()
+	}
+	return policy.HostBackend()
+}
+
 func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
 	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
 	profileEnv map[string]string, version string, logger *slog.Logger,
@@ -106,6 +120,8 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir: paths.ArtifactsDir(),
 		Logger:       logger,
+		Policy:       policy.NewAuthorizer(approvals),
+		Backend:      PolicyBackend(cfg, containerBackend),
 	})
 
 	timeout := time.Duration(cfg.Terminal.TimeoutSeconds) * time.Second

@@ -13,8 +13,10 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"shelton/internal/approval"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 )
 
 var (
@@ -35,6 +37,12 @@ type Options struct {
 	// artifact spilling and falls back to head/tail truncation.
 	ArtifactsDir string
 	Logger       *slog.Logger
+	// Policy is the single authorization gate evaluated before each tool call.
+	// Nil selects the default gate with no approval frontend (fail closed for
+	// operations that require approval).
+	Policy policy.Authorizer
+	// Backend describes the execution isolation for policy evaluation.
+	Backend policy.BackendCapabilities
 }
 
 func (o Options) withDefaults() Options {
@@ -46,6 +54,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
+	}
+	if o.Backend.Kind == "" {
+		o.Backend = policy.HostBackend()
 	}
 	return o
 }
@@ -465,6 +476,42 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 	if validationErr := validateArguments(item.schema, call.Arguments); validationErr != nil {
 		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
 	}
+	if r.options.Policy != nil {
+		decision, err := r.authorize(ctx, item, call)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Result{}, toolContextError(operationExecute, ctxErr)
+			}
+			return newErrorResult(call, CodeToolError, "policy evaluation failed", false), nil
+		}
+		switch decision.Kind {
+		case policy.DecisionAllow:
+			ctx = policy.WithEvaluated(ctx)
+		case policy.DecisionBlocked:
+			code := CodeCommandBlocked
+			if decision.Code != "" {
+				code = ErrorCode(decision.Code)
+			}
+			return newErrorResult(call, code, decision.Reason, false), nil
+		case policy.DecisionDeny, policy.DecisionRequireApproval:
+			code := CodeApprovalDenied
+			switch decision.Code {
+			case "APPROVAL_TIMEOUT":
+				code = CodeApprovalTimeout
+			case "APPROVAL_REQUIRED":
+				code = CodeApprovalRequired
+			case "APPROVAL_DENIED":
+				code = CodeApprovalDenied
+			}
+			message := strings.TrimSpace(decision.Reason)
+			if message == "" {
+				message = "operation was not approved"
+			}
+			return newErrorResult(call, code, message, false), nil
+		default:
+			return newErrorResult(call, CodeToolError, "policy returned an unknown decision", false), nil
+		}
+	}
 
 	result, err = item.tool.Execute(ctx, call)
 	if err != nil {
@@ -484,6 +531,48 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 		return newErrorResult(call, code, message, retryable), nil
 	}
 	return finalizeResult(ctx, r.options, call, result), nil
+}
+
+func (r *Registry) authorize(ctx context.Context, item *frozenTool, call Call) (policy.Decision, error) {
+	request := policy.Request{
+		SessionID:      approval.SessionFromContext(ctx),
+		ToolCallID:     call.ID,
+		ToolName:       call.Name,
+		Toolset:        item.toolset,
+		AssessmentRisk: policy.RiskSafe,
+		Backend:        r.options.Backend,
+	}
+	if provider, ok := item.tool.(PolicyRequestProvider); ok {
+		provided, err := provider.PolicyRequest(ctx, call)
+		if err != nil {
+			return policy.Decision{}, err
+		}
+		if provided.SessionID != "" {
+			request.SessionID = provided.SessionID
+		}
+		if provided.TurnID != "" {
+			request.TurnID = provided.TurnID
+		}
+		request.IsShell = provided.IsShell
+		if provided.Command != "" {
+			request.Command = provided.Command
+		}
+		if provided.Cwd != "" {
+			request.Cwd = provided.Cwd
+		}
+		request.ReadOnly = provided.ReadOnly
+		request.RequiresApproval = provided.RequiresApproval
+		if provided.AssessmentRisk != "" {
+			request.AssessmentRisk = provided.AssessmentRisk
+		}
+		if provided.AssessmentSummary != "" {
+			request.AssessmentSummary = provided.AssessmentSummary
+		}
+		if provided.Backend.Kind != "" {
+			request.Backend = provided.Backend
+		}
+	}
+	return r.options.Policy.Authorize(ctx, request)
 }
 
 func (r *Registry) snapshot() []*registeredTool {

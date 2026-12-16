@@ -135,6 +135,8 @@ type Decision struct {
 	Kind   DecisionKind
 	Risk   Risk
 	Reason string
+	// Code is an optional stable tool error code for the caller to surface.
+	Code string
 }
 
 // Evaluator is the single policy decision point.
@@ -192,3 +194,24 @@ func (DefaultEvaluator) Evaluate(ctx context.Context, request Request) (Decision
 }
 
 var _ Evaluator = DefaultEvaluator{}
+
+type evaluatedKey struct{}
+
+// WithEvaluated marks a context whose capability decision was already made by
+// the central policy gate. Tool-local fallback checks use it to avoid asking
+// for approval twice.
+func WithEvaluated(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, evaluatedKey{}, true)
+}
+
+// Evaluated reports whether the central policy gate already decided the call.
+func Evaluated(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(evaluatedKey{}).(bool)
+	return value
+}

@@ -21,6 +21,7 @@ import (
 	mcpclient "shelton/internal/mcp"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 	"shelton/internal/provider"
 	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
@@ -273,6 +274,8 @@ func (e *Executor) BuildTools(ctx context.Context, workdir string) (*tool.Set, f
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir: e.Paths.ArtifactsDir(),
 		Logger:       e.Logger,
+		Policy:       policy.NewAuthorizer(e.Approvals),
+		Backend:      agentops.PolicyBackend(e.Cfg, containerBackend),
 	})
 	fail := func(err error) (*tool.Set, func(), error) {
 		cleanup()

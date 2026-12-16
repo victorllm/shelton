@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 	"shelton/internal/tool/tooltest"
 )
@@ -453,5 +454,87 @@ func assertErrorCode(t *testing.T, result tool.Result, want tool.ErrorCode) {
 	}
 	if strings.TrimSpace(body.Error) == "" {
 		t.Errorf("error message is empty: %s", result.Content)
+	}
+}
+
+type policyProbeTool struct {
+	*fakeTool
+	request policy.Request
+}
+
+func (p *policyProbeTool) PolicyRequest(context.Context, tool.Call) (policy.Request, error) {
+	return p.request, nil
+}
+
+type policyProbeAuthorizer struct {
+	calls    int
+	decision policy.Decision
+}
+
+func (p *policyProbeAuthorizer) Authorize(_ context.Context, _ policy.Request) (policy.Decision, error) {
+	p.calls++
+	return p.decision, nil
+}
+
+func TestRegistryEvaluatesPolicyOnceBeforeExecution(t *testing.T) {
+	authorizer := &policyProbeAuthorizer{decision: policy.Decision{
+		Kind: policy.DecisionBlocked, Risk: policy.RiskBlocked,
+		Reason: "hard blacklist", Code: "COMMAND_BLOCKED",
+	}}
+	registry := newRegistry(tool.Options{Policy: authorizer})
+	executed := 0
+	probe := &policyProbeTool{
+		fakeTool: newFakeTool("terminal", "core"),
+		request: policy.Request{
+			IsShell: true, Command: "rm -rf /", AssessmentRisk: policy.RiskBlocked,
+			Backend: policy.HostBackend(),
+		},
+	}
+	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
+		executed++
+		if !policy.Evaluated(ctx) {
+			t.Error("tool execution context was not marked policy-evaluated")
+		}
+		return tool.Result{Content: "ok"}, nil
+	}
+	registerAll(t, registry, probe)
+	set := freeze(t, registry, "core")
+	call, err := model.NewToolCall("call-policy", "terminal", map[string]any{})
+	if err != nil {
+		t.Fatalf("NewToolCall: %v", err)
+	}
+	result, err := set.Execute(context.Background(), call)
+	if err != nil {
+		t.Fatalf("Set.Execute: %v", err)
+	}
+	if authorizer.calls != 1 {
+		t.Fatalf("policy calls = %d, want 1", authorizer.calls)
+	}
+	if executed != 0 {
+		t.Fatalf("tool executed %d times after blocked decision", executed)
+	}
+	assertErrorCode(t, result, tool.CodeCommandBlocked)
+}
+
+func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
+	authorizer := &policyProbeAuthorizer{decision: policy.Decision{Kind: policy.DecisionAllow}}
+	registry := newRegistry(tool.Options{Policy: authorizer})
+	seen := false
+	probe := &policyProbeTool{
+		fakeTool: newFakeTool("probe", "core"),
+		request:  policy.Request{AssessmentRisk: policy.RiskSafe, Backend: policy.HostBackend()},
+	}
+	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
+		seen = policy.Evaluated(ctx)
+		return tool.Result{Content: "ok"}, nil
+	}
+	registerAll(t, registry, probe)
+	set := freeze(t, registry, "core")
+	result, err := set.Execute(context.Background(), tool.Call{ID: "call-allow", Name: "probe", Arguments: []byte(`{}`)})
+	if err != nil || result.IsError {
+		t.Fatalf("Set.Execute = %+v err=%v", result, err)
+	}
+	if !seen || authorizer.calls != 1 {
+		t.Fatalf("evaluated=%v calls=%d, want true/1", seen, authorizer.calls)
 	}
 }

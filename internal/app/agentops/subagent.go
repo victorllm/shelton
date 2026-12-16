@@ -17,6 +17,7 @@ import (
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 	"shelton/internal/provider"
 	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
@@ -319,6 +320,8 @@ func (e *SubagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir: e.Paths.ArtifactsDir(),
 		Logger:       e.Logger,
+		Policy:       policy.NewAuthorizer(e.Approvals),
+		Backend:      PolicyBackend(e.Cfg, containerBackend),
 	})
 	fail := func(err error) (*tool.Set, func(), error) {
 		cleanup()

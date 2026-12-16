@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"shelton/internal/approval"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 )
 
@@ -70,34 +71,45 @@ func (t *Tool) IsAvailable(ctx context.Context) bool {
 // even when the server marks it read-only.
 func (t *Tool) RequiresApproval(ctx context.Context, call tool.Call) bool { return true }
 
-// Execute requests approval, then performs tools/call.
+// PolicyRequest marks every MCP call as requiring an explicit decision.
+func (t *Tool) PolicyRequest(context.Context, tool.Call) (policy.Request, error) {
+	return policy.Request{
+		ReadOnly: t.readOnly, RequiresApproval: true,
+		AssessmentRisk:    policy.RiskDangerous,
+		AssessmentSummary: "MCP tool call requires approval",
+	}, nil
+}
+
+// Execute requests approval through the central gate, then performs tools/call.
 func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
-	if t.approvals == nil {
+	if !policy.Evaluated(ctx) && t.approvals == nil {
 		return tool.Result{}, tool.NewError(tool.CodeApprovalRequired,
 			"MCP tool calls require approval, but no approval frontend is available")
 	}
-	outcome, err := t.approvals.RequestTool(ctx, approval.ToolRequest{
-		SessionID:  approval.SessionFromContext(ctx),
-		ToolCallID: call.ID,
-		ToolName:   t.name,
-		ReadOnly:   t.readOnly,
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return tool.Result{}, ctx.Err()
+	if !policy.Evaluated(ctx) {
+		outcome, err := t.approvals.RequestTool(ctx, approval.ToolRequest{
+			SessionID:  approval.SessionFromContext(ctx),
+			ToolCallID: call.ID,
+			ToolName:   t.name,
+			ReadOnly:   t.readOnly,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return tool.Result{}, ctx.Err()
+			}
+			return tool.Result{}, tool.NewError(tool.CodeToolError, "approval request failed")
 		}
-		return tool.Result{}, tool.NewError(tool.CodeToolError, "approval request failed")
-	}
-	if !outcome.Allowed {
-		code := tool.CodeApprovalDenied
-		if outcome.Decision == approval.DecisionTimeout {
-			code = tool.CodeApprovalTimeout
+		if !outcome.Allowed {
+			code := tool.CodeApprovalDenied
+			if outcome.Decision == approval.DecisionTimeout {
+				code = tool.CodeApprovalTimeout
+			}
+			message := strings.TrimSpace(outcome.Reason)
+			if message == "" {
+				message = "MCP tool call was not approved"
+			}
+			return tool.Result{}, tool.NewError(code, message)
 		}
-		message := strings.TrimSpace(outcome.Reason)
-		if message == "" {
-			message = "MCP tool call was not approved"
-		}
-		return tool.Result{}, tool.NewError(code, message)
 	}
 
 	result, err := t.client.CallTool(ctx, t.remoteName, call.Arguments)
