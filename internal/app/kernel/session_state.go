@@ -3,10 +3,10 @@ package kernel
 import (
 	"context"
 	"strings"
+	"time"
 
 	"shelton/internal/contract"
 	"shelton/internal/model"
-	"shelton/internal/store/sqlite"
 )
 
 // SessionState is the internal session view used by the runtime, contract
@@ -37,11 +37,20 @@ type SessionStore interface {
 	ResolveActiveSession(ctx context.Context, identifier string) (model.SessionResolveResult, error)
 	GetSession(ctx context.Context, id string) (model.Session, error)
 	GetConversation(ctx context.Context, id string) (model.Conversation, error)
-	Binding(ctx context.Context, key string) (sqlite.Binding, error)
+	Binding(ctx context.Context, key string) (Binding, error)
 	StableSessionID(ctx context.Context, conversationID string) (string, error)
 	StableSessionIDForEvent(ctx context.Context, sessionID, conversationID string) (string, error)
 	PublicSessionID(ctx context.Context, identifier string) (string, error)
 	Messages(ctx context.Context, sessionID string) ([]model.Message, error)
+}
+
+// Binding is the consumer-side session binding view used by the resolver.
+type Binding struct {
+	SessionKey      string
+	ConversationID  string
+	ActiveSessionID string
+	UserID          string
+	UpdatedAt       time.Time
 }
 
 type SessionResolver struct{ store SessionStore }
@@ -76,7 +85,7 @@ func (s *SessionResolver) Resolve(ctx context.Context, identifier string) (Sessi
 	return state, nil
 }
 
-func (s *SessionResolver) Binding(ctx context.Context, key string) (sqlite.Binding, error) {
+func (s *SessionResolver) Binding(ctx context.Context, key string) (Binding, error) {
 	return s.store.Binding(ctx, key)
 }
 func (s *SessionResolver) Record(ctx context.Context, id string) (model.Session, error) {

@@ -8,7 +8,6 @@ import (
 
 	"shelton/internal/app/kernel"
 	"shelton/internal/model"
-	"shelton/internal/store/sqlite"
 )
 
 type sessionState = kernel.SessionState
@@ -60,7 +59,7 @@ func pendingLocalFromContract(items []contract.PendingApproval) []localapi.Pendi
 
 // Session resolver helpers keep all direct store lookups out of the contract
 // services and entry adapters.
-func (r *Runtime) sessionBinding(ctx context.Context, key string) (sqlite.Binding, error) {
+func (r *Runtime) sessionBinding(ctx context.Context, key string) (kernel.Binding, error) {
 	return r.sessionResolver.Binding(ctx, key)
 }
 func (r *Runtime) sessionRecord(ctx context.Context, id string) (model.Session, error) {

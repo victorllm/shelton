@@ -410,7 +410,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		paths:              res.Paths,
 		logger:             logger,
 		store:              store,
-		sessionResolver:    kernel.NewSessionResolver(store),
+		sessionResolver:    kernel.NewSessionResolver(kernelStoreAdapter{Store: store}),
 		router:             router,
 		toolSet:            availableTools,
 		leveler:            leveler,
@@ -705,4 +705,16 @@ func (r *approvalEventRouter) targetsLocked(preferred *agentevent.Bus) []*agente
 		buses = append(buses, bus)
 	}
 	return buses
+}
+
+type kernelStoreAdapter struct{ *sqlite.Store }
+
+func (a kernelStoreAdapter) Binding(ctx context.Context, key string) (kernel.Binding, error) {
+	binding, err := a.Store.Binding(ctx, key)
+	if err != nil {
+		return kernel.Binding{}, err
+	}
+	return kernel.Binding{SessionKey: binding.SessionKey, ConversationID: binding.ConversationID,
+		ActiveSessionID: binding.ActiveSessionID, UserID: binding.UserID,
+		UpdatedAt: binding.UpdatedAt}, nil
 }

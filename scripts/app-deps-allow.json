@@ -39,8 +39,7 @@
       "shelton/internal/agent",
       "shelton/internal/config",
       "shelton/internal/contract",
-      "shelton/internal/model",
-      "shelton/internal/store/sqlite"
+      "shelton/internal/model"
     ],
     "shelton/internal/app/localplane": [
       "shelton/internal/approval",

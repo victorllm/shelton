@@ -245,7 +245,7 @@ func (r *Runtime) closeConversationActors(ctx context.Context, conversationID st
 }
 
 func resolveRuntimeConversation(ctx context.Context, store *sqlite.Store, identifier string) (string, string, string, error) {
-	return kernel.NewSessionResolver(store).ResolveConversation(ctx, identifier)
+	return kernel.NewSessionResolver(kernelStoreAdapter{Store: store}).ResolveConversation(ctx, identifier)
 }
 
 func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
