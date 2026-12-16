@@ -12,11 +12,11 @@ func (r *Runtime) publishToolSnapshot(workspace string, tools *chatTools, set *t
 	if r.snapshots == nil {
 		r.snapshots = agentops.NewSnapshotService(8)
 	}
-	var mcpNames []string
+	var mcpStates []tool.MCPServerState
 	if tools != nil && tools.mcp != nil {
-		mcpNames = tools.mcp.ToolNames()
+		mcpStates = tools.mcp.ServerStates()
 	}
-	return r.snapshots.PublishBuiltinWithMCP(workspace, set, mcpNames)
+	return r.snapshots.PublishBuiltinWithServerStates(workspace, set, mcpStates)
 }
 
 // ToolSnapshot returns the current snapshot for workspace.

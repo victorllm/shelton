@@ -1,13 +1,14 @@
 package agentops
 
 import (
-	"strings"
 	"time"
 
 	"shelton/internal/tool"
 )
 
 // SnapshotService is the single owner of immutable per-workspace tool snapshots.
+// Snapshot versions are runtime-scoped (monotonic within one Runtime lifetime
+// and reset on restart); audits correlate them with runtime_started_at.
 type SnapshotService struct {
 	store *tool.SnapshotStore
 	now   func() time.Time
@@ -27,28 +28,23 @@ func (s *SnapshotService) Current(workspace string) *tool.ToolSnapshot {
 	return s.store.Current(workspace)
 }
 
-// PublishBuiltinWithMCP builds source/state metadata from a frozen set plus the
-// running MCP manager's tool names and publishes one immutable snapshot.
-func (s *SnapshotService) PublishBuiltinWithMCP(workspace string, set *tool.Set, mcpNames []string,
+// PublishBuiltinWithServerStates publishes one snapshot using explicit MCP
+// server metadata supplied by the MCP manager/reload result.
+func (s *SnapshotService) PublishBuiltinWithServerStates(workspace string, set *tool.Set,
+	serverStates []tool.MCPServerState,
 ) (*tool.ToolSnapshot, error) {
 	sources := []tool.ToolSource{{Kind: "builtin", Count: len(set.Names())}}
-	var mcpStates map[string]tool.MCPServerState
-	if len(mcpNames) > 0 {
-		sources = append(sources, tool.ToolSource{Kind: "mcp", Count: len(mcpNames)})
-		mcpStates = make(map[string]tool.MCPServerState)
-		byServer := make(map[string]int)
-		for _, name := range mcpNames {
-			server := "mcp"
-			parts := strings.Split(name, "__")
-			if len(parts) >= 2 && parts[0] == "mcp" {
-				server = parts[1]
-			}
-			byServer[server]++
-		}
-		for server, count := range byServer {
-			mcpStates[server] = tool.MCPServerState{Name: server, Status: "ok",
-				ToolCount: count, LastSuccessAt: s.now()}
-		}
+	var totalMCP int
+	mcpStates := make(map[string]tool.MCPServerState, len(serverStates))
+	for _, state := range serverStates {
+		totalMCP += state.ToolCount
+		mcpStates[state.Name] = state
+	}
+	if totalMCP > 0 {
+		sources = append(sources, tool.ToolSource{Kind: "mcp", Count: totalMCP})
+	}
+	if len(mcpStates) == 0 {
+		mcpStates = nil
 	}
 	return s.store.Publish(workspace, set, sources, mcpStates)
 }

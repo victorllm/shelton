@@ -424,6 +424,34 @@ func (m *Manager) ToolNames() []string {
 	return names
 }
 
+// ServerStates reports explicit per-server snapshot metadata derived from the
+// configured clients and their discovered tools (never by parsing tool names).
+func (m *Manager) ServerStates() []tool.MCPServerState {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := make(map[string]int, len(m.options.Servers))
+	for _, item := range m.tools {
+		counts[item.client.options.Name]++
+	}
+	states := make([]tool.MCPServerState, 0, len(m.options.Servers))
+	now := time.Now().UTC()
+	for _, server := range m.options.Servers {
+		name := strings.TrimSpace(server.Name)
+		status := "ok"
+		p := m.clients[name]
+		if p == nil || p.closed {
+			status = "failed"
+		}
+		states = append(states, tool.MCPServerState{Name: name, Status: status,
+			ToolCount: counts[name], LastSuccessAt: now})
+	}
+	sort.Slice(states, func(i, j int) bool { return states[i].Name < states[j].Name })
+	return states
+}
+
 // Close stops every server process. It is idempotent.
 func (m *Manager) Close() {
 	if m == nil {
