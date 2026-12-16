@@ -1,0 +1,334 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"shelton/internal/model"
+)
+
+const defaultTurnDeliveryLimit = 100
+
+// CreateTurnDelivery inserts one accepted delivery. The unique queue message
+// id makes duplicate submission idempotent at the caller boundary and
+// detectable as a conflict here.
+func (s *Store) CreateTurnDelivery(ctx context.Context, delivery model.TurnDelivery) error {
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "store.turn_delivery.create", "context is nil")
+	}
+	if delivery.State == "" {
+		delivery.State = model.TurnDeliveryAccepted
+	}
+	if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = time.Now().UTC()
+	}
+	if delivery.UpdatedAt.IsZero() {
+		delivery.UpdatedAt = delivery.CreatedAt
+	}
+	if err := delivery.Validate(); err != nil {
+		return err
+	}
+	target, err := delivery.MarshalTarget()
+	if err != nil {
+		return err
+	}
+	ids, err := delivery.MarshalResultMessageIDs()
+	if err != nil {
+		return err
+	}
+	return s.withWriteTx(ctx, "store.turn_delivery.create", func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO turn_deliveries
+				(id, queue_message_id, session_key, conversation_id, target, state,
+				 terminal_status, result_message_ids, error_code, error_summary,
+				 attempts, lease_owner, lease_until, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			delivery.ID, delivery.QueueMessageID, delivery.SessionKey, delivery.ConversationID,
+			target, string(delivery.State), delivery.TerminalStatus, ids,
+			delivery.ErrorCode, truncate(delivery.ErrorSummary, 500), delivery.Attempts,
+			delivery.LeaseOwner, nullableUnix(delivery.LeaseUntil),
+			delivery.CreatedAt.UTC().Unix(), delivery.UpdatedAt.UTC().Unix())
+		if err != nil {
+			if isUniqueConstraint(err) {
+				return model.NewError(model.CodeConflict, "store.turn_delivery.create",
+					"delivery for queue message already exists")
+			}
+			return classifyError("store.turn_delivery.create", err)
+		}
+		return nil
+	})
+}
+
+// TurnDelivery loads one delivery by id.
+func (s *Store) TurnDelivery(ctx context.Context, id string) (model.TurnDelivery, error) {
+	if ctx == nil {
+		return model.TurnDelivery{}, model.NewError(model.CodeInvalidInput, "store.turn_delivery.get", "context is nil")
+	}
+	row := s.db.QueryRowContext(ctx, turnDeliverySelect+` WHERE id = ?`, id)
+	delivery, err := scanTurnDelivery(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.TurnDelivery{}, model.NewError(model.CodeNotFound, "store.turn_delivery.get", "delivery not found")
+	}
+	if err != nil {
+		return model.TurnDelivery{}, classifyError("store.turn_delivery.get", err)
+	}
+	return delivery, nil
+}
+
+// TurnDeliveryByQueueMessage loads the delivery linked to a session queue row.
+func (s *Store) TurnDeliveryByQueueMessage(ctx context.Context, queueMessageID string) (model.TurnDelivery, error) {
+	if ctx == nil {
+		return model.TurnDelivery{}, model.NewError(model.CodeInvalidInput, "store.turn_delivery.get", "context is nil")
+	}
+	row := s.db.QueryRowContext(ctx, turnDeliverySelect+` WHERE queue_message_id = ?`, queueMessageID)
+	delivery, err := scanTurnDelivery(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.TurnDelivery{}, model.NewError(model.CodeNotFound, "store.turn_delivery.get", "delivery not found")
+	}
+	if err != nil {
+		return model.TurnDelivery{}, classifyError("store.turn_delivery.get", err)
+	}
+	return delivery, nil
+}
+
+// TransitionTurnDelivery atomically moves a delivery from the expected state
+// to the next state, merging update fields. A lost race returns CodeConflict.
+func (s *Store) TransitionTurnDelivery(ctx context.Context, id string,
+	from, to model.TurnDeliveryState, update model.TurnDeliveryUpdate, now time.Time,
+) (model.TurnDelivery, error) {
+	if ctx == nil {
+		return model.TurnDelivery{}, model.NewError(model.CodeInvalidInput, "store.turn_delivery.transition", "context is nil")
+	}
+	if !from.Valid() || !to.Valid() {
+		return model.TurnDelivery{}, model.NewError(model.CodeInvalidInput, "store.turn_delivery.transition",
+			"invalid state")
+	}
+	if !model.CanTransitionTurnDelivery(from, to) {
+		return model.TurnDelivery{}, model.NewError(model.CodeConflict, "store.turn_delivery.transition",
+			"invalid delivery state transition")
+	}
+	now = normalizeNow(now)
+	var out model.TurnDelivery
+	err := s.withWriteTx(ctx, "store.turn_delivery.transition", func(ctx context.Context, tx *sql.Tx) error {
+		row := tx.QueryRowContext(ctx, turnDeliverySelect+` WHERE id = ?`, id)
+		current, err := scanTurnDelivery(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.NewError(model.CodeNotFound, "store.turn_delivery.transition", "delivery not found")
+		}
+		if err != nil {
+			return classifyError("store.turn_delivery.transition", err)
+		}
+		if current.State != from {
+			return model.NewError(model.CodeConflict, "store.turn_delivery.transition",
+				"delivery state changed concurrently")
+		}
+		applyTurnDeliveryUpdate(&current, update, now)
+		current.State = to
+		current.UpdatedAt = now
+		switch to {
+		case model.TurnDeliveryRunning:
+			if current.DispatchedAt == nil {
+				ts := now
+				current.DispatchedAt = &ts
+			}
+		case model.TurnDeliveryResultReady:
+			ts := now
+			current.ResultAt = &ts
+			if current.DeliveredAt != nil {
+				current.DeliveredAt = nil
+			}
+		case model.TurnDeliveryOutboxQueued:
+			ts := now
+			current.OutboxAt = &ts
+		case model.TurnDeliveryDelivered:
+			ts := now
+			current.DeliveredAt = &ts
+		case model.TurnDeliveryFailed, model.TurnDeliveryCanceled:
+			if current.ResultAt == nil {
+				ts := now
+				current.ResultAt = &ts
+			}
+		}
+		ids, err := current.MarshalResultMessageIDs()
+		if err != nil {
+			return err
+		}
+		target, err := current.MarshalTarget()
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `
+			UPDATE turn_deliveries SET
+				session_key = ?, conversation_id = ?, target = ?, state = ?,
+				terminal_status = ?, result_message_ids = ?, error_code = ?, error_summary = ?,
+				attempts = ?, lease_owner = ?, lease_until = ?, updated_at = ?,
+				dispatched_at = ?, result_at = ?, outbox_at = ?, delivered_at = ?
+			WHERE id = ? AND state = ?`,
+			current.SessionKey, current.ConversationID, target, string(current.State),
+			current.TerminalStatus, ids, current.ErrorCode, truncate(current.ErrorSummary, 500),
+			current.Attempts, current.LeaseOwner, nullableUnix(current.LeaseUntil),
+			current.UpdatedAt.UTC().Unix(), nullableUnix(current.DispatchedAt),
+			nullableUnix(current.ResultAt), nullableUnix(current.OutboxAt),
+			nullableUnix(current.DeliveredAt), id, string(from))
+		if err != nil {
+			return classifyError("store.turn_delivery.transition", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return classifyError("store.turn_delivery.transition", err)
+		}
+		if affected != 1 {
+			return model.NewError(model.CodeConflict, "store.turn_delivery.transition",
+				"delivery state changed concurrently")
+		}
+		out = current
+		return nil
+	})
+	return out, err
+}
+
+// ListTurnDeliveries returns deliveries in the requested states, oldest first.
+func (s *Store) ListTurnDeliveries(ctx context.Context, states []model.TurnDeliveryState, limit int) ([]model.TurnDelivery, error) {
+	if ctx == nil {
+		return nil, model.NewError(model.CodeInvalidInput, "store.turn_delivery.list", "context is nil")
+	}
+	if len(states) == 0 {
+		return nil, model.NewError(model.CodeInvalidInput, "store.turn_delivery.list", "states are empty")
+	}
+	if limit <= 0 {
+		limit = defaultTurnDeliveryLimit
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	query := turnDeliverySelect + ` WHERE state IN (`
+	args := make([]any, 0, len(states)+1)
+	for index, state := range states {
+		if index > 0 {
+			query += ","
+		}
+		query += "?"
+		args = append(args, string(state))
+	}
+	query += `) ORDER BY created_at ASC, id ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classifyError("store.turn_delivery.list", err)
+	}
+	defer func() { _ = rows.Close() }()
+	deliveries := make([]model.TurnDelivery, 0, limit)
+	for rows.Next() {
+		delivery, err := scanTurnDelivery(rows)
+		if err != nil {
+			return nil, classifyError("store.turn_delivery.list", err)
+		}
+		deliveries = append(deliveries, delivery)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.turn_delivery.list", err)
+	}
+	return deliveries, nil
+}
+
+func applyTurnDeliveryUpdate(d *model.TurnDelivery, update model.TurnDeliveryUpdate, now time.Time) {
+	if update.TerminalStatus != "" {
+		d.TerminalStatus = update.TerminalStatus
+	}
+	if update.ResultMessageIDs != nil {
+		d.ResultMessageIDs = append([]string(nil), update.ResultMessageIDs...)
+	}
+	if update.ErrorCode != "" {
+		d.ErrorCode = update.ErrorCode
+	}
+	if update.ErrorSummary != "" {
+		d.ErrorSummary = truncate(update.ErrorSummary, 500)
+	}
+	if update.LeaseOwner != "" {
+		d.LeaseOwner = update.LeaseOwner
+	}
+	if update.LeaseUntil != nil {
+		d.LeaseUntil = update.LeaseUntil
+	} else if update.LeaseOwner != "" {
+		d.LeaseUntil = nil
+	}
+	if update.IncrementAttempt {
+		d.Attempts++
+	}
+}
+
+const turnDeliverySelect = `SELECT id, queue_message_id, session_key, conversation_id, target, state,
+	terminal_status, result_message_ids, error_code, error_summary, attempts,
+	lease_owner, lease_until, created_at, updated_at, dispatched_at, result_at,
+	outbox_at, delivered_at FROM turn_deliveries`
+
+type turnDeliveryScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTurnDelivery(scanner turnDeliveryScanner) (model.TurnDelivery, error) {
+	var out model.TurnDelivery
+	var targetRaw, idsRaw, state string
+	var leaseUntil, dispatchedAt, resultAt, outboxAt, deliveredAt sql.NullInt64
+	var createdAt, updatedAt int64
+	if err := scanner.Scan(&out.ID, &out.QueueMessageID, &out.SessionKey, &out.ConversationID,
+		&targetRaw, &state, &out.TerminalStatus, &idsRaw, &out.ErrorCode, &out.ErrorSummary,
+		&out.Attempts, &out.LeaseOwner, &leaseUntil, &createdAt, &updatedAt,
+		&dispatchedAt, &resultAt, &outboxAt, &deliveredAt); err != nil {
+		return model.TurnDelivery{}, err
+	}
+	if err := json.Unmarshal([]byte(targetRaw), &out.Target); err != nil {
+		return model.TurnDelivery{}, model.WrapError(model.CodeStore, "store.turn_delivery.scan", err)
+	}
+	if err := json.Unmarshal([]byte(idsRaw), &out.ResultMessageIDs); err != nil {
+		return model.TurnDelivery{}, model.WrapError(model.CodeStore, "store.turn_delivery.scan", err)
+	}
+	out.State = model.TurnDeliveryState(state)
+	out.CreatedAt = time.Unix(createdAt, 0).UTC()
+	out.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	out.LeaseUntil = nullableTime(leaseUntil)
+	out.DispatchedAt = nullableTime(dispatchedAt)
+	out.ResultAt = nullableTime(resultAt)
+	out.OutboxAt = nullableTime(outboxAt)
+	out.DeliveredAt = nullableTime(deliveredAt)
+	return out, nil
+}
+
+func nullableUnix(value *time.Time) any {
+	if value == nil || value.IsZero() {
+		return nil
+	}
+	return value.UTC().Unix()
+}
+
+func nullableTime(value sql.NullInt64) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	t := time.Unix(value.Int64, 0).UTC()
+	return &t
+}
+
+func isUniqueConstraint(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return containsAny(text, "UNIQUE constraint failed", "constraint failed: UNIQUE")
+}
+
+func containsAny(text string, needles ...string) bool {
+	for _, needle := range needles {
+		if len(needle) > 0 && len(text) >= len(needle) {
+			for i := 0; i+len(needle) <= len(text); i++ {
+				if text[i:i+len(needle)] == needle {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

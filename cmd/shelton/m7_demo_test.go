@@ -773,7 +773,7 @@ func TestM7GateDemo(t *testing.T) {
 	}
 	schemaCurrent := false
 	for _, check := range report.Checks {
-		if check.Name == "migrations" && strings.Contains(check.Detail, "schema 8 is current") {
+		if check.Name == "migrations" && strings.Contains(check.Detail, currentSchemaDetail(t)) {
 			schemaCurrent = true
 		}
 	}

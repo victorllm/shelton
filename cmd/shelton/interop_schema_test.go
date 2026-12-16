@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"shelton/internal/store/sqlite"
@@ -18,4 +19,18 @@ func skipInteropForSchema(t *testing.T) {
 	if latest > 5 {
 		t.Skipf("current schema %d is newer than old interop binary's schema 5", latest)
 	}
+}
+
+func currentSchemaVersion(t *testing.T) int {
+	t.Helper()
+	latest, err := sqlite.LatestSchemaVersion()
+	if err != nil {
+		t.Fatalf("LatestSchemaVersion: %v", err)
+	}
+	return latest
+}
+
+func currentSchemaDetail(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("schema %d is current", currentSchemaVersion(t))
 }
