@@ -2,6 +2,7 @@
   "allowed": {
     "shelton/internal/app/agentops": [
       "shelton/internal/app/localplane",
+      "shelton/internal/approval",
       "shelton/internal/checkpoint",
       "shelton/internal/config",
       "shelton/internal/env",
@@ -10,6 +11,7 @@
       "shelton/internal/env/ssh",
       "shelton/internal/gateway",
       "shelton/internal/mcp",
+      "shelton/internal/memory",
       "shelton/internal/model",
       "shelton/internal/observability",
       "shelton/internal/security",
@@ -17,7 +19,16 @@
       "shelton/internal/skill/hub",
       "shelton/internal/store/sqlite",
       "shelton/internal/subagent",
-      "shelton/internal/tool"
+      "shelton/internal/tool",
+      "shelton/internal/tool/builtin/cronjob",
+      "shelton/internal/tool/builtin/file",
+      "shelton/internal/tool/builtin/memory",
+      "shelton/internal/tool/builtin/process",
+      "shelton/internal/tool/builtin/sessionsearch",
+      "shelton/internal/tool/builtin/skills",
+      "shelton/internal/tool/builtin/terminal",
+      "shelton/internal/tool/builtin/web",
+      "shelton/internal/websearch"
     ],
     "shelton/internal/app/chatrt": [
       "shelton/internal/agent",
@@ -114,7 +125,6 @@
     ]
   },
   "wrappers": [
-    "agentops_compat.go",
     "ops_compat.go",
     "sessionadmin_compat.go"
   ]

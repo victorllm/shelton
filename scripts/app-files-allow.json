@@ -28,7 +28,6 @@
     "deprecated_paths.go",
     "health.go",
     "limits.go",
-    "mcp_reload.go",
     "metrics.go",
     "model_state.go",
     "retention.go",
@@ -46,13 +45,10 @@
     "session_state.go",
     "subagent.go",
     "subagent_control_plane.go",
-    "tool_snapshots.go",
-    "tools.go",
     "turnstate.go",
-    "workspace_stack.go"
+    "runtime_tools.go"
   ],
   "compat": [
-    "agentops_compat.go",
     "ops_compat.go",
     "sessionadmin_compat.go"
   ],
@@ -68,13 +64,18 @@
     "gateway_recovery.go",
     "outbox.go",
     "gateway_wire.go",
-    "local_gateway_events.go"
+    "local_gateway_events.go",
+    "tools.go",
+    "tool_snapshots.go",
+    "workspace_stack.go",
+    "mcp_reload.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
     "kernel_compat.go",
     "gatewaycp_compat.go",
-    "chatrt_compat.go"
+    "chatrt_compat.go",
+    "agentops_compat.go"
   ],
   "target_files": [
     "agentops_compat.go",
@@ -128,6 +129,7 @@
     "tool_snapshots.go",
     "tools.go",
     "turnstate.go",
-    "workspace_stack.go"
+    "workspace_stack.go",
+    "runtime_tools.go"
   ]
 }

@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"shelton/internal/app/agentops"
 	"strings"
 	"text/tabwriter"
 
-	"shelton/internal/app"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/skill/hub"
 )
@@ -105,8 +105,8 @@ func addSkillsJSONFlag(fs *flag.FlagSet, flags *skillsFlags) {
 	fs.BoolVar(&flags.asJSON, "json", false, "print JSON")
 }
 
-func (f skillsFlags) options() app.SkillsCLIOptions {
-	return app.SkillsCLIOptions{Home: f.home, Profile: f.profile, ConfigFile: f.configFile}
+func (f skillsFlags) options() agentops.SkillsCLIOptions {
+	return agentops.SkillsCLIOptions{Home: f.home, Profile: f.profile, ConfigFile: f.configFile}
 }
 
 func runSkillsList(args []string, out, errOut io.Writer) int {
@@ -127,7 +127,7 @@ func runSkillsList(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "unexpected argument %q\n", operands[0])
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -178,7 +178,7 @@ func runSkillsInstall(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills install requires exactly one source")
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -224,7 +224,7 @@ func runSkillsLock(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "unexpected argument %q\n", operands[0])
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -268,7 +268,7 @@ func runSkillsVerify(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "unexpected argument %q\n", operands[0])
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -351,7 +351,7 @@ func runSkillsBundleList(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "unexpected argument %q\n", operands[0])
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -398,7 +398,7 @@ func runSkillsBundleShow(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills bundle show requires exactly one bundle name")
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -451,7 +451,7 @@ func runSkillsBundleCreate(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills bundle create requires at least one --skill")
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1
@@ -485,7 +485,7 @@ func runSkillsBundleDelete(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "skills bundle delete requires exactly one bundle name")
 		return 2
 	}
-	service, err := app.OpenSkillsCLI(flags.options())
+	service, err := agentops.OpenSkillsCLI(flags.options())
 	if err != nil {
 		fmt.Fprintf(errOut, "shelton skills: %v\n", err)
 		return 1

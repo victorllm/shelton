@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"shelton/internal/app/agentops"
 	"strconv"
 	"strings"
 	"sync"
@@ -303,11 +304,11 @@ func (e *subagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	if workspace == "" {
 		workspace = "."
 	}
-	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workspace)
+	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workspace, e.logger)
+	checkpoints, err := agentops.NewCheckpointManager(e.cfg, e.paths, workspace, e.logger)
 	if err != nil {
 		_ = environment.Close()
 		return nil, nil, err

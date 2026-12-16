@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"shelton/internal/app/agentops"
 	"testing"
 
 	"shelton/internal/config"
@@ -52,9 +53,9 @@ func TestSetupMCPImportsConfiguredTools(t *testing.T) {
 		},
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	manager, err := setupMCP(context.Background(), &cfg, map[string]string{}, "test", logger)
+	manager, err := agentops.SetupMCP(context.Background(), &cfg, map[string]string{}, "test", logger)
 	if err != nil {
-		t.Fatalf("setupMCP() error = %v", err)
+		t.Fatalf("agentops.SetupMCP() error = %v", err)
 	}
 	if manager == nil {
 		t.Fatal("manager is nil")
@@ -69,10 +70,10 @@ func TestSetupMCPImportsConfiguredTools(t *testing.T) {
 func TestSetupMCPWithoutServersReturnsNil(t *testing.T) {
 	cfg := config.Defaults(config.Paths{})
 	cfg.Agent.Workspace = t.TempDir()
-	manager, err := setupMCP(context.Background(), &cfg, map[string]string{}, "test",
+	manager, err := agentops.SetupMCP(context.Background(), &cfg, map[string]string{}, "test",
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
-		t.Fatalf("setupMCP() error = %v", err)
+		t.Fatalf("agentops.SetupMCP() error = %v", err)
 	}
 	if manager != nil {
 		manager.Close()

@@ -1,11 +1,10 @@
-package app
+package agentops
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"shelton/internal/app/agentops"
 	"strings"
 	"time"
 
@@ -34,7 +33,7 @@ import (
 // composition root registers the non-skill tools first, freezes a probe to
 // derive skill availability, then registers the skills tools and freezes the
 // final snapshot the agent advertises.
-type chatTools struct {
+type ChatTools struct {
 	registry     *tool.Registry
 	processes    *processtools.Manager
 	environment  env.Environment
@@ -50,12 +49,12 @@ type chatTools struct {
 // process manager and registry. MCP servers are process-wide: secondary
 // stacks reuse the manager the composition root started instead of launching
 // a second set of servers.
-type chatToolsConfig struct {
-	workspace string
-	// sharedMCP marks mcp as the process-wide manager. A nil manager with
-	// sharedMCP true means the runtime has no MCP servers configured.
-	sharedMCP bool
-	mcp       *mcpclient.Manager
+type ChatToolsConfig struct {
+	Workspace string
+	// SharedMCP marks MCP as the process-wide manager. A nil manager with
+	// SharedMCP true means the runtime has no MCP servers configured.
+	SharedMCP bool
+	MCP       *mcpclient.Manager
 }
 
 // newChatTools builds the configured execution environment for one workspace
@@ -63,23 +62,23 @@ type chatToolsConfig struct {
 // terminal commands use the optional interactive approval broker; without one
 // they fail closed. A container backend skips host-only approval prompts but
 // still enforces the hard blacklist. A nil cronManager omits the cronjob tool.
-func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
+func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
 	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
 	profileEnv map[string]string, version string, logger *slog.Logger,
-	toolsConfig chatToolsConfig) (*chatTools, error) {
-	if strings.TrimSpace(toolsConfig.workspace) == "" {
+	toolsConfig ChatToolsConfig) (*ChatTools, error) {
+	if strings.TrimSpace(toolsConfig.Workspace) == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.tools", "workspace is empty")
 	}
-	workspace, err := filepath.Abs(strings.TrimSpace(toolsConfig.workspace))
+	workspace, err := filepath.Abs(strings.TrimSpace(toolsConfig.Workspace))
 	if err != nil {
 		return nil, model.WrapErrorf(model.CodeInvalidInput, "app.tools", err,
-			"workspace %q", toolsConfig.workspace)
+			"workspace %q", toolsConfig.Workspace)
 	}
-	environment, containerBackend, err := newExecutionEnvironment(ctx, cfg, paths, workspace)
+	environment, containerBackend, err := NewExecutionEnvironment(ctx, cfg, paths, workspace)
 	if err != nil {
 		return nil, err
 	}
-	checkpoints, err := newCheckpointManager(cfg, paths, workspace, logger)
+	checkpoints, err := NewCheckpointManager(cfg, paths, workspace, logger)
 	if err != nil {
 		_ = environment.Close()
 		return nil, err
@@ -87,7 +86,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	processes := processtools.NewManager(processtools.ManagerOptions{})
 	var mcpManager *mcpclient.Manager
 	var netGuard *security.NetGuard
-	ownsMCP := !toolsConfig.sharedMCP
+	ownsMCP := !toolsConfig.SharedMCP
 	ok := false
 	defer func() {
 		if ok {
@@ -143,10 +142,10 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 			return nil, model.WrapError(model.CodeInternal, "app.tools", err)
 		}
 	}
-	if toolsConfig.sharedMCP {
-		mcpManager = toolsConfig.mcp
+	if toolsConfig.SharedMCP {
+		mcpManager = toolsConfig.MCP
 	} else {
-		mcpManager, err = setupMCP(ctx, cfg, profileEnv, version, logger)
+		mcpManager, err = SetupMCP(ctx, cfg, profileEnv, version, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +229,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	}
 
 	ok = true
-	return &chatTools{
+	return &ChatTools{
 		registry:     registry,
 		processes:    processes,
 		environment:  environment,
@@ -243,7 +242,7 @@ func newChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 }
 
 // MCP returns the process-wide MCP manager, or nil when no server is enabled.
-func (c *chatTools) MCP() *mcpclient.Manager {
+func (c *ChatTools) MCP() *mcpclient.Manager {
 	if c == nil {
 		return nil
 	}
@@ -252,7 +251,7 @@ func (c *chatTools) MCP() *mcpclient.Manager {
 
 // Availability returns a copy of the probed tool availability for skill
 // condition filtering.
-func (c *chatTools) Availability() skillstore.Availability {
+func (c *ChatTools) Availability() skillstore.Availability {
 	return skillstore.Availability{
 		Tools:    cloneBoolMap(c.availability.Tools),
 		Toolsets: cloneBoolMap(c.availability.Toolsets),
@@ -260,7 +259,7 @@ func (c *chatTools) Availability() skillstore.Availability {
 }
 
 // RegisterSkills adds the skills tools backed by manager.
-func (c *chatTools) RegisterSkills(manager *skillstore.Manager) error {
+func (c *ChatTools) RegisterSkills(manager *skillstore.Manager) error {
 	if err := skilltools.Register(c.registry, skilltools.Options{Manager: manager}); err != nil {
 		return model.WrapError(model.CodeInternal, "app.tools.skills", err)
 	}
@@ -268,7 +267,7 @@ func (c *chatTools) RegisterSkills(manager *skillstore.Manager) error {
 }
 
 // Freeze returns the final immutable tool snapshot advertised to the model.
-func (c *chatTools) Freeze(ctx context.Context) (*tool.Set, error) {
+func (c *ChatTools) Freeze(ctx context.Context) (*tool.Set, error) {
 	set, err := c.registry.Freeze(ctx, "cli")
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.tools", err)
@@ -279,7 +278,7 @@ func (c *chatTools) Freeze(ctx context.Context) (*tool.Set, error) {
 // Close stops MCP servers, kills background processes, then removes the
 // execution environment (including a Docker container). Processes must stop
 // before container removal so their final output can still be collected.
-func (c *chatTools) Close() {
+func (c *ChatTools) Close() {
 	if c == nil {
 		return
 	}
@@ -304,5 +303,13 @@ func (c *chatTools) Close() {
 }
 
 func cloneBoolMap(source map[string]bool) map[string]bool {
-	return agentops.CloneBoolMap(source)
+	return CloneBoolMap(source)
+}
+
+// Registry exposes the frozen-capable registry for composition wiring.
+func (c *ChatTools) Registry() *tool.Registry {
+	if c == nil {
+		return nil
+	}
+	return c.registry
 }

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +154,7 @@ func (e *cronExecutor) resolveWorkdir(job model.CronJob) (string, error) {
 }
 
 func (e *cronExecutor) runScript(ctx context.Context, job model.CronJob, workdir string) (cron.Execution, error) {
-	environment, _, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
+	environment, _, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
 	if err != nil {
 		return cron.Execution{}, err
 	}
@@ -271,11 +272,11 @@ func (e *cronExecutor) runAgent(ctx context.Context, job model.CronJob, workdir 
 // tools cannot escape the job's configured directory. The cronjob and memory
 // tools are excluded by the "cron" preset.
 func (e *cronExecutor) buildTools(ctx context.Context, workdir string) (*tool.Set, func(), error) {
-	environment, containerBackend, err := newExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
+	environment, containerBackend, err := agentops.NewExecutionEnvironment(ctx, e.cfg, e.paths, workdir)
 	if err != nil {
 		return nil, nil, err
 	}
-	checkpoints, err := newCheckpointManager(e.cfg, e.paths, workdir, e.logger)
+	checkpoints, err := agentops.NewCheckpointManager(e.cfg, e.paths, workdir, e.logger)
 	if err != nil {
 		_ = environment.Close()
 		return nil, nil, err

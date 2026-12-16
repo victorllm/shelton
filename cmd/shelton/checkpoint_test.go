@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"testing"
 
-	"shelton/internal/app"
 	"shelton/internal/checkpoint"
 )
 
@@ -37,9 +37,9 @@ func checkpointProfile(t *testing.T, enabled bool) (string, string) {
 
 func TestCheckpointCLIListAndRollback(t *testing.T) {
 	home, workspace := checkpointProfile(t, true)
-	manager, err := app.OpenCheckpointCLI(app.CheckpointCLIOptions{Home: home})
+	manager, err := agentops.OpenCheckpointCLI(agentops.CheckpointCLIOptions{Home: home})
 	if err != nil {
-		t.Fatalf("OpenCheckpointCLI: %v", err)
+		t.Fatalf("agentops.OpenCheckpointCLI: %v", err)
 	}
 	path := filepath.Join(workspace, "notes.txt")
 	if err := os.WriteFile(path, []byte("before\n"), 0o644); err != nil {
@@ -110,9 +110,9 @@ func TestCheckpointCLIListAndRollback(t *testing.T) {
 
 func TestCheckpointCLIRollbackSessionWithPath(t *testing.T) {
 	home, workspace := checkpointProfile(t, true)
-	manager, err := app.OpenCheckpointCLI(app.CheckpointCLIOptions{Home: home})
+	manager, err := agentops.OpenCheckpointCLI(agentops.CheckpointCLIOptions{Home: home})
 	if err != nil {
-		t.Fatalf("OpenCheckpointCLI: %v", err)
+		t.Fatalf("agentops.OpenCheckpointCLI: %v", err)
 	}
 	pathA := filepath.Join(workspace, "a.txt")
 	pathB := filepath.Join(workspace, "b.txt")

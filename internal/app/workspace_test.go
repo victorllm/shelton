@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"testing"
 	"time"
@@ -32,12 +33,12 @@ func TestWorkspacePolicyResolve(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 
-	policy, err := newWorkspacePolicy(&config.Config{Agent: config.AgentConfig{
+	policy, err := agentops.NewWorkspacePolicy(&config.Config{Agent: config.AgentConfig{
 		Workspace:      root,
 		WorkspaceRoots: []string{projects},
 	}})
 	if err != nil {
-		t.Fatalf("newWorkspacePolicy: %v", err)
+		t.Fatalf("agentops.NewWorkspacePolicy: %v", err)
 	}
 	wantRoot, _ := filepath.EvalSymlinks(root)
 	if policy.Default() != wantRoot {
@@ -74,7 +75,7 @@ func TestWorkspacePolicyResolve(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve(%q): %v", testCase.requested, err)
 			}
-			if !sameWorkspace(got, testCase.want) {
+			if !agentops.SameWorkspace(got, testCase.want) {
 				t.Fatalf("Resolve(%q) = %q, want %q", testCase.requested, got, testCase.want)
 			}
 		})
@@ -93,9 +94,9 @@ func TestWorkspacePolicySymlinkEscape(t *testing.T) {
 			t.Fatalf("mkdir: %v", err)
 		}
 	}
-	policy, err := newWorkspacePolicy(&config.Config{Agent: config.AgentConfig{Workspace: root}})
+	policy, err := agentops.NewWorkspacePolicy(&config.Config{Agent: config.AgentConfig{Workspace: root}})
 	if err != nil {
-		t.Fatalf("newWorkspacePolicy: %v", err)
+		t.Fatalf("agentops.NewWorkspacePolicy: %v", err)
 	}
 
 	escape := filepath.Join(root, "escape")
@@ -114,7 +115,7 @@ func TestWorkspacePolicySymlinkEscape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(alias): %v", err)
 	}
-	if !sameWorkspace(resolved, root) {
+	if !agentops.SameWorkspace(resolved, root) {
 		t.Fatalf("Resolve(alias) = %q, want %q", resolved, root)
 	}
 }
@@ -190,14 +191,14 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 		t.Fatalf("OpenSession(alpha): %v", err)
 	}
 	resolvedA, _ := filepath.EvalSymlinks(projectA)
-	if !sameWorkspace(statusA.Workspace, resolvedA) {
+	if !agentops.SameWorkspace(statusA.Workspace, resolvedA) {
 		t.Fatalf("alpha workspace = %q, want %q", statusA.Workspace, resolvedA)
 	}
 	statusB, err := runtime.OpenSession(ctx, "cli:local:beta", projectB)
 	if err != nil {
 		t.Fatalf("OpenSession(beta): %v", err)
 	}
-	if sameWorkspace(statusA.Workspace, statusB.Workspace) {
+	if agentops.SameWorkspace(statusA.Workspace, statusB.Workspace) {
 		t.Fatalf("two sessions share workspace %q", statusA.Workspace)
 	}
 
@@ -225,7 +226,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSession(default): %v", err)
 	}
-	if !sameWorkspace(statusDefault.Workspace, runtime.defaultWorkspace) {
+	if !agentops.SameWorkspace(statusDefault.Workspace, runtime.defaultWorkspace) {
 		t.Fatalf("default workspace = %q", statusDefault.Workspace)
 	}
 	managedDefault := runtime.lookupSession("cli:local:default")
@@ -239,7 +240,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetConversation: %v", err)
 	}
-	if got := conversation.Metadata[model.ConversationMetadataWorkspace]; !sameWorkspace(got, resolvedA) {
+	if got := conversation.Metadata[model.ConversationMetadataWorkspace]; !agentops.SameWorkspace(got, resolvedA) {
 		t.Fatalf("persisted workspace = %q, want %q", got, resolvedA)
 	}
 
@@ -253,7 +254,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionStatus after NewSession: %v", err)
 	}
-	if statusANew.SessionID != newSessionID || !sameWorkspace(statusANew.Workspace, resolvedA) {
+	if statusANew.SessionID != newSessionID || !agentops.SameWorkspace(statusANew.Workspace, resolvedA) {
 		t.Fatalf("new session = %+v", statusANew)
 	}
 	if !strings.Contains(runTerminal(t, runtime.lookupSession("cli:local:alpha"), "pwd"), resolvedA) {
@@ -271,7 +272,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSession with an empty workspace: %v", err)
 	}
-	if !sameWorkspace(statusEmpty.Workspace, resolvedA) {
+	if !agentops.SameWorkspace(statusEmpty.Workspace, resolvedA) {
 		t.Fatalf("empty-workspace reopen = %q, want %q", statusEmpty.Workspace, resolvedA)
 	}
 
@@ -283,7 +284,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSession(subdir): %v", err)
 	}
-	if !sameWorkspace(statusSubdir.Workspace, subdir) {
+	if !agentops.SameWorkspace(statusSubdir.Workspace, subdir) {
 		t.Fatalf("subdir workspace = %q", statusSubdir.Workspace)
 	}
 
@@ -297,7 +298,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restarted SessionStatus: %v", err)
 	}
-	if !sameWorkspace(restored.Workspace, resolvedA) {
+	if !agentops.SameWorkspace(restored.Workspace, resolvedA) {
 		t.Fatalf("restored workspace = %q, want %q", restored.Workspace, resolvedA)
 	}
 	if !strings.Contains(runTerminal(t, restarted.lookupSession("cli:local:alpha"), "pwd"), resolvedA) {
@@ -315,7 +316,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restarted empty-workspace reopen: %v", err)
 	}
-	if !sameWorkspace(restartedEmpty.Workspace, resolvedA) {
+	if !agentops.SameWorkspace(restartedEmpty.Workspace, resolvedA) {
 		t.Fatalf("restarted empty-workspace reopen = %q, want %q", restartedEmpty.Workspace, resolvedA)
 	}
 }
@@ -358,7 +359,7 @@ func TestWorkspaceStackReleasedOnEviction(t *testing.T) {
 		t.Fatal("alpha session was not evicted at capacity")
 	}
 	runtime.workspaceMu.Lock()
-	_, cached := runtime.workspaceStacks[pathKey(statusA.Workspace)]
+	_, cached := runtime.workspaceStacks[agentops.PathKey(statusA.Workspace)]
 	runtime.workspaceMu.Unlock()
 	if cached {
 		t.Fatal("evicted session's workspace stack is still cached")

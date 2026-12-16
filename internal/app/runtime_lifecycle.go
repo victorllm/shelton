@@ -4,6 +4,7 @@ import (
 	"context"
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/app/agentops"
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -43,7 +44,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 		return localapi.SessionStatus{}, sessionDeletingError()
 	}
 	if managed := r.lookupSession(key); managed != nil {
-		if resolved != "" && !sameWorkspace(managed.workspace, resolved) {
+		if resolved != "" && !agentops.SameWorkspace(managed.workspace, resolved) {
 			r.createMu.Unlock()
 			return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
 				"app.runtime.workspace", "the session is already bound to a different workspace")
@@ -402,7 +403,7 @@ func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorks
 	if err != nil {
 		return nil, err
 	}
-	if requested := strings.TrimSpace(requestedWorkspace); requested != "" && !sameWorkspace(requested, workspace) {
+	if requested := strings.TrimSpace(requestedWorkspace); requested != "" && !agentops.SameWorkspace(requested, workspace) {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace",
 			"the session is already bound to a different workspace")
 	}

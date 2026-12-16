@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"testing"
 
 	"shelton/internal/config"
@@ -17,10 +18,10 @@ func TestExecutionEnvironmentEnforcesConfiguredProtectedPaths(t *testing.T) {
 	cfg := &config.Config{Terminal: config.TerminalConfig{Backend: "local"}}
 	cfg.Security.ProtectedPaths = []string{"secrets.txt"}
 
-	environment, containerBackend, err := newExecutionEnvironment(context.Background(), cfg,
+	environment, containerBackend, err := agentops.NewExecutionEnvironment(context.Background(), cfg,
 		config.Paths{HomeDir: t.TempDir()}, workspace)
 	if err != nil {
-		t.Fatalf("newExecutionEnvironment(): %v", err)
+		t.Fatalf("agentops.NewExecutionEnvironment(): %v", err)
 	}
 	if containerBackend {
 		t.Fatal("local backend reported containerBackend=true")
@@ -47,10 +48,10 @@ func TestExecutionEnvironmentProtectsResolvedProfileHome(t *testing.T) {
 	writeEnvironmentTestFile(t, home, "state.db", "private")
 	cfg := &config.Config{Terminal: config.TerminalConfig{Backend: "local"}}
 
-	environment, _, err := newExecutionEnvironment(context.Background(), cfg,
+	environment, _, err := agentops.NewExecutionEnvironment(context.Background(), cfg,
 		config.Paths{BaseHome: home, HomeDir: home}, workspace)
 	if err != nil {
-		t.Fatalf("newExecutionEnvironment(): %v", err)
+		t.Fatalf("agentops.NewExecutionEnvironment(): %v", err)
 	}
 	t.Cleanup(func() { _ = environment.Close() })
 
@@ -66,12 +67,12 @@ func TestEffectiveProtectedPathsAreAdditive(t *testing.T) {
 	cfg := &config.Config{Security: config.SecurityConfig{
 		ProtectedPaths: []string{"custom-secret"},
 	}}
-	protected := effectiveProtectedPaths(cfg, config.Paths{BaseHome: base, HomeDir: home})
+	protected := agentops.EffectiveProtectedPaths(cfg, config.Paths{BaseHome: base, HomeDir: home})
 
 	want := append([]string{home, base, "custom-secret"}, security.DefaultProtectedPaths()...)
 	for _, entry := range want {
 		if !containsPath(protected, entry) {
-			t.Errorf("effectiveProtectedPaths() = %v, missing %q", protected, entry)
+			t.Errorf("agentops.EffectiveProtectedPaths() = %v, missing %q", protected, entry)
 		}
 	}
 }

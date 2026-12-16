@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"shelton/internal/app/agentops"
 	"shelton/internal/app/chatrt"
 	"shelton/internal/app/ops"
 	"strings"
@@ -250,8 +251,8 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		return result, err
 	}
 
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, opts.Version, logger, chatToolsConfig{workspace: cfg.Agent.Workspace})
+	composed, err := agentops.NewChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
+		res.Env, opts.Version, logger, agentops.ChatToolsConfig{Workspace: cfg.Agent.Workspace})
 	if err != nil {
 		return result, err
 	}
@@ -274,7 +275,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	}
 	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit, budgetCounters, nil)
+		logger, composed.Registry(), composed.MCP(), audit, budgetCounters, nil)
 	if err != nil {
 		return result, err
 	}

@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"shelton/internal/app/agentops"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"shelton/internal/app"
 	"shelton/internal/checkpoint"
 )
 
@@ -115,7 +115,7 @@ func (f *checkpointFlags) register(fs *flag.FlagSet, withJSON bool) {
 }
 
 func (f *checkpointFlags) open() (*checkpoint.Manager, error) {
-	return app.OpenCheckpointCLI(app.CheckpointCLIOptions{
+	return agentops.OpenCheckpointCLI(agentops.CheckpointCLIOptions{
 		Home:       f.home,
 		Profile:    f.profile,
 		ConfigFile: f.config,

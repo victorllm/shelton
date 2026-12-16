@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/agentops"
 	"strings"
 	"testing"
 
@@ -66,9 +67,9 @@ func TestNewExecutionEnvironmentSSH(t *testing.T) {
 			Workspace: workspace,
 		},
 	}}
-	environment, containerBackend, err := newExecutionEnvironment(context.Background(), cfg, config.Paths{}, workspace)
+	environment, containerBackend, err := agentops.NewExecutionEnvironment(context.Background(), cfg, config.Paths{}, workspace)
 	if err != nil {
-		t.Fatalf("newExecutionEnvironment() error = %v", err)
+		t.Fatalf("agentops.NewExecutionEnvironment() error = %v", err)
 	}
 	if containerBackend {
 		t.Fatal("SSH backend reported containerBackend=true")

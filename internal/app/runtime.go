@@ -69,13 +69,13 @@ type Runtime struct {
 	leveler   *observability.DynamicLeveler
 	memories  *memorystore.Manager
 	skills    *skillstore.Manager
-	tools     *chatTools
+	tools     *agentops.ChatTools
 	mcp       *mcpclient.Manager
 	// workspaces enforces the per-session workspace allowlist. Sessions bound
 	// to a non-default workspace get their own tool stack (environment,
 	// checkpoints, process manager and registry) while sharing the
 	// process-wide MCP manager.
-	workspaces       *workspacePolicy
+	workspaces       *agentops.WorkspacePolicy
 	defaultWorkspace string
 	workspaceMu      sync.Mutex
 	workspaceStacks  map[string]*workspaceStack
@@ -350,12 +350,12 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		return nil, err
 	}
 
-	workspaces, err := newWorkspacePolicy(cfg)
+	workspaces, err := agentops.NewWorkspacePolicy(cfg)
 	if err != nil {
 		return nil, err
 	}
-	composed, err := newChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
-		res.Env, options.Version, logger, chatToolsConfig{workspace: workspaces.Default()})
+	composed, err := agentops.NewChatTools(ctx, cfg, res.Paths, memories, approvals, cronService, store,
+		res.Env, options.Version, logger, agentops.ChatToolsConfig{Workspace: workspaces.Default()})
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	// metrics report every budget crossing.
 	budgetCounters := &agent.BudgetCounters{}
 	subagents, err := setupSubagentDelegation(cfg, res.Paths, store, router, memories, skills,
-		logger, composed.registry, composed.MCP(), audit, budgetCounters, nil)
+		logger, composed.Registry(), composed.MCP(), audit, budgetCounters, nil)
 	if err != nil {
 		return nil, err
 	}
