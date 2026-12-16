@@ -14,7 +14,6 @@
     "service_bridge.go"
   ],
   "pending_removal": [
-    "contract_services.go",
     "runtime_core.go"
   ],
   "compat": [
@@ -71,7 +70,8 @@
     "session_queue.go",
     "session_state.go",
     "config_reload.go",
-    "turnstate.go"
+    "turnstate.go",
+    "contract_services.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",
