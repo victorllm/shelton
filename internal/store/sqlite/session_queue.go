@@ -54,31 +54,85 @@ func (s *Store) enqueueSessionMessage(ctx context.Context, message model.Session
 		return model.WrapError(model.CodeInternal, "store.session_queue", err)
 	}
 	return s.withWriteTx(ctx, "store.session_queue.enqueue", func(ctx context.Context, tx *sql.Tx) error {
-		if maxDepth > 0 {
-			var depth int
-			if err := tx.QueryRowContext(ctx, `
-				SELECT COUNT(*) FROM session_queue WHERE session_key = ? AND state = ?`,
-				message.SessionKey, string(model.SessionQueueQueued)).Scan(&depth); err != nil {
-				return classifyError("store.session_queue.enqueue", err)
-			}
-			if depth >= maxDepth {
-				return model.NewError(model.CodeQueueFull, "store.session_queue.enqueue",
-					"session queue is full")
-			}
+		return enqueueSessionMessageTx(ctx, tx, message, raw, maxDepth)
+	})
+}
+
+// AcceptSessionMessageWithDelivery inserts a preassigned session queue row and
+// its TurnDelivery in one transaction. It is the durable accept boundary for
+// external channel messages: either both records exist or neither does.
+func (s *Store) AcceptSessionMessageWithDelivery(ctx context.Context, message model.SessionQueueMessage,
+	delivery model.TurnDelivery, maxDepth int,
+) error {
+	if ctx == nil {
+		return model.NewError(model.CodeInvalidInput, "store.session_queue.accept_delivery", "context is nil")
+	}
+	if maxDepth <= 0 {
+		maxDepth = 16
+	}
+	if message.State == "" {
+		message.State = model.SessionQueueQueued
+	}
+	if message.Priority == 0 {
+		message.Priority = 50
+	}
+	if message.CreatedAt.IsZero() {
+		message.CreatedAt = time.Now().UTC()
+	}
+	if err := message.Validate(); err != nil {
+		return err
+	}
+	if delivery.State == "" {
+		delivery.State = model.TurnDeliveryAccepted
+	}
+	if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = message.CreatedAt
+	}
+	if delivery.UpdatedAt.IsZero() {
+		delivery.UpdatedAt = delivery.CreatedAt
+	}
+	if err := delivery.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(message.Attachments)
+	if err != nil {
+		return model.WrapError(model.CodeInternal, "store.session_queue.accept_delivery", err)
+	}
+	return s.withWriteTx(ctx, "store.session_queue.accept_delivery", func(ctx context.Context, tx *sql.Tx) error {
+		if err := enqueueSessionMessageTx(ctx, tx, message, raw, maxDepth); err != nil {
+			return err
 		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO session_queue
-				(id, session_key, conversation_id, text, attachments, source, state,
-				 priority, created_at, attempts, error_code, error_summary)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')`,
-			message.ID, message.SessionKey, message.ConversationID, message.Text,
-			string(raw), message.Source, string(message.State), message.Priority,
-			message.CreatedAt.UTC().Unix(), message.Attempts)
-		if err != nil {
+		return insertTurnDeliveryTx(ctx, tx, delivery)
+	})
+}
+
+func enqueueSessionMessageTx(ctx context.Context, tx *sql.Tx, message model.SessionQueueMessage,
+	raw []byte, maxDepth int,
+) error {
+	if maxDepth > 0 {
+		var depth int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM session_queue WHERE session_key = ? AND state = ?`,
+			message.SessionKey, string(model.SessionQueueQueued)).Scan(&depth); err != nil {
 			return classifyError("store.session_queue.enqueue", err)
 		}
-		return nil
-	})
+		if depth >= maxDepth {
+			return model.NewError(model.CodeQueueFull, "store.session_queue.enqueue",
+				"session queue is full")
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO session_queue
+			(id, session_key, conversation_id, text, attachments, source, state,
+			 priority, created_at, attempts, error_code, error_summary)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')`,
+		message.ID, message.SessionKey, message.ConversationID, message.Text,
+		string(raw), message.Source, string(message.State), message.Priority,
+		message.CreatedAt.UTC().Unix(), message.Attempts)
+	if err != nil {
+		return classifyError("store.session_queue.enqueue", err)
+	}
+	return nil
 }
 
 // ClaimSessionMessage atomically moves one queued row to dispatched.
@@ -123,9 +177,9 @@ func (s *Store) FinishSessionMessage(ctx context.Context, id string, state model
 		_, err := tx.ExecContext(ctx, `
 			UPDATE session_queue
 			SET state = ?, completed_at = ?, error_code = ?, error_summary = ?
-			WHERE id = ? AND state = ?`,
+			WHERE id = ? AND state IN (?, ?)`,
 			string(state), time.Now().UTC().Unix(), errorCode, truncate(errorSummary, 500),
-			id, string(model.SessionQueueDispatched))
+			id, string(model.SessionQueueQueued), string(model.SessionQueueDispatched))
 		if err != nil {
 			return classifyError("store.session_queue.finish", err)
 		}

@@ -202,50 +202,65 @@ func (a *Actor) Pending() int {
 // disabled, the running turn is canceled first. Submit never waits for the
 // turn to finish; outcomes arrive on Outcomes.
 func (a *Actor) Submit(ctx context.Context, text string) error {
-	return a.submit(ctx, text, nil, true)
+	_, err := a.submit(ctx, text, nil, true, "")
+	return err
 }
 
 // SubmitQueued queues one user message without canceling a running turn,
 // regardless of queue mode. It backs the CLI's explicit /queue command.
 func (a *Actor) SubmitQueued(ctx context.Context, text string) error {
-	return a.submit(ctx, text, nil, false)
+	_, err := a.submit(ctx, text, nil, false, "")
+	return err
 }
 
 // SubmitContent submits text plus opaque attachment parts. Text may be empty
 // when at least one attachment is present.
 func (a *Actor) SubmitContent(ctx context.Context, text string, attachments []model.ContentPart) error {
-	return a.submit(ctx, text, attachments, true)
+	_, err := a.submit(ctx, text, attachments, true, "")
+	return err
 }
 
 // SubmitQueuedContent queues text plus attachments without canceling a
 // running turn.
 func (a *Actor) SubmitQueuedContent(ctx context.Context, text string, attachments []model.ContentPart) error {
-	return a.submit(ctx, text, attachments, false)
+	_, err := a.submit(ctx, text, attachments, false, "")
+	return err
 }
 
-func (a *Actor) submit(ctx context.Context, text string, attachments []model.ContentPart, honorInterrupt bool) error {
+// SubmitPreparedContent submits a message whose durable session_queue row was
+// already inserted atomically with its delivery record. The actor uses the
+// supplied queue id instead of enqueueing a second row.
+func (a *Actor) SubmitPreparedContent(ctx context.Context, queueID, text string,
+	attachments []model.ContentPart,
+) error {
+	_, err := a.submit(ctx, text, attachments, true, queueID)
+	return err
+}
+
+func (a *Actor) submit(ctx context.Context, text string, attachments []model.ContentPart,
+	honorInterrupt bool, queueID string,
+) (string, error) {
 	if ctx == nil {
-		return model.NewError(model.CodeInvalidInput, "session.submit", "context is nil")
+		return "", model.NewError(model.CodeInvalidInput, "session.submit", "context is nil")
 	}
 	if err := ctx.Err(); err != nil {
-		return model.WrapError(model.CodeCanceled, "session.submit", err)
+		return "", model.WrapError(model.CodeCanceled, "session.submit", err)
 	}
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
-		return model.NewError(model.CodeInvalidInput, "session.submit", "user text is empty")
+		return "", model.NewError(model.CodeInvalidInput, "session.submit", "user text is empty")
 	}
 	for index := range attachments {
 		if err := attachments[index].Validate(); err != nil {
-			return model.WrapErrorf(model.CodeInvalidInput, "session.submit", err,
+			return "", model.WrapErrorf(model.CodeInvalidInput, "session.submit", err,
 				"attachment %d", index+1)
 		}
 	}
 
-	var queueID string
-	if a.queueStore != nil {
+	if a.queueStore != nil && strings.TrimSpace(queueID) == "" {
 		id, err := a.queueStore.Enqueue(ctx, text, attachments)
 		if err != nil {
-			return err
+			return "", err
 		}
 		queueID = id
 	}
@@ -264,15 +279,15 @@ func (a *Actor) submit(ctx context.Context, text string, attachments []model.Con
 	case a.closed:
 		a.mu.Unlock()
 		a.cancelQueued(queueID)
-		return model.NewError(model.CodeConflict, "session.submit", "session is closing")
+		return "", model.NewError(model.CodeConflict, "session.submit", "session is closing")
 	case a.state == StateCompressing && !backgroundCompaction:
 		a.mu.Unlock()
 		a.cancelQueued(queueID)
-		return model.NewError(model.CodeConflict, "session.submit", "session is compacting")
+		return "", model.NewError(model.CodeConflict, "session.submit", "session is compacting")
 	case len(a.queue) >= a.mailboxSize:
 		a.mu.Unlock()
 		a.cancelQueued(queueID)
-		return model.NewError(model.CodeConflict, "session.submit",
+		return "", model.NewError(model.CodeConflict, "session.submit",
 			fmt.Sprintf("session mailbox is full (%d messages)", a.mailboxSize))
 	}
 	a.queue = append(a.queue, submission{
@@ -294,7 +309,7 @@ func (a *Actor) submit(ctx context.Context, text string, attachments []model.Con
 	case a.wake <- struct{}{}:
 	default:
 	}
-	return nil
+	return queueID, nil
 }
 
 // Interrupt cancels the running turn, if any, and reports whether a turn was

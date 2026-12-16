@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,12 @@ func (s *Store) CreateTurnDelivery(ctx context.Context, delivery model.TurnDeliv
 	if err := delivery.Validate(); err != nil {
 		return err
 	}
+	return s.withWriteTx(ctx, "store.turn_delivery.create", func(ctx context.Context, tx *sql.Tx) error {
+		return insertTurnDeliveryTx(ctx, tx, delivery)
+	})
+}
+
+func insertTurnDeliveryTx(ctx context.Context, tx *sql.Tx, delivery model.TurnDelivery) error {
 	target, err := delivery.MarshalTarget()
 	if err != nil {
 		return err
@@ -40,27 +47,25 @@ func (s *Store) CreateTurnDelivery(ctx context.Context, delivery model.TurnDeliv
 	if err != nil {
 		return err
 	}
-	return s.withWriteTx(ctx, "store.turn_delivery.create", func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO turn_deliveries
-				(id, queue_message_id, session_key, conversation_id, target, state,
-				 terminal_status, result_message_ids, error_code, error_summary,
-				 attempts, lease_owner, lease_until, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			delivery.ID, delivery.QueueMessageID, delivery.SessionKey, delivery.ConversationID,
-			target, string(delivery.State), delivery.TerminalStatus, ids,
-			delivery.ErrorCode, truncate(delivery.ErrorSummary, 500), delivery.Attempts,
-			delivery.LeaseOwner, nullableUnix(delivery.LeaseUntil),
-			delivery.CreatedAt.UTC().Unix(), delivery.UpdatedAt.UTC().Unix())
-		if err != nil {
-			if isUniqueConstraint(err) {
-				return model.NewError(model.CodeConflict, "store.turn_delivery.create",
-					"delivery for queue message already exists")
-			}
-			return classifyError("store.turn_delivery.create", err)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO turn_deliveries
+			(id, queue_message_id, session_key, conversation_id, target, state,
+			 terminal_status, result_message_ids, error_code, error_summary,
+			 attempts, lease_owner, lease_until, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		delivery.ID, delivery.QueueMessageID, delivery.SessionKey, delivery.ConversationID,
+		target, string(delivery.State), delivery.TerminalStatus, ids,
+		delivery.ErrorCode, truncate(delivery.ErrorSummary, 500), delivery.Attempts,
+		delivery.LeaseOwner, nullableUnix(delivery.LeaseUntil),
+		delivery.CreatedAt.UTC().Unix(), delivery.UpdatedAt.UTC().Unix())
+	if err != nil {
+		if isUniqueConstraint(err) {
+			return model.NewError(model.CodeConflict, "store.turn_delivery.create",
+				"delivery for queue message already exists")
 		}
-		return nil
-	})
+		return classifyError("store.turn_delivery.create", err)
+	}
+	return nil
 }
 
 // TurnDelivery loads one delivery by id.
@@ -472,4 +477,51 @@ func completeTurnDeliveryTx(ctx context.Context, tx *sql.Tx, queueMessageID, ses
 			"delivery state changed concurrently")
 	}
 	return nil
+}
+
+// MessagesByID loads messages in the caller-provided order. Delivery workers
+// use it to reconstruct the exact final reply after a restart.
+func (s *Store) MessagesByID(ctx context.Context, ids []string) ([]model.Message, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := `SELECT id, role, content, tool_call_id, tool_calls, tool_name,
+		reasoning, extras, token_count, finish_reason, created_at
+		FROM messages WHERE id IN (`
+	args := make([]any, 0, len(ids))
+	for index, raw := range ids {
+		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			return nil, model.NewError(model.CodeInvalidInput, "store.messages_by_id", "invalid message id")
+		}
+		if index > 0 {
+			query += ","
+		}
+		query += "?"
+		args = append(args, id)
+	}
+	query += ")"
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classifyError("store.messages_by_id", err)
+	}
+	defer func() { _ = rows.Close() }()
+	found := make(map[string]model.Message, len(ids))
+	for rows.Next() {
+		message, err := scanMessage(rows)
+		if err != nil {
+			return nil, classifyError("store.messages_by_id", err)
+		}
+		found[message.ID] = message
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.messages_by_id", err)
+	}
+	out := make([]model.Message, 0, len(ids))
+	for _, raw := range ids {
+		if message, ok := found[strings.TrimSpace(raw)]; ok {
+			out = append(out, message)
+		}
+	}
+	return out, nil
 }

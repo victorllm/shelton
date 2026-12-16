@@ -2169,81 +2169,137 @@ func (r *Runtime) Submit(ctx context.Context, key, text string, queue bool) (loc
 func (r *Runtime) SubmitContent(ctx context.Context, key, text string,
 	attachments []model.ContentPart, queue bool,
 ) (localapi.Submitted, error) {
+	submitted, _, err := r.submitContent(ctx, key, text, attachments, queue, "", nil)
+	return submitted, err
+}
+
+// submitContent is the shared accept path for local and external messages. When
+// delivery is non-nil, the durable queue row and TurnDelivery are inserted in
+// one transaction before the message is handed to the session actor.
+func (r *Runtime) submitContent(ctx context.Context, key, text string,
+	attachments []model.ContentPart, queue bool, queueID string, delivery *model.TurnDelivery,
+) (localapi.Submitted, string, error) {
 	managed, err := r.session(ctx, key)
 	if err != nil {
-		return localapi.Submitted{}, err
+		return localapi.Submitted{}, "", err
 	}
 	text = strings.TrimSpace(text)
 	if text == "" && len(attachments) == 0 {
-		return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+		return localapi.Submitted{}, "", model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 			"message text is empty")
 	}
 	if len(attachments) > 0 {
 		if r.config() != nil && !r.config().Attachments.Enabled {
-			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+			return localapi.Submitted{}, "", model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 				"attachments are disabled")
 		}
 		if len(attachments) > effectiveAttachmentMaxPerMessage(r.config()) {
-			return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+			return localapi.Submitted{}, "", model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 				"too many attachments")
 		}
 		for index := range attachments {
 			part := &attachments[index]
 			if strings.TrimSpace(part.Ref) == "" {
-				return localapi.Submitted{}, model.NewError(model.CodeInvalidInput, "app.runtime.submit",
+				return localapi.Submitted{}, "", model.NewError(model.CodeInvalidInput, "app.runtime.submit",
 					"attachments must use a stored attachment reference")
 			}
 			if err := part.Validate(); err != nil {
-				return localapi.Submitted{}, model.WrapErrorf(model.CodeInvalidInput,
+				return localapi.Submitted{}, "", model.WrapErrorf(model.CodeInvalidInput,
 					"app.runtime.submit", err, "attachment %d", index+1)
 			}
 		}
 	}
 	text, err = r.expandSkillCommand(ctx, text)
 	if err != nil {
-		return localapi.Submitted{}, err
+		return localapi.Submitted{}, "", err
 	}
 	// A model switch or skills reload mutates the runner. Submissions that
 	// arrive during the switch are rejected instead of queueing onto the old
 	// runner; the reader lock keeps the window race-free.
 	if managed.switching.Load() {
-		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
+		return localapi.Submitted{}, "", model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
 	if err := r.refreshSessionToolsForTurn(ctx, managed); err != nil {
-		return localapi.Submitted{}, err
+		return localapi.Submitted{}, "", err
 	}
 	managed.lifecycle.RLock()
 	defer managed.lifecycle.RUnlock()
 	if err := r.checkSessionOperation("app.runtime.submit", key, managed); err != nil {
-		return localapi.Submitted{}, err
+		return localapi.Submitted{}, "", err
 	}
 	if managed.switching.Load() {
-		return localapi.Submitted{}, model.NewError(model.CodeConflict, "app.runtime.submit",
+		return localapi.Submitted{}, "", model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
 	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
 	if err != nil {
-		return localapi.Submitted{}, err
+		return localapi.Submitted{}, "", err
 	}
 	settings := r.settings()
 	versions := agent.AuditVersions{ConfigRevision: settings.Revision,
 		ToolSnapshotVersion: managed.toolVersion, RuntimeStartedAt: settings.StartedAt}
 	actorCtx := agent.WithAuditVersions(ctx, versions)
+
 	var submitErr error
-	if queue {
+	if delivery != nil {
+		if delivery.ID == "" {
+			delivery.ID, err = newID("gwd")
+			if err != nil {
+				return localapi.Submitted{}, "", err
+			}
+		}
+		if queueID == "" {
+			queueID, err = newID("q")
+			if err != nil {
+				return localapi.Submitted{}, "", err
+			}
+		}
+		now := time.Now().UTC()
+		if delivery.CreatedAt.IsZero() {
+			delivery.CreatedAt = now
+		}
+		delivery.UpdatedAt = now
+		delivery.State = model.TurnDeliveryAccepted
+		delivery.QueueMessageID = queueID
+		delivery.SessionKey = managed.key
+		delivery.ConversationID = managed.conversationID
+		queueMessage := model.SessionQueueMessage{
+			ID: queueID, SessionKey: managed.key, ConversationID: managed.conversationID,
+			Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
+			Source: queueSourceFor(managed.key), State: model.SessionQueueQueued,
+			Priority: 50, CreatedAt: now,
+		}
+		if err := r.store.AcceptSessionMessageWithDelivery(ctx, queueMessage, *delivery, 16); err != nil {
+			return localapi.Submitted{}, "", err
+		}
+		submitErr = managed.actor.SubmitPreparedContent(actorCtx, queueID, text, attachments)
+		if submitErr != nil {
+			failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			code := string(model.CodeOf(submitErr))
+			summary := submitErr.Error()
+			if len([]rune(summary)) > 500 {
+				summary = string([]rune(summary)[:500])
+			}
+			_, _ = r.store.TransitionTurnDelivery(failCtx, delivery.ID, model.TurnDeliveryAccepted,
+				model.TurnDeliveryFailed, model.TurnDeliveryUpdate{
+					TerminalStatus: "failed", ErrorCode: code, ErrorSummary: summary,
+				}, time.Now().UTC())
+			cancel()
+		}
+	} else if queue {
 		submitErr = managed.actor.SubmitQueuedContent(actorCtx, text, attachments)
 	} else {
 		submitErr = managed.actor.SubmitContent(actorCtx, text, attachments)
 	}
 	if submitErr != nil {
-		return localapi.Submitted{}, submitErr
+		return localapi.Submitted{}, "", submitErr
 	}
 	return localapi.Submitted{
 		Key:       managed.key,
 		SessionID: publicID,
 		Queued:    queue,
-	}, nil
+	}, queueID, nil
 }
 
 // expandSkillCommand turns a /<skill> [args] line into the user message that
@@ -5895,12 +5951,22 @@ func (s contractSessionService) Submit(ctx context.Context, key string, input co
 	for _, ref := range input.Attachments {
 		parts = append(parts, model.ContentPart{Type: model.ContentFile, Ref: ref})
 	}
-	submitted, err := s.runtime.SubmitContent(ctx, key, input.Text, parts, input.Queue)
+	var delivery *model.TurnDelivery
+	if input.Delivery != nil {
+		delivery = &model.TurnDelivery{Target: model.TurnDeliveryTarget{
+			Channel: input.Delivery.Channel, Account: input.Delivery.Account,
+			Peer: input.Delivery.Peer, Thread: input.Delivery.Thread,
+			ReplyTo: input.Delivery.ReplyTo, PrincipalID: input.Delivery.PrincipalID,
+			BindingID: input.Delivery.BindingID,
+		}}
+	}
+	submitted, queueID, err := s.runtime.submitContent(ctx, key, input.Text, parts,
+		input.Queue, input.QueueID, delivery)
 	if err != nil {
 		return contract.Submission{}, err
 	}
 	return contract.Submission{Key: submitted.Key, ID: submitted.SessionID,
-		Queued: submitted.Queued}, nil
+		Queued: submitted.Queued, QueueID: queueID}, nil
 }
 
 func (s contractSessionService) Subscribe(ctx context.Context, key string) (contract.EventStream, error) {

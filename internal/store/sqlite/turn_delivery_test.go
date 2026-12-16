@@ -178,3 +178,54 @@ func TestCompleteTurnDeliveryWithoutMessage(t *testing.T) {
 		t.Fatalf("delivery = %+v err=%v", got, err)
 	}
 }
+
+func TestAcceptSessionMessageWithDeliveryIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := store.CreateConversation(ctx, model.Conversation{
+		ID: "conv-accept", Kind: model.ConversationCLI, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	queueMessage := model.SessionQueueMessage{
+		ID: "q-accept", SessionKey: "gw:telegram:private:1", ConversationID: "conv-accept",
+		Text: "hello", State: model.SessionQueueQueued, Priority: 50, CreatedAt: now,
+	}
+	delivery := model.TurnDelivery{
+		ID: "gwd-accept", QueueMessageID: "q-accept", SessionKey: "gw:telegram:private:1",
+		ConversationID: "conv-accept", State: model.TurnDeliveryAccepted,
+		Target:    model.TurnDeliveryTarget{Channel: "telegram", Peer: "100"},
+		CreatedAt: now,
+	}
+	if err := store.AcceptSessionMessageWithDelivery(ctx, queueMessage, delivery, 16); err != nil {
+		t.Fatalf("AcceptSessionMessageWithDelivery: %v", err)
+	}
+	queued, err := store.ListQueuedSessionMessages(ctx, "gw:telegram:private:1", 10)
+	if err != nil || len(queued) != 1 || queued[0].ID != "q-accept" {
+		t.Fatalf("queued = %+v err=%v", queued, err)
+	}
+	if got, err := store.TurnDeliveryByQueueMessage(ctx, "q-accept"); err != nil || got.ID != "gwd-accept" {
+		t.Fatalf("delivery = %+v err=%v", got, err)
+	}
+	// A rejected pre-enqueue (duplicate primary key) must not leave a second delivery.
+	duplicateDelivery := delivery
+	duplicateDelivery.ID = "gwd-duplicate"
+	if err := store.AcceptSessionMessageWithDelivery(ctx, model.SessionQueueMessage{
+		ID: "q-accept-duplicate", SessionKey: "gw:telegram:private:1", ConversationID: "conv-accept",
+		Text: "other", State: model.SessionQueueQueued, Priority: 50, CreatedAt: now,
+	}, duplicateDelivery, 16); err == nil {
+		t.Fatal("duplicate delivery accept succeeded")
+	}
+	if _, err := store.TurnDelivery(ctx, "gwd-duplicate"); !model.IsCode(err, model.CodeNotFound) {
+		t.Fatalf("duplicate delivery error = %v, want not found", err)
+	}
+	// Canceling a still-queued pre-inserted message is supported.
+	if err := store.FinishSessionMessage(ctx, "q-accept", model.SessionQueueCanceled, "submit_rejected", ""); err != nil {
+		t.Fatalf("Finish queued message: %v", err)
+	}
+}

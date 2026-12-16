@@ -36,8 +36,9 @@ type SessionRef struct {
 type Submission struct {
 	Key string
 	// ID is the stable public session id.
-	ID     string
-	Queued bool
+	ID      string
+	Queued  bool
+	QueueID string
 }
 
 type Message struct {
@@ -54,10 +55,24 @@ type Messages struct {
 	Messages []Message
 }
 
+// DeliveryTarget is the internal correlation carried by an external channel
+// submission. It is never serialized on public HTTP/ACP responses.
+type DeliveryTarget struct {
+	Channel     string
+	Account     string
+	Peer        string
+	Thread      string
+	ReplyTo     string
+	PrincipalID string
+	BindingID   string
+}
+
 type SessionInput struct {
 	Text        string
 	Queue       bool
 	Attachments []string
+	QueueID     string
+	Delivery    *DeliveryTarget
 }
 
 type ResumeRequest struct {

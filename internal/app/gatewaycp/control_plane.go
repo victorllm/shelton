@@ -67,6 +67,9 @@ const (
 	controlPlaneStopTimeout = 10 * time.Second
 	// controlPlaneEnqueueTimeout bounds one outbox enqueue from a subscription.
 	controlPlaneEnqueueTimeout = 10 * time.Second
+	// controlPlaneDeliveryPoll is how often ready durable turn deliveries are
+	// converted into outbox rows.
+	controlPlaneDeliveryPoll = 250 * time.Millisecond
 )
 
 // ControlPlane is the v1.1 composition root for external channels. It
@@ -221,6 +224,12 @@ func NewControlPlane(ctx context.Context, host Host, plane CommandPlane, specs [
 			return nil, err
 		}
 	}
+
+	cp.wg.Add(1)
+	go func() {
+		defer cp.wg.Done()
+		cp.runDeliveryWorker(cpCtx)
+	}()
 
 	owner := fmt.Sprintf("app-inbox-%d-%d", os.Getpid(), time.Now().UTC().UnixNano())
 	worker, err := gateway.NewInboxWorker(gateway.InboxWorkerOptions{
@@ -623,10 +632,12 @@ func (cp *ControlPlane) Handle(ctx context.Context, item model.GatewayInbox) err
 	}
 }
 
-func (cp *ControlPlane) submitMessage(ctx context.Context, key, text string, parts []model.ContentPart) error {
+func (cp *ControlPlane) submitMessage(ctx context.Context, key, text string, parts []model.ContentPart,
+	delivery *contract.DeliveryTarget,
+) (contract.Submission, error) {
 	if cp.sessions == nil {
 		_, _, err := cp.host.SubmitContent(ctx, key, text, parts, false)
-		return err
+		return contract.Submission{}, err
 	}
 	refs := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -634,8 +645,9 @@ func (cp *ControlPlane) submitMessage(ctx context.Context, key, text string, par
 			refs = append(refs, part.Ref)
 		}
 	}
-	_, err := cp.sessions.Submit(ctx, key, contract.SessionInput{Text: text, Attachments: refs})
-	return err
+	return cp.sessions.Submit(ctx, key, contract.SessionInput{
+		Text: text, Attachments: refs, Delivery: delivery,
+	})
 }
 
 // dispatchMessage prepares attachments and submits the user message. The
@@ -668,7 +680,13 @@ func (cp *ControlPlane) dispatchMessage(ctx context.Context, spec *ExternalChann
 			gateway.KindMessage, "Send a message or attach a file.", nil,
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
-	if err := cp.submitMessage(ctx, binding.SessionKey, prepared, parts); err != nil {
+	target := &contract.DeliveryTarget{
+		Channel: envelope.Origin.Channel, Account: envelope.Origin.Account,
+		Peer: envelope.Origin.Peer, Thread: envelope.Origin.Thread,
+		ReplyTo:     envelope.Origin.PlatformMessageID,
+		PrincipalID: principal.ID, BindingID: binding.ID,
+	}
+	if _, err := cp.submitMessage(ctx, binding.SessionKey, prepared, parts, target); err != nil {
 		message := "The agent could not accept this message: " + ShortGatewayError(err)
 		return cp.replyFailure(ctx, spec, envelope, binding, message, err)
 	}
@@ -701,6 +719,26 @@ func (cp *ControlPlane) enqueueReply(ctx context.Context, spec *ExternalChannelS
 	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
 	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
 	replyTo string, trace gateway.Trace, idempotencyKey string,
+) error {
+	return cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
+		attachments, replyTo, trace, idempotencyKey, false)
+}
+
+// enqueueReplyStrict is used by the durable delivery worker: an outbox write
+// failure must leave the delivery pending for a retry instead of being lost.
+func (cp *ControlPlane) enqueueReplyStrict(ctx context.Context, spec *ExternalChannelSpec,
+	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
+	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
+	replyTo string, trace gateway.Trace, idempotencyKey string,
+) error {
+	return cp.enqueueReplyMode(ctx, spec, envelope, principal, binding, kind, text,
+		attachments, replyTo, trace, idempotencyKey, true)
+}
+
+func (cp *ControlPlane) enqueueReplyMode(ctx context.Context, spec *ExternalChannelSpec,
+	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
+	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
+	replyTo string, trace gateway.Trace, idempotencyKey string, strict bool,
 ) error {
 	if ctx == nil {
 		ctx = cp.ctx
@@ -751,6 +789,9 @@ func (cp *ControlPlane) enqueueReply(ctx context.Context, spec *ExternalChannelS
 			slog.String("channel", envelope.Origin.Channel),
 			slog.String("session_key", binding.SessionKey),
 			observability.Err(err))
+		if strict {
+			return err
+		}
 		return nil
 	}
 	return nil
@@ -895,15 +936,22 @@ func (cp *ControlPlane) consume(sub *controlPlaneSubscription) {
 func (cp *ControlPlane) handleSessionEvent(sub *controlPlaneSubscription, event model.Event) {
 	switch event.Type {
 	case model.EventTurnFinished:
-		cp.deliverTurn(sub, event)
+		// With a contract session service, final replies are delivered by the
+		// durable turn_deliveries worker. The live subscription is only a
+		// compatibility path for legacy hosts without one.
+		if cp.sessions == nil {
+			cp.deliverTurn(sub, event)
+		}
 	case model.EventApprovalRequested:
 		cp.deliverApproval(sub, event)
 	case model.EventApprovalResolved:
 		cp.recordApprovalEvent(sub, event)
 	case model.EventSessionError:
-		if text := EventErrorText(event); text != "" {
-			cp.sendSessionText(sub, "The session reported an error: "+text,
-				"session-error:"+event.SessionID+":"+event.At.UTC().Format(time.RFC3339Nano))
+		if cp.sessions == nil {
+			if text := EventErrorText(event); text != "" {
+				cp.sendSessionText(sub, "The session reported an error: "+text,
+					"session-error:"+event.SessionID+":"+event.At.UTC().Format(time.RFC3339Nano))
+			}
 		}
 	}
 }
@@ -1154,6 +1202,146 @@ func (cp *ControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
 	defer cancel()
 	_, err = cp.outbox.Enqueue(ctx, outbound)
 	return err
+}
+
+func (cp *ControlPlane) runDeliveryWorker(ctx context.Context) {
+	cp.processReadyDeliveries(ctx)
+	ticker := time.NewTicker(controlPlaneDeliveryPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			cp.processReadyDeliveries(ctx)
+		}
+	}
+}
+
+func (cp *ControlPlane) processReadyDeliveries(ctx context.Context) {
+	deliveries, err := cp.host.Store.ListTurnDeliveries(ctx,
+		[]model.TurnDeliveryState{model.TurnDeliveryResultReady}, 50)
+	if err != nil {
+		if ctx.Err() == nil {
+			cp.logger.Warn("could not list ready turn deliveries",
+				observability.Component("app.gateway_control_plane"),
+				observability.Err(err))
+		}
+		return
+	}
+	for _, delivery := range deliveries {
+		if err := cp.deliverTurnDelivery(ctx, delivery); err != nil && ctx.Err() == nil {
+			cp.logger.Warn("could not deliver turn result",
+				observability.Component("app.gateway_control_plane"),
+				slog.String("delivery_id", delivery.ID),
+				observability.Err(err))
+		}
+	}
+}
+
+func (cp *ControlPlane) deliverTurnDelivery(ctx context.Context, delivery model.TurnDelivery) error {
+	target := delivery.Target
+	spec := cp.specs[strings.ToLower(strings.TrimSpace(target.Channel))]
+	if spec == nil {
+		cp.markDeliveryFailed(ctx, delivery, "channel_unavailable", "delivery target channel is not configured")
+		return nil
+	}
+	principalRecord, err := cp.host.Store.GatewayPrincipal(ctx, target.PrincipalID)
+	if err != nil {
+		cp.markDeliveryFailed(ctx, delivery, "principal_unavailable", "delivery principal no longer exists")
+		return nil
+	}
+	bindingRecord, err := cp.host.Store.GatewayBinding(ctx, target.BindingID)
+	if err != nil {
+		cp.markDeliveryFailed(ctx, delivery, "binding_unavailable", "delivery binding no longer exists")
+		return nil
+	}
+	principal := gateway.PrincipalFromRecord(principalRecord)
+	binding := gateway.BindingFromRecord(bindingRecord)
+	origin := gateway.Origin{
+		Channel: target.Channel, ChannelKind: gateway.ChannelExternal,
+		Account: target.Account, Peer: target.Peer, Thread: target.Thread,
+		PlatformMessageID: target.ReplyTo, ReceivedAt: time.Now().UTC(),
+	}
+	envelope := gateway.Envelope{
+		Origin: origin, Principal: principal,
+		Target: gateway.Target{
+			BindingID: binding.ID, SessionKey: delivery.SessionKey,
+			AgentProfile: binding.AgentProfile,
+			Delivery: gateway.DeliveryTarget{
+				Channel: target.Channel, Peer: target.Peer, Thread: target.Thread,
+			},
+		},
+	}
+	messages, err := cp.host.Store.MessagesByID(ctx, delivery.ResultMessageIDs)
+	if err != nil {
+		return err
+	}
+	deliveredAny := false
+	for _, message := range messages {
+		if message.Role != model.RoleAssistant || message.HasToolCalls() {
+			continue
+		}
+		text, attachments := gateway.ParseOutboundContent(message.Text(), spec.MediaMounts,
+			gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
+		if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+			continue
+		}
+		if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+			gateway.KindMessage, text, attachments, "", gateway.Trace{},
+			"reply:"+delivery.ID+":"+message.ID); err != nil {
+			return err
+		}
+		deliveredAny = true
+	}
+	if !deliveredAny {
+		switch delivery.TerminalStatus {
+		case "canceled":
+			_, err := cp.host.Store.TransitionTurnDelivery(ctx, delivery.ID,
+				model.TurnDeliveryResultReady, model.TurnDeliveryCanceled,
+				model.TurnDeliveryUpdate{TerminalStatus: "canceled"}, time.Now().UTC())
+			return err
+		case "failed":
+			text := "The turn failed."
+			if strings.TrimSpace(delivery.ErrorSummary) != "" {
+				text = "The turn failed: " + delivery.ErrorSummary
+			}
+			if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+				gateway.KindMessage, text, nil, "", gateway.Trace{},
+				"reply:"+delivery.ID+":failed"); err != nil {
+				return err
+			}
+		case "budget_exceeded":
+			if err := cp.enqueueReplyStrict(ctx, spec, envelope, principal, binding,
+				gateway.KindMessage,
+				"The turn stopped because it reached its configured budget.", nil,
+				"", gateway.Trace{}, "reply:"+delivery.ID+":budget"); err != nil {
+				return err
+			}
+		default:
+			cp.markDeliveryFailed(ctx, delivery, "empty_result", "turn produced no deliverable reply")
+			return nil
+		}
+	}
+	_, err = cp.host.Store.TransitionTurnDelivery(ctx, delivery.ID,
+		model.TurnDeliveryResultReady, model.TurnDeliveryOutboxQueued,
+		model.TurnDeliveryUpdate{}, time.Now().UTC())
+	return err
+}
+
+func (cp *ControlPlane) markDeliveryFailed(ctx context.Context, delivery model.TurnDelivery,
+	code, summary string,
+) {
+	_, err := cp.host.Store.TransitionTurnDelivery(ctx, delivery.ID,
+		delivery.State, model.TurnDeliveryFailed, model.TurnDeliveryUpdate{
+			TerminalStatus: "failed", ErrorCode: code, ErrorSummary: summary,
+		}, time.Now().UTC())
+	if err != nil {
+		cp.logger.Warn("could not mark turn delivery failed",
+			observability.Component("app.gateway_control_plane"),
+			slog.String("delivery_id", delivery.ID),
+			observability.Err(err))
+	}
 }
 
 // controlPlaneSubscription receives session events and enqueues outbound
