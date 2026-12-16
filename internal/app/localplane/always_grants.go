@@ -1,4 +1,4 @@
-package app
+package localplane
 
 import (
 	"context"
@@ -15,36 +15,41 @@ import (
 )
 
 const (
-	alwaysGrantFileVersion = 1
-	maxAlwaysGrants        = 1024
+	AlwaysGrantFileVersion = 1
+	MaxAlwaysGrants        = 1024
 )
 
-type alwaysGrantFile struct {
+type AlwaysGrantFile struct {
 	Version int                    `json:"version"`
 	Grants  []approval.AlwaysGrant `json:"grants"`
 }
 
-// fileAlwaysGrantStore stores only hashes and expiry timestamps. Raw commands
+// FileAlwaysGrantStore stores only hashes and expiry timestamps. Raw commands
 // never enter the file.
-type fileAlwaysGrantStore struct {
+type FileAlwaysGrantStore struct {
 	path string
 	mu   sync.Mutex
 }
 
-func newFileAlwaysGrantStore(runDir string) *fileAlwaysGrantStore {
-	return &fileAlwaysGrantStore{path: filepath.Join(runDir, "approval-always-grants.json")}
+func NewFileAlwaysGrantStore(runDir string) *FileAlwaysGrantStore {
+	return &FileAlwaysGrantStore{path: filepath.Join(runDir, "approval-always-grants.json")}
 }
 
-func alwaysGrantStoreFor(cfg *config.Config, runDir string) approval.AlwaysGrantStore {
+func AlwaysGrantStoreFor(cfg *config.Config, runDir string) approval.AlwaysGrantStore {
 	if cfg == nil || !cfg.Approvals.PersistAlways {
 		return nil
 	}
-	return newFileAlwaysGrantStore(runDir)
+	return NewFileAlwaysGrantStore(runDir)
+}
+
+// RevokeOptions configures one persisted shell always-grant revocation.
+type RevokeOptions struct {
+	Home, Profile, ConfigFile string
 }
 
 // RevokeAlwaysGrantCLI removes one persisted shell always grant. It is only
 // meaningful when approvals.persist_always is enabled.
-func RevokeAlwaysGrantCLI(ctx context.Context, options SessionCLIOptions, command string) error {
+func RevokeAlwaysGrantCLI(ctx context.Context, options RevokeOptions, command string) error {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return model.NewError(model.CodeInvalidInput, "app.always_grants", "command is empty")
@@ -59,17 +64,17 @@ func RevokeAlwaysGrantCLI(ctx context.Context, options SessionCLIOptions, comman
 		return model.NewError(model.CodeInvalidInput, "app.always_grants",
 			"approvals.persist_always is disabled")
 	}
-	return newFileAlwaysGrantStore(res.Paths.RunDir()).Revoke(ctx, approval.GrantHash(command))
+	return NewFileAlwaysGrantStore(res.Paths.RunDir()).Revoke(ctx, approval.GrantHash(command))
 }
 
-func alwaysGrantTTL(cfg *config.Config) time.Duration {
+func AlwaysGrantTTL(cfg *config.Config) time.Duration {
 	if cfg == nil || cfg.Approvals.AlwaysGrantTTLHours <= 0 {
 		return 24 * time.Hour
 	}
 	return time.Duration(cfg.Approvals.AlwaysGrantTTLHours) * time.Hour
 }
 
-func (s *fileAlwaysGrantStore) Load(ctx context.Context) ([]approval.AlwaysGrant, error) {
+func (s *FileAlwaysGrantStore) Load(ctx context.Context) ([]approval.AlwaysGrant, error) {
 	if ctx == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.always_grants", "context is nil")
 	}
@@ -92,7 +97,7 @@ func (s *fileAlwaysGrantStore) Load(ctx context.Context) ([]approval.AlwaysGrant
 	return out, nil
 }
 
-func (s *fileAlwaysGrantStore) Add(ctx context.Context, grant approval.AlwaysGrant) error {
+func (s *FileAlwaysGrantStore) Add(ctx context.Context, grant approval.AlwaysGrant) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "app.always_grants", "context is nil")
 	}
@@ -116,13 +121,13 @@ func (s *fileAlwaysGrantStore) Add(ctx context.Context, grant approval.AlwaysGra
 		}
 	}
 	file.Grants = append(kept, grant)
-	if len(file.Grants) > maxAlwaysGrants {
-		file.Grants = append([]approval.AlwaysGrant(nil), file.Grants[len(file.Grants)-maxAlwaysGrants:]...)
+	if len(file.Grants) > MaxAlwaysGrants {
+		file.Grants = append([]approval.AlwaysGrant(nil), file.Grants[len(file.Grants)-MaxAlwaysGrants:]...)
 	}
 	return s.writeLocked(file)
 }
 
-func (s *fileAlwaysGrantStore) Revoke(ctx context.Context, hash string) error {
+func (s *FileAlwaysGrantStore) Revoke(ctx context.Context, hash string) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "app.always_grants", "context is nil")
 	}
@@ -145,26 +150,26 @@ func (s *fileAlwaysGrantStore) Revoke(ctx context.Context, hash string) error {
 	return s.writeLocked(file)
 }
 
-func (s *fileAlwaysGrantStore) readLocked() (alwaysGrantFile, error) {
+func (s *FileAlwaysGrantStore) readLocked() (AlwaysGrantFile, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return alwaysGrantFile{Version: alwaysGrantFileVersion}, nil
+			return AlwaysGrantFile{Version: AlwaysGrantFileVersion}, nil
 		}
-		return alwaysGrantFile{}, model.WrapError(model.CodeStore, "app.always_grants", err)
+		return AlwaysGrantFile{}, model.WrapError(model.CodeStore, "app.always_grants", err)
 	}
-	var file alwaysGrantFile
+	var file AlwaysGrantFile
 	if err := json.Unmarshal(raw, &file); err != nil {
-		return alwaysGrantFile{}, model.WrapError(model.CodeStore, "app.always_grants", err)
+		return AlwaysGrantFile{}, model.WrapError(model.CodeStore, "app.always_grants", err)
 	}
-	if file.Version != alwaysGrantFileVersion {
-		return alwaysGrantFile{}, model.NewError(model.CodeStore, "app.always_grants",
+	if file.Version != AlwaysGrantFileVersion {
+		return AlwaysGrantFile{}, model.NewError(model.CodeStore, "app.always_grants",
 			"unsupported always grant file version")
 	}
 	return file, nil
 }
 
-func (s *fileAlwaysGrantStore) writeLocked(file alwaysGrantFile) error {
+func (s *FileAlwaysGrantStore) writeLocked(file AlwaysGrantFile) error {
 	encoded, err := json.Marshal(file)
 	if err != nil {
 		return model.WrapError(model.CodeInternal, "app.always_grants", err)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"shelton/internal/app/localplane"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -212,7 +213,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	defer janitor.stop()
 	approvalSink := &agentops.AuditEventSink{Next: events, Audit: audit}
 	approvals, err := newChatApprovalBroker(cfg, approvalSink, audit,
-		newFileSessionGrantStore(res.Paths.RunDir()), alwaysGrantStoreFor(cfg, res.Paths.RunDir()),
+		newFileSessionGrantStore(res.Paths.RunDir()), localplane.AlwaysGrantStoreFor(cfg, res.Paths.RunDir()),
 		logger, interactive && !opts.OneShot)
 	if err != nil {
 		return result, err
@@ -401,8 +402,8 @@ func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit ap
 	}
 	broker, err := approval.New(approval.Options{
 		Mode: mode, Timeout: time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
-		Allowlist: cfg.Approvals.CommandAllowlist, Policy: approvalPolicyRules(cfg),
-		SessionGrantStore: grants, AlwaysGrantStore: always, AlwaysGrantTTL: alwaysGrantTTL(cfg),
+		Allowlist: cfg.Approvals.CommandAllowlist, Policy: localplane.ApprovalPolicyRules(cfg),
+		SessionGrantStore: grants, AlwaysGrantStore: always, AlwaysGrantTTL: localplane.AlwaysGrantTTL(cfg),
 		EventSink: sink, Audit: audit, Logger: logger,
 	})
 	if err != nil {

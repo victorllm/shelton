@@ -14,13 +14,8 @@
     "service_bridge.go"
   ],
   "pending_removal": [
-    "always_grants.go",
-    "approval_policy.go",
-    "attachments.go",
     "config_reload.go",
     "contract_services.go",
-    "dashboard.go",
-    "model_state.go",
     "runtime.go",
     "runtime_cache.go",
     "runtime_curator.go",
@@ -70,7 +65,12 @@
     "audit_query.go",
     "deprecated_paths.go",
     "budget_status.go",
-    "ops_compat.go"
+    "ops_compat.go",
+    "always_grants.go",
+    "approval_policy.go",
+    "attachments.go",
+    "dashboard.go",
+    "model_state.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",

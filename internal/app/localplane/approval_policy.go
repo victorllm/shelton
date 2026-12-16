@@ -1,4 +1,4 @@
-package app
+package localplane
 
 import (
 	"strings"
@@ -7,7 +7,7 @@ import (
 	"shelton/internal/config"
 )
 
-func approvalPolicyRules(cfg *config.Config) []approval.PolicyRule {
+func ApprovalPolicyRules(cfg *config.Config) []approval.PolicyRule {
 	if cfg == nil || len(cfg.Approvals.Policy) == 0 {
 		return nil
 	}

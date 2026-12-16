@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"shelton/internal/app/localplane"
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	skillstore "shelton/internal/skill"
@@ -218,4 +219,18 @@ func newMetricsHistograms() *metricsHistograms { return telemetry.NewHistograms(
 func readLogTail(path string, limit int) ([]string, error) { return telemetry.ReadLogTail(path, limit) }
 func runtimeLogPath(home, configured string) string {
 	return telemetry.RuntimeLogPath(home, configured)
+}
+
+func newFileAlwaysGrantStore(runDir string) *localplane.FileAlwaysGrantStore {
+	return localplane.NewFileAlwaysGrantStore(runDir)
+}
+func alwaysGrantStoreFor(cfg *config.Config, runDir string) approval.AlwaysGrantStore {
+	return localplane.AlwaysGrantStoreFor(cfg, runDir)
+}
+func alwaysGrantTTL(cfg *config.Config) time.Duration { return localplane.AlwaysGrantTTL(cfg) }
+func approvalPolicyRules(cfg *config.Config) []approval.PolicyRule {
+	return localplane.ApprovalPolicyRules(cfg)
+}
+func RevokeAlwaysGrantCLI(ctx context.Context, options SessionCLIOptions, command string) error {
+	return localplane.RevokeAlwaysGrantCLI(ctx, localplane.RevokeOptions{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile}, command)
 }

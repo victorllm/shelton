@@ -1,6 +1,7 @@
 package app
 
 import (
+	"shelton/internal/app/localplane"
 	"context"
 	"fmt"
 	"io"
@@ -279,10 +280,10 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		Mode:              mode,
 		Timeout:           time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		Allowlist:         cfg.Approvals.CommandAllowlist,
-		Policy:            approvalPolicyRules(cfg),
+		Policy:            localplane.ApprovalPolicyRules(cfg),
 		SessionGrantStore: newFileSessionGrantStore(res.Paths.RunDir()),
-		AlwaysGrantStore:  alwaysGrantStoreFor(cfg, res.Paths.RunDir()),
-		AlwaysGrantTTL:    alwaysGrantTTL(cfg),
+		AlwaysGrantStore:  localplane.AlwaysGrantStoreFor(cfg, res.Paths.RunDir()),
+		AlwaysGrantTTL:    localplane.AlwaysGrantTTL(cfg),
 		EventSink:         &agentops.AuditEventSink{Next: approvalRouter, Audit: audit},
 		Audit:             audit,
 		Logger:            logger,
