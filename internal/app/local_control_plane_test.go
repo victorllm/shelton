@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"strings"
 	"sync"
 	"testing"
@@ -860,7 +861,7 @@ func TestModelSwitchPersistsAcrossRuntimeRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	first, err := OpenRuntime(ctx, RuntimeOptions{Home: home, Version: "test"})
+	first, err := OpenRuntime(ctx, kernel.Options{Home: home, Version: "test"})
 	if err != nil {
 		t.Fatalf("OpenRuntime(first) error = %v", err)
 	}
@@ -883,7 +884,7 @@ func TestModelSwitchPersistsAcrossRuntimeRestart(t *testing.T) {
 		t.Fatalf("first runtime Close() error = %v", err)
 	}
 
-	second, err := OpenRuntime(ctx, RuntimeOptions{Home: home, Version: "test"})
+	second, err := OpenRuntime(ctx, kernel.Options{Home: home, Version: "test"})
 	if err != nil {
 		t.Fatalf("OpenRuntime(second) error = %v", err)
 	}

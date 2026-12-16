@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"shelton/internal/app/kernel"
 	"time"
 
 	"shelton/internal/model"
@@ -33,7 +34,7 @@ type turnStateSink struct {
 	logger *slog.Logger
 	// turns is optional; the resident Runtime uses it to count terminal turn
 	// states for /local/metrics.
-	turns *turnCounters
+	turns *kernel.TurnCounters
 }
 
 func (s *turnStateSink) Emit(ctx context.Context, event model.Event) {

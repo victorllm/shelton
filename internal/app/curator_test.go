@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestRuntimeCuratorReviewsIdleSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runtime, err := OpenRuntime(context.Background(), RuntimeOptions{
+	runtime, err := OpenRuntime(context.Background(), kernel.Options{
 		Home:               home,
 		Version:            "test",
 		CuratorReviewDelay: 25 * time.Millisecond,

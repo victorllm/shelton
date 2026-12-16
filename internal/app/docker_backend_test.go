@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestRuntimeUsesDockerBackendAndCleansContainer(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	writeDockerChatConfig(t, home, "http://127.0.0.1:1", workspace)
-	runtime, err := OpenRuntime(context.Background(), RuntimeOptions{Home: home, Version: "test"})
+	runtime, err := OpenRuntime(context.Background(), kernel.Options{Home: home, Version: "test"})
 	if err != nil {
 		t.Fatalf("OpenRuntime() error = %v", err)
 	}

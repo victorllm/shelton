@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"shelton/internal/app/kernel"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,8 +199,8 @@ func (c *metricsCollector) renderBuild(b *strings.Builder) {
 }
 
 func (c *metricsCollector) renderRuntime(b *strings.Builder) {
-	var stats sessionCacheStats
-	turns := turnStatusCounts{}
+	var stats kernel.SessionCacheStats
+	turns := kernel.TurnStatusCounts{}
 	budget := agent.BudgetSnapshot{}
 	deprecated := map[string]uint64{}
 	if c.runtime != nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"reflect"
+	"shelton/internal/app/kernel"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 	if levelErr != nil {
 		return result, model.WrapError(model.CodeInvalidInput, "app.config_reload", levelErr)
 	}
-	r.publishSettings(&RuntimeSettings{Config: loaded.Config, Env: loaded.Env,
+	r.publishSettings(&kernel.Settings{Config: loaded.Config, Env: loaded.Env,
 		Revision: current.Revision + 1, StartedAt: current.StartedAt, LoadedAt: time.Now().UTC()})
 	if r.leveler != nil {
 		r.leveler.Set(level)

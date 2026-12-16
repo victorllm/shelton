@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"strings"
 	"time"
 
@@ -69,7 +70,7 @@ func Serve(parent context.Context, options ServeOptions) error {
 		errOut = os.Stderr
 	}
 
-	runtime, err := OpenRuntime(ctx, RuntimeOptions{
+	runtime, err := OpenRuntime(ctx, kernel.Options{
 		Home:       options.Home,
 		Profile:    options.Profile,
 		ConfigFile: options.ConfigFile,

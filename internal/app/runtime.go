@@ -91,7 +91,7 @@ type Runtime struct {
 	budgetCounters *agent.BudgetCounters
 	// turnCounters counts terminal states of resident-session turns for
 	// /local/metrics. Chat/cron/subagent runners have no scrape surface.
-	turnCounters *turnCounters
+	turnCounters *kernel.TurnCounters
 	// metrics holds low-cardinality duration histograms for /local/metrics.
 	metrics *metricsHistograms
 	// titles generates automatic conversation titles in the background.
@@ -155,7 +155,7 @@ type Runtime struct {
 
 // OpenRuntime loads the profile configuration, takes the profile lock and
 // assembles the resident components. The caller must Close the runtime.
-func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) {
+func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) {
 	if ctx == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.runtime", "context is nil")
 	}
@@ -424,7 +424,7 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		cronApprovals:      cronApprovals,
 		subagents:          subagents,
 		budgetCounters:     budgetCounters,
-		turnCounters:       &turnCounters{},
+		turnCounters:       &kernel.TurnCounters{},
 		metrics:            newMetricsHistograms(),
 		workspaces:         workspaces,
 		defaultWorkspace:   workspaces.Default(),
@@ -440,11 +440,11 @@ func OpenRuntime(ctx context.Context, options RuntimeOptions) (*Runtime, error) 
 		curatorDone:        make(chan struct{}),
 		sessions:           make(map[string]*runtimeSession),
 		deleting:           make(map[string]struct{}),
-		sessionCacheSize:   effectiveSessionCacheSize(cfg.Server.SessionCacheSize),
-		sessionIdleTimeout: effectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds),
+		sessionCacheSize:   kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
+		sessionIdleTimeout: kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds),
 	}
 	now := time.Now().UTC()
-	runtime.settingsStore = kernel.NewSettingsStore(&RuntimeSettings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
+	runtime.settingsStore = kernel.NewSettingsStore(&kernel.Settings{Config: cfg, Env: res.Env, Revision: 1, StartedAt: now, LoadedAt: now})
 	runtime.titles = sessiontitles.New(sessiontitles.Options{
 		Store:      store,
 		Target:     titleTarget,

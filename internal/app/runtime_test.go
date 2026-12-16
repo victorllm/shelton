@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ const runtimeTestKey = "cli:local:test"
 
 func openTestRuntime(t *testing.T, home string) *Runtime {
 	t.Helper()
-	runtime, err := OpenRuntime(context.Background(), RuntimeOptions{Home: home, Version: "test"})
+	runtime, err := OpenRuntime(context.Background(), kernel.Options{Home: home, Version: "test"})
 	if err != nil {
 		t.Fatalf("OpenRuntime() error = %v", err)
 	}
@@ -347,7 +348,7 @@ func TestRuntimeRejectsSecondProfileLock(t *testing.T) {
 	writeChatConfig(t, home, fake.URL)
 	first := openTestRuntime(t, home)
 
-	second, err := OpenRuntime(context.Background(), RuntimeOptions{Home: home, Version: "test"})
+	second, err := OpenRuntime(context.Background(), kernel.Options{Home: home, Version: "test"})
 	if err == nil {
 		_ = second.Close()
 		t.Fatal("second OpenRuntime() succeeded, want a profile lock conflict")

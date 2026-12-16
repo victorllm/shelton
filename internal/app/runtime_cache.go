@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"shelton/internal/app/kernel"
 	"shelton/internal/observability"
 	"shelton/internal/session"
 	"sort"
@@ -11,13 +12,13 @@ import (
 
 func (r *Runtime) sessionLimitLocked() int {
 	if r.sessionCacheSize <= 0 {
-		return defaultSessionCacheSize
+		return kernel.DefaultSessionCacheSize
 	}
 	return r.sessionCacheSize
 }
 func (r *Runtime) sessionIdleLocked() time.Duration {
 	if r.sessionIdleTimeout <= 0 {
-		return defaultSessionIdleTimeout
+		return kernel.DefaultSessionIdleTimeout
 	}
 	return r.sessionIdleTimeout
 }
@@ -58,15 +59,15 @@ func (r *Runtime) stopSessionReaper() {
 }
 
 // sessionStats returns cache counters for /healthz. It never exposes keys.
-func (r *Runtime) sessionStats() sessionCacheStats {
+func (r *Runtime) sessionStats() kernel.SessionCacheStats {
 	if r == nil {
-		return sessionCacheStats{Limit: defaultSessionCacheSize}
+		return kernel.SessionCacheStats{Limit: kernel.DefaultSessionCacheSize}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	limit := r.sessionLimitLocked()
 	active := len(r.sessions)
-	return sessionCacheStats{
+	return kernel.SessionCacheStats{
 		Active:    active,
 		Limit:     limit,
 		Evictions: r.sessionEvictions,
