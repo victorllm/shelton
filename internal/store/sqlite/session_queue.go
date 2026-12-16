@@ -396,13 +396,7 @@ type SessionQueueStats struct {
 }
 
 // SessionQueueKeyStats summarizes one session key's non-content queue state.
-type SessionQueueKeyStats struct {
-	Queued         int
-	Dispatched     int
-	Interrupted    int
-	Terminal       int
-	OldestQueuedAt *time.Time
-}
+type SessionQueueKeyStats = model.SessionQueueKeyStats
 
 // SessionQueueStats reports non-content queue counts.
 func (s *Store) SessionQueueStats(ctx context.Context) (SessionQueueStats, error) {

@@ -15,7 +15,7 @@ import (
 	"shelton/internal/localapi"
 	"shelton/internal/model"
 	"shelton/internal/observability"
-	"shelton/internal/store/sqlite"
+	"shelton/internal/store"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,7 +100,7 @@ func (h healthReporter) Health(ctx context.Context) localapi.HealthReport {
 			add("database", localapi.HealthError, "ping failed")
 		} else if version, err := h.runtime.store.SchemaVersion(ctx); err != nil {
 			add("database", localapi.HealthError, "schema version unreadable")
-		} else if latest, err := sqlite.LatestSchemaVersion(); err != nil {
+		} else if latest, err := h.runtime.store.SupportedSchemaVersion(); err != nil {
 			add("database", localapi.HealthError, "embedded schema version unreadable")
 		} else if version != latest {
 			add("database", localapi.HealthDegraded,
@@ -753,7 +753,7 @@ const (
 // sessions, memories or gateway queues.
 type retentionJanitor struct {
 	runtime *Runtime
-	store   *sqlite.Store
+	store   store.RetentionStore
 	audit   *auditSink
 	logger  *slog.Logger
 
@@ -776,7 +776,7 @@ type retentionJanitor struct {
 
 type retentionJanitorOptions struct {
 	Runtime *Runtime
-	Store   *sqlite.Store
+	Store   store.RetentionStore
 	Audit   *auditSink
 	Logger  *slog.Logger
 

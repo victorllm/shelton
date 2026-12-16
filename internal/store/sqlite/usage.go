@@ -398,6 +398,9 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return s.schemaVersion(ctx)
 }
 
+// SupportedSchemaVersion returns the newest embedded migration version.
+func (s *Store) SupportedSchemaVersion() (int, error) { return LatestSchemaVersion() }
+
 // LatestSchemaVersion returns the newest embedded migration version.
 func LatestSchemaVersion() (int, error) {
 	migrations, err := loadMigrations()

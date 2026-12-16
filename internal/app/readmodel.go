@@ -19,13 +19,13 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	skillstore "shelton/internal/skill"
-	"shelton/internal/store/sqlite"
+	"shelton/internal/store"
 )
 
 // runtimeReadModel is the dashboard/read-only view over the runtime's durable
 // state. It has no actor, queue or model execution responsibilities.
 type runtimeReadModel struct {
-	store       *sqlite.Store
+	store       store.ReadModelStore
 	config      func() *config.Config
 	paths       config.Paths
 	memories    *memorystore.Manager

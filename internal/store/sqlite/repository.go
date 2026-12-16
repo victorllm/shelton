@@ -303,13 +303,7 @@ func (s *Store) ActiveSession(ctx context.Context, conversationID string) (model
 // SessionListItem is one session segment joined with its conversation metadata
 // and, for the active segment of a conversation, the session key that is bound
 // to it. Dashboard and other read-only views use it without opening SQLite.
-type SessionListItem struct {
-	Session           model.Session
-	ConversationKind  model.ConversationKind
-	ConversationTitle string
-	SessionKey        string
-	Archived          bool
-}
+type SessionListItem = model.SessionListItem
 
 // ListSessions returns the most recent session segments across every
 // conversation, newest first. limit is clamped to 1..200.
