@@ -265,6 +265,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
+	audit.SetAsync(true)
 
 	approvalRouter := newApprovalEventRouter(logger)
 	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
@@ -479,6 +480,13 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	}
 	runtime.startCuratorReviewer()
 	runtime.startSessionReaper()
+	if runtime.audit != nil {
+		runtime.backgroundWG.Add(1)
+		go func() {
+			defer runtime.backgroundWG.Done()
+			runtime.audit.RunExporter(runtime.backgroundCtx)
+		}()
+	}
 	ok = true
 	return runtime, nil
 }

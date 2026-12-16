@@ -308,6 +308,10 @@ func TestDashboardServesDataWithoutLeakingSecrets(t *testing.T) {
 		t.Errorf("job not paused: %+v", paused)
 	}
 
+	// Flush the asynchronous JSONL exporter before checking the export file.
+	if err := runtime.audit.ExportPending(context.Background()); err != nil {
+		t.Fatalf("ExportPending: %v", err)
+	}
 	// The confirmed mutation must reach the audit trail, and the dashboard can
 	// read that trail back.
 	logsPath := filepath.Join(runtime.paths.LogsDir(), "audit-"+time.Now().UTC().Format("2006-01-02")+".jsonl")

@@ -260,28 +260,7 @@ func (s *Store) RecordToolAudit(ctx context.Context, record model.ToolAuditRecor
 		createdAt = time.Now().UTC()
 	}
 	return s.withWriteTx(ctx, "store.record_tool_audit", func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO tool_audit (
-				session_id, turn_id, tool_call_id, tool_name, args_redacted,
-				result_summary, status, duration_ms, approval_id, created_at,
-				config_revision, tool_snapshot_version, runtime_started_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			record.SessionID,
-			record.TurnID,
-			record.ToolCallID,
-			record.ToolName,
-			truncateAudit(record.ArgsRedacted),
-			truncateAudit(record.ResultSummary),
-			record.Status,
-			record.DurationMS,
-			strings.TrimSpace(record.ApprovalID),
-			createdAt.Unix(),
-			record.ConfigRevision, record.ToolSnapshotVersion, auditStartedAt(record.RuntimeStartedAt),
-		)
-		if err != nil {
-			return classifyError("store.record_tool_audit", err)
-		}
-		return nil
+		return recordToolAuditTx(ctx, tx, record, createdAt)
 	})
 }
 
@@ -301,29 +280,7 @@ func (s *Store) RecordApproval(ctx context.Context, record model.ApprovalRecord)
 		resolvedAt = record.ResolvedAt.UTC().Unix()
 	}
 	return s.withWriteTx(ctx, "store.record_approval", func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO approvals (
-				id, session_id, turn_id, tool_call_id, tool_name,
-				command, risk, decision, created_at, resolved_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				decision = excluded.decision,
-				resolved_at = excluded.resolved_at`,
-			record.ID,
-			record.SessionID,
-			record.TurnID,
-			record.ToolCallID,
-			record.ToolName,
-			truncateAudit(record.CommandSummary),
-			record.Risk,
-			record.Decision,
-			createdAt.Unix(),
-			resolvedAt,
-		)
-		if err != nil {
-			return classifyError("store.record_approval", err)
-		}
-		return nil
+		return recordApprovalTx(ctx, tx, record, createdAt, resolvedAt)
 	})
 }
 
@@ -539,4 +496,36 @@ func auditStartedAt(value time.Time) any {
 		return nil
 	}
 	return value.UTC().Unix()
+}
+
+func recordToolAuditTx(ctx context.Context, tx *sql.Tx, record model.ToolAuditRecord, createdAt time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO tool_audit (
+			session_id, turn_id, tool_call_id, tool_name, args_redacted,
+			result_summary, status, duration_ms, approval_id, created_at,
+			config_revision, tool_snapshot_version, runtime_started_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.SessionID, record.TurnID, record.ToolCallID, record.ToolName,
+		truncateAudit(record.ArgsRedacted), truncateAudit(record.ResultSummary),
+		record.Status, record.DurationMS, strings.TrimSpace(record.ApprovalID),
+		createdAt.Unix(), record.ConfigRevision, record.ToolSnapshotVersion,
+		auditStartedAt(record.RuntimeStartedAt))
+	return classifyError("store.record_tool_audit", err)
+}
+
+func recordApprovalTx(ctx context.Context, tx *sql.Tx, record model.ApprovalRecord,
+	createdAt time.Time, resolvedAt any,
+) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO approvals (
+			id, session_id, turn_id, tool_call_id, tool_name,
+			command, risk, decision, created_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			decision = excluded.decision,
+			resolved_at = excluded.resolved_at`,
+		record.ID, record.SessionID, record.TurnID, record.ToolCallID, record.ToolName,
+		truncateAudit(record.CommandSummary), record.Risk, record.Decision,
+		createdAt.Unix(), resolvedAt)
+	return classifyError("store.record_approval", err)
 }

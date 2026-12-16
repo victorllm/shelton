@@ -32,9 +32,10 @@ const (
 // JSONL is a best-effort operator export and never a competing truth source.
 // It implements approval.AuditSink, agent.ToolAuditSink and gateway.AuditSink.
 type AuditSink struct {
-	store  *sqlite.Store
-	log    *observability.AuditLog
-	logger *slog.Logger
+	store      *sqlite.Store
+	log        *observability.AuditLog
+	logger     *slog.Logger
+	syncExport bool
 }
 
 func NewAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, logger *slog.Logger) (*AuditSink, error) {
@@ -51,7 +52,15 @@ func NewAuditSink(auditFile string, paths config.Paths, store *sqlite.Store, log
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.audit", err)
 	}
-	return &AuditSink{store: store, log: log, logger: logger}, nil
+	return &AuditSink{store: store, log: log, logger: logger, syncExport: true}, nil
+}
+
+// SetAsync switches JSONL from synchronous compatibility export to the
+// background cursor exporter. Production runtimes call it after construction.
+func (a *AuditSink) SetAsync(enabled bool) {
+	if a != nil {
+		a.syncExport = !enabled
+	}
 }
 
 // RecordTool implements agent.ToolAuditSink.
@@ -59,31 +68,30 @@ func (a *AuditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 	if a == nil {
 		return
 	}
+	event := observability.AuditEvent{
+		Time: record.CreatedAt, Type: "tool.call", SessionID: record.SessionID,
+		TurnID: record.TurnID, ToolCallID: record.ToolCallID, ToolName: record.ToolName,
+		Status: record.Status, DurationMS: record.DurationMS, ApprovalID: record.ApprovalID,
+		ConfigRevision: record.ConfigRevision, ToolSnapshotVersion: record.ToolSnapshotVersion,
+		RuntimeStartedAt: record.RuntimeStartedAt,
+	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
-	if err := a.store.RecordToolAudit(writeCtx, record); err != nil {
+	if err := a.store.RecordToolAuditWithEvent(writeCtx, record, event); err != nil {
 		a.logger.Warn("tool audit persistence failed",
 			observability.Component("app.audit"),
 			observability.SessionID(record.SessionID),
 			observability.ToolName(record.ToolName),
 			observability.ToolCallID(record.ToolCallID),
 			observability.Err(err))
+		return
 	}
-	a.Write(observability.AuditEvent{
-		Time:                record.CreatedAt,
-		Type:                "tool.call",
-		SessionID:           record.SessionID,
-		TurnID:              record.TurnID,
-		ToolCallID:          record.ToolCallID,
-		ToolName:            record.ToolName,
-		Status:              record.Status,
-		DurationMS:          record.DurationMS,
-		ApprovalID:          record.ApprovalID,
-		Decision:            "",
-		ConfigRevision:      record.ConfigRevision,
-		ToolSnapshotVersion: record.ToolSnapshotVersion,
-		RuntimeStartedAt:    record.RuntimeStartedAt,
-	})
+	if a.syncExport {
+		if err := a.log.Write(event); err != nil {
+			a.logger.Warn("audit log write failed", observability.Component("app.audit"),
+				slog.String("event_type", event.Type), observability.Err(err))
+		}
+	}
 }
 
 // Record implements approval.AuditSink.
@@ -96,39 +104,34 @@ func (a *AuditSink) Record(ctx context.Context, record approval.Record) {
 		reasons = append(reasons, string(reason.Code))
 	}
 	persisted := model.ApprovalRecord{
-		ID:             record.ID,
-		SessionID:      record.SessionID,
-		TurnID:         record.TurnID,
-		ToolCallID:     record.ToolCallID,
-		ToolName:       record.ToolName,
-		CommandSummary: record.CommandSummary,
-		Risk:           string(record.Risk),
-		Decision:       record.Decision,
-		CreatedAt:      record.CreatedAt,
-		ResolvedAt:     record.ResolvedAt,
+		ID: record.ID, SessionID: record.SessionID, TurnID: record.TurnID,
+		ToolCallID: record.ToolCallID, ToolName: record.ToolName,
+		CommandSummary: record.CommandSummary, Risk: string(record.Risk),
+		Decision: record.Decision, CreatedAt: record.CreatedAt, ResolvedAt: record.ResolvedAt,
+	}
+	event := observability.AuditEvent{
+		Time: record.ResolvedAt, Type: "approval.decision", SessionID: record.SessionID,
+		TurnID: record.TurnID, ToolCallID: record.ToolCallID, ToolName: record.ToolName,
+		ApprovalID: record.ID, Decision: record.Decision, Status: string(record.Risk),
+		Detail: "mode=" + string(record.Mode) + reasonDetail(reasons),
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
-	if err := a.store.RecordApproval(writeCtx, persisted); err != nil {
+	if err := a.store.RecordApprovalWithEvent(writeCtx, persisted, event); err != nil {
 		a.logger.Warn("approval audit persistence failed",
 			observability.Component("app.audit"),
 			observability.SessionID(record.SessionID),
 			observability.ToolCallID(record.ToolCallID),
 			slog.String("approval_id", record.ID),
 			observability.Err(err))
+		return
 	}
-	a.Write(observability.AuditEvent{
-		Time:       record.ResolvedAt,
-		Type:       "approval.decision",
-		SessionID:  record.SessionID,
-		TurnID:     record.TurnID,
-		ToolCallID: record.ToolCallID,
-		ToolName:   record.ToolName,
-		ApprovalID: record.ID,
-		Decision:   record.Decision,
-		Status:     string(record.Risk),
-		Detail:     "mode=" + string(record.Mode) + reasonDetail(reasons),
-	})
+	if a.syncExport {
+		if err := a.log.Write(event); err != nil {
+			a.logger.Warn("audit log write failed", observability.Component("app.audit"),
+				slog.String("event_type", event.Type), observability.Err(err))
+		}
+	}
 }
 
 // RecordApprovalRequest persists the pending approval and writes the request
@@ -162,25 +165,25 @@ func (a *AuditSink) RecordApprovalRequest(ctx context.Context, event model.Event
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
-	if err := a.store.RecordApproval(writeCtx, record); err != nil {
+	audit := observability.AuditEvent{
+		Time: event.At, Type: "approval.request", SessionID: event.SessionID,
+		TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+		ApprovalID: payload.ApprovalID, Status: payload.Risk,
+		Detail: "command=" + command + reasonDetail(payload.Reasons),
+	}
+	if err := a.store.RecordApprovalWithEvent(writeCtx, record, audit); err != nil {
 		a.logger.Warn("approval request persistence failed",
 			observability.Component("app.audit"),
 			observability.SessionID(event.SessionID),
 			slog.String("approval_id", payload.ApprovalID),
 			observability.Err(err))
+	} else if a.syncExport {
+		if err := a.log.Write(audit); err != nil {
+			a.logger.Warn("audit log write failed", observability.Component("app.audit"),
+				slog.String("event_type", audit.Type), observability.Err(err))
+		}
 	}
 	_ = a.store.RecordApprovalNotification(writeCtx, payload.ApprovalID, event.SessionID, event.At)
-	a.Write(observability.AuditEvent{
-		Time:       event.At,
-		Type:       "approval.request",
-		SessionID:  event.SessionID,
-		TurnID:     event.TurnID,
-		ToolCallID: event.ToolCallID,
-		ToolName:   event.ToolName,
-		ApprovalID: payload.ApprovalID,
-		Status:     payload.Risk,
-		Detail:     "command=" + command + reasonDetail(payload.Reasons),
-	})
 }
 
 // RecordEvent writes turn, compaction and error events to the JSONL log.
@@ -335,24 +338,69 @@ func (a *AuditSink) Write(event observability.AuditEvent) {
 	if a == nil {
 		return
 	}
-	if a.store != nil {
-		writeCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
-		if err := a.store.RecordAuditEvent(writeCtx, event); err != nil {
-			a.logger.Warn("audit event persistence failed",
+	writeCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+	defer cancel()
+	if err := a.store.RecordAuditEvent(writeCtx, event); err != nil {
+		a.logger.Warn("audit event persistence failed",
+			observability.Component("app.audit"),
+			slog.String("event_type", event.Type),
+			observability.Err(err))
+		return
+	}
+	if a.syncExport {
+		if err := a.log.Write(event); err != nil {
+			a.logger.Warn("audit log write failed",
 				observability.Component("app.audit"),
 				slog.String("event_type", event.Type),
 				observability.Err(err))
 		}
-		cancel()
 	}
-	if a.log == nil {
+}
+
+// ExportPending writes canonical SQLite audit rows to the JSONL export and
+// advances the export cursor. It is safe to retry after a partial export.
+func (a *AuditSink) ExportPending(ctx context.Context) error {
+	if a == nil || a.store == nil || a.log == nil {
+		return nil
+	}
+	rows, err := a.store.ListUnexportedAuditEvents(ctx, 200)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		if err := a.log.Write(row.Event); err != nil {
+			return err
+		}
+		ids = append(ids, row.ID)
+	}
+	markCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+	defer cancel()
+	return a.store.MarkAuditEventsExported(markCtx, ids, time.Now().UTC())
+}
+
+// RunExporter drains the canonical audit cursor until ctx is canceled.
+func (a *AuditSink) RunExporter(ctx context.Context) {
+	if a == nil {
 		return
 	}
-	if err := a.log.Write(event); err != nil {
-		a.logger.Warn("audit log write failed",
-			observability.Component("app.audit"),
-			slog.String("event_type", event.Type),
-			observability.Err(err))
+	a.ExportPending(ctx)
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_ = a.ExportPending(context.Background())
+			return
+		case <-ticker.C:
+			if err := a.ExportPending(ctx); err != nil && ctx.Err() == nil {
+				a.logger.Warn("audit JSONL export failed",
+					observability.Component("app.audit"), observability.Err(err))
+			}
+		}
 	}
 }
 
