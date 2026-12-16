@@ -1,6 +1,6 @@
 # 已知限制
 
-> 本页对应当前版本 v1.34.0（2026-12-16，schema v8，零迁移）。
+> 本页对应当前版本 v1.35.0（2026-12-17，schema v11）。
 > 这里列的是**已实现但有限制**或**明确未实现**的行为，不要按设计文档中的未来
 > 能力使用。版本历史见 [CHANGELOG.md](../CHANGELOG.md) 与
 > [docs/archive](./archive/README.md)。
@@ -358,7 +358,7 @@
   当前只有 `skill-authoring`；不自动更新，重装需 `--force`；没有签名元数据，
   lock 只保证内容未变。
 - 技能脚本不会自动执行；需 `terminal` + 审批。
-- `shelton skills` CLI 不取 profile 锁，但不要与 `serve` 同时写同一技能目录。
+- `shelton skills` 的写命令现在获取 profile 独占锁，需先停止 `serve`；`list`/`verify` 仍为无锁只读。
 - Curator 只修改 `MEMORY.md`/`USER.md`；模型审查只读最近 40 条消息（单条 2000/
   总计 30k rune），需要 `auxiliary.curator` 与显式 session；技能建议仅供人工
   处理。

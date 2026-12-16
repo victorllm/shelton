@@ -17,6 +17,32 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.35.0] - 2026-12-17
+
+v1.35.0 正确性边界与 Runtime 模块化。
+
+### Added
+
+- 持久 TurnDelivery 状态机（迁移 0009）、原子队列接受、数据库驱动的 gateway 回复 worker 与重启恢复；
+- 统一 policy 包与 Registry 策略门禁，terminal/MCP 不再在生产路径直接调用审批 Broker；
+- sessionregistry、toolruntime 与 ExecutionStackFactory 独立组件及单测；
+- 迁移 0010（session_bindings 外键约束）与 0011（SQLite audit_events 单一审计投影）；
+- 耦合度 fitness functions 替换 app 文件/依赖 allowlist。
+
+### Changed
+
+- Local API 改为 contract services + 聚焦端口，不再接受聚合 Runtime 接口；
+- Runtime 从 runtime_core.go 拆分为 runtime/background/readmodel，Dashboard 直接依赖 ReadModel；
+- 后台进程按 session 所有权隔离并在 session 关闭时清理；
+- 所有离线 profile 写命令统一获取 profile 锁；
+- kernel.Settings 发布/读取深拷贝，配置快照真正不可变；
+- 会话稳定 ID 缓存有界化并在关闭时清理。
+
+### Limits
+
+- 多个既有 app 子包仍直接使用 store/sqlite 类型；契约层与持久层端口继续收口中；
+- 仍需真实 Docker/平台与 72h soak 验收。
+
 ## [1.34.0] - 2026-12-16
 
 v1.34.0 主流程拆分、迁移硬门禁与 ToolSnapshot 持久化。

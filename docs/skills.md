@@ -177,7 +177,7 @@ shelton skills verify
 5. 追加 `skills/.hub/audit.log`。
 
 `skills verify` 检查已安装文件是否仍匹配 lock，退出码 1 表示不匹配。`skills`
-CLI 不取 profile 锁，但不要与正在运行的 `serve` 同时写同一技能目录。
+CLI 的 install/lock/bundle 写命令会获取 profile 独占锁，需先停止 `serve`；list/verify 为无锁只读。
 
 ## 6. Bundles
 

@@ -1,7 +1,7 @@
 # Shelton 文档
 
-> 当前版本：v1.34.0（2026-12-16，schema v8，零迁移）。
-> 最新发布：主流程拆分收口、迁移硬门禁、ToolSnapshot 元数据持久化与 wrapper 清零。
+> 当前版本：v1.35.0（2026-12-17，schema v11）。
+> 最新发布：持久化投递、统一策略门禁、Runtime 拆分、不可变配置与 SQLite 单一审计源。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
 >
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.35.md](./release-notes-v1.35.md) | v1.35.0 持久化投递、统一策略、Runtime 拆分与架构门禁 |
 | [release-notes-v1.34.md](./release-notes-v1.34.md) | v1.34.0 主流程拆分、迁移硬门禁与 ToolSnapshot 持久化 |
 | [release-notes-v1.33.md](./release-notes-v1.33.md) | v1.33.0 迁移硬门禁与增量核心拆分 |
 | [release-notes-v1.32.md](./release-notes-v1.32.md) | v1.32.0 localapi 收口、事件身份与继续核心拆分 |
