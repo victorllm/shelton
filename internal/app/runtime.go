@@ -21,6 +21,7 @@ import (
 	"shelton/internal/app/kernel"
 	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
+	"shelton/internal/app/sessionlifecycle"
 	"shelton/internal/app/sessionregistry"
 	"shelton/internal/app/sessiontitles"
 	"shelton/internal/app/toolruntime"
@@ -64,13 +65,14 @@ const (
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
-	settingsStore   *kernel.SettingsStore
-	paths           config.Paths
-	logger          *slog.Logger
-	store           *sqlite.Store
-	sessionResolver *kernel.SessionResolver
-	eventStableIDs  *boundedIDCache
-	router          *provider.Router
+	settingsStore    *kernel.SettingsStore
+	sessionLifecycle *sessionlifecycle.Service
+	paths            config.Paths
+	logger           *slog.Logger
+	store            *sqlite.Store
+	sessionResolver  *kernel.SessionResolver
+	eventStableIDs   *boundedIDCache
+	router           *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
 	attachments *attachment.Store
@@ -413,6 +415,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		logger:             logger,
 		store:              store,
 		sessionResolver:    kernel.NewSessionResolver(kernelStoreAdapter{Store: store}),
+		sessionLifecycle:   nil,
 		router:             router,
 		leveler:            leveler,
 		memories:           memories,
@@ -459,6 +462,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.toolruntime", err)
 	}
+	runtime.sessionLifecycle = sessionlifecycle.New(runtime.sessionResolver)
 	runtime.readModel = &runtimeReadModel{
 		store: store, config: runtime.config, paths: res.Paths,
 		memories: memories, skills: skills, cronService: runtime.cronService, audit: audit,
@@ -1255,13 +1259,13 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 		return localapi.SessionResolve{}, model.WrapError(model.CodeCanceled,
 			"app.runtime.resolve_session", err)
 	}
-	state, err := r.resolveSessionState(ctx, identifier)
+	ref, err := r.sessionLifecycle.Resolve(ctx, identifier)
 	if err != nil {
 		return localapi.SessionResolve{}, err
 	}
 	return localapi.SessionResolve{
-		SessionID: state.ID, SessionKey: state.Key,
-		Source: state.Source, Status: state.Status, Active: state.Active,
+		SessionID: ref.ID, SessionKey: ref.Key,
+		Source: ref.Source, Status: ref.Status, Active: ref.Active,
 	}, nil
 }
 
@@ -3822,7 +3826,7 @@ func (r *Runtime) SessionQueue(ctx context.Context, key string, limit int) (loca
 type sessionState = kernel.SessionState
 
 func (r *Runtime) resolveSessionState(ctx context.Context, identifier string) (sessionState, error) {
-	return r.sessionResolver.Resolve(ctx, identifier)
+	return r.sessionLifecycle.ResolveState(ctx, identifier)
 }
 
 func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionState, error) {
