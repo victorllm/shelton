@@ -571,17 +571,8 @@ type Server struct {
 
 // NewServer validates options and builds the HTTP handler.
 func NewServer(options Options) (*Server, error) {
-	if options.Runtime == nil {
-		return nil, errors.New("localapi: runtime is nil")
-	}
-	if options.ContractSession == nil {
-		return nil, errors.New("localapi: contract session service is required")
-	}
-	if options.ContractModel == nil {
-		return nil, errors.New("localapi: contract model service is required")
-	}
-	if options.Commands != nil && options.ContractCommand == nil {
-		return nil, errors.New("localapi: contract command service is required")
+	if err := validateOptions(options); err != nil {
+		return nil, err
 	}
 	logger := options.Logger
 	if logger == nil {
@@ -1619,4 +1610,22 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// validateOptions keeps constructor dependency requirements in one place while
+// Runtime-only handler migration completes.
+func validateOptions(options Options) error {
+	if options.Runtime == nil {
+		return errors.New("localapi: runtime is nil")
+	}
+	if options.ContractSession == nil {
+		return errors.New("localapi: contract session service is required")
+	}
+	if options.ContractModel == nil {
+		return errors.New("localapi: contract model service is required")
+	}
+	if options.Commands != nil && options.ContractCommand == nil {
+		return errors.New("localapi: contract command service is required")
+	}
+	return nil
 }
