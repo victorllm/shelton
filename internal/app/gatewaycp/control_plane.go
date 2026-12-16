@@ -1,4 +1,4 @@
-package app
+package gatewaycp
 
 import (
 	"context"
@@ -12,14 +12,44 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"shelton/internal/app/gatewaycp"
 	"shelton/internal/app/localplane"
+	"shelton/internal/app/ops"
 	"shelton/internal/command"
+	"shelton/internal/config"
 	"shelton/internal/contract"
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/store/sqlite"
 )
+
+// EventSource is the internal event stream shape needed by gateway subscriptions.
+type EventSource interface {
+	Events() <-chan model.Event
+	Close()
+}
+
+// CommandPlane executes command requests through the shared local command service.
+type CommandPlane interface {
+	Execute(ctx context.Context, request gateway.CommandRequest, effect *localplane.Effect) (gateway.CommandResult, error)
+}
+
+// Host is the consumer-side port implemented by the composition root.
+type Host struct {
+	Store          *sqlite.Store
+	Config         func() *config.Config
+	SettingsEnv    func() map[string]string
+	Paths          config.Paths
+	Logger         *slog.Logger
+	Limits         func() ops.ControlPlaneLimits
+	SessionService contract.SessionService
+	Subscribe      func(ctx context.Context, key string) (EventSource, error)
+	SubmitContent  func(ctx context.Context, key, text string, parts []model.ContentPart, queue bool) (string, bool, error)
+	Audit          interface {
+		GatewayDenied(ctx context.Context, event gateway.MessageEvent, reason string)
+	}
+	AttachmentImporter gateway.AttachmentImporter
+}
 
 const (
 	// controlPlaneMessagePage is the assistant history window scanned after a
@@ -39,13 +69,13 @@ const (
 	controlPlaneEnqueueTimeout = 10 * time.Second
 )
 
-// gatewayControlPlane is the v1.1 composition root for external channels. It
+// ControlPlane is the v1.1 composition root for external channels. It
 // turns authenticated platform events into durable inbound Envelopes, executes
 // them through the shared CommandService/Runtime path, and writes every final
 // reply to the durable outbox. Channels never call the Runtime directly.
-type gatewayControlPlane struct {
-	runtime  *Runtime
-	plane    *localCommandPlane
+type ControlPlane struct {
+	host     Host
+	plane    CommandPlane
 	sessions contract.SessionService
 
 	principals *gateway.StorePrincipalResolver
@@ -56,7 +86,7 @@ type gatewayControlPlane struct {
 	// in content metadata, so binding policy is applied per admission.
 	workspace string
 
-	specs    map[string]*externalChannelSpec
+	specs    map[string]*ExternalChannelSpec
 	channels map[string]*gateway.PlatformChannel
 	order    []string
 
@@ -78,31 +108,27 @@ type gatewayControlPlane struct {
 // starts every configured external Channel, and launches the single inbox
 // worker. The caller starts the outbox worker with this value as the sender
 // resolver. It returns (nil, nil) when no external channel is enabled.
-func startGatewayControlPlane(ctx context.Context, runtime *Runtime,
-	plane *localCommandPlane,
-) (*gatewayControlPlane, error) {
-	if runtime == nil {
+func StartControlPlane(ctx context.Context, host Host, plane CommandPlane) (*ControlPlane, error) {
+	if host.Store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway_control_plane", "runtime is nil")
 	}
 	if ctx == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway_control_plane", "context is nil")
 	}
-	specs, err := enabledChannelSpecs(runtime)
+	specs, err := EnabledChannelSpecs(host)
 	if err != nil {
 		return nil, err
 	}
 	if len(specs) == 0 {
 		return nil, nil
 	}
-	return newGatewayControlPlane(ctx, runtime, plane, specs)
+	return NewControlPlane(ctx, host, plane, specs)
 }
 
-// newGatewayControlPlane starts the given channel specs. Tests inject fake
+// NewControlPlane starts the given channel specs. Tests inject fake
 // adapters through it; production always comes from enabledChannelSpecs.
-func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
-	plane *localCommandPlane, specs []*externalChannelSpec,
-) (*gatewayControlPlane, error) {
-	if runtime == nil {
+func NewControlPlane(ctx context.Context, host Host, plane CommandPlane, specs []*ExternalChannelSpec) (*ControlPlane, error) {
+	if host.Store == nil {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway_control_plane",
 			"runtime is nil")
 	}
@@ -119,74 +145,74 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 	}
 
 	principals, err := gateway.NewStorePrincipalResolver(gateway.StorePrincipalResolverOptions{
-		Store: runtime.store,
+		Store: host.Store,
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	}
-	limits := runtime.controlPlaneLimits()
+	limits := host.Limits()
 	inbox, err := gateway.NewInboxManager(gateway.InboxManagerOptions{
-		Store:    runtime.store,
+		Store:    host.Store,
 		Capacity: limits.InboxCapacity,
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	}
 	outbox, err := gateway.NewOutboxManager(gateway.OutboxManagerOptions{
-		Store:    runtime.store,
+		Store:    host.Store,
 		Capacity: limits.OutboxCapacity,
 	})
 	if err != nil {
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	}
 
 	// Recovery must complete before any Channel can deliver an event. The
 	// serve startup coordinator normally did this already; recovering again is
 	// idempotent and keeps the control plane safe when used without it.
 	if recovery, err := inbox.Recover(ctx); err != nil {
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	} else if recovery.Unknown > 0 {
-		runtime.Logger().Warn("recovered ambiguous inbox items",
+		host.Logger.Warn("recovered ambiguous inbox items",
 			observability.Component("app.gateway_control_plane"),
 			slog.Int64("unknown", recovery.Unknown))
 	}
 	if _, err := inbox.ExpireLeases(ctx); err != nil {
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	}
 
 	cpCtx, cancel := context.WithCancel(ctx)
-	cp := &gatewayControlPlane{
-		runtime:    runtime,
+	cp := &ControlPlane{
+		host:       host,
 		plane:      plane,
-		sessions:   runtime.ContractSessionService(),
+		sessions:   host.SessionService,
 		principals: principals,
 		inbox:      inbox,
 		outbox:     outbox,
-		workspace:  strings.TrimSpace(runtime.config().Agent.Workspace),
-		specs:      make(map[string]*externalChannelSpec, len(specs)),
+		workspace:  strings.TrimSpace(host.Config().Agent.Workspace),
+		specs:      make(map[string]*ExternalChannelSpec, len(specs)),
 		channels:   make(map[string]*gateway.PlatformChannel, len(specs)),
 		ctx:        cpCtx,
 		cancel:     cancel,
-		logger:     runtime.Logger(),
+		logger:     host.Logger,
 		subs:       make(map[string]*controlPlaneSubscription),
 	}
 	for _, spec := range specs {
 		channel, err := gateway.NewPlatformChannel(gateway.PlatformChannelOptions{
-			Adapter:     spec.adapter,
-			Channel:     spec.channel,
-			AuthKind:    spec.authKind,
-			MediaRoots:  spec.mediaRoots,
-			MediaMounts: spec.mediaMounts,
-			Logger:      spec.logger,
+			Adapter:     spec.Adapter,
+			Channel:     spec.Channel,
+			AuthKind:    spec.AuthKind,
+			MediaRoots:  spec.MediaRoots,
+			MediaMounts: spec.MediaMounts,
+			Logger:      spec.Logger,
 		})
 		if err != nil {
 			cp.stopChannels(context.Background())
 			cancel()
-			return nil, gatewayToModelError("app.gateway_control_plane", err)
+			return nil, GatewayToModelError("app.gateway_control_plane", err)
 		}
-		cp.specs[spec.channel] = spec
-		cp.channels[spec.channel] = channel
-		cp.order = append(cp.order, spec.channel)
+		cp.specs[spec.Channel] = spec
+		cp.channels[spec.Channel] = channel
+		cp.order = append(cp.order, spec.Channel)
 	}
 	for _, name := range cp.order {
 		if err := cp.channels[name].Start(cpCtx, cp); err != nil {
@@ -201,23 +227,23 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 		Manager: inbox,
 		Handler: cp,
 		Owner:   owner,
-		Logger:  runtime.Logger(),
+		Logger:  host.Logger,
 	})
 	if err != nil {
 		cp.stopChannels(context.Background())
 		cancel()
-		return nil, gatewayToModelError("app.gateway_control_plane", err)
+		return nil, GatewayToModelError("app.gateway_control_plane", err)
 	}
 	cp.wg.Add(1)
 	go func() {
 		defer cp.wg.Done()
 		if err := worker.Run(cpCtx); err != nil {
-			runtime.Logger().Warn("gateway inbox worker stopped",
+			host.Logger.Warn("gateway inbox worker stopped",
 				observability.Component("app.gateway_control_plane"),
 				observability.Err(err))
 		}
 	}()
-	runtime.Logger().Info("gateway control plane started",
+	host.Logger.Info("gateway control plane started",
 		observability.Component("app.gateway_control_plane"),
 		slog.String("channels", strings.Join(cp.order, ",")))
 	return cp, nil
@@ -225,7 +251,7 @@ func newGatewayControlPlane(ctx context.Context, runtime *Runtime,
 
 // Stop cancels subscriptions and the inbox worker, then stops channels in
 // reverse start order. It is safe to call more than once.
-func (cp *gatewayControlPlane) stop() error {
+func (cp *ControlPlane) Stop() error {
 	if cp == nil {
 		return nil
 	}
@@ -244,7 +270,7 @@ func (cp *gatewayControlPlane) stop() error {
 	return err
 }
 
-func (cp *gatewayControlPlane) stopInternal() error {
+func (cp *ControlPlane) stopInternal() error {
 	cp.cancel()
 	cp.mu.Lock()
 	cp.closed = true
@@ -275,7 +301,7 @@ func (cp *gatewayControlPlane) stopInternal() error {
 	return cp.stopChannels(ctx)
 }
 
-func (cp *gatewayControlPlane) stopChannels(ctx context.Context) error {
+func (cp *ControlPlane) stopChannels(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -293,7 +319,7 @@ func (cp *gatewayControlPlane) stopChannels(ctx context.Context) error {
 }
 
 // Channels returns the started external channel names in start order.
-func (cp *gatewayControlPlane) Channels() []string {
+func (cp *ControlPlane) Channels() []string {
 	if cp == nil {
 		return nil
 	}
@@ -303,7 +329,7 @@ func (cp *gatewayControlPlane) Channels() []string {
 // ChannelHealth snapshots the running external channels for /healthz. Only the
 // normalized status is surfaced; adapter error text stays in the logs because
 // it may contain platform identifiers.
-func (cp *gatewayControlPlane) ChannelHealth() map[string]gateway.Health {
+func (cp *ControlPlane) ChannelHealth() map[string]gateway.Health {
 	if cp == nil {
 		return nil
 	}
@@ -316,7 +342,7 @@ func (cp *gatewayControlPlane) ChannelHealth() map[string]gateway.Health {
 
 // SenderForChannel implements gateway.OutboxSenderResolver. Only channels the
 // control plane started can receive outbound traffic.
-func (cp *gatewayControlPlane) SenderForChannel(channel string) (gateway.OutboxSender, bool) {
+func (cp *ControlPlane) SenderForChannel(channel string) (gateway.OutboxSender, bool) {
 	if cp == nil {
 		return nil, false
 	}
@@ -332,7 +358,7 @@ func (cp *gatewayControlPlane) SenderForChannel(channel string) (gateway.OutboxS
 // checks the legacy router performed (bounds, authorization), resolves the
 // verified principal and binding, and persists the immutable inbound Envelope.
 // A nil return means the channel may acknowledge the platform event.
-func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbound) error {
+func (cp *ControlPlane) Deliver(ctx context.Context, inbound gateway.Inbound) error {
 	if cp == nil {
 		return model.NewError(model.CodeUnavailable, "app.gateway_control_plane", "control plane is not running")
 	}
@@ -350,7 +376,7 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 		return model.NewError(model.CodeNotFound, "app.gateway_control_plane",
 			"event belongs to an unknown channel")
 	}
-	chatType, err := chatTypeFromContent(inbound.Content)
+	chatType, err := ChatTypeFromContent(inbound.Content)
 	if err != nil {
 		cp.logger.Warn("discarding an inbound event with no chat type",
 			observability.Component("app.gateway_control_plane"),
@@ -358,7 +384,7 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 			observability.Err(err))
 		return nil
 	}
-	event := messageEventFromInbound(inbound, chatType)
+	event := MessageEventFromInbound(inbound, chatType)
 	if utf8.RuneCountInString(event.Text) > gateway.DefaultMaxInboundRunes {
 		cp.replyDirect(ctx, spec, event, fmt.Sprintf("Message is too long (limit %d characters).",
 			gateway.DefaultMaxInboundRunes))
@@ -381,7 +407,7 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 		}
 	}
 
-	decision := spec.authorizer.Authorize(ctx, event)
+	decision := spec.Authorizer.Authorize(ctx, event)
 	if decision.Cause != nil {
 		cp.logger.Warn("gateway authorization degraded",
 			observability.Component("app.gateway_control_plane"),
@@ -390,8 +416,8 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 			observability.Err(decision.Cause))
 	}
 	if !decision.Allowed {
-		if cp.runtime.audit != nil {
-			cp.runtime.audit.GatewayDenied(context.WithoutCancel(ctx), event, decision.Reason)
+		if cp.host.Audit != nil {
+			cp.host.Audit.GatewayDenied(context.WithoutCancel(ctx), event, decision.Reason)
 		}
 		if decision.Reply != "" {
 			// Pairing codes are secrets. Pre-admission replies are sent
@@ -435,7 +461,7 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 	if err != nil {
 		return err
 	}
-	kind, priority := inboundKindAndPriority(envelope.Content.Text)
+	kind, priority := InboundKindAndPriority(envelope.Content.Text)
 	envelope.Kind = kind
 	item, duplicate, err := cp.inbox.Enqueue(ctx, envelope, priority)
 	if err != nil {
@@ -465,8 +491,8 @@ func (cp *gatewayControlPlane) Deliver(ctx context.Context, inbound gateway.Inbo
 // private chat stays bound to the principal that first claimed it; shared
 // group conversations and operator-configured webhook routes may be reassigned
 // to another verified member and keep the same session key.
-func (cp *gatewayControlPlane) resolveBinding(ctx context.Context, principal gateway.Principal,
-	origin gateway.Origin, chatType gateway.ChatType, spec *externalChannelSpec,
+func (cp *ControlPlane) resolveBinding(ctx context.Context, principal gateway.Principal,
+	origin gateway.Origin, chatType gateway.ChatType, spec *ExternalChannelSpec,
 ) (gateway.Binding, error) {
 	sessionKey, err := gateway.RouteSessionKey(origin, chatType)
 	if err != nil {
@@ -477,16 +503,16 @@ func (cp *gatewayControlPlane) resolveBinding(ctx context.Context, principal gat
 		AgentProfile: "default",
 		Workspace:    cp.workspace,
 		AllowCrossPrincipal: chatType != gateway.ChatPrivate ||
-			spec.platform == gateway.PlatformWebhook,
+			spec.Platform == gateway.PlatformWebhook,
 	}
 	resolver, err := gateway.NewStoreBindingResolver(gateway.StoreBindingResolverOptions{
-		Store: cp.runtime.store,
+		Store: cp.host.Store,
 		Policy: func(gateway.Principal, gateway.Origin) (gateway.BindingPolicy, error) {
 			return policy, nil
 		},
 	})
 	if err != nil {
-		return gateway.Binding{}, gatewayToModelError("app.gateway_control_plane", err)
+		return gateway.Binding{}, GatewayToModelError("app.gateway_control_plane", err)
 	}
 	return resolver.Resolve(ctx, principal, origin)
 }
@@ -494,8 +520,8 @@ func (cp *gatewayControlPlane) resolveBinding(ctx context.Context, principal gat
 // authKindForDecision records which proof the channel verified. The channel
 // claims allowlist generically; a paired user is upgraded to pairing proof so
 // the principal resolver persists the matching trust level.
-func authKindForDecision(spec *externalChannelSpec, decision gateway.AuthDecision) gateway.AuthKind {
-	if spec.platform == gateway.PlatformWebhook {
+func authKindForDecision(spec *ExternalChannelSpec, decision gateway.AuthDecision) gateway.AuthKind {
+	if spec.Platform == gateway.PlatformWebhook {
 		return gateway.AuthHMAC
 	}
 	if decision.Reason == "pairing" {
@@ -507,7 +533,7 @@ func authKindForDecision(spec *externalChannelSpec, decision gateway.AuthDecisio
 // Handle implements gateway.InboxHandler. The worker has already leased the
 // row; any error records the item as failed, so only contexts and
 // infrastructure failures propagate.
-func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInbox) error {
+func (cp *ControlPlane) Handle(ctx context.Context, item model.GatewayInbox) error {
 	if ctx == nil {
 		return model.NewError(model.CodeInvalidInput, "app.gateway_control_plane", "context is nil")
 	}
@@ -524,7 +550,7 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 		return model.NewError(model.CodeNotFound, "app.gateway_control_plane",
 			"inbox item belongs to an unknown channel")
 	}
-	principalRecord, err := cp.runtime.store.GatewayPrincipal(ctx, envelope.Principal.ID)
+	principalRecord, err := cp.host.Store.GatewayPrincipal(ctx, envelope.Principal.ID)
 	if err != nil {
 		return err
 	}
@@ -533,7 +559,7 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 		return model.NewError(model.CodeForbidden, "app.gateway_control_plane",
 			"principal is no longer active")
 	}
-	bindingRecord, err := cp.runtime.store.GatewayBinding(ctx, envelope.Target.BindingID)
+	bindingRecord, err := cp.host.Store.GatewayBinding(ctx, envelope.Target.BindingID)
 	if err != nil {
 		return err
 	}
@@ -567,7 +593,7 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 	}
 
 	effect := &localplane.Effect{}
-	result, err := cp.plane.execute(ctx,
+	result, err := cp.plane.Execute(ctx,
 		gateway.CommandRequest{Envelope: envelope, Principal: principal, Binding: binding}, effect)
 	if err != nil {
 		return cp.replyFailure(ctx, spec, envelope, binding,
@@ -597,9 +623,9 @@ func (cp *gatewayControlPlane) Handle(ctx context.Context, item model.GatewayInb
 	}
 }
 
-func (cp *gatewayControlPlane) submitMessage(ctx context.Context, key, text string, parts []model.ContentPart) error {
+func (cp *ControlPlane) submitMessage(ctx context.Context, key, text string, parts []model.ContentPart) error {
 	if cp.sessions == nil {
-		_, err := cp.runtime.SubmitContent(ctx, key, text, parts, false)
+		_, _, err := cp.host.SubmitContent(ctx, key, text, parts, false)
 		return err
 	}
 	refs := make([]string, 0, len(parts))
@@ -614,10 +640,10 @@ func (cp *gatewayControlPlane) submitMessage(ctx context.Context, key, text stri
 
 // dispatchMessage prepares attachments and submits the user message. The
 // outbox receives the eventual assistant reply through the subscription.
-func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *externalChannelSpec,
+func (cp *ControlPlane) dispatchMessage(ctx context.Context, spec *ExternalChannelSpec,
 	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding, text string,
 ) error {
-	event, err := messageEventFromEnvelope(envelope, principal)
+	event, err := MessageEventFromEnvelope(envelope, principal)
 	if err != nil {
 		return cp.replyFailure(ctx, spec, envelope, binding,
 			"The agent could not process that message. Try again.", err)
@@ -628,10 +654,10 @@ func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *extern
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
 	prepared, parts, err := gateway.PrepareInboundContent(ctx, event, text, gateway.InboundAttachmentOptions{
-		Fetcher:  spec.fetcher,
-		InboxDir: spec.inboxDir,
-		Importer: gatewayAttachmentImporter{runtime: cp.runtime},
-		Logger:   spec.logger,
+		Fetcher:  spec.Fetcher,
+		InboxDir: spec.InboxDir,
+		Importer: cp.host.AttachmentImporter,
+		Logger:   spec.Logger,
 	})
 	if err != nil {
 		return cp.replyFailure(ctx, spec, envelope, binding,
@@ -643,7 +669,7 @@ func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *extern
 			envelope.Origin.PlatformMessageID, gateway.Trace{}, "empty:"+envelope.EventID)
 	}
 	if err := cp.submitMessage(ctx, binding.SessionKey, prepared, parts); err != nil {
-		message := "The agent could not accept this message: " + shortGatewayError(err)
+		message := "The agent could not accept this message: " + ShortGatewayError(err)
 		return cp.replyFailure(ctx, spec, envelope, binding, message, err)
 	}
 	return nil
@@ -652,7 +678,7 @@ func (cp *gatewayControlPlane) dispatchMessage(ctx context.Context, spec *extern
 // replyFailure turns an infrastructure failure into a best-effort outbox
 // reply. A canceled context is returned so the worker records the item as
 // unknown instead of losing it silently.
-func (cp *gatewayControlPlane) replyFailure(ctx context.Context, spec *externalChannelSpec,
+func (cp *ControlPlane) replyFailure(ctx context.Context, spec *ExternalChannelSpec,
 	envelope gateway.Envelope, binding gateway.Binding, text string, cause error,
 ) error {
 	if ctx.Err() != nil {
@@ -671,7 +697,7 @@ func (cp *gatewayControlPlane) replyFailure(ctx context.Context, spec *externalC
 // enqueueReply persists one outbound reply. Failures are logged: the turn's
 // final reply is recoverable from history on the next turn, and a failed
 // enqueue must not fail the inbox item after the side effect happened.
-func (cp *gatewayControlPlane) enqueueReply(ctx context.Context, spec *externalChannelSpec,
+func (cp *ControlPlane) enqueueReply(ctx context.Context, spec *ExternalChannelSpec,
 	envelope gateway.Envelope, principal gateway.Principal, binding gateway.Binding,
 	kind gateway.EnvelopeKind, text string, attachments []gateway.ContentAttachment,
 	replyTo string, trace gateway.Trace, idempotencyKey string,
@@ -697,7 +723,7 @@ func (cp *gatewayControlPlane) enqueueReply(ctx context.Context, spec *externalC
 		IdempotencyKey: idempotencyKey,
 		Direction:      gateway.DirectionOutbound,
 		Kind:           kind,
-		Origin:         outboundOrigin(envelope.Origin, eventID),
+		Origin:         OutboundOrigin(envelope.Origin, eventID),
 		Principal:      principal,
 		Target: gateway.Target{
 			BindingID:    binding.ID,
@@ -733,25 +759,25 @@ func (cp *gatewayControlPlane) enqueueReply(ctx context.Context, spec *externalC
 // replyDirect sends a pre-admission response through the legacy delivery
 // helper. Pairing replies and refusals deliberately bypass the outbox so a
 // pairing code is never persisted.
-func (cp *gatewayControlPlane) replyDirect(ctx context.Context, spec *externalChannelSpec,
+func (cp *ControlPlane) replyDirect(ctx context.Context, spec *ExternalChannelSpec,
 	event gateway.MessageEvent, text string,
 ) {
-	if spec == nil || spec.delivery == nil || strings.TrimSpace(text) == "" {
+	if spec == nil || spec.Delivery == nil || strings.TrimSpace(text) == "" {
 		return
 	}
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlPlaneSendTimeout)
 	defer cancel()
-	if err := spec.delivery.SendText(sendCtx, event.ChatID, event.ThreadID, event.MessageID, text); err != nil {
+	if err := spec.Delivery.SendText(sendCtx, event.ChatID, event.ThreadID, event.MessageID, text); err != nil {
 		cp.logger.Warn("could not send a gateway refusal",
 			observability.Component("app.gateway_control_plane"),
-			slog.String("channel", spec.channel),
+			slog.String("channel", spec.Channel),
 			observability.Err(err))
 	}
 }
 
 // ensureSubscription returns the live session subscription, creating it and
 // seeding known assistant ids so history is not replayed.
-func (cp *gatewayControlPlane) ensureSubscription(envelope gateway.Envelope,
+func (cp *ControlPlane) ensureSubscription(envelope gateway.Envelope,
 	principal gateway.Principal, binding gateway.Binding,
 ) (*controlPlaneSubscription, error) {
 	cp.mu.Lock()
@@ -786,7 +812,7 @@ func (cp *gatewayControlPlane) ensureSubscription(envelope gateway.Envelope,
 			stream = newContractGatewayStream(contractStream)
 		}
 	} else {
-		stream, err = cp.runtime.Subscribe(cp.ctx, binding.SessionKey)
+		stream, err = cp.host.Subscribe(cp.ctx, binding.SessionKey)
 		if err != nil {
 			return nil, err
 		}
@@ -828,7 +854,7 @@ func (cp *gatewayControlPlane) ensureSubscription(envelope gateway.Envelope,
 // dropSubscription synchronously removes and closes a session subscription.
 // `/new` uses it so the next message subscribes to the new session instead of
 // racing the old bus closure.
-func (cp *gatewayControlPlane) dropSubscription(key string) {
+func (cp *ControlPlane) dropSubscription(key string) {
 	cp.mu.Lock()
 	sub := cp.subs[key]
 	delete(cp.subs, key)
@@ -838,7 +864,7 @@ func (cp *gatewayControlPlane) dropSubscription(key string) {
 	}
 }
 
-func (cp *gatewayControlPlane) removeSubscription(sub *controlPlaneSubscription) {
+func (cp *ControlPlane) removeSubscription(sub *controlPlaneSubscription) {
 	cp.mu.Lock()
 	if cp.subs[sub.key] == sub {
 		delete(cp.subs, sub.key)
@@ -847,7 +873,7 @@ func (cp *gatewayControlPlane) removeSubscription(sub *controlPlaneSubscription)
 	sub.close()
 }
 
-func (cp *gatewayControlPlane) consume(sub *controlPlaneSubscription) {
+func (cp *ControlPlane) consume(sub *controlPlaneSubscription) {
 	defer cp.removeSubscription(sub)
 	events := sub.stream.Events()
 	for {
@@ -866,7 +892,7 @@ func (cp *gatewayControlPlane) consume(sub *controlPlaneSubscription) {
 	}
 }
 
-func (cp *gatewayControlPlane) handleSessionEvent(sub *controlPlaneSubscription, event model.Event) {
+func (cp *ControlPlane) handleSessionEvent(sub *controlPlaneSubscription, event model.Event) {
 	switch event.Type {
 	case model.EventTurnFinished:
 		cp.deliverTurn(sub, event)
@@ -875,14 +901,14 @@ func (cp *gatewayControlPlane) handleSessionEvent(sub *controlPlaneSubscription,
 	case model.EventApprovalResolved:
 		cp.recordApprovalEvent(sub, event)
 	case model.EventSessionError:
-		if text := eventErrorText(event); text != "" {
+		if text := EventErrorText(event); text != "" {
 			cp.sendSessionText(sub, "The session reported an error: "+text,
 				"session-error:"+event.SessionID+":"+event.At.UTC().Format(time.RFC3339Nano))
 		}
 	}
 }
 
-func (cp *gatewayControlPlane) deliverTurn(sub *controlPlaneSubscription, event model.Event) {
+func (cp *ControlPlane) deliverTurn(sub *controlPlaneSubscription, event model.Event) {
 	switch event.Status {
 	case "completed":
 		cp.deliverAssistantMessages(sub, event)
@@ -896,7 +922,7 @@ func (cp *gatewayControlPlane) deliverTurn(sub *controlPlaneSubscription, event 
 				"The turn stopped because it reached its configured budget.", key)
 		}
 	case "failed":
-		text := eventErrorText(event)
+		text := EventErrorText(event)
 		if text == "" {
 			text = "The turn failed."
 		}
@@ -910,7 +936,7 @@ func (cp *gatewayControlPlane) deliverTurn(sub *controlPlaneSubscription, event 
 // deliverAssistantMessages enqueues assistant messages that were persisted by
 // the finished turn and not delivered before. It reports whether at least one
 // message was enqueued so callers can fall back to a synthetic notice.
-func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscription, event model.Event) bool {
+func (cp *ControlPlane) deliverAssistantMessages(sub *controlPlaneSubscription, event model.Event) bool {
 	sessionID := strings.TrimSpace(event.SessionID)
 	var page gateway.Messages
 	var err error
@@ -918,9 +944,9 @@ func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscri
 		return false
 	}
 	if sessionID != "" {
-		page, err = contractMessagesToGateway(cp.sessions.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage))
+		page, err = ContractMessagesToGateway(cp.sessions.MessagesForSession(cp.ctx, sessionID, controlPlaneMessagePage))
 	} else {
-		page, err = contractMessagesToGateway(cp.sessions.Messages(cp.ctx, sub.key, controlPlaneMessagePage))
+		page, err = ContractMessagesToGateway(cp.sessions.Messages(cp.ctx, sub.key, controlPlaneMessagePage))
 	}
 	if err != nil {
 		cp.logger.Warn("could not read the finished turn",
@@ -945,7 +971,7 @@ func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscri
 			continue
 		}
 		text, attachments := gateway.ParseOutboundContent(message.Text,
-			spec.mediaMounts, gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
+			spec.MediaMounts, gateway.DefaultImageBytes, gateway.DefaultDocumentBytes)
 		if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 			continue
 		}
@@ -968,7 +994,7 @@ func (cp *gatewayControlPlane) deliverAssistantMessages(sub *controlPlaneSubscri
 	return delivered
 }
 
-func (cp *gatewayControlPlane) deliverApproval(sub *controlPlaneSubscription, event model.Event) {
+func (cp *ControlPlane) deliverApproval(sub *controlPlaneSubscription, event model.Event) {
 	var data struct {
 		ApprovalID string   `json:"approval_id"`
 		Command    string   `json:"command"`
@@ -987,7 +1013,7 @@ func (cp *gatewayControlPlane) deliverApproval(sub *controlPlaneSubscription, ev
 		fmt.Fprintf(&out, " (risk: %s)", data.Risk)
 	}
 	out.WriteString(":\n")
-	if commandText := truncateGatewayRunes(strings.TrimSpace(data.Command), 1500); commandText != "" {
+	if commandText := TruncateGatewayRunes(strings.TrimSpace(data.Command), 1500); commandText != "" {
 		out.WriteString(commandText)
 		out.WriteString("\n")
 	}
@@ -1018,7 +1044,7 @@ func (cp *gatewayControlPlane) deliverApproval(sub *controlPlaneSubscription, ev
 		event.ToolName)
 }
 
-func (cp *gatewayControlPlane) recordApprovalEvent(sub *controlPlaneSubscription, event model.Event) {
+func (cp *ControlPlane) recordApprovalEvent(sub *controlPlaneSubscription, event model.Event) {
 	var data struct {
 		ApprovalID string `json:"approval_id"`
 		Decision   string `json:"decision"`
@@ -1032,7 +1058,7 @@ func (cp *gatewayControlPlane) recordApprovalEvent(sub *controlPlaneSubscription
 // recordApprovalProjection appends the observability row for an approval
 // lifecycle event. The summary carries the approval id and decision only, never
 // the command text.
-func (cp *gatewayControlPlane) recordApprovalProjection(sub *controlPlaneSubscription,
+func (cp *ControlPlane) recordApprovalProjection(sub *controlPlaneSubscription,
 	eventType, approvalID, detail string,
 ) {
 	principal, binding, _, ok := sub.identity()
@@ -1043,13 +1069,13 @@ func (cp *gatewayControlPlane) recordApprovalProjection(sub *controlPlaneSubscri
 	if detail != "" {
 		summary += " " + detail
 	}
-	if err := cp.runtime.store.RecordGatewayEvent(context.WithoutCancel(cp.ctx),
+	if err := cp.host.Store.RecordGatewayEvent(context.WithoutCancel(cp.ctx),
 		model.GatewayEvent{
 			Type:        eventType,
 			Channel:     binding.Channel,
 			PrincipalID: principal.ID,
 			SessionKey:  binding.SessionKey,
-			Summary:     truncateGatewayRunes(summary, 512),
+			Summary:     TruncateGatewayRunes(summary, 512),
 		}); err != nil {
 		cp.logger.Warn("could not record an approval projection",
 			observability.Component("app.gateway_control_plane"),
@@ -1060,7 +1086,7 @@ func (cp *gatewayControlPlane) recordApprovalProjection(sub *controlPlaneSubscri
 
 // sendSessionText enqueues a text reply attributed to the subscription's last
 // origin. Used for terminal failures and session errors.
-func (cp *gatewayControlPlane) sendSessionText(sub *controlPlaneSubscription, text, key string) {
+func (cp *ControlPlane) sendSessionText(sub *controlPlaneSubscription, text, key string) {
 	spec := sub.latestSpec()
 	principal, binding, origin, ok := sub.identity()
 	if spec == nil || !ok {
@@ -1078,8 +1104,8 @@ func (cp *gatewayControlPlane) sendSessionText(sub *controlPlaneSubscription, te
 // enqueueForIdentity builds an outbound reply from stored subscription
 // identity. The idempotency key is supplied by the caller and is stable for the
 // same logical reply, so an outbox replay never duplicates it.
-func (cp *gatewayControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
-	spec *externalChannelSpec, principal gateway.Principal, binding gateway.Binding,
+func (cp *ControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
+	spec *ExternalChannelSpec, principal gateway.Principal, binding gateway.Binding,
 	origin gateway.Origin, kind gateway.EnvelopeKind, text string,
 	attachments []gateway.ContentAttachment, idempotencyKey string, trace gateway.Trace,
 ) error {
@@ -1105,7 +1131,7 @@ func (cp *gatewayControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
 		IdempotencyKey: idempotencyKey,
 		Direction:      gateway.DirectionOutbound,
 		Kind:           kind,
-		Origin:         outboundOrigin(origin, eventID),
+		Origin:         OutboundOrigin(origin, eventID),
 		Principal:      principal,
 		Target: gateway.Target{
 			BindingID:    binding.ID,
@@ -1134,7 +1160,7 @@ func (cp *gatewayControlPlane) enqueueForIdentity(sub *controlPlaneSubscription,
 // replies. Identity is refreshed on every admitted message so a shared group
 // route always replies to the most recent verified sender.
 type controlPlaneSubscription struct {
-	cp     *gatewayControlPlane
+	cp     *ControlPlane
 	key    string
 	stream gateway.EventStream
 
@@ -1144,12 +1170,12 @@ type controlPlaneSubscription struct {
 	origin       gateway.Origin
 	principal    gateway.Principal
 	binding      gateway.Binding
-	spec         *externalChannelSpec
+	spec         *ExternalChannelSpec
 	haveIdentity bool
 	closed       bool
 }
 
-func newControlPlaneSubscription(cp *gatewayControlPlane, key string,
+func newControlPlaneSubscription(cp *ControlPlane, key string,
 	stream gateway.EventStream,
 ) *controlPlaneSubscription {
 	return &controlPlaneSubscription{
@@ -1181,7 +1207,7 @@ func (s *controlPlaneSubscription) identity() (gateway.Principal, gateway.Bindin
 	return s.principal, s.binding, s.origin, true
 }
 
-func (s *controlPlaneSubscription) latestSpec() *externalChannelSpec {
+func (s *controlPlaneSubscription) latestSpec() *ExternalChannelSpec {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.spec
@@ -1297,7 +1323,7 @@ func (s *controlPlaneChannelSender) sendContent(ctx context.Context,
 		}
 		receipt, err := s.sendOne(ctx, message, markdown)
 		if err != nil {
-			return gateway.Receipt{}, partialSendError(err, sent)
+			return gateway.Receipt{}, PartialSendError(err, sent)
 		}
 		sent++
 		ids = append(ids, receipt.MessageIDs...)
@@ -1312,7 +1338,7 @@ func (s *controlPlaneChannelSender) sendContent(ctx context.Context,
 		message.Content.ReplyTo = ""
 		receipt, err := s.sendOne(ctx, message, false)
 		if err != nil {
-			return gateway.Receipt{}, partialSendError(err, sent)
+			return gateway.Receipt{}, PartialSendError(err, sent)
 		}
 		sent++
 		ids = append(ids, receipt.MessageIDs...)
@@ -1336,13 +1362,13 @@ func (s *controlPlaneChannelSender) sendOne(ctx context.Context, envelope gatewa
 	return s.channel.SendPlain(ctx, envelope)
 }
 
-var _ gateway.InboundEventSink = (*gatewayControlPlane)(nil)
-var _ gateway.InboxHandler = (*gatewayControlPlane)(nil)
-var _ gateway.OutboxSenderResolver = (*gatewayControlPlane)(nil)
+var _ gateway.InboundEventSink = (*ControlPlane)(nil)
+var _ gateway.InboxHandler = (*ControlPlane)(nil)
+var _ gateway.OutboxSenderResolver = (*ControlPlane)(nil)
 var _ gateway.OutboxSender = (*controlPlaneChannelSender)(nil)
 var _ gateway.OutboxChannelHealth = (*controlPlaneChannelSender)(nil)
 
-func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]gateway.Message, error) {
+func (cp *ControlPlane) seedMessages(ctx context.Context, key string) ([]gateway.Message, error) {
 	if cp.sessions == nil {
 		return nil, model.NewError(model.CodeInternal, "app.gateway_control_plane", "session contract is nil")
 	}
@@ -1356,10 +1382,6 @@ func (cp *gatewayControlPlane) seedMessages(ctx context.Context, key string) ([]
 			HasToolCalls: item.HasToolCalls})
 	}
 	return out, nil
-}
-
-func contractMessagesToGateway(page contract.Messages, err error) (gateway.Messages, error) {
-	return gatewaycp.ContractMessagesToGateway(page, err)
 }
 
 type contractGatewayStream struct {
@@ -1411,24 +1433,5 @@ func newContractGatewayStream(inner contract.EventStream) *contractGatewayStream
 }
 func (s *contractGatewayStream) Events() <-chan model.Event { return s.out }
 func (s *contractGatewayStream) Close()                     { s.once.Do(func() { s.inner.Close(); <-s.done }) }
-func outboundOrigin(origin gateway.Origin, eventID string) gateway.Origin {
-	return gatewaycp.OutboundOrigin(origin, eventID)
-}
-func partialSendError(err error, sent int) error { return gatewaycp.PartialSendError(err, sent) }
-func chatTypeFromContent(content gateway.Content) (gateway.ChatType, error) {
-	return gatewaycp.ChatTypeFromContent(content)
-}
-func messageEventFromInbound(inbound gateway.Inbound, chatType gateway.ChatType) gateway.MessageEvent {
-	return gatewaycp.MessageEventFromInbound(inbound, chatType)
-}
-func messageEventFromEnvelope(envelope gateway.Envelope, principal gateway.Principal) (gateway.MessageEvent, error) {
-	return gatewaycp.MessageEventFromEnvelope(envelope, principal)
-}
-func inboundKindAndPriority(text string) (gateway.EnvelopeKind, int) {
-	return gatewaycp.InboundKindAndPriority(text)
-}
-func shortGatewayError(err error) string { return gatewaycp.ShortGatewayError(err) }
-func truncateGatewayRunes(text string, limit int) string {
-	return gatewaycp.TruncateGatewayRunes(text, limit)
-}
-func eventErrorText(event model.Event) string { return gatewaycp.EventErrorText(event) }
+
+func GatewayToModelError(op string, err error) error { return localplane.GatewayToModelError(op, err) }

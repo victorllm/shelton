@@ -9,7 +9,8 @@
     "signals_unix.go",
     "signals_windows.go",
     "chat_entry.go",
-    "local_plane_bridge.go"
+    "local_plane_bridge.go",
+    "gateway_bridge.go"
   ],
   "pending_removal": [
     "always_grants.go",
@@ -25,16 +26,11 @@
     "curator.go",
     "dashboard.go",
     "deprecated_paths.go",
-    "gateway_channels.go",
-    "gateway_control_plane.go",
-    "gateway_recovery.go",
     "health.go",
     "limits.go",
-    "local_gateway_events.go",
     "mcp_reload.go",
     "metrics.go",
     "model_state.go",
-    "outbox.go",
     "retention.go",
     "runtime.go",
     "runtime_cache.go",
@@ -57,7 +53,6 @@
   ],
   "compat": [
     "agentops_compat.go",
-    "gateway_wire.go",
     "ops_compat.go",
     "sessionadmin_compat.go"
   ],
@@ -67,7 +62,13 @@
     "chat_control_plane.go",
     "chat_stream.go",
     "chatrt_compat.go",
-    "local_control_plane.go"
+    "local_control_plane.go",
+    "gateway_control_plane.go",
+    "gateway_channels.go",
+    "gateway_recovery.go",
+    "outbox.go",
+    "gateway_wire.go",
+    "local_gateway_events.go"
   ],
   "removed_wrappers": [
     "sessiontitles_compat.go",

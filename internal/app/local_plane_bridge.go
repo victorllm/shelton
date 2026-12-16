@@ -259,3 +259,7 @@ func mapApprovalGatewayError(err error) error {
 func privateOnlyAllowed(request gateway.CommandRequest) bool {
 	return localplane.PrivateOnlyAllowed(request)
 }
+
+func (p *localCommandPlane) Execute(ctx context.Context, request gateway.CommandRequest, effect *localplane.Effect) (gateway.CommandResult, error) {
+	return p.inner.Execute(ctx, request, effect)
+}

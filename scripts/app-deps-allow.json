@@ -38,13 +38,18 @@
       "shelton/internal/subagent"
     ],
     "shelton/internal/app/gatewaycp": [
+      "shelton/internal/app/localplane",
+      "shelton/internal/app/ops",
       "shelton/internal/command",
       "shelton/internal/config",
       "shelton/internal/contract",
       "shelton/internal/gateway",
+      "shelton/internal/gateway/pairing",
+      "shelton/internal/gateway/platform/telegram",
       "shelton/internal/gateway/platform/webhook",
       "shelton/internal/model",
       "shelton/internal/observability",
+      "shelton/internal/security",
       "shelton/internal/store/sqlite"
     ],
     "shelton/internal/app/kernel": [

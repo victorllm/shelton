@@ -1,4 +1,4 @@
-package app
+package gatewaycp
 
 import (
 	"log/slog"
@@ -24,34 +24,30 @@ const (
 	gatewayArtifactsMount = "artifacts"
 )
 
-// externalChannelSpec is the configured, not-yet-started shape of one external
+// ExternalChannelSpec is the configured, not-yet-started shape of one external
 // messaging channel. The legacy Router and the v1.1 control plane consume the
 // same spec so startup validation, authorization and media policy cannot drift
 // between the two paths.
-type externalChannelSpec struct {
-	platform   gateway.Platform
-	channel    string
-	adapter    gateway.PlatformAdapter
-	authorizer *gateway.Authorizer
-	authKind   gateway.AuthKind
-	delivery   *gateway.Delivery
-
-	// inboxDir and fetcher are set for platforms that accept attachments.
-	inboxDir string
-	fetcher  gateway.AttachmentFetcher
-
-	mediaRoots  []*security.PathGuard
-	mediaMounts []gateway.MediaMount
-
-	logger *slog.Logger
+type ExternalChannelSpec struct {
+	Platform    gateway.Platform
+	Channel     string
+	Adapter     gateway.PlatformAdapter
+	Authorizer  *gateway.Authorizer
+	AuthKind    gateway.AuthKind
+	Delivery    *gateway.Delivery
+	InboxDir    string
+	Fetcher     gateway.AttachmentFetcher
+	MediaRoots  []*security.PathGuard
+	MediaMounts []gateway.MediaMount
+	Logger      *slog.Logger
 }
 
 // newTelegramChannelSpec validates the Telegram configuration and builds the
 // adapter. It performs no network I/O; the caller starts the adapter.
-func newTelegramChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
+func NewTelegramChannelSpec(runtime Host) (*ExternalChannelSpec, error) {
 	cfg := runtime.Config()
 	tokenEnv := strings.TrimSpace(cfg.Gateway.Telegram.TokenEnv)
-	token := strings.TrimSpace(runtime.settings().Env[tokenEnv])
+	token := strings.TrimSpace(runtime.SettingsEnv()[tokenEnv])
 	if token == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway",
 			"gateway.telegram is enabled but "+tokenEnv+" is empty; set it in the profile .env")
@@ -75,14 +71,14 @@ func newTelegramChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.gateway.media", err)
 	}
-	artifactsGuard, err := security.NewPathGuard(runtime.Paths().ArtifactsDir(), []string{})
+	artifactsGuard, err := security.NewPathGuard(runtime.Paths.ArtifactsDir(), []string{})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.gateway.media", err)
 	}
 
 	var pairingStore gateway.PairingStore
 	if cfg.Gateway.Pairing.Enabled {
-		store, err := pairing.Open(runtime.Paths().PairingFile())
+		store, err := pairing.Open(runtime.Paths.PairingFile())
 		if err != nil {
 			return nil, model.WrapError(model.CodeInternal, "app.gateway.pairing", err)
 		}
@@ -92,7 +88,7 @@ func newTelegramChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 	adapter, err := telegram.New(telegram.Options{
 		Token:               token,
 		GroupRequireMention: cfg.Gateway.Telegram.GroupRequireMention,
-		Logger:              runtime.Logger(),
+		Logger:              runtime.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -107,46 +103,46 @@ func newTelegramChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 		GlobalAllowedUsers:  cfg.Gateway.AllowedUsers,
 		PairingEnabled:      cfg.Gateway.Pairing.Enabled,
 	}, pairingStore)
-	inboxDir, err := secureInboxDir(absoluteWorkspace)
+	inboxDir, err := SecureInboxDir(absoluteWorkspace)
 	if err != nil {
 		return nil, err
 	}
-	return &externalChannelSpec{
-		platform:   gateway.PlatformTelegram,
-		channel:    string(gateway.PlatformTelegram),
-		adapter:    adapter,
-		authorizer: authorizer,
+	return &ExternalChannelSpec{
+		Platform:   gateway.PlatformTelegram,
+		Channel:    string(gateway.PlatformTelegram),
+		Adapter:    adapter,
+		Authorizer: authorizer,
 		// Allowlist is the conservative default; the control plane replaces it
 		// with pairing proof when the authorizer reports a paired user.
-		authKind:   gateway.AuthAllowlist,
-		delivery:   gateway.NewDelivery(adapter, runtime.Logger()),
-		inboxDir:   inboxDir,
-		fetcher:    adapter,
-		mediaRoots: []*security.PathGuard{workspaceGuard, artifactsGuard},
-		mediaMounts: []gateway.MediaMount{
+		AuthKind:   gateway.AuthAllowlist,
+		Delivery:   gateway.NewDelivery(adapter, runtime.Logger),
+		InboxDir:   inboxDir,
+		Fetcher:    adapter,
+		MediaRoots: []*security.PathGuard{workspaceGuard, artifactsGuard},
+		MediaMounts: []gateway.MediaMount{
 			{Prefix: gatewayWorkspaceMount, Guard: workspaceGuard},
 			{Prefix: gatewayArtifactsMount, Guard: artifactsGuard},
 		},
-		logger: runtime.Logger(),
+		Logger: runtime.Logger,
 	}, nil
 }
 
 // newWebhookChannelSpec validates the webhook configuration and builds the
 // adapter. It performs no network I/O; the caller starts the adapter.
-func newWebhookChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
+func NewWebhookChannelSpec(runtime Host) (*ExternalChannelSpec, error) {
 	cfg := runtime.Config()
 	secretEnv := strings.TrimSpace(cfg.Gateway.Webhook.SharedSecretEnv)
 	if secretEnv == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
 			"gateway.webhook.shared_secret_env must not be empty when the webhook adapter is enabled")
 	}
-	secret := runtime.settings().Env[secretEnv]
+	secret := runtime.SettingsEnv()[secretEnv]
 	if strings.TrimSpace(secret) == "" || len(secret) < webhook.MinSecretBytes {
 		return nil, model.NewError(model.CodeInvalidInput, "app.gateway.webhook",
 			"gateway.webhook is enabled but "+secretEnv+" is missing or shorter than "+
 				strconv.Itoa(webhook.MinSecretBytes)+" bytes; set it in the profile .env")
 	}
-	routes, err := webhookRoutes(cfg.Gateway.Webhook.Routes)
+	routes, err := WebhookRoutes(cfg.Gateway.Webhook.Routes)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +150,7 @@ func newWebhookChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 		Listen: cfg.Gateway.Webhook.Listen,
 		Secret: []byte(secret),
 		Routes: routes,
-		Logger: runtime.Logger(),
+		Logger: runtime.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -165,36 +161,36 @@ func newWebhookChannelSpec(runtime *Runtime) (*externalChannelSpec, error) {
 		// secret is the credential, and every session is operator-configured.
 		AllowAllUsers: true,
 	}, nil)
-	return &externalChannelSpec{
-		platform:   gateway.PlatformWebhook,
-		channel:    string(gateway.PlatformWebhook),
-		adapter:    adapter,
-		authorizer: authorizer,
-		authKind:   gateway.AuthHMAC,
-		delivery:   gateway.NewDelivery(adapter, runtime.Logger()),
+	return &ExternalChannelSpec{
+		Platform:   gateway.PlatformWebhook,
+		Channel:    string(gateway.PlatformWebhook),
+		Adapter:    adapter,
+		Authorizer: authorizer,
+		AuthKind:   gateway.AuthHMAC,
+		Delivery:   gateway.NewDelivery(adapter, runtime.Logger),
 		// No inbox and no media roots: webhook callbacks carry JSON text and
 		// must never receive local files or absolute paths.
-		logger: runtime.Logger(),
+		Logger: runtime.Logger,
 	}, nil
 }
 
 // enabledChannelSpecs builds every enabled external channel in deterministic
 // order. The returned specs are not started.
-func enabledChannelSpecs(runtime *Runtime) ([]*externalChannelSpec, error) {
+func EnabledChannelSpecs(runtime Host) ([]*ExternalChannelSpec, error) {
 	cfg := runtime.Config()
 	if cfg == nil || !cfg.Gateway.Enabled {
 		return nil, nil
 	}
-	specs := make([]*externalChannelSpec, 0, 2)
+	specs := make([]*ExternalChannelSpec, 0, 2)
 	if cfg.Gateway.Telegram.Enabled {
-		spec, err := newTelegramChannelSpec(runtime)
+		spec, err := NewTelegramChannelSpec(runtime)
 		if err != nil {
 			return nil, err
 		}
 		specs = append(specs, spec)
 	}
 	if cfg.Gateway.Webhook.Enabled {
-		spec, err := newWebhookChannelSpec(runtime)
+		spec, err := NewWebhookChannelSpec(runtime)
 		if err != nil {
 			return nil, err
 		}
