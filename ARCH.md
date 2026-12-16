@@ -94,7 +94,8 @@ gateway/cron/subagent ── session.Manager / agent.Runner 接口
 - `internal/app` 子包依赖边由 `scripts/check-deps.go` 读取 `scripts/app-deps-allow.json` 强制；
   子包不得反向 import `internal/app`，核心子包不得 import `internal/localapi`。
 - `Local API` 的 `NewServer` 必须显式注入 `contract.SessionService`/`ModelService`/`CommandService`；
-  Runtime-only 兼容入口仅保留 `NewLegacyServer` 供测试/旧嵌入调用。
+  Runtime-only 兼容适配器仅保留在 `internal/localapi/localapitest` 供测试/旧嵌入调用。
+- 事件转发使用源端携带的稳定身份；`kernel.SessionResolver` 通过消费侧 `kernel.Binding` 解耦 sqlite 类型。
 - Runtime 配置以 `kernel.SettingsStore` 的不可变快照为单一事实源；公开 `Config()` 返回隔离拷贝。
 
 ## 5. Agent turn

@@ -1,8 +1,9 @@
 # 开发指南
 
 > 本仓库是 Go 模块化单体。开始改动前先读 [CLAUDE.md](../CLAUDE.md)、
-> [design.md](../design.md) 和 [PLAN.md](../PLAN.md)；架构/数据模型/安全默认值
-> 的变更必须先改设计并确认。
+> [ARCH.md](../ARCH.md)、[docs/architecture-contracts.md](./architecture-contracts.md)
+> 和 [PLAN.md](../PLAN.md)；`design.md` 是历史设计参考，不再作为当前实现同步目标。
+> 架构/数据模型/安全默认值变更必须先确认并更新当前架构/契约文档。
 
 ## 1. 环境
 
@@ -174,7 +175,7 @@ go test -race ./internal/session -count=1
 - 迁移前备份；迁移必须幂等。
 - 所有写通过 Store 串行路径；查询参数化。
 - 新增表/字段/修改 session/message schema 属于设计变更，**先问用户**并更新
-  `design.md`。
+  `ARCH.md` 与 `docs/architecture-contracts.md`（`design.md` 保留为历史参考）。
 - 时间统一 Unix 秒（与 design 一致）；大字段/JSON 明确标注。
 - 测试覆盖：空库、已有数据、重复迁移、失败回滚、`quick_check`。
 - `shelton doctor` 检查 schema version 与迁移状态。
@@ -249,7 +250,7 @@ make deploy-smoke      # Linux
 ## 13. 文档
 
 - 用户文档在 `docs/`，索引见 [docs/README.md](./README.md)。
-- 架构变更同步 `design.md`；计划变更同步 `PLAN.md`。
+- 架构变更同步 `ARCH.md` / `docs/architecture-contracts.md`；计划变更同步 `PLAN.md`；`design.md` 仅作历史参考。
 - 新增/修改行为同步更新对应指南与 `README.md`。
 - 命令、配置字段、默认值必须与代码一致；不确定时先读代码再写文档。
 - 不把真实密钥、用户 id、聊天内容写入示例。

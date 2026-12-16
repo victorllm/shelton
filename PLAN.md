@@ -101,6 +101,26 @@
 - [x] v1.30-15 根目录架构文档与 docs-check
 - [x] v1.30-16 最终验证
 
+## v1.32 localapi 收口与核心迁移
+
+计划：`docs/v1.32-plan.md`。
+
+- [x] v1.32-00 计划与验收标准
+- [x] v1.32-01 源端事件稳定身份与流语义
+- [x] v1.32-02 contract DTO 与无 localapi bridge
+- [x] v1.32-03 legacy adapters 移出 localapi 生产路径
+- [x] v1.32-04 localplane 审批门迁移
+- [x] v1.32-05 chatrt IO/格式化迁移
+- [x] v1.32-06 gatewaycp 消息/来源 helper 迁移
+- [x] v1.32-07 agentops MCP reload 元数据迁移
+- [x] v1.32-08 config Clone 显式化
+- [x] v1.32-09 kernel conversation resolver 迁移
+- [x] v1.32-10 kernel active session state 投影
+- [x] v1.32-11 kernel 移除 sqlite Binding 直接依赖
+- [x] v1.32-12 kernel compat wrapper 清理
+- [x] v1.32-13 文档事实源同步与验证
+- [x] v1.32-14 最终验证与发布准备
+
 ## 门禁
 
 - 每个提交：`make check`
