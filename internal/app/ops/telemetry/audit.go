@@ -27,9 +27,10 @@ const (
 	auditCommandSummaryRunes = 240
 )
 
-// auditSink composes the durable approval/tool audit tables with the daily
-// JSONL event log. It implements approval.AuditSink, agent.ToolAuditSink and
-// gateway.AuditSink.
+// AuditSink persists the canonical approval/tool audit rows in SQLite and
+// mirrors events to the daily JSONL export. SQLite is the only read source;
+// JSONL is a best-effort operator export and never a competing truth source.
+// It implements approval.AuditSink, agent.ToolAuditSink and gateway.AuditSink.
 type AuditSink struct {
 	store  *sqlite.Store
 	log    *observability.AuditLog
@@ -330,7 +331,20 @@ func (a *AuditSink) RecordCommandAudit(_ context.Context, event gateway.CommandA
 }
 
 func (a *AuditSink) Write(event observability.AuditEvent) {
-	if a == nil || a.log == nil {
+	if a == nil {
+		return
+	}
+	if a.store != nil {
+		writeCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+		if err := a.store.RecordAuditEvent(writeCtx, event); err != nil {
+			a.logger.Warn("audit event persistence failed",
+				observability.Component("app.audit"),
+				slog.String("event_type", event.Type),
+				observability.Err(err))
+		}
+		cancel()
+	}
+	if a.log == nil {
 		return
 	}
 	if err := a.log.Write(event); err != nil {

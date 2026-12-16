@@ -441,8 +441,8 @@ func (m *runtimeReadModel) DashboardConfig(ctx context.Context) (dashboard.Confi
 	return info, nil
 }
 
-// DashboardAudit implements dashboard.Data. It reads the newest daily audit
-// file backwards and returns at most limit parsed events.
+// DashboardAudit reads the canonical SQLite audit projection. JSONL remains
+// an append-only export and is never a competing read source.
 func (m *runtimeReadModel) DashboardAudit(ctx context.Context, limit int) ([]observability.AuditEvent, error) {
 	if limit <= 0 {
 		limit = 200
@@ -453,15 +453,7 @@ func (m *runtimeReadModel) DashboardAudit(ctx context.Context, limit int) ([]obs
 	if err := ctx.Err(); err != nil {
 		return nil, model.WrapError(model.CodeCanceled, "app.dashboard.audit", err)
 	}
-	path := m.dashboardAuditPath()
-	if path == "" {
-		return []observability.AuditEvent{}, nil
-	}
-	events, err := readAuditTail(path, limit)
-	if err != nil {
-		return nil, err
-	}
-	return events, nil
+	return m.store.QueryAuditEvents(ctx, limit)
 }
 
 // dashboardAuditPath picks the newest daily audit file, falling back to the
