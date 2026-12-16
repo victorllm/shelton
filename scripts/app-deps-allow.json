@@ -27,6 +27,7 @@
       "shelton/internal/skill"
     ],
     "shelton/internal/app/gatewaycp": [
+      "shelton/internal/command",
       "shelton/internal/config",
       "shelton/internal/gateway",
       "shelton/internal/gateway/platform/webhook",
