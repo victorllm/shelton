@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"shelton/internal/localapi"
-
 	"shelton/internal/localapi/localapitest"
 )
 
@@ -21,7 +19,7 @@ func TestMetricsEndpointAuthFormatAndMethods(t *testing.T) {
 	const body = "# HELP shelton_build_info Build and version information; always 1.\n" +
 		"# TYPE shelton_build_info gauge\n" +
 		"shelton_build_info{version=\"test\",commit=\"abc\"} 1\n"
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(),
 		Token:   "secret-token",
 		Metrics: fakeMetricsProvider{body: body},
@@ -82,7 +80,7 @@ func TestMetricsEndpointAuthFormatAndMethods(t *testing.T) {
 }
 
 func TestMetricsEndpointMissingProviderIsNotFound(t *testing.T) {
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(),
 		Token:   "secret-token",
 	})

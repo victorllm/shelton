@@ -31,7 +31,7 @@ func startDashboardAPI(t *testing.T, runtime *Runtime) *httptest.Server {
 	if err != nil {
 		t.Fatalf("dashboard.New() error = %v", err)
 	}
-	api, err := localapitest.NewLegacyServer(localapi.Options{
+	api, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime:   runtime,
 		Token:     dashboardTestToken,
 		Version:   "test",

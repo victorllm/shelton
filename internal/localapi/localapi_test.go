@@ -93,7 +93,7 @@ func (f *fakeRuntime) Submit(_ context.Context, key, text string, queue bool) (l
 	return localapi.Submitted{Key: key, SessionID: "sess-1", Queued: queue}, nil
 }
 
-func (f *fakeRuntime) Subscribe(_ context.Context, key string) (localapi.EventStream, error) {
+func (f *fakeRuntime) Subscribe(_ context.Context, key string) (localapitest.EventStream, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	stream := &fakeStream{key: key, events: make(chan model.Event, 8), done: make(chan struct{})}
@@ -295,7 +295,7 @@ func TestHealthzIsUnauthenticatedAndReportsReadiness(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server, err := localapitest.NewLegacyServer(localapi.Options{
+			server, err := localapitest.NewLegacyServer(localapitest.Options{
 				Runtime: newFakeRuntime(),
 				Token:   "secret-token",
 				Version: "test",
@@ -331,7 +331,7 @@ func TestHealthzIsUnauthenticatedAndReportsReadiness(t *testing.T) {
 }
 
 func TestHealthAdvertisesWorkspace(t *testing.T) {
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Version: "test", Workspace: "/tmp/workspace",
 	})
 	if err != nil {
@@ -354,7 +354,7 @@ func TestHealthAdvertisesWorkspace(t *testing.T) {
 
 func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -477,7 +477,7 @@ func TestServerAuthSubmitAndErrorMapping(t *testing.T) {
 
 func TestSessionExistsProbeDoesNotCreate(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -517,7 +517,7 @@ func TestSessionExistsProbeDoesNotCreate(t *testing.T) {
 
 func TestOpenSessionRoute(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -579,7 +579,7 @@ func TestDeleteSessionRouteRequiresConfirmAndMapsConflicts(t *testing.T) {
 			},
 		},
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -665,7 +665,7 @@ func TestResolveSessionRoute(t *testing.T) {
 		Status:     "interrupted",
 		Active:     false,
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -708,7 +708,7 @@ func TestMessagesBoundedTruncatesOnlyTheResponse(t *testing.T) {
 		{ID: "m1", Role: "user", Text: "short"},
 		{ID: "m2", Role: "assistant", Text: long},
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -764,7 +764,7 @@ func TestMessagesBoundedTruncatesOnlyTheResponse(t *testing.T) {
 
 func TestServerApprovalConfirmationUsesAccepted(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -795,7 +795,7 @@ func TestServerSSEFramesEvents(t *testing.T) {
 	runtime.resolve = localapi.SessionResolve{
 		SessionID: "sess-stable", SessionKey: "cli:local:test",
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -864,7 +864,7 @@ func TestEventsAcceptStableSessionIdentifier(t *testing.T) {
 	runtime.resolve = localapi.SessionResolve{
 		SessionID: "sess-stable", SessionKey: "cli:local:test",
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -896,7 +896,7 @@ func TestPublicSessionJSONFieldWhitelists(t *testing.T) {
 		SessionID: "sess-1", SessionKey: "cli:local:test",
 		Source: "cli", Status: "active", Active: true,
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime:       runtime,
 		ContractModel: stubContractModel{},
 		Commands: &fakeCommandRuntime{response: localapi.CommandResponse{
@@ -985,7 +985,7 @@ func TestPublicSessionJSONFieldWhitelists(t *testing.T) {
 
 func TestUnixClientAndRequestValidation(t *testing.T) {
 	runtime := newFakeRuntime()
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -1077,7 +1077,7 @@ func (f *fakeCommandRuntime) Command(_ context.Context, key, text string, queue 
 }
 
 func TestServerAdvertisesControlPlaneOnlyWithCommands(t *testing.T) {
-	legacy, err := localapitest.NewLegacyServer(localapi.Options{Runtime: newFakeRuntime()})
+	legacy, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: newFakeRuntime()})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -1106,7 +1106,7 @@ func TestServerAdvertisesControlPlaneOnlyWithCommands(t *testing.T) {
 	commands := &fakeCommandRuntime{response: localapi.CommandResponse{
 		Outcome: localapi.CommandOutcomeHandled, Text: "ok", QueueMode: true,
 	}}
-	modern, err := localapitest.NewLegacyServer(localapi.Options{Runtime: newFakeRuntime(), Commands: commands})
+	modern, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: newFakeRuntime(), Commands: commands})
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
@@ -1131,7 +1131,7 @@ func TestServerCommandEndpointForwardsAndValidates(t *testing.T) {
 		Rejection: "unknown_command", ErrorCode: "unknown_command",
 		Text: "unknown command",
 	}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Commands: commands, Token: "secret-token",
 	})
 	if err != nil {
@@ -1224,7 +1224,7 @@ func (c chatCommandRuntime) Command(ctx context.Context, key, text string, queue
 
 func TestWebChatFlowFeatureAndDegradedPaths(t *testing.T) {
 	runtime := newFakeRuntime()
-	modern, err := localapitest.NewLegacyServer(localapi.Options{
+	modern, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime:   runtime,
 		Commands:  chatCommandRuntime{runtime: runtime},
 		Token:     "secret-token",
@@ -1317,7 +1317,7 @@ func TestWebChatFlowFeatureAndDegradedPaths(t *testing.T) {
 	// Degraded path: no command runtime advertises no feature, /commands fails
 	// closed, and plain text goes through /messages (the only submission).
 	legacyRuntime := newFakeRuntime()
-	legacy, err := localapitest.NewLegacyServer(localapi.Options{Runtime: legacyRuntime, Token: "secret-token"})
+	legacy, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: legacyRuntime, Token: "secret-token"})
 	if err != nil {
 		t.Fatalf("legacy NewServer() error = %v", err)
 	}
@@ -1389,7 +1389,7 @@ func TestGatewayEventsCursorEndpoint(t *testing.T) {
 		}},
 		Cursor: "evt_4", HasMore: true, Reset: true, OldestSeq: 2, LatestSeq: 4,
 	}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", Version: "test",
 		GatewayEvents: reader,
 	})
@@ -1492,7 +1492,7 @@ func TestGatewayEventsCursorEndpoint(t *testing.T) {
 	}
 
 	// Without a reader (control plane disabled) the endpoint is unavailable.
-	disabled, err := localapitest.NewLegacyServer(localapi.Options{
+	disabled, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token",
 	})
 	if err != nil {
@@ -1645,7 +1645,7 @@ func TestGatewayEventStreamReplayFrames(t *testing.T) {
 		}},
 		Cursor: "evt_4", Reset: true, OldestSeq: 2, LatestSeq: 4,
 	}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1719,7 +1719,7 @@ func TestGatewayEventStreamFollowsNewEvents(t *testing.T) {
 			Cursor: "evt_2", OldestSeq: 1, LatestSeq: 2,
 		}},
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1746,7 +1746,7 @@ func TestGatewayEventStreamFollowsNewEvents(t *testing.T) {
 
 func TestGatewayEventStreamCursorPrecedenceAndAuth(t *testing.T) {
 	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_9"}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1809,7 +1809,7 @@ func TestGatewayEventStreamCursorPrecedenceAndAuth(t *testing.T) {
 	}
 
 	// Without a reader (control plane disabled) the endpoint answers 404.
-	disabled, err := localapitest.NewLegacyServer(localapi.Options{
+	disabled, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token",
 	})
 	if err != nil {
@@ -1832,7 +1832,7 @@ func TestGatewayEventStreamCursorPrecedenceAndAuth(t *testing.T) {
 
 func TestGatewayEventStreamConnectionCap(t *testing.T) {
 	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_0"}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1896,7 +1896,7 @@ func TestGatewayEventStreamConnectionCap(t *testing.T) {
 
 func TestGatewayEventStreamStopsOnContextCancel(t *testing.T) {
 	reader := &scriptedGatewayEventReader{initial: localapi.GatewayEventPage{Cursor: "evt_0"}}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1945,7 +1945,7 @@ func TestGatewayEventStreamDrainsBacklogWithoutPollDelay(t *testing.T) {
 			Cursor: "evt_2", OldestSeq: 1, LatestSeq: 2,
 		}},
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(), Token: "secret-token", GatewayEvents: reader,
 	})
 	if err != nil {
@@ -1992,7 +1992,7 @@ func (f *fakeContentRuntime) SubmitContent(_ context.Context, key, text string, 
 
 func TestAttachmentUploadAndContentSubmit(t *testing.T) {
 	runtime := &fakeContentRuntime{fakeRuntime: newFakeRuntime()}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: runtime, Token: "secret-token", Version: "test"})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -2102,7 +2102,7 @@ func (s *testContractStream) Err() error                    { return nil }
 
 func TestEventsUsePerEventStableSessionID(t *testing.T) {
 	stream := newTestContractStream()
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: newFakeRuntime(),
 		ContractSession: stubContractSession{
 			ref:    contract.SessionRef{ID: "sess-initial", Key: "cli:local:test"},
@@ -2168,7 +2168,7 @@ func TestEventsUsePerEventStableSessionID(t *testing.T) {
 func TestServerUsesContractAdaptersOverRuntimeFallback(t *testing.T) {
 	runtime := newFakeRuntime()
 	runtime.status.SessionID = "sess-runtime"
-	server, err := localapitest.NewLegacyServer(localapi.Options{
+	server, err := localapitest.NewLegacyServer(localapitest.Options{
 		Runtime: runtime,
 		ContractSession: stubContractSession{ref: contract.SessionRef{
 			ID: "sess-contract", Key: "cli:local:test", Status: "active",
@@ -2225,10 +2225,10 @@ func TestServerUsesContractAdaptersOverRuntimeFallback(t *testing.T) {
 }
 
 func TestNewServerRequiresContractAndLegacyConstructorInjectsAdapters(t *testing.T) {
-	if _, err := localapi.NewServer(localapi.Options{Runtime: newFakeRuntime()}); err == nil {
+	if _, err := localapi.NewServer(localapi.Options{}); err == nil {
 		t.Fatal("NewServer accepted runtime-only options without contract services")
 	}
-	server, err := localapitest.NewLegacyServer(localapi.Options{Runtime: newFakeRuntime()})
+	server, err := localapitest.NewLegacyServer(localapitest.Options{Runtime: newFakeRuntime()})
 	if err != nil {
 		t.Fatalf("NewLegacyServer: %v", err)
 	}

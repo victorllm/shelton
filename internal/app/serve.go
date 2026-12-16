@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/contract"
 	"shelton/internal/cron"
 	"shelton/internal/dashboard"
 	"shelton/internal/gateway"
@@ -194,12 +195,12 @@ func Serve(parent context.Context, options ServeOptions) error {
 	// shared with the external gateway so both entries derive identity from the
 	// same resolvers.
 	var (
-		commands      localapi.CommandRuntime
-		gatewayEvents localapi.GatewayEventReader
-		limiter       inboundLimiterStats
+		contractCommand contract.CommandService
+		gatewayEvents   localapi.GatewayEventReader
+		limiter         inboundLimiterStats
 	)
 	if plane != nil {
-		commands = plane
+		contractCommand = runtime.ContractCommandService()
 		limiter = plane.limiter
 		// The events cursor reads only the observation projection. It is
 		// mounted together with the control plane; with the flag off the route
@@ -228,11 +229,16 @@ func Serve(parent context.Context, options ServeOptions) error {
 		histograms: runtime.metrics,
 	})
 	api, err := localapi.NewServer(localapi.Options{
-		Runtime:         runtime,
-		Commands:        commands,
 		ContractSession: runtime.ContractSessionService(),
 		ContractModel:   runtime.ContractModelService(),
-		ContractCommand: runtime.ContractCommandService(),
+		ContractCommand: contractCommand,
+		SessionAdmin:    runtime,
+		Approvals:       runtime,
+		Attachments:     runtime,
+		Queue:           runtime,
+		Audit:           runtime,
+		MCPReload:       runtime,
+		ConfigReload:    runtime,
 		GatewayEvents:   gatewayEvents,
 		Metrics:         metrics,
 		Token:           token,

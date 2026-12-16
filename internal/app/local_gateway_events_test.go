@@ -24,7 +24,7 @@ import (
 // endpoint must never touch it.
 func newGatewayEventsAPI(t *testing.T, store *sqlite.Store, enabled bool) *httptest.Server {
 	t.Helper()
-	options := localapi.Options{
+	options := localapitest.Options{
 		Runtime: &Runtime{store: store},
 		Token:   "secret-token",
 	}

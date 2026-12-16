@@ -47,6 +47,13 @@ type InternalEvent struct {
 	ConversationID string
 }
 
+// ModelEventStream is the raw in-process session event shape used by the
+// runtime and its legacy adapters. Public adapters convert it to EventStream.
+type ModelEventStream interface {
+	Events() <-chan model.Event
+	Close()
+}
+
 // EventStream is the public event stream contract.
 type EventStream interface {
 	Events() <-chan Event

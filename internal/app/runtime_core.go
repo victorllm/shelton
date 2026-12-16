@@ -2341,7 +2341,7 @@ func (r *Runtime) expandSkillCommand(ctx context.Context, text string) (string, 
 // Subscribe implements localapi.Runtime. A delete in flight rejects the
 // subscription; an existing subscriber keeps the delete from starting, so a
 // stream never outlives the conversation it is watching.
-func (r *Runtime) Subscribe(ctx context.Context, key string) (localapi.EventStream, error) {
+func (r *Runtime) Subscribe(ctx context.Context, key string) (contract.ModelEventStream, error) {
 	managed, err := r.session(ctx, key)
 	if err != nil {
 		return nil, err

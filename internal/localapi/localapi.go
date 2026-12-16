@@ -58,57 +58,8 @@ const (
 
 // EventStream is one live event subscription owned by the runtime. The
 // channel closes when the session ends or the runtime shuts down.
-type EventStream interface {
-	Events() <-chan model.Event
-	Close()
-}
-
 // Runtime is the local API's view of the resident runtime. It is implemented
 // by app.Runtime; the interface is declared here by the consumer.
-type Runtime interface {
-	// Submit accepts one user message for a session key. It returns once the
-	// message is queued, not when the turn finishes.
-	Submit(ctx context.Context, key, text string, queue bool) (Submitted, error)
-	// Subscribe returns the live event stream for a session key, creating the
-	// session if this is its first use.
-	Subscribe(ctx context.Context, key string) (EventStream, error)
-	// ResolveApproval resolves a pending approval. Decision "confirm" is the
-	// second step of the two-step "always" flow.
-	ResolveApproval(ctx context.Context, id, decision string) (ApprovalResult, error)
-	// SessionStatus reports the current session segment and actor state.
-	SessionStatus(ctx context.Context, key string) (SessionStatus, error)
-	// SessionExists reports whether the key has a persisted binding. Unlike
-	// SessionStatus it is strictly read-only and never creates a session.
-	SessionExists(ctx context.Context, key string) (bool, error)
-	// ResolveSession maps a session id or key to the conversation's active
-	// segment and its attachable key. It never creates a session or actor.
-	ResolveSession(ctx context.Context, identifier string) (SessionResolve, error)
-	// OpenSession creates or reopens a session bound to workspace. The
-	// workspace is fixed once the conversation exists; requesting a different
-	// one for an existing session returns a conflict.
-	OpenSession(ctx context.Context, key, workspace string) (SessionStatus, error)
-	// Interrupt cancels the running turn, if any.
-	Interrupt(ctx context.Context, key string) (bool, error)
-	// NewSession starts a fresh conversation for the key and returns its
-	// active session id.
-	NewSession(ctx context.Context, key string) (string, error)
-	// Messages returns a bounded page of user/assistant messages from the
-	// active session segment, oldest first.
-	Messages(ctx context.Context, key string, limit int) (Messages, error)
-	// DeleteSession previews or performs the conversation-level cascade delete
-	// for a session key while the runtime is live. Dry-run never writes; a real
-	// delete requires Confirm.
-	DeleteSession(ctx context.Context, key string, request SessionDeleteRequest) (SessionDeleteResult, error)
-	// ResumeSession continues a conversation and optionally switches the key.
-	ResumeSession(ctx context.Context, identifier string, request SessionResumeRequest) (SessionLifecycleResult, error)
-	// ForkSession copies a conversation into an independent active conversation.
-	ForkSession(ctx context.Context, identifier string, request SessionForkRequest) (SessionLifecycleResult, error)
-	// ArchiveSession hides a conversation without deleting it.
-	ArchiveSession(ctx context.Context, key string, request SessionArchiveRequest) (SessionLifecycleResult, error)
-	// UnarchiveSession restores a hidden conversation.
-	UnarchiveSession(ctx context.Context, key string) (SessionLifecycleResult, error)
-}
-
 // Submitted is the response to a message submission.
 type Submitted struct {
 	Key       string `json:"key"`
@@ -138,15 +89,7 @@ const FeatureAttachments = "attachments"
 const FeatureQueue = "queue"
 
 // ModelCatalogRuntime is the optional model catalog surface.
-type ModelCatalogRuntime interface {
-	ModelCatalog(ctx context.Context) (ModelCatalogResponse, error)
-}
-
 // SessionModelStateRuntime returns the enriched session model state.
-type SessionModelStateRuntime interface {
-	SessionModelState(ctx context.Context, key string) (SessionModelResponse, error)
-}
-
 // ModelInfo is the provider-independent model description exposed to clients.
 type ModelInfo struct {
 	ID                string `json:"id"`
@@ -179,10 +122,6 @@ type SessionModelLastTurn struct {
 }
 
 // MCPRuntime is the optional MCP reload surface.
-type MCPRuntime interface {
-	ReloadMCP(ctx context.Context) ([]string, error)
-}
-
 // MCPServerState reports one server after reload.
 type MCPServerState struct {
 	Name         string `json:"name"`
@@ -200,15 +139,7 @@ type MCPReloadResponse struct {
 }
 
 // MCPReloadDetailedRuntime is the extended reload surface.
-type MCPReloadDetailedRuntime interface {
-	ReloadMCPDetailed(ctx context.Context) (MCPReloadResponse, error)
-}
-
 // ConfigReloadRuntime is the optional hot-reload surface.
-type ConfigReloadRuntime interface {
-	ReloadConfig(ctx context.Context) (ConfigReloadResponse, error)
-}
-
 // ConfigReloadResponse reports applied and rejected configuration fields.
 type ConfigReloadResponse struct {
 	Applied         []string `json:"applied,omitempty"`
@@ -218,10 +149,6 @@ type ConfigReloadResponse struct {
 }
 
 // ModelRuntime is the optional model switching surface.
-type ModelRuntime interface {
-	SwitchModel(ctx context.Context, key, modelSpec string) (string, error)
-}
-
 // SessionModelRequest changes the active segment model.
 type SessionModelRequest struct {
 	Model string `json:"model"`
@@ -243,15 +170,7 @@ type SessionModelResponse struct {
 const FeatureAudit = "audit"
 
 // AuditRuntime is the optional audit query surface.
-type AuditRuntime interface {
-	AuditQuery(ctx context.Context, query model.AuditQuery) (model.AuditResult, error)
-}
-
 // QueueRuntime is the optional durable queue inspection surface.
-type QueueRuntime interface {
-	SessionQueue(ctx context.Context, key string, limit int) (QueueStatus, error)
-}
-
 // QueueItem is a non-content queue summary.
 type QueueItem struct {
 	ID              string    `json:"id"`
@@ -270,20 +189,9 @@ type QueueStatus struct {
 
 // ContentRuntime is the optional attachment-aware submit surface. It is
 // implemented by app.Runtime; older/fake runtimes keep the text-only Runtime.
-type ContentRuntime interface {
-	SubmitContent(ctx context.Context, key, text string, attachments []model.ContentPart, queue bool) (Submitted, error)
-	ImportAttachment(ctx context.Context, key, name, mimeType string, data []byte, source string) (model.ContentPart, error)
-}
-
 // CommandRuntime is the local API's view of the unified command service. It is
 // implemented by the composition root, which resolves the local transport into
 // a verified local_owner principal and dispatches through gateway.CommandService.
-type CommandRuntime interface {
-	// Command classifies and executes one local input line. Semantic refusals
-	// are returned in the response; only infrastructure failures return an error.
-	Command(ctx context.Context, key, text string, queue bool) (CommandResponse, error)
-}
-
 // Command outcome values. They mirror gateway.CommandOutcome without making
 // the transport depend on the gateway package.
 const (
@@ -507,62 +415,94 @@ type DashboardHandler interface {
 	APIHandler() http.Handler
 }
 
-// Options configures a Server.
+// SessionAdminService covers the live, non-contract lifecycle operations that
+// are not part of the portable SessionService contract.
+type SessionAdminService interface {
+	SessionExists(ctx context.Context, key string) (bool, error)
+	NewSession(ctx context.Context, key string) (string, error)
+	DeleteSession(ctx context.Context, key string, request SessionDeleteRequest) (SessionDeleteResult, error)
+}
+
+// ApprovalService resolves one pending approval decision.
+type ApprovalService interface {
+	ResolveApproval(ctx context.Context, id, decision string) (ApprovalResult, error)
+}
+
+// AttachmentService imports attachment bytes into the profile store.
+type AttachmentService interface {
+	ImportAttachment(ctx context.Context, key, name, mimeType string, data []byte, source string) (model.ContentPart, error)
+}
+
+// QueueService exposes a read-only view of the durable session queue.
+type QueueService interface {
+	SessionQueue(ctx context.Context, key string, limit int) (QueueStatus, error)
+}
+
+// AuditService exposes the redacted audit query view.
+type AuditService interface {
+	AuditQuery(ctx context.Context, query model.AuditQuery) (model.AuditResult, error)
+}
+
+// MCPReloadService refreshes MCP tools and reports per-server state.
+type MCPReloadService interface {
+	ReloadMCPDetailed(ctx context.Context) (MCPReloadResponse, error)
+}
+
+// ConfigReloadService applies hot-reloadable configuration changes.
+type ConfigReloadService interface {
+	ReloadConfig(ctx context.Context) (ConfigReloadResponse, error)
+}
+
+// Options configures a Server with explicit focused ports. No aggregate
+// Runtime interface is accepted; adapters provide only the capabilities they
+// actually expose.
 type Options struct {
-	Runtime Runtime
-	// Commands, when set, mounts the unified command endpoint and advertises
-	// FeatureControlPlane. Without it the server keeps the pre-control-plane
-	// protocol only.
-	Commands CommandRuntime
-	// GatewayEvents, when set, enables GET /local/gateway/events. The endpoint
-	// is only wired while the gateway control plane is enabled; without it the
-	// route returns 404 so clients treat the cursor as unavailable.
-	GatewayEvents GatewayEventReader
-	// Metrics, when set, enables GET /local/metrics. It is always mounted by
-	// `shelton serve`; without a provider the route returns 404.
-	Metrics MetricsProvider
-	// Token enables bearer authentication when non-empty. Unix socket
-	// listeners rely on file permissions instead.
-	Token   string
-	Version string
-	Logger  *slog.Logger
-	// Workspace advertises the runtime's absolute workspace on /local/health.
-	// It is empty when the workspace is remote (ssh) or unknown.
-	Workspace string
-	// Health, when set, backs the unauthenticated /healthz endpoint. The
-	// endpoint stays outside bearer authentication so local supervisors and
-	// container probes can use it without reading the token file.
-	Health HealthReporter
-	// Dashboard, when set, mounts the static UI at /dashboard/ and its data
-	// API at /local/dashboard/. The shell is public because it contains no
-	// data; the API inherits the same bearer authentication as every other
-	// /local route.
-	Dashboard DashboardHandler
-	// ContractSession, when set, routes session handlers through the unified
-	// internal contract. Legacy Runtime remains the fallback during v1.16.
+	// ContractSession and ContractModel are the canonical session/model
+	// services. ContractCommand is optional and enables the command endpoint.
 	ContractSession contract.SessionService
-	// ContractModel, when set, routes model catalog/state handlers through the
-	// unified internal contract.
-	ContractModel contract.ModelService
-	// ContractCommand, when set, routes the command endpoint through the
-	// unified internal command contract.
+	ContractModel   contract.ModelService
 	ContractCommand contract.CommandService
+
+	SessionAdmin  SessionAdminService
+	Approvals     ApprovalService
+	Attachments   AttachmentService
+	Queue         QueueService
+	Audit         AuditService
+	MCPReload     MCPReloadService
+	ConfigReload  ConfigReloadService
+	GatewayEvents GatewayEventReader
+	Metrics       MetricsProvider
+
+	Token     string
+	Version   string
+	Logger    *slog.Logger
+	Workspace string
+	Health    HealthReporter
+	Dashboard DashboardHandler
 }
 
 // Server serves the local runtime API. It is safe for concurrent use.
 type Server struct {
-	runtime         Runtime
-	commands        CommandRuntime
-	gatewayEvents   GatewayEventReader
-	metrics         MetricsProvider
-	token           string
-	version         string
-	logger          *slog.Logger
-	health          HealthReporter
-	workspace       string
 	contractSession contract.SessionService
 	contractModel   contract.ModelService
 	contractCommand contract.CommandService
+
+	sessionAdmin  SessionAdminService
+	approvals     ApprovalService
+	attachments   AttachmentService
+	queue         QueueService
+	audit         AuditService
+	mcpReload     MCPReloadService
+	configReload  ConfigReloadService
+	gatewayEvents GatewayEventReader
+	metrics       MetricsProvider
+
+	token     string
+	version   string
+	logger    *slog.Logger
+	health    HealthReporter
+	workspace string
+	dashboard DashboardHandler
 	// gatewayEventSlots is the semaphore for SSE stream readers. It is always
 	// allocated; the route is only reachable while gatewayEvents is set.
 	gatewayEventSlots chan struct{}
@@ -579,8 +519,16 @@ func NewServer(options Options) (*Server, error) {
 		logger = slog.Default()
 	}
 	server := &Server{
-		runtime:           options.Runtime,
-		commands:          options.Commands,
+		contractSession:   options.ContractSession,
+		contractModel:     options.ContractModel,
+		contractCommand:   options.ContractCommand,
+		sessionAdmin:      options.SessionAdmin,
+		approvals:         options.Approvals,
+		attachments:       options.Attachments,
+		queue:             options.Queue,
+		audit:             options.Audit,
+		mcpReload:         options.MCPReload,
+		configReload:      options.ConfigReload,
 		gatewayEvents:     options.GatewayEvents,
 		metrics:           options.Metrics,
 		token:             strings.TrimSpace(options.Token),
@@ -588,9 +536,7 @@ func NewServer(options Options) (*Server, error) {
 		logger:            logger,
 		health:            options.Health,
 		workspace:         strings.TrimSpace(options.Workspace),
-		contractSession:   options.ContractSession,
-		contractModel:     options.ContractModel,
-		contractCommand:   options.ContractCommand,
+		dashboard:         options.Dashboard,
 		gatewayEventSlots: make(chan struct{}, maxGatewayEventStreams),
 	}
 	mux := http.NewServeMux()
@@ -666,16 +612,16 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	health := Health{Status: "ok", Version: s.version, Workspace: s.workspace}
-	if s.commands != nil {
+	if s.contractCommand != nil {
 		health.Features = append(health.Features, FeatureControlPlane)
 	}
-	if _, ok := s.runtime.(ContentRuntime); ok {
+	if s.attachments != nil {
 		health.Features = append(health.Features, FeatureAttachments)
 	}
-	if _, ok := s.runtime.(QueueRuntime); ok {
+	if s.queue != nil {
 		health.Features = append(health.Features, FeatureQueue)
 	}
-	if _, ok := s.runtime.(AuditRuntime); ok {
+	if s.audit != nil {
 		health.Features = append(health.Features, FeatureAudit)
 	}
 	writeJSON(w, http.StatusOK, health)
@@ -690,11 +636,6 @@ type commandRequest struct {
 // Semantic refusals are ordinary 200 responses so clients can render the same
 // text as every other channel; only infrastructure failures use writeError.
 func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
-	if s.commands == nil {
-		writeError(w, model.NewError(model.CodeNotFound, "localapi.commands",
-			"command control plane is not enabled"))
-		return
-	}
 	var request commandRequest
 	if err := decodeJSON(w, r, &request); err != nil {
 		writeError(w, err)
@@ -990,8 +931,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	auditRuntime, ok := s.runtime.(AuditRuntime)
-	if !ok {
+	if s.audit == nil {
 		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit",
 			"this runtime does not expose audit queries"))
 		return
@@ -1032,7 +972,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.audit", err.Error()))
 		return
 	}
-	result, err := auditRuntime.AuditQuery(r.Context(), model.AuditQuery{
+	result, err := s.audit.AuditQuery(r.Context(), model.AuditQuery{
 		SessionID: strings.TrimSpace(r.URL.Query().Get("session")),
 		ToolName:  strings.TrimSpace(r.URL.Query().Get("tool")),
 		Status:    strings.TrimSpace(r.URL.Query().Get("status")),
@@ -1047,8 +987,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionQueue(w http.ResponseWriter, r *http.Request) {
-	queueRuntime, ok := s.runtime.(QueueRuntime)
-	if !ok {
+	if s.queue == nil {
 		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.queue",
 			"this runtime does not expose a durable queue"))
 		return
@@ -1063,7 +1002,7 @@ func (s *Server) handleSessionQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	status, err := queueRuntime.SessionQueue(r.Context(), r.PathValue("key"), limit)
+	status, err := s.queue.SessionQueue(r.Context(), r.PathValue("key"), limit)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1073,8 +1012,7 @@ func (s *Server) handleSessionQueue(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	contentRuntime, ok := s.runtime.(ContentRuntime)
-	if !ok {
+	if s.attachments == nil {
 		writeError(w, model.NewError(model.CodeInvalidInput, "localapi.attachment",
 			"this runtime does not support attachments"))
 		return
@@ -1092,7 +1030,7 @@ func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) 
 			"attachment data is not valid base64"))
 		return
 	}
-	part, err := contentRuntime.ImportAttachment(r.Context(), key, request.Name, request.MIMEType, data, "web")
+	part, err := s.attachments.ImportAttachment(r.Context(), key, request.Name, request.MIMEType, data, "web")
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1149,7 +1087,11 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 // It is a read-only probe: the session is never created as a side effect, so
 // ACP session/load can distinguish an unknown id from a restorable session.
 func (s *Server) handleSessionExists(w http.ResponseWriter, r *http.Request) {
-	exists, err := s.runtime.SessionExists(r.Context(), r.PathValue("key"))
+	if s.sessionAdmin == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.exists", "session admin is not configured"))
+		return
+	}
+	exists, err := s.sessionAdmin.SessionExists(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1232,7 +1174,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
-	sessionID, err := s.runtime.NewSession(r.Context(), r.PathValue("key"))
+	if s.sessionAdmin == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.new_session", "session admin is not configured"))
+		return
+	}
+	sessionID, err := s.sessionAdmin.NewSession(r.Context(), r.PathValue("key"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1255,7 +1201,11 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 			"confirm is required to delete a session"))
 		return
 	}
-	result, err := s.runtime.DeleteSession(r.Context(), r.PathValue("key"), request)
+	if s.sessionAdmin == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.delete_session", "session admin is not configured"))
+		return
+	}
+	result, err := s.sessionAdmin.DeleteSession(r.Context(), r.PathValue("key"), request)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1325,7 +1275,11 @@ func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	result, err := s.runtime.ResolveApproval(r.Context(), r.PathValue("id"), request.Decision)
+	if s.approvals == nil {
+		writeError(w, model.NewError(model.CodeNotFound, "localapi.approval", "approval service is not configured"))
+		return
+	}
+	result, err := s.approvals.ResolveApproval(r.Context(), r.PathValue("id"), request.Decision)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1576,35 +1530,24 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
-	if detailed, ok := s.runtime.(MCPReloadDetailedRuntime); ok {
-		response, err := detailed.ReloadMCPDetailed(r.Context())
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, response)
-		return
-	}
-	runtime, ok := s.runtime.(MCPRuntime)
-	if !ok {
+	if s.mcpReload == nil {
 		writeError(w, model.NewError(model.CodeNotFound, "localapi.mcp", "MCP reload is not supported"))
 		return
 	}
-	tools, err := runtime.ReloadMCP(r.Context())
+	response, err := s.mcpReload.ReloadMCPDetailed(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, MCPReloadResponse{Tools: tools})
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
-	runtime, ok := s.runtime.(ConfigReloadRuntime)
-	if !ok {
+	if s.configReload == nil {
 		writeError(w, model.NewError(model.CodeNotFound, "localapi.config", "config reload is not supported"))
 		return
 	}
-	result, err := runtime.ReloadConfig(r.Context())
+	result, err := s.configReload.ReloadConfig(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1615,17 +1558,11 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 // validateOptions keeps constructor dependency requirements in one place while
 // Runtime-only handler migration completes.
 func validateOptions(options Options) error {
-	if options.Runtime == nil {
-		return errors.New("localapi: runtime is nil")
-	}
 	if options.ContractSession == nil {
 		return errors.New("localapi: contract session service is required")
 	}
 	if options.ContractModel == nil {
 		return errors.New("localapi: contract model service is required")
-	}
-	if options.Commands != nil && options.ContractCommand == nil {
-		return errors.New("localapi: contract command service is required")
 	}
 	return nil
 }

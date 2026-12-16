@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 
 	"shelton/internal/contract"
@@ -11,27 +12,126 @@ import (
 	"shelton/internal/model"
 )
 
-// NewLegacyServer is the explicit test/embedding compatibility constructor.
-// Production code must use localapi.NewServer with explicit contract services.
-func NewLegacyServer(options localapi.Options) (*localapi.Server, error) {
-	if options.Runtime == nil {
-		return nil, errors.New("localapi: runtime is nil")
-	}
-	if options.ContractSession == nil {
-		options.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
-	}
-	if options.ContractModel == nil {
-		options.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
-	}
-	if options.ContractCommand == nil && options.Commands != nil {
-		options.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
-	}
-	return localapi.NewServer(options)
+// EventStream is the legacy live event subscription shape.
+type EventStream = contract.ModelEventStream
+
+// Runtime is the legacy aggregate runtime shape retained only for tests and
+// explicit embedding compatibility. Production code must use localapi's
+// focused ports and contract services.
+type Runtime interface {
+	Submit(ctx context.Context, key, text string, queue bool) (localapi.Submitted, error)
+	Subscribe(ctx context.Context, key string) (EventStream, error)
+	ResolveApproval(ctx context.Context, id, decision string) (localapi.ApprovalResult, error)
+	SessionStatus(ctx context.Context, key string) (localapi.SessionStatus, error)
+	SessionExists(ctx context.Context, key string) (bool, error)
+	ResolveSession(ctx context.Context, identifier string) (localapi.SessionResolve, error)
+	OpenSession(ctx context.Context, key, workspace string) (localapi.SessionStatus, error)
+	Interrupt(ctx context.Context, key string) (bool, error)
+	NewSession(ctx context.Context, key string) (string, error)
+	Messages(ctx context.Context, key string, limit int) (localapi.Messages, error)
+	DeleteSession(ctx context.Context, key string, request localapi.SessionDeleteRequest) (localapi.SessionDeleteResult, error)
+	ResumeSession(ctx context.Context, identifier string, request localapi.SessionResumeRequest) (localapi.SessionLifecycleResult, error)
+	ForkSession(ctx context.Context, identifier string, request localapi.SessionForkRequest) (localapi.SessionLifecycleResult, error)
+	ArchiveSession(ctx context.Context, key string, request localapi.SessionArchiveRequest) (localapi.SessionLifecycleResult, error)
+	UnarchiveSession(ctx context.Context, key string) (localapi.SessionLifecycleResult, error)
 }
 
-// runtimeSessionAdapter keeps localapi.Runtime-only callers (old tests and embedded
-// clients) on the single contract path during the v1.24 transition.
-type runtimeSessionAdapter struct{ runtime localapi.Runtime }
+// CommandRuntime is the legacy local command service shape.
+type CommandRuntime interface {
+	Command(ctx context.Context, key, text string, queue bool) (localapi.CommandResponse, error)
+}
+
+type contentRuntime interface {
+	SubmitContent(ctx context.Context, key, text string, attachments []model.ContentPart, queue bool) (localapi.Submitted, error)
+	ImportAttachment(ctx context.Context, key, name, mimeType string, data []byte, source string) (model.ContentPart, error)
+}
+
+type modelCatalogRuntime interface {
+	ModelCatalog(ctx context.Context) (localapi.ModelCatalogResponse, error)
+}
+type sessionModelStateRuntime interface {
+	SessionModelState(ctx context.Context, key string) (localapi.SessionModelResponse, error)
+}
+type modelRuntime interface {
+	SwitchModel(ctx context.Context, key, modelSpec string) (string, error)
+}
+
+// Options mirrors the legacy constructor surface. Production code must use
+// localapi.Options directly.
+type Options struct {
+	Runtime       Runtime
+	Commands      CommandRuntime
+	Token         string
+	Version       string
+	Logger        *slog.Logger
+	Workspace     string
+	Health        localapi.HealthReporter
+	Dashboard     localapi.DashboardHandler
+	Metrics       localapi.MetricsProvider
+	GatewayEvents localapi.GatewayEventReader
+
+	ContractSession contract.SessionService
+	ContractModel   contract.ModelService
+	ContractCommand contract.CommandService
+}
+
+// NewLegacyServer is the explicit test/embedding compatibility constructor.
+// Production code must use localapi.NewServer with explicit focused ports.
+func NewLegacyServer(options Options) (*localapi.Server, error) {
+	if options.Runtime == nil && options.ContractSession == nil {
+		return nil, errors.New("localapi: runtime is nil")
+	}
+	opts := localapi.Options{
+		ContractSession: options.ContractSession,
+		ContractModel:   options.ContractModel,
+		ContractCommand: options.ContractCommand,
+		Token:           options.Token,
+		Version:         options.Version,
+		Logger:          options.Logger,
+		Workspace:       options.Workspace,
+		Health:          options.Health,
+		Dashboard:       options.Dashboard,
+		Metrics:         options.Metrics,
+		GatewayEvents:   options.GatewayEvents,
+	}
+	if opts.ContractSession == nil {
+		opts.ContractSession = runtimeSessionAdapter{runtime: options.Runtime}
+	}
+	if opts.ContractModel == nil {
+		opts.ContractModel = runtimeModelAdapter{runtime: options.Runtime}
+	}
+	if opts.ContractCommand == nil && options.Commands != nil {
+		opts.ContractCommand = commandRuntimeAdapter{inner: options.Commands}
+	}
+	if options.Runtime != nil {
+		if port, ok := options.Runtime.(localapi.SessionAdminService); ok {
+			opts.SessionAdmin = port
+		}
+		if port, ok := options.Runtime.(localapi.ApprovalService); ok {
+			opts.Approvals = port
+		}
+		if port, ok := options.Runtime.(localapi.AttachmentService); ok {
+			opts.Attachments = port
+		}
+		if port, ok := options.Runtime.(localapi.QueueService); ok {
+			opts.Queue = port
+		}
+		if port, ok := options.Runtime.(localapi.AuditService); ok {
+			opts.Audit = port
+		}
+		if port, ok := options.Runtime.(localapi.MCPReloadService); ok {
+			opts.MCPReload = port
+		}
+		if port, ok := options.Runtime.(localapi.ConfigReloadService); ok {
+			opts.ConfigReload = port
+		}
+	}
+	return localapi.NewServer(opts)
+}
+
+// runtimeSessionAdapter keeps legacy Runtime-only test callers on the single
+// contract path.
+type runtimeSessionAdapter struct{ runtime Runtime }
 
 func pendingFromLocal(items []localapi.PendingApproval) []contract.PendingApproval {
 	out := make([]contract.PendingApproval, 0, len(items))
@@ -74,7 +174,7 @@ func (a runtimeSessionAdapter) Open(ctx context.Context, key, ws string) (contra
 }
 func (a runtimeSessionAdapter) Submit(ctx context.Context, key string, input contract.SessionInput) (contract.Submission, error) {
 	if len(input.Attachments) > 0 {
-		if cr, ok := a.runtime.(localapi.ContentRuntime); ok {
+		if cr, ok := a.runtime.(contentRuntime); ok {
 			parts := make([]model.ContentPart, 0, len(input.Attachments))
 			for _, ref := range input.Attachments {
 				parts = append(parts, model.ContentPart{Type: model.ContentFile, Ref: ref})
@@ -158,13 +258,13 @@ func (a runtimeSessionAdapter) Unarchive(ctx context.Context, id string) (contra
 }
 
 type contractStreamAdapter struct {
-	inner localapi.EventStream
+	inner EventStream
 	out   chan contract.Event
 	done  chan struct{}
 	once  sync.Once
 }
 
-func newContractStreamAdapter(inner localapi.EventStream) *contractStreamAdapter {
+func newContractStreamAdapter(inner EventStream) *contractStreamAdapter {
 	s := &contractStreamAdapter{inner: inner, out: make(chan contract.Event, 64), done: make(chan struct{})}
 	go func() {
 		defer close(s.out)
@@ -190,10 +290,10 @@ func (s *contractStreamAdapter) Events() <-chan contract.Event { return s.out }
 func (s *contractStreamAdapter) Close()                        { s.once.Do(func() { s.inner.Close(); <-s.done }) }
 func (s *contractStreamAdapter) Err() error                    { return nil }
 
-type runtimeModelAdapter struct{ runtime localapi.Runtime }
+type runtimeModelAdapter struct{ runtime Runtime }
 
 func (a runtimeModelAdapter) Catalog(ctx context.Context) (contract.ModelCatalog, error) {
-	r, ok := a.runtime.(localapi.ModelCatalogRuntime)
+	r, ok := a.runtime.(modelCatalogRuntime)
 	if !ok {
 		return contract.ModelCatalog{}, model.NewError(model.CodeNotFound, "localapi.contract", "model catalog unavailable")
 	}
@@ -208,7 +308,7 @@ func (a runtimeModelAdapter) Catalog(ctx context.Context) (contract.ModelCatalog
 	return out, nil
 }
 func (a runtimeModelAdapter) State(ctx context.Context, key string) (contract.ModelState, error) {
-	if sr, ok := a.runtime.(localapi.SessionModelStateRuntime); ok {
+	if sr, ok := a.runtime.(sessionModelStateRuntime); ok {
 		st, err := sr.SessionModelState(ctx, key)
 		if err != nil {
 			return contract.ModelState{}, err
@@ -222,7 +322,7 @@ func (a runtimeModelAdapter) State(ctx context.Context, key string) (contract.Mo
 	return contract.ModelState{Model: st.Model, SessionID: st.SessionID, Busy: st.State != "idle" || st.Queued > 0, Source: "session"}, nil
 }
 func (a runtimeModelAdapter) Switch(ctx context.Context, key, spec string) (contract.ModelState, error) {
-	r, ok := a.runtime.(localapi.ModelRuntime)
+	r, ok := a.runtime.(modelRuntime)
 	if !ok {
 		return contract.ModelState{}, model.NewError(model.CodeNotFound, "localapi.contract", "model switching unavailable")
 	}
@@ -242,7 +342,7 @@ func contractModelState(s localapi.SessionModelResponse) contract.ModelState {
 	return out
 }
 
-type commandRuntimeAdapter struct{ inner localapi.CommandRuntime }
+type commandRuntimeAdapter struct{ inner CommandRuntime }
 
 func (a commandRuntimeAdapter) Execute(ctx context.Context, req contract.CommandRequest) (contract.CommandResult, error) {
 	key := req.Session.Key
