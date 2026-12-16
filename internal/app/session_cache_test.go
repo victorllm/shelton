@@ -13,6 +13,7 @@ import (
 
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
+	"shelton/internal/app/sessionregistry"
 	"shelton/internal/approval"
 	"shelton/internal/session"
 	"shelton/internal/subagent"
@@ -50,10 +51,20 @@ func waitCacheCondition(t *testing.T, description string, timeout time.Duration,
 
 // sessionSubscriberCount reads the bus count without refreshing lastUsed so a
 // wait loop does not perturb the LRU order under test.
+func newSessionCacheForTest(limit int, idle time.Duration, entries ...*runtimeSession) *sessionregistry.Cache[*runtimeSession] {
+	cache := sessionregistry.New[*runtimeSession](limit, idle)
+	for _, managed := range entries {
+		at := managed.LastUsed()
+		cache.Put(managed.key, managed)
+		if !at.IsZero() {
+			cache.SetLastUsed(managed.key, at)
+		}
+	}
+	return cache
+}
+
 func sessionSubscriberCount(runtime *Runtime, key string) int {
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	managed := runtime.sessions[key]
+	managed, _ := runtime.sessions.Get(key)
 	if managed == nil || managed.events == nil {
 		return 0
 	}
@@ -62,13 +73,9 @@ func sessionSubscriberCount(runtime *Runtime, key string) int {
 
 func setSessionLastUsed(t *testing.T, runtime *Runtime, key string, at time.Time) {
 	t.Helper()
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	managed := runtime.sessions[key]
-	if managed == nil {
+	if !runtime.sessions.SetLastUsed(key, at) {
 		t.Fatalf("session %q is not resident", key)
 	}
-	managed.lastUsed = at
 }
 
 func TestRuntimeSessionCacheCapacityAndReopenHistory(t *testing.T) {
@@ -322,10 +329,8 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 		lastUsed:       time.Now().Add(-time.Minute),
 	}
 	runtime := &Runtime{
-		approvals:          broker,
-		sessions:           map[string]*runtimeSession{managed.key: managed},
-		sessionCacheSize:   1,
-		sessionIdleTimeout: time.Minute,
+		approvals: broker,
+		sessions:  newSessionCacheForTest(1, time.Minute, managed),
 	}
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -355,9 +360,9 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 		t.Fatal("session with a pending approval is evictable")
 	}
 
-	before := managed.lastUsed
+	before := managed.LastUsed()
 	runtime.touchApprovalSession(approvalID)
-	if !managed.lastUsed.After(before) {
+	if !managed.LastUsed().After(before) {
 		t.Fatal("approval access did not refresh lastUsed")
 	}
 

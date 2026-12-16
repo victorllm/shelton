@@ -340,8 +340,8 @@ func TestWorkspaceStackReleasedOnEviction(t *testing.T) {
 	runtime := openTestRuntime(t, home)
 	// Force synchronous capacity eviction; keep the idle reaper out of the
 	// test's way.
-	runtime.sessionCacheSize = 1
-	runtime.sessionIdleTimeout = time.Hour
+	runtime.sessions.SetLimit(1)
+	runtime.sessions.SetIdleTimeout(time.Hour)
 	ctx := context.Background()
 
 	statusA, err := runtime.OpenSession(ctx, "cli:local:alpha", projectA)
