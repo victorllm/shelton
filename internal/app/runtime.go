@@ -1774,15 +1774,6 @@ func (s *runtimeSession) hasAnySessionID(ids map[string]struct{}) bool {
 	return s.state.HasAnySessionID(ids)
 }
 
-func (s *runtimeSession) pendingApprovals(all []approval.Request) []localapi.PendingApproval {
-	views := s.state.PendingApprovalViews(all)
-	pending := make([]localapi.PendingApproval, 0, len(views))
-	for _, view := range views {
-		pending = append(pending, localapi.PendingApproval{ID: view.ID, ToolName: view.ToolName, Command: view.Command})
-	}
-	return pending
-}
-
 // LastUsed implements kernel.Timed.
 func (s *runtimeSession) LastUsed() time.Time { return s.state.LastUsed() }
 
@@ -3011,7 +3002,7 @@ func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: an event stream is still connected")
 	}
-	if r.approvals != nil && len(managed.pendingApprovals(r.approvals.Pending())) > 0 {
+	if r.approvals != nil && len(managed.state.PendingApprovalViews(r.approvals.Pending())) > 0 {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session has a pending approval")
 	}

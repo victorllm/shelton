@@ -41,7 +41,7 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		Status: string(stored.Status), Source: string(stored.Source),
 		State: string(managed.actor.State()), QueueMode: managed.actor.QueueMode(),
 		Queued: managed.actor.Pending(), MessageCount: stored.MessageCount,
-		PendingApprovals: pendingContractFromLocal(managed.pendingApprovals(r.approvals.Pending())),
+		PendingApprovals: pendingViewsToContract(managed.state.PendingApprovalViews(r.approvals.Pending())),
 	}), nil
 }
 
@@ -404,3 +404,11 @@ func (s contractModelService) Switch(ctx context.Context, key, modelSpec string)
 var _ contract.SessionService = contractSessionService{}
 var _ contract.ModelService = contractModelService{}
 var _ = errors.New
+
+func pendingViewsToContract(views []kernel.PendingApprovalView) []contract.PendingApproval {
+	out := make([]contract.PendingApproval, 0, len(views))
+	for _, view := range views {
+		out = append(out, contract.PendingApproval{ID: view.ID, ToolName: view.ToolName, Command: view.Command})
+	}
+	return out
+}
