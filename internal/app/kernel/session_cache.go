@@ -2,7 +2,7 @@
 // ordering, soft capacity enforcement, idle eviction, deletion markers and the
 // background reaper. It is deliberately independent of the concrete runtime
 // session type so it can be unit-tested in isolation.
-package sessionregistry
+package kernel
 
 import (
 	"sort"
@@ -16,23 +16,23 @@ type Timed interface {
 	Touch(time.Time)
 }
 
-// Entry is one keyed cache snapshot.
-type Entry[T any] struct {
+// SessionCacheEntry is one keyed cache snapshot.
+type SessionCacheEntry[T any] struct {
 	Key   string
 	Value T
 }
 
-// Stats reports cache capacity and eviction counters without exposing keys.
-type Stats struct {
+// SessionRegistryStats reports cache capacity and eviction counters without exposing keys.
+type SessionRegistryStats struct {
 	Active    int
 	Limit     int
 	Evictions uint64
 	OverCap   bool
 }
 
-// Cache is a bounded LRU cache with explicit deletion markers. All methods are
+// SessionCache is a bounded LRU cache with explicit deletion markers. All methods are
 // safe for concurrent use.
-type Cache[T Timed] struct {
+type SessionCache[T Timed] struct {
 	mu            sync.Mutex
 	entries       map[string]T
 	limit         int
@@ -44,14 +44,14 @@ type Cache[T Timed] struct {
 }
 
 // New creates a cache. Non-positive limits select the documented defaults.
-func New[T Timed](limit int, idleTimeout time.Duration) *Cache[T] {
+func NewSessionCache[T Timed](limit int, idleTimeout time.Duration) *SessionCache[T] {
 	if limit <= 0 {
 		limit = 128
 	}
 	if idleTimeout <= 0 {
 		idleTimeout = 45 * time.Minute
 	}
-	return &Cache[T]{
+	return &SessionCache[T]{
 		entries:     make(map[string]T),
 		limit:       limit,
 		idleTimeout: idleTimeout,
@@ -60,7 +60,7 @@ func New[T Timed](limit int, idleTimeout time.Duration) *Cache[T] {
 }
 
 // Get returns the value without refreshing its LRU position.
-func (c *Cache[T]) Get(key string) (T, bool) {
+func (c *SessionCache[T]) Get(key string) (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.entries[key]
@@ -68,7 +68,7 @@ func (c *Cache[T]) Get(key string) (T, bool) {
 }
 
 // GetTouch returns the value and refreshes its LRU position.
-func (c *Cache[T]) GetTouch(key string) (T, bool) {
+func (c *SessionCache[T]) GetTouch(key string) (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.entries[key]
@@ -79,7 +79,7 @@ func (c *Cache[T]) GetTouch(key string) (T, bool) {
 }
 
 // Touch refreshes the LRU position of an existing entry.
-func (c *Cache[T]) Touch(key string) {
+func (c *SessionCache[T]) Touch(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if value, ok := c.entries[key]; ok {
@@ -88,7 +88,7 @@ func (c *Cache[T]) Touch(key string) {
 }
 
 // Put inserts or replaces a value and refreshes its LRU position.
-func (c *Cache[T]) Put(key string, value T) {
+func (c *SessionCache[T]) Put(key string, value T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -100,7 +100,7 @@ func (c *Cache[T]) Put(key string, value T) {
 
 // SetLastUsed updates one entry's timestamp. It is used by maintenance and
 // deterministic tests.
-func (c *Cache[T]) SetLastUsed(key string, at time.Time) bool {
+func (c *SessionCache[T]) SetLastUsed(key string, at time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.entries[key]
@@ -112,7 +112,7 @@ func (c *Cache[T]) SetLastUsed(key string, at time.Time) bool {
 }
 
 // LastUsed returns one entry's LRU timestamp.
-func (c *Cache[T]) LastUsed(key string) (time.Time, bool) {
+func (c *SessionCache[T]) LastUsed(key string) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.entries[key]
@@ -123,7 +123,7 @@ func (c *Cache[T]) LastUsed(key string) (time.Time, bool) {
 }
 
 // Delete removes and returns one entry.
-func (c *Cache[T]) Delete(key string) (T, bool) {
+func (c *SessionCache[T]) Delete(key string) (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.entries[key]
@@ -134,7 +134,7 @@ func (c *Cache[T]) Delete(key string) (T, bool) {
 }
 
 // DeleteIfEqual removes key only while it still maps to value.
-func (c *Cache[T]) DeleteIfEqual(key string, value T) bool {
+func (c *SessionCache[T]) DeleteIfEqual(key string, value T) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	current, ok := c.entries[key]
@@ -146,18 +146,18 @@ func (c *Cache[T]) DeleteIfEqual(key string, value T) bool {
 }
 
 // Entries returns a keyed snapshot.
-func (c *Cache[T]) Entries() []Entry[T] {
+func (c *SessionCache[T]) Entries() []SessionCacheEntry[T] {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]Entry[T], 0, len(c.entries))
+	out := make([]SessionCacheEntry[T], 0, len(c.entries))
 	for key, value := range c.entries {
-		out = append(out, Entry[T]{Key: key, Value: value})
+		out = append(out, SessionCacheEntry[T]{Key: key, Value: value})
 	}
 	return out
 }
 
 // Values returns a value snapshot.
-func (c *Cache[T]) Values() []T {
+func (c *SessionCache[T]) Values() []T {
 	entries := c.Entries()
 	out := make([]T, 0, len(entries))
 	for _, entry := range entries {
@@ -167,18 +167,18 @@ func (c *Cache[T]) Values() []T {
 }
 
 // Len reports the resident entry count.
-func (c *Cache[T]) Len() int {
+func (c *SessionCache[T]) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
 }
 
 // Limit reports the configured soft cap.
-func (c *Cache[T]) Limit() int { return c.limit }
+func (c *SessionCache[T]) Limit() int { return c.limit }
 
 // SetLimit updates the soft cap. Existing entries are not evicted until the
 // next Evict call.
-func (c *Cache[T]) SetLimit(limit int) {
+func (c *SessionCache[T]) SetLimit(limit int) {
 	if limit <= 0 {
 		return
 	}
@@ -188,7 +188,7 @@ func (c *Cache[T]) SetLimit(limit int) {
 }
 
 // SetIdleTimeout updates the idle eviction threshold.
-func (c *Cache[T]) SetIdleTimeout(timeout time.Duration) {
+func (c *SessionCache[T]) SetIdleTimeout(timeout time.Duration) {
 	if timeout <= 0 {
 		return
 	}
@@ -198,7 +198,7 @@ func (c *Cache[T]) SetIdleTimeout(timeout time.Duration) {
 }
 
 // Closed reports whether Close was called.
-func (c *Cache[T]) Closed() bool {
+func (c *SessionCache[T]) Closed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
@@ -206,7 +206,7 @@ func (c *Cache[T]) Closed() bool {
 
 // MarkDeleting installs a deletion marker. It returns false when a marker was
 // already present or the cache is closed.
-func (c *Cache[T]) MarkDeleting(key string) bool {
+func (c *SessionCache[T]) MarkDeleting(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -220,25 +220,25 @@ func (c *Cache[T]) MarkDeleting(key string) bool {
 }
 
 // ClearDeleting removes one deletion marker.
-func (c *Cache[T]) ClearDeleting(key string) {
+func (c *SessionCache[T]) ClearDeleting(key string) {
 	c.mu.Lock()
 	delete(c.deleting, key)
 	c.mu.Unlock()
 }
 
 // IsDeleting reports whether a deletion is in flight for key.
-func (c *Cache[T]) IsDeleting(key string) bool {
+func (c *SessionCache[T]) IsDeleting(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_, ok := c.deleting[key]
 	return ok
 }
 
-// Stats returns a health snapshot.
-func (c *Cache[T]) Stats() Stats {
+// SessionRegistryStats returns a health snapshot.
+func (c *SessionCache[T]) Stats() SessionRegistryStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Stats{
+	return SessionRegistryStats{
 		Active: len(c.entries), Limit: c.limit,
 		Evictions: c.evictions, OverCap: len(c.entries) > c.limit,
 	}
@@ -247,13 +247,13 @@ func (c *Cache[T]) Stats() Stats {
 // Evict removes eligible entries oldest-first. idleOnly requires an entry to be
 // older than the idle timeout. It returns the removed values, post-eviction
 // stats and whether an over-cap warning should be emitted.
-func (c *Cache[T]) Evict(now time.Time, idleOnly bool, excludeKey string,
+func (c *SessionCache[T]) Evict(now time.Time, idleOnly bool, excludeKey string,
 	evictable func(T) bool,
-) (closing []T, stats Stats, warn bool) {
+) (closing []T, stats SessionRegistryStats, warn bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, Stats{Limit: c.limit}, false
+		return nil, SessionRegistryStats{Limit: c.limit}, false
 	}
 	type candidate struct {
 		key      string
@@ -296,14 +296,14 @@ func (c *Cache[T]) Evict(now time.Time, idleOnly bool, excludeKey string,
 	if !over {
 		c.overCapWarned = false
 	}
-	stats = Stats{Active: active, Limit: c.limit, Evictions: c.evictions, OverCap: over}
+	stats = SessionRegistryStats{Active: active, Limit: c.limit, Evictions: c.evictions, OverCap: over}
 	return closing, stats, warn
 }
 
 // StartReaper runs periodic idle eviction until the returned stop function is
 // called. onEvict receives each evicted batch outside the cache lock.
-func (c *Cache[T]) StartReaper(interval time.Duration, evictable func(T) bool,
-	onEvict func([]T), onWarn func(Stats),
+func (c *SessionCache[T]) StartReaper(interval time.Duration, evictable func(T) bool,
+	onEvict func([]T), onWarn func(SessionRegistryStats),
 ) func() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -337,7 +337,7 @@ func (c *Cache[T]) StartReaper(interval time.Duration, evictable func(T) bool,
 
 // Close marks the cache closed, clears deletion markers and returns all
 // resident values for shutdown.
-func (c *Cache[T]) Close() []T {
+func (c *SessionCache[T]) Close() []T {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

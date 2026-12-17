@@ -7,13 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"shelton/internal/app/kernel"
 	"sync"
 	"testing"
 	"time"
 
 	"shelton/internal/agent"
 	agentevent "shelton/internal/agent/event"
-	"shelton/internal/app/sessionregistry"
 	"shelton/internal/approval"
 	"shelton/internal/policy"
 	"shelton/internal/session"
@@ -52,8 +52,8 @@ func waitCacheCondition(t *testing.T, description string, timeout time.Duration,
 
 // sessionSubscriberCount reads the bus count without refreshing lastUsed so a
 // wait loop does not perturb the LRU order under test.
-func newSessionCacheForTest(limit int, idle time.Duration, entries ...*runtimeSession) *sessionregistry.Cache[*runtimeSession] {
-	cache := sessionregistry.New[*runtimeSession](limit, idle)
+func newSessionCacheForTest(limit int, idle time.Duration, entries ...*runtimeSession) *kernel.SessionCache[*runtimeSession] {
+	cache := kernel.NewSessionCache[*runtimeSession](limit, idle)
 	for _, managed := range entries {
 		at := managed.LastUsed()
 		cache.Put(managed.key, managed)

@@ -1,4 +1,4 @@
-package sessionregistry
+package kernel
 
 import (
 	"testing"
@@ -17,7 +17,7 @@ func (v *timedValue) String() string      { return v.id }
 
 func TestCacheLRUCapAndProtection(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
-	cache := New[*timedValue](1, time.Hour)
+	cache := NewSessionCache[*timedValue](1, time.Hour)
 	a := &timedValue{id: "a", evictable: true}
 	b := &timedValue{id: "b", evictable: true}
 	cache.Put("a", a)
@@ -43,7 +43,7 @@ func TestCacheLRUCapAndProtection(t *testing.T) {
 
 func TestCacheIdleEvictionAndDeletingMarkers(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
-	cache := New[*timedValue](4, 10*time.Minute)
+	cache := NewSessionCache[*timedValue](4, 10*time.Minute)
 	old := &timedValue{id: "old", lastUsed: now.Add(-20 * time.Minute), evictable: true}
 	fresh := &timedValue{id: "fresh", lastUsed: now, evictable: true}
 	cache.Put("old", old)
@@ -70,7 +70,7 @@ func TestCacheIdleEvictionAndDeletingMarkers(t *testing.T) {
 
 func TestCacheCloseAndReaper(t *testing.T) {
 	now := time.Now().UTC()
-	cache := New[*timedValue](8, time.Millisecond)
+	cache := NewSessionCache[*timedValue](8, time.Millisecond)
 	value := &timedValue{id: "x", lastUsed: now.Add(-time.Hour), evictable: true}
 	cache.Put("x", value)
 	evicted := make(chan []*timedValue, 1)

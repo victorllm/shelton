@@ -20,7 +20,6 @@ import (
 	"shelton/internal/app/kernel"
 	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
-	"shelton/internal/app/sessionregistry"
 	"shelton/internal/app/sessiontitles"
 	"shelton/internal/app/toolruntime"
 	"shelton/internal/approval"
@@ -145,7 +144,7 @@ type Runtime struct {
 
 	// sessions owns resident session entries, LRU order, soft capacity, idle
 	// eviction and deletion markers. It is a standalone, unit-tested component.
-	sessions   *sessionregistry.Cache[*runtimeSession]
+	sessions   *kernel.SessionCache[*runtimeSession]
 	reaperStop func()
 
 	closeOnce sync.Once
@@ -433,7 +432,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		curatorReviewDelay: options.CuratorReviewDelay,
 		curatorWake:        make(chan struct{}, 1),
 		curatorDone:        make(chan struct{}),
-		sessions: sessionregistry.New[*runtimeSession](
+		sessions: kernel.NewSessionCache[*runtimeSession](
 			kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 			kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds)),
 	}
@@ -672,7 +671,7 @@ type runtimeSession struct {
 	// old runner.
 	lifecycle sync.RWMutex
 	switching atomic.Bool
-	// lastUsed is the LRU timestamp exposed through sessionregistry.Timed.
+	// lastUsed is the LRU timestamp exposed through kernel.Timed.
 	lastUsed time.Time
 	// backgroundCompacting prevents overlapping post-turn compaction attempts
 	// for the same session key.
@@ -799,7 +798,7 @@ func (r *Runtime) startSessionReaper() {
 		func(closing []*runtimeSession) {
 			r.closeEvictedSessions(closing)
 		},
-		func(stats sessionregistry.Stats) {
+		func(stats kernel.SessionRegistryStats) {
 			r.logger.Warn("session cache is over its soft cap",
 				observability.Component("app.runtime"),
 				slog.Int("active_sessions", stats.Active),
@@ -2031,14 +2030,14 @@ func (s *runtimeSession) pendingApprovals(all []approval.Request) []localapi.Pen
 	return pending
 }
 
-// LastUsed implements sessionregistry.Timed.
+// LastUsed implements kernel.Timed.
 func (s *runtimeSession) LastUsed() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastUsed
 }
 
-// Touch implements sessionregistry.Timed.
+// Touch implements kernel.Timed.
 func (s *runtimeSession) Touch(at time.Time) {
 	s.mu.Lock()
 	s.lastUsed = at
