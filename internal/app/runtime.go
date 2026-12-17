@@ -20,7 +20,6 @@ import (
 	"shelton/internal/app/kernel"
 	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
-	"shelton/internal/app/sessionlifecycle"
 	"shelton/internal/app/sessionregistry"
 	"shelton/internal/app/sessiontitles"
 	"shelton/internal/app/toolruntime"
@@ -66,7 +65,7 @@ const (
 type Runtime struct {
 	core             *kernel.Runtime
 	settingsStore    *kernel.SettingsStore
-	sessionLifecycle *sessionlifecycle.Service
+	sessionLifecycle *kernel.SessionLifecycleService
 	paths            config.Paths
 	logger           *slog.Logger
 	store            *sqlite.Store
@@ -461,7 +460,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	if err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.toolruntime", err)
 	}
-	runtime.sessionLifecycle = sessionlifecycle.New(runtime.sessionResolver)
+	runtime.sessionLifecycle = kernel.NewSessionLifecycle(runtime.sessionResolver)
 	runtime.readModel = &runtimeReadModel{
 		store: store, config: runtime.config, paths: res.Paths,
 		memories: memories, skills: skills, cronService: runtime.cronService, audit: audit,
