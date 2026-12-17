@@ -22,7 +22,11 @@ func (t *listTool) Prepare(ctx context.Context, call tool.Call, _ policy.Executi
 	if err := ctx.Err(); err != nil {
 		return tool.Preparation{}, err
 	}
-	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{}, func(runCtx context.Context) (tool.Result, error) {
+	resources := policy.Resources{}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.Execute(runCtx, call)
 	}), nil
 }
@@ -49,7 +53,11 @@ func (t *viewTool) Prepare(ctx context.Context, call tool.Call, _ policy.Executi
 	if path := strings.TrimSpace(args.Path); path != "" {
 		paths = append(paths, policy.PathRef{Path: path, Operation: "read"})
 	}
-	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{Paths: paths}, func(runCtx context.Context) (tool.Result, error) {
+	resources := policy.Resources{Paths: paths}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executeArguments(call, args)
 	}), nil
 }
@@ -76,7 +84,11 @@ func (t *manageTool) Prepare(ctx context.Context, call tool.Call, _ policy.Execu
 	if path := strings.TrimSpace(args.Path); path != "" {
 		paths = append(paths, policy.PathRef{Path: path, Operation: "write"})
 	}
-	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{Paths: paths}, func(runCtx context.Context) (tool.Result, error) {
+	resources := policy.Resources{Paths: paths}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executeArguments(call, args)
 	}), nil
 }

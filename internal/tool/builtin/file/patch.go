@@ -105,14 +105,14 @@ func (t *patchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 func (t *patchTool) executePlan(ctx context.Context, plan patchPlan) (tool.Result, error) {
 	info, err := t.config.environment.Stat(ctx, plan.path)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 	if info.Size > t.config.maxReadBytes {
 		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", plan.display, info.Size, t.config.maxReadBytes)
 	}
 	data, err := t.config.environment.ReadFile(ctx, plan.path, 0, 0)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 	if int64(len(data)) > t.config.maxReadBytes {
 		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", plan.display, t.config.maxReadBytes)
@@ -148,7 +148,7 @@ func (t *patchTool) executePlan(ctx context.Context, plan patchPlan) (tool.Resul
 		}
 		if err := t.config.environment.WriteFile(ctx, plan.path, []byte(updated), permission); err != nil {
 			t.config.abortCheckpoint(ctx, handle)
-			return tool.Result{}, mapEnvironmentError(err, plan.display)
+			return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 		}
 		if err := t.config.finishCheckpoint(ctx, handle, []string{plan.path}); err != nil {
 			return tool.Result{}, err

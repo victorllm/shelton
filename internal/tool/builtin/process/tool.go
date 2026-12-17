@@ -191,7 +191,7 @@ func (*Tool) PolicyDescriptor() policy.Descriptor {
 
 // Prepare parses the action once and returns the process fact for policy
 // evaluation plus an execution closure bound to the parsed arguments.
-func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+func (t *Tool) Prepare(ctx context.Context, call tool.Call, scope policy.ExecutionScope) (tool.Preparation, error) {
 	if ctx == nil {
 		return tool.Preparation{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
 	}
@@ -201,8 +201,12 @@ func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionSc
 	}
 	resources := policy.Resources{Process: &policy.ProcessRef{
 		ProcessID: strings.TrimSpace(args.ProcessID), Action: strings.TrimSpace(args.Action),
+		SessionID: strings.TrimSpace(scope.SessionID),
 	}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executeArguments(runCtx, args)
 	}), nil
 }

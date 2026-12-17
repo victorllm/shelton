@@ -26,7 +26,11 @@ func (t *delegateTool) Prepare(ctx context.Context, call tool.Call, _ policy.Exe
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Preparation{}, tool.Errorf(tool.CodeInvalidArguments, "invalid delegate_task arguments")
 	}
-	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{}, func(runCtx context.Context) (tool.Result, error) {
+	resources := policy.Resources{}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executeArguments(runCtx, call, args)
 	}), nil
 }

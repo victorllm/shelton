@@ -300,6 +300,10 @@ func mapFetchError(ctx context.Context, err error) error {
 	case security.NetCodeInvalidURL:
 		return tool.NewError(CodeInvalidURL, "url is invalid")
 	case security.NetCodeBlocked:
+		if _, bound := tool.ExecutionBindingFromContext(ctx); bound {
+			return tool.NewError(tool.CodeSecurityViolation,
+				"url violated network policy at execution time")
+		}
 		return tool.NewError(CodeURLRejected, "url is blocked by network policy")
 	case security.NetCodeDNS, security.NetCodeTransport:
 		return tool.NewError(CodeFetchFailed, "cannot reach url")

@@ -99,7 +99,7 @@ func (t *writeTool) executePlan(ctx context.Context, plan writePlan) (tool.Resul
 	case model.IsCode(err, model.CodeNotFound):
 		created = true
 	default:
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 
 	handle, err := t.config.beginCheckpoint(ctx, t.Name())
@@ -108,7 +108,7 @@ func (t *writeTool) executePlan(ctx context.Context, plan writePlan) (tool.Resul
 	}
 	if err := t.config.environment.WriteFile(ctx, plan.path, []byte(plan.content), permission); err != nil {
 		t.config.abortCheckpoint(ctx, handle)
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 	if err := t.config.finishCheckpoint(ctx, handle, []string{plan.path}); err != nil {
 		return tool.Result{}, err

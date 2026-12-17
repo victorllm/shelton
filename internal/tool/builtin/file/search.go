@@ -126,7 +126,7 @@ func (t *searchTool) executePlan(ctx context.Context, plan searchPlan) (tool.Res
 		ExcludeDirs:  t.config.excludeDirs,
 	})
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 
 	truncated := len(raw) > plan.max

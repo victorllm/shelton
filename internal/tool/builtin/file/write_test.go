@@ -76,14 +76,14 @@ func TestWriteFileRejectsUnsafeTargets(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	requireCode(t, h.call(t, "write_file", map[string]any{"path": "../escape.txt", "content": "x"}), string(file.CodeInvalidPath))
-	requireCode(t, h.call(t, "write_file", map[string]any{"path": "protected.txt", "content": "x"}), string(file.CodeInvalidPath))
+	requireCode(t, h.call(t, "write_file", map[string]any{"path": "../escape.txt", "content": "x"}), string(file.CodeSecurityViolation))
+	requireCode(t, h.call(t, "write_file", map[string]any{"path": "protected.txt", "content": "x"}), string(file.CodeSecurityViolation))
 	requireCode(t, h.call(t, "write_file", map[string]any{"path": "directory", "content": "x"}), string(file.CodeInvalidPath))
 	requireCode(t, h.call(t, "write_file", map[string]any{"path": "missing/child.txt", "content": "x"}), string(file.CodeFileNotFound))
 
 	link := filepath.Join(h.workspace, "link.txt")
 	symlinkOrSkip(t, outsideFile, link)
-	requireCode(t, h.call(t, "write_file", map[string]any{"path": "link.txt", "content": "x"}), string(file.CodeInvalidPath))
+	requireCode(t, h.call(t, "write_file", map[string]any{"path": "link.txt", "content": "x"}), string(file.CodeSecurityViolation))
 	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != "outside" {
 		t.Fatalf("outside file changed: %q, err = %v", content, err)
 	}

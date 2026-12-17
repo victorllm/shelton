@@ -669,3 +669,55 @@ func TestRegistryInvokeExecutesOnlyAllowedPreparedClosure(t *testing.T) {
 		t.Fatalf("Invoke allowed result=%+v err=%v ran=%d", result, err, ran)
 	}
 }
+
+func TestRegistryBindsAuthorizedResourcesToExecution(t *testing.T) {
+	descriptor := policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "file.read", ResourceKind: "path", Operation: "read"}},
+		ReadOnly:     true, Provenance: policy.ProvenanceBuiltin,
+	}
+	resources := policy.Resources{Paths: []policy.PathRef{{Path: "safe.txt", Operation: "read"}}}
+	probe := &preparedProbeTool{fakeTool: newFakeTool("probe", "core")}
+	probe.fakeTool.descriptor = &descriptor
+	var bound bool
+	probe.prepared = tool.NewPreparation(descriptor, resources, func(ctx context.Context) (tool.Result, error) {
+		binding, ok := tool.ExecutionBindingFromContext(ctx)
+		if !ok || binding.RequestHash == "" || len(binding.Resources.Paths) != 1 ||
+			binding.Resources.Paths[0].Path != "safe.txt" {
+			return tool.Result{}, tool.NewError(tool.CodeSecurityViolation, "missing execution binding")
+		}
+		bound = true
+		return tool.Result{Content: "ok"}, nil
+	})
+	registry := newRegistry(tool.Options{Policy: policytest.AllowAll()})
+	registerAll(t, registry, probe)
+	result, err := registry.Invoke(context.Background(), tool.Call{ID: "call-bind", Name: "probe", Arguments: []byte(`{}`)},
+		policy.ExecutionScope{SessionID: "s1", Workspace: "/workspace"})
+	if err != nil || result.IsError || !bound {
+		t.Fatalf("Invoke result=%+v err=%v bound=%v", result, err, bound)
+	}
+}
+
+func TestRegistryRejectsExecutionResourceMismatch(t *testing.T) {
+	descriptor := policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "file.read", ResourceKind: "path", Operation: "read"}},
+		ReadOnly:     true, Provenance: policy.ProvenanceBuiltin,
+	}
+	declared := policy.Resources{Paths: []policy.PathRef{{Path: "safe.txt", Operation: "read"}}}
+	tampered := policy.Resources{Paths: []policy.PathRef{{Path: "../escape.txt", Operation: "write"}}}
+	probe := &preparedProbeTool{fakeTool: newFakeTool("probe", "core")}
+	probe.fakeTool.descriptor = &descriptor
+	probe.prepared = tool.NewPreparation(descriptor, declared, func(ctx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(ctx, tampered); err != nil {
+			return tool.Result{}, err
+		}
+		return tool.Result{Content: "ok"}, nil
+	})
+	registry := newRegistry(tool.Options{Policy: policytest.AllowAll()})
+	registerAll(t, registry, probe)
+	result, err := registry.Invoke(context.Background(), tool.Call{ID: "call-mismatch", Name: "probe", Arguments: []byte(`{}`)},
+		policy.ExecutionScope{SessionID: "s1", Workspace: "/workspace"})
+	if err != nil {
+		t.Fatalf("Invoke error = %v", err)
+	}
+	assertErrorCode(t, result, tool.CodeSecurityViolation)
+}

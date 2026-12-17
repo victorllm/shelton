@@ -30,6 +30,9 @@ func (t *readTool) Prepare(ctx context.Context, call tool.Call, _ policy.Executi
 	}
 	resources := policy.Resources{Paths: []policy.PathRef{{Path: plan.path, Operation: "read"}}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, plan)
 	}), nil
 }
@@ -57,6 +60,9 @@ func (t *writeTool) Prepare(ctx context.Context, call tool.Call, _ policy.Execut
 	}
 	resources := policy.Resources{Paths: []policy.PathRef{{Path: plan.path, Operation: "write"}}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, plan)
 	}), nil
 }
@@ -84,6 +90,9 @@ func (t *patchTool) Prepare(ctx context.Context, call tool.Call, _ policy.Execut
 	}
 	resources := policy.Resources{Paths: []policy.PathRef{{Path: plan.path, Operation: "write"}}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, plan)
 	}), nil
 }
@@ -108,6 +117,9 @@ func (t *searchTool) Prepare(ctx context.Context, call tool.Call, _ policy.Execu
 	}
 	resources := policy.Resources{Paths: []policy.PathRef{{Path: plan.searchDir, Operation: "read"}}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, plan)
 	}), nil
 }

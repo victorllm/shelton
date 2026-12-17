@@ -150,7 +150,8 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 	if preparation.run == nil {
 		return newErrorResult(call, CodeToolError, "tool preparation has no execution closure", false), nil
 	}
-	result, err = preparation.run(ctx)
+	binding := ExecutionBinding{Scope: scope, Resources: preparation.Resources, RequestHash: request.RequestHash}
+	result, err = preparation.run(WithExecutionBinding(ctx, binding))
 	if err != nil {
 		return r.mapToolError(ctx, call, err)
 	}

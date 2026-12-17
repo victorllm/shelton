@@ -32,6 +32,9 @@ func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionSc
 	}
 	resources := policy.Resources{Command: execution.command, Cwd: execution.cwd}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.runExecution(runCtx, execution)
 	}), nil
 }

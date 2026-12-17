@@ -49,7 +49,7 @@ const (
 )
 
 // Meta describes the operation a checkpoint protects. SessionID usually comes
-// from approval.SessionFromContext; Tool is the tool name. Reason must not
+// from tool.SessionFromContext; Tool is the tool name. Reason must not
 // contain command text or secrets.
 type Meta struct {
 	SessionID string

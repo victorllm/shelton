@@ -307,3 +307,40 @@ func TestWaitTimeoutLimitsMatchSchema(t *testing.T) {
 		requireToolError(t, err, tool.CodeInvalidArguments)
 	}
 }
+
+func TestProcessToolRejectsCrossSessionAccess(t *testing.T) {
+	manager := NewManager(ManagerOptions{RequireOwner: true, MaxProcesses: 2})
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	environment := &fakeEnvironment{pending: []*fakeHandle{newFakeHandle(4242)}}
+	sessionA := tool.WithSession(context.Background(), "session-a")
+	status, err := manager.Start(sessionA, environment, env.ExecSpec{Command: "sleep 10"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
+	if err := Register(registry, Options{Processes: manager}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	set, err := registry.Freeze(context.Background(), "cli")
+	if err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
+	sessionB := tool.WithSession(context.Background(), "session-b")
+	result, err := set.Execute(sessionB, tool.Call{
+		ID: "call-cross", Name: "process",
+		Arguments: json.RawMessage(`{"action":"kill","process_id":"` + status.ID + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !result.IsError || !strings.Contains(result.Content, "PROCESS_NOT_FOUND") {
+		t.Fatalf("cross-session kill = %s, want PROCESS_NOT_FOUND", result.Content)
+	}
+	allowed, err := set.Execute(sessionA, tool.Call{
+		ID: "call-owner", Name: "process",
+		Arguments: json.RawMessage(`{"action":"poll","process_id":"` + status.ID + `"}`),
+	})
+	if err != nil || allowed.IsError {
+		t.Fatalf("owner poll = %+v err=%v", allowed, err)
+	}
+}

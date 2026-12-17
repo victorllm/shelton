@@ -27,6 +27,9 @@ func (t *extractTool) Prepare(ctx context.Context, call tool.Call, _ policy.Exec
 	}
 	resources := policy.Resources{URLs: []policy.URLRef{{URL: plan.rawURL}}}
 	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, call, plan)
 	}), nil
 }
@@ -49,7 +52,11 @@ func (t *searchTool) Prepare(ctx context.Context, call tool.Call, _ policy.Execu
 	if err != nil {
 		return tool.Preparation{}, err
 	}
-	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{}, func(runCtx context.Context) (tool.Result, error) {
+	resources := policy.Resources{}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		if err := tool.VerifyExecutionResources(runCtx, resources); err != nil {
+			return tool.Result{}, err
+		}
 		return t.executePlan(runCtx, call, plan)
 	}), nil
 }

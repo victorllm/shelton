@@ -56,6 +56,7 @@ type MCPRef struct {
 type ProcessRef struct {
 	ProcessID string
 	Action    string
+	SessionID string
 }
 
 // Resources is the fact-only normalized resource set produced by tool

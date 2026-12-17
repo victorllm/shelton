@@ -1,12 +1,16 @@
 package agentops
 
 import (
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"shelton/internal/approval"
 	"shelton/internal/config"
+	"shelton/internal/model"
 	"shelton/internal/policy"
+	"shelton/internal/security"
 )
 
 // ApprovalPolicyEvaluatorFromConfig builds the policy-owned approval evaluator
@@ -125,4 +129,39 @@ func NewPolicyAuthorizer(cfg *config.Config, paths config.Paths, workspace strin
 		Decisions:  sink,
 	})
 	return policy.NewRolloutAuthorizer(primary, legacy, mode, observer, logger)
+}
+
+// newPolicyPathResolver builds a PathGuard-backed resolver for local and
+// container workspaces. SSH file operations are validated on the remote side
+// by the environment, so no local resolver is installed.
+func newPolicyPathResolver(cfg *config.Config, paths config.Paths, workspace string,
+	backend policy.BackendCapabilities,
+) policy.PathResolver {
+	if backend.Kind == policy.BackendSSH || strings.TrimSpace(workspace) == "" {
+		return nil
+	}
+	guard, err := security.NewPathGuard(workspace, EffectiveProtectedPaths(cfg, paths))
+	if err != nil {
+		return nil
+	}
+	return func(raw, operation string) (string, error) {
+		mode := security.ReadPath
+		if operation == "write" {
+			mode = security.WritePath
+		}
+		resolved, err := guard.Resolve(raw, mode)
+		if err == nil {
+			return resolved, nil
+		}
+		// Missing paths are not a policy violation; the lexical containment
+		// check in PathEvaluator still applies and the tool reports not-found.
+		if model.IsCode(err, model.CodeNotFound) || errors.Is(err, security.ErrParentNotFound) {
+			candidate := raw
+			if !filepath.IsAbs(candidate) {
+				candidate = filepath.Join(guard.Root(), candidate)
+			}
+			return filepath.Clean(candidate), nil
+		}
+		return "", err
+	}
 }

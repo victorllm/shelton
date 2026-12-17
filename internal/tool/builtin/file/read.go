@@ -119,14 +119,14 @@ func (t *readTool) Execute(ctx context.Context, call tool.Call) (tool.Result, er
 func (t *readTool) executePlan(ctx context.Context, plan readPlan) (tool.Result, error) {
 	info, err := t.config.environment.Stat(ctx, plan.path)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 	if info.Size > t.config.maxReadBytes {
 		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", plan.display, info.Size, t.config.maxReadBytes)
 	}
 	data, err := t.config.environment.ReadFile(ctx, plan.path, 0, 0)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, plan.display)
+		return tool.Result{}, mapExecutionError(ctx, err, plan.display)
 	}
 	if int64(len(data)) > t.config.maxReadBytes {
 		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", plan.display, t.config.maxReadBytes)

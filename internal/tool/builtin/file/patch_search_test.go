@@ -94,7 +94,7 @@ func TestPatchRejectsBinaryProtectedAndLargeFiles(t *testing.T) {
 	}), string(file.CodeBinaryFile))
 	requireCode(t, h.call(t, "patch", map[string]any{
 		"path": "protected.txt", "old_string": "foo", "new_string": "x",
-	}), string(file.CodeInvalidPath))
+	}), string(file.CodeSecurityViolation))
 
 	small := newHarness(t, func(options *file.Options) { options.MaxReadBytes = 4 })
 	small.write(t, "large.txt", "0123456789")
@@ -155,8 +155,8 @@ func TestSearchFiles(t *testing.T) {
 	}
 
 	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "["}), "INVALID_ARGUMENTS")
-	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "beta", "path": ".."}), string(file.CodeInvalidPath))
-	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "beta", "path": "protected.txt"}), string(file.CodeInvalidPath))
+	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "beta", "path": ".."}), string(file.CodeSecurityViolation))
+	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "beta", "path": "protected.txt"}), string(file.CodeSecurityViolation))
 	requireCode(t, h.call(t, "search_files", map[string]any{"pattern": "beta", "path": "missing"}), string(file.CodeFileNotFound))
 	requireCode(t, h.call(t, "search_files", `{"pattern":"beta","max_results":0}`), "INVALID_ARGUMENTS")
 }

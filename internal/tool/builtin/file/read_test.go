@@ -82,13 +82,13 @@ func TestReadFileSecurity(t *testing.T) {
 		t.Fatalf("write outside: %v", err)
 	}
 
-	requireCode(t, h.call(t, "read_file", map[string]any{"path": "protected.txt"}), string(file.CodeInvalidPath))
-	requireCode(t, h.call(t, "read_file", map[string]any{"path": "../outside.txt"}), string(file.CodeInvalidPath))
-	requireCode(t, h.call(t, "read_file", map[string]any{"path": outsideFile}), string(file.CodeInvalidPath))
+	requireCode(t, h.call(t, "read_file", map[string]any{"path": "protected.txt"}), string(file.CodeSecurityViolation))
+	requireCode(t, h.call(t, "read_file", map[string]any{"path": "../outside.txt"}), string(file.CodeSecurityViolation))
+	requireCode(t, h.call(t, "read_file", map[string]any{"path": outsideFile}), string(file.CodeSecurityViolation))
 
 	link := filepath.Join(h.workspace, "link.txt")
 	symlinkOrSkip(t, outsideFile, link)
-	requireCode(t, h.call(t, "read_file", map[string]any{"path": "link.txt"}), string(file.CodeInvalidPath))
+	requireCode(t, h.call(t, "read_file", map[string]any{"path": "link.txt"}), string(file.CodeSecurityViolation))
 }
 
 func TestReadFileOutputBudget(t *testing.T) {

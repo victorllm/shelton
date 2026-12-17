@@ -20,6 +20,7 @@ const (
 	CodeArgumentsTooLarge ErrorCode = "ARGUMENTS_TOO_LARGE"
 	CodeToolError         ErrorCode = "TOOL_ERROR"
 	CodeToolPanic         ErrorCode = "TOOL_PANIC"
+	CodeSecurityViolation ErrorCode = "SECURITY_VIOLATION"
 	CodeCommandBlocked    ErrorCode = "COMMAND_BLOCKED"
 	CodeApprovalRequired  ErrorCode = "APPROVAL_REQUIRED"
 	CodeApprovalDenied    ErrorCode = "APPROVAL_DENIED"

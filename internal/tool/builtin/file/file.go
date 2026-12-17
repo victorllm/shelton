@@ -36,11 +36,12 @@ const (
 // Structured tool error codes. They are stable so models can correct calls
 // without parsing prose.
 const (
-	CodeInvalidPath   tool.ErrorCode = "INVALID_PATH"
-	CodeFileNotFound  tool.ErrorCode = "FILE_NOT_FOUND"
-	CodeFileTooLarge  tool.ErrorCode = "FILE_TOO_LARGE"
-	CodeBinaryFile    tool.ErrorCode = "BINARY_FILE"
-	CodePatchConflict tool.ErrorCode = "PATCH_CONFLICT"
+	CodeInvalidPath       tool.ErrorCode = "INVALID_PATH"
+	CodeFileNotFound      tool.ErrorCode = "FILE_NOT_FOUND"
+	CodeFileTooLarge      tool.ErrorCode = "FILE_TOO_LARGE"
+	CodeBinaryFile        tool.ErrorCode = "BINARY_FILE"
+	CodePatchConflict     tool.ErrorCode = "PATCH_CONFLICT"
+	CodeSecurityViolation tool.ErrorCode = tool.CodeSecurityViolation
 )
 
 // Options configures the file tools. Zero values select package defaults.
@@ -165,6 +166,17 @@ func marshalResult(value any) (tool.Result, error) {
 		return tool.Result{}, tool.Errorf(tool.CodeToolError, "encode file result")
 	}
 	return tool.Result{Content: string(payload)}, nil
+}
+
+func mapExecutionError(ctx context.Context, err error, path string) error {
+	if _, bound := tool.ExecutionBindingFromContext(ctx); bound {
+		if errors.Is(err, security.ErrPathEscape) || errors.Is(err, security.ErrProtectedPath) ||
+			errors.Is(err, security.ErrDanglingSymlink) {
+			return tool.Errorf(tool.CodeSecurityViolation,
+				"%s: path violated policy at execution time", path)
+		}
+	}
+	return mapEnvironmentError(err, path)
 }
 
 func mapEnvironmentError(err error, path string) error {
