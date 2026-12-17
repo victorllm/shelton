@@ -111,6 +111,36 @@ func (BackendIsolationEvaluator) Apply(decision Decision, chosen Constraint, bac
 	return waived
 }
 
+// Preview evaluates the policy pipeline without approval interaction or audit
+// recording. It is used by shadow comparison; it never prompts a user.
+func (e *Engine) Preview(ctx context.Context, request PolicyRequest) (Decision, error) {
+	if ctx == nil {
+		return Decision{Kind: DecisionDeny, Risk: RiskDangerous, Code: "POLICY_INVALID_REQUEST",
+			Reason: "policy context is nil"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	if err := request.Validate(); err != nil {
+		return Decision{Kind: DecisionDeny, Risk: RiskDangerous, Code: "POLICY_INVALID_REQUEST",
+			Reason: "policy request is invalid", RequestHash: request.RequestHash}, nil
+	}
+	if e == nil {
+		return Decision{Kind: DecisionDeny, Risk: RiskDangerous, Code: "POLICY_UNAVAILABLE",
+			Reason: "policy engine is not configured"}, nil
+	}
+	decision, _, err := e.evaluateCore(ctx, request)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Decision{}, ctxErr
+		}
+		return Decision{Kind: DecisionDeny, Risk: RiskDangerous, Code: "POLICY_EVALUATION_ERROR",
+			Reason: "policy evaluation failed", RequestHash: request.RequestHash}, nil
+	}
+	decision.RequestHash = request.RequestHash
+	return decision, nil
+}
+
 // Authorize implements PolicyAuthorizer.
 func (e *Engine) Authorize(ctx context.Context, request PolicyRequest) (Decision, error) {
 	decisionID, idErr := e.identifier("pd_")
@@ -136,38 +166,20 @@ func (e *Engine) Authorize(ctx context.Context, request PolicyRequest) (Decision
 			Reason: "policy engine is not configured", DecisionID: decisionID}, nil
 	}
 
-	var constraints []Constraint
-	for _, evaluator := range e.evaluators {
-		if evaluator == nil {
-			continue
+	decision, _, err := e.evaluateCore(ctx, request)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Decision{}, ctxErr
 		}
-		items, err := evaluator.Evaluate(ctx, request)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Decision{}, ctxErr
-			}
-			return e.finish(ctx, request, Decision{
-				DecisionID: decisionID, Kind: DecisionDeny, Risk: RiskDangerous,
-				Code: "POLICY_EVALUATION_ERROR", Reason: "policy evaluation failed",
-				RequestHash: request.RequestHash,
-			}), nil
-		}
-		constraints = append(constraints, items...)
+		return e.finish(ctx, request, Decision{
+			DecisionID: decisionID, Kind: DecisionDeny, Risk: RiskDangerous,
+			Code: "POLICY_EVALUATION_ERROR", Reason: "policy evaluation failed",
+			RequestHash: request.RequestHash,
+		}), nil
 	}
-	decision, chosen := AggregateConstraintsWithMeta(constraints)
 	decision.DecisionID = decisionID
 	decision.RequestHash = request.RequestHash
 
-	if decision.Kind == DecisionRequireApproval {
-		decision = (BackendIsolationEvaluator{}).Apply(decision, chosen, request.Backend)
-	}
-	if decision.Kind == DecisionRequireApproval && request.Scope.Headless {
-		decision = Decision{
-			DecisionID: decisionID, Kind: DecisionDeny, Risk: decision.Risk,
-			Code: "APPROVAL_REQUIRED", RuleID: decision.RuleID,
-			Reason: "approval is required in headless mode", RequestHash: request.RequestHash,
-		}
-	}
 	if decision.Kind == DecisionRequireApproval {
 		if e.approvals == nil {
 			decision = Decision{
@@ -210,6 +222,35 @@ func (e *Engine) Authorize(ctx context.Context, request PolicyRequest) (Decision
 		}
 	}
 	return e.finish(ctx, request, decision), nil
+}
+
+func (e *Engine) evaluateCore(ctx context.Context, request PolicyRequest) (Decision, Constraint, error) {
+	var constraints []Constraint
+	for _, evaluator := range e.evaluators {
+		if evaluator == nil {
+			continue
+		}
+		items, err := evaluator.Evaluate(ctx, request)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Decision{}, Constraint{}, ctxErr
+			}
+			return Decision{}, Constraint{}, err
+		}
+		constraints = append(constraints, items...)
+	}
+	decision, chosen := AggregateConstraintsWithMeta(constraints)
+	if decision.Kind == DecisionRequireApproval {
+		decision = (BackendIsolationEvaluator{}).Apply(decision, chosen, request.Backend)
+	}
+	if decision.Kind == DecisionRequireApproval && request.Scope.Headless {
+		decision = Decision{
+			Kind: DecisionDeny, Risk: decision.Risk,
+			Code: "APPROVAL_REQUIRED", RuleID: decision.RuleID,
+			Reason: "approval is required in headless mode", RequestHash: request.RequestHash,
+		}
+	}
+	return decision, chosen, nil
 }
 
 func outcomeDecision(outcome ApprovalOutcome, base Decision, fallbackID, hash string) Decision {

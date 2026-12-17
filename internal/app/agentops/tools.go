@@ -61,6 +61,8 @@ type ChatToolsConfig struct {
 	Headless bool
 	// ConfigRevision binds policy decisions to the immutable config snapshot.
 	ConfigRevision uint64
+	// PolicyMetrics receives shadow mismatch counters.
+	PolicyMetrics policy.MismatchObserver
 }
 
 // newChatTools builds the configured execution environment for one workspace
@@ -126,7 +128,7 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir:   paths.ArtifactsDir(),
 		Logger:         logger,
-		Policy:         NewPolicyEngine(cfg, paths, workspace, backend, approvals, nil, nil),
+		Policy:         NewPolicyAuthorizer(cfg, paths, workspace, backend, approvals, nil, nil, toolsConfig.PolicyMetrics, logger),
 		Backend:        backend,
 		Workspace:      workspace,
 		Headless:       toolsConfig.Headless,

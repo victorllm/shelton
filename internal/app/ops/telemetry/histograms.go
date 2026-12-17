@@ -44,22 +44,30 @@ type histogramKey struct {
 	second string
 }
 
+type mismatchKey struct {
+	tool     string
+	primary  string
+	baseline string
+}
+
 type Histograms struct {
-	mu       sync.Mutex
-	turns    map[histogramKey]*durationHistogram
-	provider map[histogramKey]*durationHistogram
-	tools    map[histogramKey]*durationHistogram
-	queues   map[histogramKey]*durationHistogram
-	cron     map[histogramKey]*durationHistogram
+	mu               sync.Mutex
+	turns            map[histogramKey]*durationHistogram
+	provider         map[histogramKey]*durationHistogram
+	tools            map[histogramKey]*durationHistogram
+	queues           map[histogramKey]*durationHistogram
+	cron             map[histogramKey]*durationHistogram
+	policyMismatches map[mismatchKey]uint64
 }
 
 func NewHistograms() *Histograms {
 	return &Histograms{
-		turns:    make(map[histogramKey]*durationHistogram),
-		provider: make(map[histogramKey]*durationHistogram),
-		tools:    make(map[histogramKey]*durationHistogram),
-		queues:   make(map[histogramKey]*durationHistogram),
-		cron:     make(map[histogramKey]*durationHistogram),
+		turns:            make(map[histogramKey]*durationHistogram),
+		provider:         make(map[histogramKey]*durationHistogram),
+		tools:            make(map[histogramKey]*durationHistogram),
+		queues:           make(map[histogramKey]*durationHistogram),
+		cron:             make(map[histogramKey]*durationHistogram),
+		policyMismatches: make(map[mismatchKey]uint64),
 	}
 }
 
@@ -126,6 +134,24 @@ func (m *Histograms) observe(target map[histogramKey]*durationHistogram, first, 
 	m.mu.Unlock()
 }
 
+// ObservePolicyMismatch records one shadow policy comparison mismatch. The
+// method intentionally accepts only bounded decision labels and the tool name.
+func (m *Histograms) ObservePolicyMismatch(tool, primary, baseline string) {
+	if m == nil {
+		return
+	}
+	key := mismatchKey{
+		tool: strings.TrimSpace(tool), primary: strings.TrimSpace(primary),
+		baseline: strings.TrimSpace(baseline),
+	}
+	if key.tool == "" {
+		key.tool = "unknown"
+	}
+	m.mu.Lock()
+	m.policyMismatches[key]++
+	m.mu.Unlock()
+}
+
 func (m *Histograms) Render(b *strings.Builder) {
 	if m == nil {
 		return
@@ -137,6 +163,32 @@ func (m *Histograms) Render(b *strings.Builder) {
 	renderHistogramFamily(b, "shelton_tool_call_duration_seconds", "Tool call duration in seconds.", "tool", "status", m.tools)
 	renderHistogramFamily(b, "shelton_queue_wait_seconds", "Queue wait before claim in seconds.", "source", "", m.queues)
 	renderHistogramFamily(b, "shelton_cron_run_duration_seconds", "Cron run duration in seconds.", "status", "", m.cron)
+	renderPolicyMismatches(b, m.policyMismatches)
+}
+
+func renderPolicyMismatches(b *strings.Builder, series map[mismatchKey]uint64) {
+	if len(series) == 0 {
+		return
+	}
+	writeHelpType(b, "shelton_policy_mismatch_total", "counter",
+		"Shadow policy comparisons whose primary and legacy decisions differed.")
+	keys := make([]mismatchKey, 0, len(series))
+	for key := range series {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].tool != keys[j].tool {
+			return keys[i].tool < keys[j].tool
+		}
+		if keys[i].primary != keys[j].primary {
+			return keys[i].primary < keys[j].primary
+		}
+		return keys[i].baseline < keys[j].baseline
+	})
+	for _, key := range keys {
+		fmt.Fprintf(b, "shelton_policy_mismatch_total{tool=\"%s\",primary=\"%s\",baseline=\"%s\"} %d\n",
+			escapeLabel(key.tool), escapeLabel(key.primary), escapeLabel(key.baseline), series[key])
+	}
 }
 
 func renderHistogramFamily(b *strings.Builder, name, help, firstLabel, secondLabel string,

@@ -11,6 +11,7 @@ import (
 	mcpclient "shelton/internal/mcp"
 	memorystore "shelton/internal/memory"
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/provider"
 	"shelton/internal/provider/factory"
 	skillstore "shelton/internal/skill"
@@ -87,11 +88,16 @@ func (f *ExecutionStackFactory) NewChatTools(ctx context.Context, profile StackP
 	if strings.TrimSpace(profile.Workspace) == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.stack", "workspace is empty")
 	}
+	var policyMetrics policy.MismatchObserver
+	if observer, ok := f.Metrics.(policy.MismatchObserver); ok {
+		policyMetrics = observer
+	}
 	return NewChatTools(ctx, f.Cfg, f.Paths, f.Memories, f.Approvals,
 		profile.CronManager, f.Searcher, f.ProfileEnv, f.Version, f.Logger,
 		ChatToolsConfig{
 			Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP,
 			Headless: profile.Headless, ConfigRevision: f.ConfigRevision,
+			PolicyMetrics: policyMetrics,
 		})
 }
 

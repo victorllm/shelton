@@ -264,7 +264,11 @@ type ApprovalsConfig struct {
 	// that would require a prompt; allow_safe permits commands the classifier
 	// considers safe and commands on command_allowlist. The hard blacklist is
 	// always enforced.
-	CronMode         string               `yaml:"cron_mode"`
+	CronMode string `yaml:"cron_mode"`
+	// PolicyRollout selects the v1.37 policy engine rollout stage:
+	// "legacy" (rollback baseline), "shadow" (compare without changing result)
+	// or "enforce" (PolicyEngine is authoritative). Default: enforce.
+	PolicyRollout    string               `yaml:"policy_rollout,omitempty"`
 	CommandAllowlist []string             `yaml:"command_allowlist,omitempty"`
 	Policy           []ApprovalPolicyRule `yaml:"policy,omitempty"`
 	// PersistAlways allows shell "always" decisions to survive restarts. It is
@@ -552,6 +556,7 @@ func Defaults(paths Paths) Config {
 			Mode:                "manual",
 			TimeoutSeconds:      300,
 			CronMode:            "deny",
+			PolicyRollout:       "enforce",
 			AlwaysGrantTTLHours: 24,
 		},
 		Gateway: GatewayConfig{

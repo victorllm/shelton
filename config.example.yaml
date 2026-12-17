@@ -244,6 +244,8 @@ approvals:
   # both modes and the hard blacklist always applies. There is no prompt in a
   # cron run, so this must not be loosened casually.
   cron_mode: deny
+  # Policy engine rollout for v1.37: legacy, shadow or enforce.
+  policy_rollout: enforce
   command_allowlist: []
   # Persist shell "always" decisions across restarts when true. Tool "always"
   # decisions remain process-scoped. Only hashes and expiry are stored under
