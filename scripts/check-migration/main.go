@@ -132,11 +132,22 @@ func main() {
 	if strings.Contains(string(registrySource), "if r.options.Policy == nil") {
 		failf("tool.Registry must not skip policy when Policy is nil")
 	}
-	runnerSource, err := os.ReadFile("internal/agent/runner.go")
+	agentFiles, err := os.ReadDir("internal/agent")
 	if err != nil {
-		failf("read internal/agent/runner.go: %v", err)
+		failf("read internal/agent: %v", err)
 	}
-	if strings.Contains(string(runnerSource), ".tools.Execute(") || !strings.Contains(string(runnerSource), ".tools.Invoke(") {
+	var agentSource strings.Builder
+	for _, entry := range agentFiles {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join("internal/agent", entry.Name()))
+		if readErr != nil {
+			failf("read internal/agent/%s: %v", entry.Name(), readErr)
+		}
+		agentSource.Write(data)
+	}
+	if strings.Contains(agentSource.String(), ".tools.Execute(") || !strings.Contains(agentSource.String(), ".tools.Invoke(") {
 		failf("agent runner must invoke tools through Set.Invoke, not direct Execute")
 	}
 	for _, dir := range []string{"internal/agent", "internal/app"} {
