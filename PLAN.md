@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.37.0（2026-12-17，tag v1.37.0）。schema v16（迁移 0009–0016）。
+当前版本基线：v1.38.0（2026-12-17，tag v1.38.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -162,6 +162,23 @@
 - [x] v1.37-12 Policy Decision 单一审计与指标
 - [x] v1.37-13 架构门禁与旧接口清理
 - [x] v1.37-14 端到端验收与 v1.37.0 发布
+
+## v1.38.0 AgentRunner 分解与 kernel Runtime 骨架
+
+计划：`docs/v1.38.0-plan.md`（P0-2 部分项 `[~]` 如实记录）。
+
+- [x] v1.38.0-01 Runner 基线冻结
+- [x] v1.38.0-02 turnRun
+- [x] v1.38.0-03 turnJournal
+- [x] v1.38.0-04 compactor
+- [x] v1.38.0-05 toolExecutor
+- [x] v1.38.0-06 Runner facade/cache/guard
+- [~] v1.38.0-07 kernel ports/skeleton
+- [~] v1.38.0-08 settings/config/cache/lifecycle -> kernel
+- [~] v1.38.0-09 session actor/submit/queue -> kernel
+- [~] v1.38.0-10 session lifecycle/messages/model state -> kernel
+- [~] v1.38.0-11 app 收薄 facade/bridge
+- [x] v1.38.0-12 门禁、测试与验证
 
 ## 门禁
 

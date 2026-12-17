@@ -17,6 +17,28 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.38.0] - 2026-12-17
+
+v1.38.0 AgentRunner 分解与 kernel Runtime 骨架。
+
+### Added
+
+- `turnRun`、`turnJournal`、`compactor`、`toolExecutor`；
+- `promptSnapshotCache`、`activeTurnGuard`；
+- kernel Runtime ports/skeleton、SessionLifecycleService、BoundedIDCache、BackgroundSupervisor。
+
+### Changed
+
+- Runner 拆分为 facade + 单 turn 协作组件；
+- app Config/Settings/Paths/Logger 通过 kernel Runtime core 访问；
+- session lifecycle facade、ID cache、background supervisor 迁入 kernel；
+- 迁移门禁适配分解后的 agent 文件。
+
+### Limits
+
+- P0-2 Runtime 核心迁移仅完成骨架与部分服务，session actor/submit/lifecycle 仍在 app；
+- 零迁移，schema 仍 v16。
+
 ## [1.37.0] - 2026-12-17
 
 v1.37.0 Policy V2：唯一策略决策点、执行期资源绑定与统一策略审计。
