@@ -27,3 +27,10 @@ func TestSessionLifecycleStableIdentifiers(t *testing.T) {
 		t.Fatalf("PublicID = %q, %v", id, err)
 	}
 }
+
+func TestSessionLifecyclePortErrors(t *testing.T) {
+	svc := NewSessionLifecycle(nil)
+	if _, err := svc.Exists(context.Background(), "cli:local:test"); err == nil {
+		t.Fatal("Exists with nil resolver should fail")
+	}
+}
