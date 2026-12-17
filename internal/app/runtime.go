@@ -1095,7 +1095,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 	r.createMu.Lock()
 	if r.sessionDeleting(key) {
 		r.createMu.Unlock()
-		return localapi.SessionStatus{}, sessionDeletingError()
+		return localapi.SessionStatus{}, kernel.SessionDeletingError()
 	}
 	if managed := r.lookupSession(key); managed != nil {
 		if resolved != "" && !agentops.SameWorkspace(managed.workspace, resolved) {
@@ -1190,7 +1190,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 		return "", model.NewError(model.CodeConflict, "app.runtime.new_session", "runtime is shutting down")
 	}
 	if r.sessions.IsDeleting(key) {
-		return "", sessionDeletingError()
+		return "", kernel.SessionDeletingError()
 	}
 	old, _ := r.sessions.Delete(key)
 	if _, err := r.store.CancelQueuedSessionMessages(ctx, key, "session_new"); err != nil {
@@ -1320,7 +1320,7 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
 	if r.sessions.IsDeleting(key) {
-		return nil, sessionDeletingError()
+		return nil, kernel.SessionDeletingError()
 	}
 	if managed, ok := r.sessions.GetTouch(key); ok {
 		r.enforceSessionCapExcept(key)
@@ -1334,7 +1334,7 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 	}
 	if r.sessions.IsDeleting(key) {
 		r.createMu.Unlock()
-		return nil, sessionDeletingError()
+		return nil, kernel.SessionDeletingError()
 	}
 	if managed, ok := r.sessions.GetTouch(key); ok {
 		r.createMu.Unlock()
@@ -2933,7 +2933,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, key string,
 			"app.runtime.delete_session", "confirm is required to delete a session")
 	}
 	if r.sessionDeleting(key) {
-		return localapi.SessionDeleteResult{}, sessionDeletingError()
+		return localapi.SessionDeleteResult{}, kernel.SessionDeletingError()
 	}
 
 	target := model.SessionDeleteTarget{Session: key}
@@ -2985,7 +2985,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, key string,
 // Caller holds the session's lifecycle lock.
 func (r *Runtime) checkSessionOperation(op, key string, managed *runtimeSession) error {
 	if r.sessionDeleting(key) {
-		return sessionDeletingError()
+		return kernel.SessionDeletingError()
 	}
 	if managed == nil || managed.isClosed() || r.lookupSession(key) != managed {
 		return model.NewError(model.CodeConflict, op, "session was replaced; retry")
@@ -3032,7 +3032,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 			"runtime is shutting down")
 	}
 	if !r.sessions.MarkDeleting(key) {
-		return nil, sessionDeletingError()
+		return nil, kernel.SessionDeletingError()
 	}
 
 	// Serialize with an in-flight openManagedSession. Any creation that already
@@ -3180,11 +3180,6 @@ func (r *Runtime) runtimeClearDeleting(key string) {
 func (r *Runtime) sessionDeleting(key string) bool {
 	key = strings.TrimSpace(key)
 	return r.sessions != nil && r.sessions.IsDeleting(key)
-}
-
-func sessionDeletingError() error {
-	return model.NewError(model.CodeSessionDeleting, "app.runtime.delete_session",
-		"session is being deleted; retry after the delete completes")
 }
 
 const sessionDeleteOnlineTimeout = 5 * time.Minute
