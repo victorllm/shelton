@@ -86,6 +86,14 @@ func main() {
 			}
 		}
 	}
+	// Kernel Runtime must not depend on app composition or entry/background packages.
+	for _, forbidden := range []string{"shelton/internal/app", "shelton/internal/localapi", "shelton/internal/gateway", "shelton/internal/dashboard", "shelton/internal/cron", "shelton/internal/subagent"} {
+		for _, path := range allGoFiles("internal/app/kernel") {
+			if importPaths(parseFile(path))[forbidden] {
+				failf("%s must not import %s", path, forbidden)
+			}
+		}
+	}
 	// No core subpackage may import the HTTP adapter package.
 	for _, dir := range []string{"internal/app/agentops", "internal/app/chatrt", "internal/app/gatewaycp", "internal/app/kernel", "internal/app/localplane", "internal/app/ops", "internal/app/ops/backup", "internal/app/ops/telemetry", "internal/app/sessionadmin", "internal/app/sessiontitles"} {
 		if _, err := os.Stat(dir); err != nil {

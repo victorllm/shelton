@@ -26,3 +26,15 @@ func TestResolveProjectsCanonicalRef(t *testing.T) {
 		t.Fatalf("ref = %+v err=%v", ref, err)
 	}
 }
+
+func TestSessionLifecycleExistsAndPublicID(t *testing.T) {
+	svc := NewSessionLifecycle(fakeResolver{})
+	exists, err := svc.Exists(context.Background(), "cli:local:test")
+	if err != nil || !exists {
+		t.Fatalf("Exists = %v, %v", exists, err)
+	}
+	id, err := svc.PublicSessionID(context.Background(), "cli:local:test")
+	if err != nil || id != "sess-root" {
+		t.Fatalf("PublicSessionID = %q, %v", id, err)
+	}
+}
