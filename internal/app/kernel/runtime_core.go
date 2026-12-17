@@ -68,3 +68,6 @@ func (r *Runtime) Logger() *slog.Logger {
 // SessionDeleteCloseTimeout bounds actor teardown while a delete holds the
 // session lifecycle write lock.
 const SessionDeleteCloseTimeout = 30 * time.Second
+
+// SessionReapInterval is how often the idle session cache reaper scans.
+const SessionReapInterval = time.Minute

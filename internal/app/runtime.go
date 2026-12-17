@@ -53,7 +53,7 @@ const (
 	// auxiliary model call.
 	runtimeCuratorTimeout = 2 * time.Minute
 	// sessionReapInterval is how often the idle reaper scans the cache.
-	sessionReapInterval = time.Minute
+	sessionReapInterval = kernel.SessionReapInterval
 )
 
 // Runtime is the resident Shelton runtime: one process per profile that owns
