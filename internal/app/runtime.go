@@ -64,6 +64,7 @@ const (
 // dependencies. Frontends must use the local API instead of opening the
 // database directly (design.md §2.2).
 type Runtime struct {
+	core             *kernel.Runtime
 	settingsStore    *kernel.SettingsStore
 	sessionLifecycle *sessionlifecycle.Service
 	paths            config.Paths
@@ -440,6 +441,10 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	runtime.eventStableIDs = newBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
+	runtime.core = kernel.NewRuntime(kernel.RuntimeDeps{
+		Settings: runtime.settingsStore, Paths: res.Paths, Logger: logger,
+		Store: kernelStoreAdapter{Store: store},
+	})
 	if err := snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.snapshot_meta", err)
 	}
