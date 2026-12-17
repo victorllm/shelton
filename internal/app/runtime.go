@@ -499,6 +499,9 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 
 // Config returns the effective configuration. Callers must not mutate it.
 func (r *Runtime) Config() *config.Config {
+	if r != nil && r.core != nil {
+		return r.core.Config()
+	}
 	cfg := r.config()
 	if cfg == nil {
 		return nil
@@ -507,14 +510,27 @@ func (r *Runtime) Config() *config.Config {
 }
 
 func (r *Runtime) settings() *kernel.Settings {
-	if r == nil || r.settingsStore == nil {
+	if r == nil {
+		return nil
+	}
+	if r.core != nil {
+		return r.core.Settings()
+	}
+	if r.settingsStore == nil {
 		return nil
 	}
 	return r.settingsStore.Current()
 }
 
 func (r *Runtime) publishSettings(settings *kernel.Settings) {
-	if r == nil || r.settingsStore == nil {
+	if r == nil {
+		return
+	}
+	if r.core != nil {
+		r.core.PublishSettings(settings)
+		return
+	}
+	if r.settingsStore == nil {
 		return
 	}
 	r.settingsStore.Publish(settings)
@@ -528,10 +544,26 @@ func (r *Runtime) config() *config.Config {
 }
 
 // Paths returns the resolved profile paths.
-func (r *Runtime) Paths() config.Paths { return r.paths }
+func (r *Runtime) Paths() config.Paths {
+	if r != nil && r.core != nil {
+		return r.core.Paths()
+	}
+	if r == nil {
+		return config.Paths{}
+	}
+	return r.paths
+}
 
 // Logger returns the runtime logger.
-func (r *Runtime) Logger() *slog.Logger { return r.logger }
+func (r *Runtime) Logger() *slog.Logger {
+	if r != nil && r.core != nil {
+		return r.core.Logger()
+	}
+	if r == nil {
+		return slog.Default()
+	}
+	return r.logger
+}
 
 // Close stops every session actor, closes tools and the store, and releases
 // the profile lock. It is idempotent.
