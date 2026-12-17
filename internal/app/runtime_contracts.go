@@ -11,7 +11,6 @@ import (
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -137,7 +136,7 @@ func (r *Runtime) ContractSessionService() contract.SessionService {
 
 // ContractCommandService returns the internal CommandService implementation.
 func (r *Runtime) ContractCommandService() contract.CommandService {
-	return &contractCommandService{runtime: r}
+	return kernel.NewContractCommandService(runtimeCommandPlaneProvider{runtime: r}, r.sessionLifecycle)
 }
 
 // ContractModelService returns the internal ModelService implementation.
@@ -373,51 +372,6 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 	return ref
 }
 
-type contractCommandService struct {
-	runtime *Runtime
-	once    sync.Once
-	plane   *localCommandPlane
-	err     error
-}
-
-func (s *contractCommandService) Execute(ctx context.Context, request contract.CommandRequest) (contract.CommandResult, error) {
-	s.once.Do(func() { s.plane, s.err = newLocalCommandPlane(s.runtime) })
-	if s.err != nil {
-		return contract.CommandResult{}, s.err
-	}
-	key := request.Session.Key
-	if key == "" {
-		key = request.Session.ID
-	}
-	response, err := s.plane.Command(ctx, key, request.Text, request.Queue)
-	if err != nil {
-		return contract.CommandResult{}, err
-	}
-	outcome := contract.CommandOutcome(response.Outcome)
-	stableID := response.SessionID
-	if stableID == "" && key != "" {
-		stableID, _ = s.runtime.sessionPublicID(ctx, key)
-	}
-	return contract.CommandResult{Outcome: outcome, Text: response.Text,
-		Name: response.Name, Rejection: response.Rejection, ID: stableID,
-		QueueMode: response.QueueMode, Queued: response.Queued,
-		ErrorCode: response.ErrorCode, RetryAfterMS: response.RetryAfterMS}, nil
-}
-
-func (r *Runtime) contractCommandPlane() (*localCommandPlane, error) {
-	r.contractMu.Lock()
-	defer r.contractMu.Unlock()
-	if r.contractPlane != nil {
-		return r.contractPlane, nil
-	}
-	plane, err := newLocalCommandPlane(r)
-	if err != nil {
-		return nil, err
-	}
-	r.contractPlane = plane
-	return plane, nil
-}
-
 type contractModelService struct{ runtime *Runtime }
 
 func (s contractModelService) Catalog(ctx context.Context) (contract.ModelCatalog, error) {
@@ -448,6 +402,5 @@ func (s contractModelService) Switch(ctx context.Context, key, modelSpec string)
 }
 
 var _ contract.SessionService = contractSessionService{}
-var _ contract.CommandService = (*contractCommandService)(nil)
 var _ contract.ModelService = contractModelService{}
 var _ = errors.New
