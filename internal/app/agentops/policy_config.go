@@ -2,7 +2,6 @@ package agentops
 
 import (
 	"errors"
-	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -90,47 +89,6 @@ func NewPolicyEngine(cfg *config.Config, paths config.Paths, workspace string,
 		Decisions:  sink,
 		Metrics:    metrics,
 	})
-}
-
-// NewLegacyBaselineEvaluator builds the v1.36-compatible evaluator used only
-// for rollout rollback and shadow comparison.
-func NewLegacyBaselineEvaluator(cfg *config.Config) policy.LegacyBaselineEvaluator {
-	approvalPolicy := ApprovalPolicyEvaluatorFromConfig(cfg)
-	return policy.LegacyBaselineEvaluator{
-		Mode:             approvalPolicy.Mode,
-		HeadlessMode:     approvalPolicy.HeadlessMode,
-		CommandAllowlist: approvalPolicy.CommandAllowlist,
-		Rules:            approvalPolicy.Rules,
-	}
-}
-
-// NewPolicyAuthorizer builds the deployment-level PolicyAuthorizer including
-// the temporary legacy/shadow/enforce rollout switch. Enforce and shadow both
-// execute the primary PolicyEngine; shadow only records preview mismatches.
-func NewPolicyAuthorizer(cfg *config.Config, paths config.Paths, workspace string,
-	backend policy.BackendCapabilities, approvals *approval.Service,
-	resolver policy.PathResolver, sink policy.DecisionSink,
-	metrics policy.Metrics, observer policy.MismatchObserver, logger *slog.Logger,
-) policy.PolicyAuthorizer {
-	primary := NewPolicyEngine(cfg, paths, workspace, backend, approvals, resolver, sink, metrics)
-	mode := policy.RolloutEnforce
-	if cfg != nil {
-		mode = policy.ParseRolloutMode(cfg.Approvals.PolicyRollout)
-	}
-	if mode == policy.RolloutEnforce {
-		return primary
-	}
-	var decider policy.ApprovalDecider
-	if approvals != nil {
-		decider = approvals
-	}
-	legacy := policy.NewEngine(policy.EngineConfig{
-		Evaluators: []policy.RuleEvaluator{NewLegacyBaselineEvaluator(cfg)},
-		Approvals:  decider,
-		Decisions:  sink,
-		Metrics:    metrics,
-	})
-	return policy.NewRolloutAuthorizer(primary, legacy, mode, observer, logger)
 }
 
 // newPolicyPathResolver builds a PathGuard-backed resolver for local and

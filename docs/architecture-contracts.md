@@ -186,3 +186,21 @@ Policy V2 makes one PolicyEngine the only allow/deny decision point.
 - Every decision is persisted with a rule ID, request hash, config revision,
   tool snapshot version and approval ID when applicable, without secrets or
   raw command/URL payloads.
+
+### v1.37 Final Enforcement
+
+- `tool.Registry.Register` rejects tools without `PolicyDescriptor` or `Prepare`;
+  `tool.NewRegistry` substitutes an explicit fail-closed `DenyAllAuthorizer` when
+  no PolicyEngine is supplied.
+- `internal/tool/**` and `internal/mcp` production code do not import
+  `internal/approval`; approval UI is reached only through `PolicyEngine`'s
+  `ApprovalDecider` port after an aggregated `require_approval`.
+- `ExecutionBinding` carries the authorized `Resources`, `SessionID`,
+  `RequestHash` and `ConfigRevision` into the private execution closure. Each
+  prepared closure verifies the binding; resource/session mismatches return
+  `SECURITY_VIOLATION` and increment the hash-mismatch counter.
+- PathGuard, NetGuard, process ownership checks and hard-blacklist rechecks may
+  only narrow an allow; they cannot create a second permit rule.
+- Each `PolicyEngine.Authorize` call records exactly one `policy.decision` in the
+  canonical SQLite audit projection, and `tool_audit.decision_id` links to it.
+  CLI audit query, Local API and Dashboard read the same canonical source.

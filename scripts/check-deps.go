@@ -50,6 +50,10 @@ func main() {
 				break
 			}
 		}
+		isToolOrMCP := pkg.ImportPath == "shelton/internal/tool" ||
+			strings.HasPrefix(pkg.ImportPath, "shelton/internal/tool/") ||
+			pkg.ImportPath == "shelton/internal/mcp" ||
+			strings.HasPrefix(pkg.ImportPath, "shelton/internal/mcp/")
 		isDecoupledCore := false
 		for _, prefix := range []string{
 			"shelton/internal/app/kernel", "shelton/internal/app/sessionregistry",
@@ -85,6 +89,21 @@ func main() {
 			}
 			if isDecoupledCore && imp == "shelton/internal/store/sqlite" {
 				failf("decoupled core package %s must not import store/sqlite", pkg.ImportPath)
+				failed = true
+			}
+			if isToolOrMCP && imp == "shelton/internal/approval" {
+				failf("tool/MCP package %s must not import approval; policy owns decisions", pkg.ImportPath)
+				failed = true
+			}
+			if pkg.ImportPath == "shelton/internal/policy" &&
+				(imp == "shelton/internal/approval" || imp == "shelton/internal/tool" ||
+					imp == "shelton/internal/app" || strings.HasPrefix(imp, "shelton/internal/app/")) {
+				failf("policy package %s must remain independent of approval/tool/app", pkg.ImportPath)
+				failed = true
+			}
+			if pkg.ImportPath == "shelton/internal/approval" &&
+				(imp == "shelton/internal/tool" || strings.HasPrefix(imp, "shelton/internal/tool/")) {
+				failf("approval package %s must not import tool", pkg.ImportPath)
 				failed = true
 			}
 		}

@@ -110,5 +110,49 @@ func main() {
 			failf("%s reintroduced an aggregate Runtime interface", path)
 		}
 	}
+	// Policy V2 enforcement: no nil-policy bypass, no direct tool Execute from
+	// the runner or app layer, and exactly one authorization call per invoke.
+	prepared, err := os.ReadFile("internal/tool/prepared.go")
+	if err != nil {
+		failf("read internal/tool/prepared.go: %v", err)
+	}
+	if strings.Contains(string(prepared), "Policy == nil") || strings.Contains(string(prepared), "authorizer == nil") {
+		failf("internal/tool/prepared.go reintroduced a nil-policy bypass")
+	}
+	if strings.Count(string(prepared), ".Authorize(") != 1 {
+		failf("internal/tool/prepared.go must call PolicyEngine.Authorize exactly once per invocation")
+	}
+	registrySource, err := os.ReadFile("internal/tool/registry.go")
+	if err != nil {
+		failf("read internal/tool/registry.go: %v", err)
+	}
+	if !strings.Contains(string(registrySource), "policy.DenyAllAuthorizer()") {
+		failf("tool.NewRegistry must substitute the fail-closed DenyAll authorizer for nil Policy")
+	}
+	if strings.Contains(string(registrySource), "if r.options.Policy == nil") {
+		failf("tool.Registry must not skip policy when Policy is nil")
+	}
+	runnerSource, err := os.ReadFile("internal/agent/runner.go")
+	if err != nil {
+		failf("read internal/agent/runner.go: %v", err)
+	}
+	if strings.Contains(string(runnerSource), ".tools.Execute(") || !strings.Contains(string(runnerSource), ".tools.Invoke(") {
+		failf("agent runner must invoke tools through Set.Invoke, not direct Execute")
+	}
+	for _, dir := range []string{"internal/agent", "internal/app"} {
+		_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return walkErr
+			}
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			if strings.Contains(string(data), ".tools.Execute(") || strings.Contains(string(data), "Set.Execute(") {
+				failf("%s calls concrete tool Execute directly; use tool.Set.Invoke/Registry.Invoke", path)
+			}
+			return nil
+		})
+	}
 	fmt.Println("check-migration: PASS")
 }

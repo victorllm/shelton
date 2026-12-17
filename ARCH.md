@@ -108,7 +108,7 @@ user message
       → 构建或复用 PromptSnapshot（prompt）
       → provider.Router（fallback、credential pool、streaming）
       → assistant text / tool_calls
-      → tool.Registry 执行（并行上限 8，interactive 整批串行）
+      → tool.Registry.Invoke → PolicyEngine.Authorize（唯一决策点）→ tool 执行（并行上限 8，interactive 整批串行）
       → tool results 按原始调用顺序落盘
       → 继续模型循环，直到最终回答
   → 事件（text/tool/approval/usage/compressed）→ CLI/SSE/gateway
@@ -121,8 +121,9 @@ user message
 - 取消时已完成的工具结果与未完成调用的 `CANCELED` 结果仍落盘，不写部分
   assistant。
 - 压缩创建带 `parent_session_id` 的子 session，旧消息与 FTS 保留。
-- 每次模型调用写 `usage_events`；工具调用写 `tool_audit`；审批写
-  `approvals` 和每日 JSONL。
+- 每次模型调用写 `usage_events`；工具调用写 `tool_audit`（引用 `decision_id`）；
+  策略决策写 `policy.decision`；审批交互写 `approvals`；SQLite 为规范源，
+  每日 JSONL 仅作异步导出。
 
 ## 6. 入口适配器
 
@@ -138,10 +139,10 @@ user message
 | Cron | `internal/cron` | 调度、抢占、无头执行、投递 |
 | Subagent | `internal/subagent` | 固定 worker pool、隔离会话、结果通知 |
 | Web 工具 | `internal/security/netguard.go`、`internal/web`、`internal/websearch`、`internal/tool/builtin/web` | 默认关闭；SSRF/DNS 固定/重定向/大小/超时、HTML 文本提取、SearXNG/Brave |
-| MCP | `internal/mcp` | stdio 与 Streamable HTTP；审批、过滤、结果包装 |
+| MCP | `internal/mcp` | stdio 与 Streamable HTTP；过滤、结果包装；策略由 PolicyEngine 统一决定 |
 
-所有 gateway 平台复用同一套授权顺序、命令路由、SessionActor、审批 Broker、
-工具冻结和投递重试。
+所有 gateway 平台复用同一套授权顺序、命令路由、SessionActor、PolicyEngine、
+ApprovalService、工具冻结和投递重试。
 
 ## 7. 存储
 

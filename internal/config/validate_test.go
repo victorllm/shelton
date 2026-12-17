@@ -77,21 +77,6 @@ func TestValidateSSHBackend(t *testing.T) {
 	}
 }
 
-func TestValidateApprovalPolicyRollout(t *testing.T) {
-	for _, mode := range []string{"", "legacy", "shadow", "enforce"} {
-		cfg := validConfig(t)
-		cfg.Approvals.PolicyRollout = mode
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("Validate(%q): %v", mode, err)
-		}
-	}
-	cfg := validConfig(t)
-	cfg.Approvals.PolicyRollout = "yolo"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "policy_rollout") {
-		t.Fatalf("invalid rollout error = %v", err)
-	}
-}
-
 func TestValidateApprovalPolicy(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Approvals.Policy = []ApprovalPolicyRule{{

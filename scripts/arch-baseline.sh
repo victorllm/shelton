@@ -30,7 +30,7 @@ printf 'policy_fallback_sites=%s\n' "$policy_fallback_sites"
 printf 'legacy_adapter_lines=%s\n' "$legacy_adapter_lines"
 descriptor_tools=$(grep -RIn 'PolicyDescriptor()' internal/tool internal/mcp --include='*.go' --exclude='*_test.go' | wc -l || true)
 approval_in_tools=$(grep -RIn 'internal/approval' internal/tool internal/mcp --include='*.go' --exclude='*_test.go' | wc -l || true)
-direct_tool_execute=$(grep -RIn '\.Execute(ctx, tool.Call\|\.Execute(context' internal/app --include='*.go' --exclude='*_test.go' | wc -l || true)
+direct_tool_execute=$(grep -RIn '\.tools\.Execute(\|\.Set\.Execute(\|registry\.Execute(' internal/app internal/agent --include='*.go' --exclude='*_test.go' | wc -l || true)
 printf 'descriptor_tools=%s\n' "$descriptor_tools"
 printf 'approval_in_tools=%s\n' "$approval_in_tools"
 printf 'direct_tool_execute_sites=%s\n' "$direct_tool_execute"

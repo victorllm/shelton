@@ -131,7 +131,7 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 	registry := tool.NewRegistry(tool.Options{
 		ArtifactsDir:   paths.ArtifactsDir(),
 		Logger:         logger,
-		Policy:         NewPolicyAuthorizer(cfg, paths, workspace, backend, approvals, resolver, toolsConfig.PolicyAudit, toolsConfig.PolicyMetrics, toolsConfig.PolicyMetrics, logger),
+		Policy:         NewPolicyEngine(cfg, paths, workspace, backend, approvals, resolver, toolsConfig.PolicyAudit, toolsConfig.PolicyMetrics),
 		PolicyMetrics:  toolsConfig.PolicyMetrics,
 		Backend:        backend,
 		Workspace:      workspace,

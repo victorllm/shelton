@@ -144,10 +144,12 @@
 - `search_files` 使用 Go 遍历/正则回退，未接 ripgrep。
 - `read_file`/`patch` 拒绝超过 2 MiB 的文件，不支持只读大文件片段。
 - 大输出落 artifacts + 头尾预览；artifact 不自动清理。
-- v1.9 审批策略只匹配可见的 tool 名称、command prefix/glob 与 cwd；
-  文件工具的具体路径仍由 PathGuard 决定。`allow` 不能绕过硬黑名单，`require`
-  在无交互前端（headless/off）时 fail-closed。
-- 审计查询只覆盖已脱敏的 `tool_audit`/`approvals`，不返回 prompt/回复/参数原文。
+- v1.37 策略统一由 `PolicyEngine` 评估 shell 风险、路径 containment、Web/SSRF、
+  MCP 注解与审批/headless 规则；`allow` 不能绕过硬黑名单或显式 deny，`require`
+  在无交互前端（headless）时 fail-closed。MCP 服务端注解视为不可信事实，默认
+  不能自动放行。
+- 审计查询覆盖已脱敏的 `tool_audit`、`approvals` 与 `policy.decision`，不返回
+  prompt/回复/参数原文；`tool_audit.decision_id` 关联规范策略决策。
 - age 加密只保护备份归档；本地 SQLite、附件与运行中内存仍是明文。身份文件
   必须 0600，丢失 identity 将无法恢复该备份。
 - session 级授权持久化已实现；`approvals.persist_always=true` 时 shell
@@ -157,11 +159,12 @@
 - 附件文本/PDF 提取文本已做 finding 扫描，图片/二进制不扫描，且扫描不阻断
   导入。
 - 审批是纵深防御，不是安全边界；静态匹配可被编码、别名、脚本绕过。
-- `smart` 模式当前等同 `manual`；`always` 只保留在 Broker 内存，不写回
-  `config.yaml`。
+- `smart` 模式当前等同 `manual`；`always` shell 授权使用独立 AlwaysGrant 存储
+  （受 TTL 与 `approvals.persist_always` 控制），不会改写 `config.yaml`；
+  tool `always` 仅进程内有效。
 - 无审批前端时危险命令 fail-closed；硬黑名单永远不可绕过。
-- 父会话进程 Registry 尚未按会话划分所有权；子 Agent 使用独立 process manager
-  并在结束时清理。
+- 进程 Registry 由 session 所有者约束，跨 session 的 list/kill/poll 会被拒绝；
+  子 Agent 使用独立 process manager 并在结束时清理。
 
 ### 4.1 Docker
 

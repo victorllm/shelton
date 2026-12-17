@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -96,5 +97,96 @@ func main() {
 			}
 		}
 	}
+	// Policy V2: tools and MCP wrappers must not depend on the approval UI,
+	// and no production code may consult removed tool-local policy markers.
+	for _, dir := range []string{"internal/tool", "internal/mcp"} {
+		_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return walkErr
+			}
+			file := parseFile(path)
+			if importPaths(file)["shelton/internal/approval"] {
+				failf("%s imports internal/approval; tools must describe facts only", path)
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := sel.X.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if ident.Name == "policy" && (sel.Sel.Name == "Evaluated" || sel.Sel.Name == "WithEvaluated") {
+					failf("%s uses removed tool-local policy marker %s", path, sel.Sel.Name)
+				}
+				if ident.Name == "approval" && (sel.Sel.Name == "Broker" || sel.Sel.Name == "RequestTool") {
+					failf("%s uses removed approval policy symbol %s", path, sel.Sel.Name)
+				}
+				return true
+			})
+			return nil
+		})
+	}
+
+	// Every concrete Tool implementation must declare immutable policy facts
+	// and implement Prepare. Detect implementations by the Tool method set.
+	methodSets := map[string]map[string]string{}
+	for _, dir := range []string{"internal/tool/builtin", "internal/mcp", "internal/tool/tooltest"} {
+		_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return walkErr
+			}
+			file := parseFile(path)
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+					continue
+				}
+				recv := receiverBaseName(fn.Recv.List[0].Type)
+				if recv == "" {
+					continue
+				}
+				if methodSets[recv] == nil {
+					methodSets[recv] = map[string]string{}
+				}
+				methodSets[recv][fn.Name.Name] = path
+			}
+			return nil
+		})
+	}
+	receivers := make([]string, 0, len(methodSets))
+	for recv := range methodSets {
+		receivers = append(receivers, recv)
+	}
+	sort.Strings(receivers)
+	for _, recv := range receivers {
+		methods := methodSets[recv]
+		if methods["Name"] == "" || methods["Schema"] == "" || methods["Execute"] == "" {
+			continue
+		}
+		if methods["PolicyDescriptor"] == "" {
+			failf("tool implementation %s (%s) does not implement PolicyDescriptor()", recv, methods["Name"])
+		}
+		if methods["Prepare"] == "" {
+			failf("tool implementation %s (%s) does not implement Prepare()", recv, methods["Name"])
+		}
+	}
+
 	fmt.Println("check-ast: PASS")
+}
+
+func receiverBaseName(expr ast.Expr) string {
+	switch value := expr.(type) {
+	case *ast.StarExpr:
+		return receiverBaseName(value.X)
+	case *ast.Ident:
+		return value.Name
+	case *ast.IndexExpr:
+		return receiverBaseName(value.X)
+	case *ast.IndexListExpr:
+		return receiverBaseName(value.X)
+	default:
+		return ""
+	}
 }
