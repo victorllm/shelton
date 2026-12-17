@@ -1623,11 +1623,11 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		toolVersion:    toolVersion,
 	}
 	sink := &sessionEventSink{runtime: r, bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
-	runner, err := r.buildRunner(modelSpec, &turnStateSink{
-		next:   sink,
-		store:  r.store,
-		logger: r.logger,
-		turns:  r.turnCounters,
+	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
+		Next:   sink,
+		Store:  r.store,
+		Logger: r.logger,
+		Turns:  r.turnCounters,
 	}, stack.Workspace, stack.Set)
 	if err != nil {
 		events.Close()
@@ -1731,11 +1731,11 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 			"session tools are no longer available")
 	}
 	sink := &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession, onEvent: s.observeTurnEvent}
-	return s.runtime.buildRunner(modelSpec, &turnStateSink{
-		next:   sink,
-		store:  s.runtime.store,
-		logger: s.runtime.logger,
-		turns:  s.runtime.turnCounters,
+	return s.runtime.buildRunner(modelSpec, &kernel.TurnStateSink{
+		Next:   sink,
+		Store:  s.runtime.store,
+		Logger: s.runtime.logger,
+		Turns:  s.runtime.turnCounters,
 	}, s.workspace, s.stack.Set)
 }
 

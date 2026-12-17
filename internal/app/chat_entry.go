@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"shelton/internal/app/agentops"
 	"shelton/internal/app/chatrt"
+	"shelton/internal/app/kernel"
 	"shelton/internal/app/localplane"
 	"shelton/internal/app/ops"
 	"strings"
@@ -312,7 +313,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		profile.Skills = skills
 		profile.Notices = subagents
 		profile.Attachments = attachmentResolver{store: attachmentStore}
-		profile.EventSink = &agentops.AuditEventSink{Next: &turnStateSink{next: events, store: store, logger: logger}, Audit: audit}
+		profile.EventSink = &agentops.AuditEventSink{Next: &kernel.TurnStateSink{Next: events, Store: store, Logger: logger}, Audit: audit}
 		profile.ToolAudit = audit
 		profile.Tools = availableTools
 		profile.CronManager = cronService
