@@ -1,6 +1,6 @@
 # Shelton 当前架构总结
 
-> 基线：v1.50.0（2026-12-17，schema v16）；v1.51.0 P0-2 迁移进行中。本文是**当前实现速览**，不是路线图；
+> 基线：v1.51.0（2026-12-17，schema v16）；P0-2 后续迁移仍在进行。本文是**当前实现速览**，不是路线图；
 > 架构契约与公共字段可见性以 [docs/architecture-contracts.md](./docs/architecture-contracts.md)
 > 为准，历史设计参考 [design.md](./design.md)，任务状态以 [PLAN.md](./PLAN.md) 为准。
 

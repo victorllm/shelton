@@ -17,6 +17,24 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.51.0] - 2026-12-17
+
+v1.51.0 P0-2 kernel 助手、端口测试与文档状态同步。
+
+### Added
+
+- kernel QueueSourceFor、SessionDeletingError、MapApprovalError；
+- kernel event/cache/lifecycle/model/contract 补充测试与 app adapter boundary 测试。
+
+### Changed
+
+- app 队列来源/删除错误/审批错误映射改由 kernel 提供；
+- 文档同步 v1.51.0 迁移状态。
+
+### Limits
+
+- Runtime session/lifecycle/contract 主状态机仍在 internal/app；零迁移，schema 仍 v16。
+
 ## [1.50.0] - 2026-12-17
 
 v1.50.0 P0-2 kernel 端口与基础迁移收口。
