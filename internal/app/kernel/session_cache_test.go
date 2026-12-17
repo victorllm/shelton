@@ -90,3 +90,19 @@ func TestCacheCloseAndReaper(t *testing.T) {
 		t.Fatalf("remaining=%v closed=%v", remaining, cache.Closed())
 	}
 }
+
+func TestSessionCacheDeletionMarkerHelpers(t *testing.T) {
+	cache := NewSessionCache[*timedValue](2, time.Hour)
+	value := &timedValue{id: "x"}
+	cache.Put("x", value)
+	if !cache.MarkDeleting("x") || !cache.IsDeleting("x") {
+		t.Fatal("deleting marker not set")
+	}
+	if !cache.DeleteIfEqual("x", value) {
+		t.Fatal("DeleteIfEqual did not remove value")
+	}
+	cache.ClearDeleting("x")
+	if cache.IsDeleting("x") || cache.Len() != 0 {
+		t.Fatalf("cache state after delete: len=%d deleting=%v", cache.Len(), cache.IsDeleting("x"))
+	}
+}
