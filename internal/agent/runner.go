@@ -446,6 +446,7 @@ type Runner struct {
 	toolParallelism int
 	toolAudit       ToolAuditSink
 	journal         *turnJournal
+	compactor       *compactor
 
 	mu     sync.Mutex
 	active map[string]string
@@ -592,7 +593,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 	promptModel := target.Info
 	promptModel.MaxOutputTokens = maxTokens
 
-	return &Runner{
+	runner := &Runner{
 		store:                  store,
 		target:                 target,
 		summaryTarget:          summaryTarget,
@@ -628,7 +629,9 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		journal:                newTurnJournal(store, options.Tools, options.ToolAudit, options.EventSink, logger),
 		active:                 make(map[string]string),
 		snapshots:              make(map[string]prompt.Snapshot),
-	}, nil
+	}
+	runner.compactor = newCompactor(runner)
+	return runner, nil
 }
 
 // snapshotFor returns the session's frozen prompt snapshot. It first reuses an
@@ -791,7 +794,7 @@ func (r *Runner) ContextEstimate(ctx context.Context, sessionID string) (Context
 	if err != nil {
 		return ContextEstimate{}, err
 	}
-	estimated := r.estimateRequest(snapshot, messages)
+	estimated := r.compactor.estimateRequest(snapshot, messages)
 	if r.calibrator != nil {
 		estimated = r.calibrator.Scale(estimated)
 	}
@@ -862,7 +865,7 @@ func (r *Runner) CompactWithReason(ctx context.Context, sessionID, reason string
 	if len(history) == 0 {
 		return CompactResult{SessionID: sessionID, PreviousSessionID: sessionID}, nil
 	}
-	outcome, err := r.compact(ctx, reason, session, turnID, history)
+	outcome, err := r.compactor.compact(ctx, reason, session, turnID, history)
 	if err != nil {
 		return CompactResult{}, err
 	}
@@ -933,222 +936,6 @@ type compactionOutcome struct {
 	usageTarget provider.Target
 }
 
-// compact summarizes the middle of a history and atomically starts a child
-// segment. A provider failure falls back to a deterministic summary; only
-// cancellation aborts. The caller owns the turn guard and applies the returned
-// session/history/snapshot to its local turn state.
-func (r *Runner) compact(ctx context.Context, reason string, parent model.Session, turnID string, history []model.Message) (compactionOutcome, error) {
-	plan, err := ctxmgr.PlanCompaction(history, r.protectLastN)
-	if err != nil {
-		return compactionOutcome{}, err
-	}
-	if plan.Empty() {
-		return compactionOutcome{}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return compactionOutcome{}, model.WrapError(model.CodeCanceled, "agent.compact", err)
-	}
-
-	summaryTarget := r.summaryTargetOrDefault()
-	summaryText, summaryFallback, summaryUsage, summaryLatency, err := r.summarize(ctx, summaryTarget, r.summarySafeMessages(plan.Middle))
-	if err != nil {
-		return compactionOutcome{}, err
-	}
-	// From here on a failure still reports the summary usage that was already
-	// recorded, so the caller's turn budget accounts for it even though the
-	// segment switch did not complete.
-	outcome := compactionOutcome{}
-	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
-		summaryUsage.CostUSD = summaryTarget.Info.EstimateCost(summaryUsage)
-		if err := r.journal.recordUsage(ctx,
-			agentUsageRecord(parent.ID, summaryTarget, summaryUsage, summaryLatency)); err != nil {
-			return compactionOutcome{}, err
-		}
-		outcome.usage = summaryUsage
-		outcome.usageTarget = summaryTarget
-	}
-
-	now := time.Now().UTC()
-	childID, err := newSessionID()
-	if err != nil {
-		return outcome, err
-	}
-	child := model.Session{
-		ID:              childID,
-		ConversationID:  parent.ConversationID,
-		ParentSessionID: parent.ID,
-		Source:          parent.Source,
-		Model:           r.target.Model,
-		Status:          model.SessionActive,
-		StartedAt:       now,
-		Metadata: map[string]string{
-			model.SessionMetadataContextSummary:         summaryText,
-			model.SessionMetadataCompressedFrom:         parent.ID,
-			model.SessionMetadataCacheInvalidatedAt:     strconv.FormatInt(now.Unix(), 10),
-			model.SessionMetadataCacheInvalidationCause: reason,
-		},
-	}
-	childSnapshot, err := r.buildSnapshot(ctx, summaryText, "", false)
-	if err != nil {
-		return outcome, err
-	}
-	encoded, err := childSnapshot.Encode()
-	if err != nil {
-		return outcome, err
-	}
-	child.PromptSnapshot = encoded
-
-	storedTail, err := r.store.CompactSession(ctx, parent.ID, child, plan.Tail)
-	if err != nil {
-		return outcome, err
-	}
-	r.cacheSnapshot(child.ID, childSnapshot)
-	r.adoptTurn(parent.ID, child.ID, turnID)
-
-	r.logger.Info("compacted conversation",
-		observability.Component("agent"),
-		observability.SessionID(parent.ID),
-		observability.TurnID(turnID),
-		slog.String("new_session", child.ID),
-		slog.String("reason", reason),
-		slog.Int("summarized_messages", len(plan.Middle)),
-		slog.Bool("summary_fallback", summaryFallback))
-	r.emitCompressedEvent(ctx, parent, child, plan, summaryFallback, reason, turnID)
-
-	outcome.compacted = true
-	outcome.session = child
-	outcome.snapshot = childSnapshot
-	outcome.history = storedTail
-	outcome.summarized = len(plan.Middle)
-	outcome.fallback = summaryFallback
-	return outcome, nil
-}
-
-func (r *Runner) summarize(ctx context.Context, target provider.Target, middle []model.Message) (string, bool, model.Usage, time.Duration, error) {
-	maxSummary, inputBudget := r.summaryBudget(target)
-	if inputBudget <= 0 || maxSummary <= 0 {
-		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, 0, nil
-	}
-	summarizer, err := ctxmgr.NewSummarizer(ctxmgr.SummarizerOptions{
-		Provider:         target.Provider,
-		Model:            target.Model,
-		MaxTokens:        maxSummary,
-		InputTokenBudget: inputBudget,
-	})
-	if err != nil {
-		// Configuration cannot be wrong after NewRunner validated the target;
-		// degrade rather than fail the turn.
-		r.logger.Warn("summarizer unavailable; using deterministic summary",
-			observability.Component("agent"),
-			observability.Err(err))
-		return ctxmgr.DeterministicSummary(middle), true, model.Usage{}, 0, nil
-	}
-	started := time.Now()
-	result := summarizer.Summarize(ctx, middle)
-	latency := time.Since(started)
-	if result.Err != nil {
-		if ctx.Err() != nil || model.IsCode(result.Err, model.CodeCanceled) {
-			return "", false, model.Usage{}, latency, model.WrapError(model.CodeCanceled,
-				"agent.compact.summary", result.Err)
-		}
-		r.logger.Warn("summary provider failed; using deterministic summary",
-			observability.Component("agent"),
-			observability.Err(result.Err))
-	}
-	if strings.TrimSpace(result.Text) == "" {
-		return ctxmgr.DeterministicSummary(middle), true, result.Usage, latency, nil
-	}
-	return result.Text, result.Fallback, result.Usage, latency, nil
-}
-
-// summaryTargetOrDefault returns the auxiliary summary target when configured.
-func (r *Runner) summaryTargetOrDefault() provider.Target {
-	if r.summaryTarget != nil {
-		return *r.summaryTarget
-	}
-	return r.target
-}
-
-// summaryBudget reserves enough room for the summary call itself. The caps keep
-// a very large context window from producing an expensive, unbounded summary.
-func (r *Runner) summaryBudget(target provider.Target) (maxSummary int, inputBudget int) {
-	maxOutput := target.Info.MaxOutputTokens
-	if r.summaryTarget == nil && r.maxTokens > 0 && r.maxTokens < maxOutput {
-		maxOutput = r.maxTokens
-	}
-	maxSummary = target.Info.ContextWindow / 8
-	if maxSummary < 256 {
-		maxSummary = 256
-	}
-	if maxSummary > 1200 {
-		maxSummary = 1200
-	}
-	if maxOutput > 0 && maxSummary > maxOutput {
-		maxSummary = maxOutput
-	}
-	if maxSummary < 1 {
-		maxSummary = 1
-	}
-	inputBudget = target.Info.ContextWindow - maxSummary - 256
-	if inputBudget < 256 {
-		inputBudget = 256
-	}
-	return maxSummary, inputBudget
-}
-
-func (r *Runner) estimateRequest(snapshot prompt.Snapshot, messages []model.Message) int {
-	return snapshot.EstimatedTokens + ctxmgr.EstimateMessages(messages)
-}
-
-func (r *Runner) shouldCompact(snapshot prompt.Snapshot, messages []model.Message) bool {
-	estimated := r.estimateRequest(snapshot, messages)
-	if r.calibrator != nil {
-		estimated = r.calibrator.Scale(estimated)
-	}
-	return ctxmgr.ShouldCompact(estimated, r.promptModel.ContextWindow, r.maxTokens, r.preflightThreshold)
-}
-
-func (r *Runner) microCompact(ctx context.Context, history []model.Message, session model.Session, turnID string) []model.Message {
-	if r.micro == nil {
-		return append([]model.Message(nil), history...)
-	}
-	compacted, _, err := r.micro.CompactMessages(history, session.ConversationID, turnID)
-	if err != nil {
-		// Micro-compaction is an optimization; the full history is still a
-		// valid request and the provider can decide whether it fits.
-		r.logger.Warn("micro-compaction failed; sending full history",
-			observability.Component("agent"),
-			observability.SessionID(session.ID),
-			observability.TurnID(turnID),
-			observability.Err(err))
-		return append([]model.Message(nil), history...)
-	}
-	return compacted
-}
-
-func (r *Runner) emitCompressedEvent(ctx context.Context, parent, child model.Session, plan ctxmgr.CompactionPlan, fallback bool, reason, turnID string) {
-	data, err := json.Marshal(map[string]any{
-		"from_session_id":     parent.ID,
-		"to_session_id":       child.ID,
-		"summarized_messages": len(plan.Middle),
-		"tail_messages":       len(plan.Tail),
-		"summary_fallback":    fallback,
-		"reason":              reason,
-	})
-	if err != nil {
-		return
-	}
-	r.journal.emitEvent(ctx, model.Event{
-		Type:           model.EventContextCompressed,
-		At:             time.Now().UTC(),
-		SessionID:      child.ID,
-		ConversationID: child.ConversationID,
-		TurnID:         turnID,
-		Text:           fmt.Sprintf("context compacted: %d messages summarized", len(plan.Middle)),
-		Data:           data,
-	})
-}
-
 // adoptTurn adds the child session to the active-turn map so a concurrent
 // caller cannot start a second turn on the newly-created segment before this
 // turn finishes. releaseTurn removes every key owned by the same turn id.
@@ -1173,66 +960,6 @@ func newSessionID() (string, error) {
 // the same session fail with CodeConflict.
 func (r *Runner) RunTurn(ctx context.Context, input TurnInput) (TurnResult, error) {
 	return newTurnRun(r, input).run(ctx)
-}
-
-// prepareHistory loads a session history and makes it safe to append a user
-// message. Valid histories ending in a user message or tool results are
-// interrupted turns; a synthetic assistant notice closes them. Corrupt
-// histories are repaired in memory and logged.
-func (r *Runner) prepareHistory(ctx context.Context, sessionID, turnID string) ([]model.Message, error) {
-	history, err := r.store.Messages(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if len(history) == 0 {
-		return history, nil
-	}
-
-	rawValid := true
-	if err := model.ValidateSequence(history); err != nil {
-		rawValid = false
-		repaired, issues := model.Repair(history)
-		attrs := []any{
-			observability.Component("agent"),
-			observability.SessionID(sessionID),
-			observability.TurnID(turnID),
-			slog.Int("issues", len(issues)),
-			observability.Err(err),
-		}
-		if len(issues) > 0 {
-			attrs = append(attrs, slog.String("first_issue", issues[0].Reason))
-		}
-		r.logger.Warn("repaired session history", attrs...)
-		if repairedErr := model.ValidateSequence(repaired); repairedErr != nil {
-			return nil, model.WrapError(model.CodeInvalidSequence, "agent.history", repairedErr)
-		}
-		history = repaired
-	}
-	if len(history) == 0 {
-		return history, nil
-	}
-
-	switch history[len(history)-1].Role {
-	case model.RoleUser, model.RoleTool:
-		notice := model.AssistantMessage(interruptedTurnNotice)
-		if rawValid {
-			stored, err := r.store.AppendMessage(ctx, sessionID, notice)
-			if err != nil {
-				return nil, err
-			}
-			history = append(history, stored)
-		} else {
-			// Repairs are not rewritten into storage in M0. Keep the request
-			// valid without appending a notice that would not pair with the
-			// persisted (corrupt) sequence.
-			history = append(history, notice)
-		}
-		if err := model.ValidateSequence(history); err != nil {
-			return nil, model.WrapError(model.CodeInvalidSequence, "agent.history", err)
-		}
-	}
-
-	return history, nil
 }
 
 func (r *Runner) beginTurn(sessionID string) (string, func(), error) {
@@ -1843,33 +1570,4 @@ func (r *Runner) resolveAttachmentPart(ctx context.Context, part model.ContentPa
 		return model.ContentPart{}, model.NewError(model.CodeInvalidInput, "agent.attachment",
 			"attachment type is not supported")
 	}
-}
-
-// summarySafeMessages removes binary content before a summary request. Summary
-// targets are auxiliary and may not support vision or file parts.
-func (r *Runner) summarySafeMessages(messages []model.Message) []model.Message {
-	out := make([]model.Message, len(messages))
-	for i, message := range messages {
-		out[i] = message
-		if len(message.Content) == 0 {
-			continue
-		}
-		parts := make([]model.ContentPart, 0, len(message.Content))
-		for _, part := range message.Content {
-			switch part.Type {
-			case model.ContentImage:
-				parts = append(parts, model.TextPart("[image omitted from summary]"))
-			case model.ContentFile:
-				if strings.TrimSpace(part.Name) != "" {
-					parts = append(parts, model.TextPart(fmt.Sprintf("[attachment omitted from summary: %s]", part.Name)))
-				} else {
-					parts = append(parts, model.TextPart("[attachment omitted from summary]"))
-				}
-			default:
-				parts = append(parts, part)
-			}
-		}
-		out[i].Content = parts
-	}
-	return out
 }

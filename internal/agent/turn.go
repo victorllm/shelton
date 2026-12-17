@@ -146,7 +146,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 	tree.SetCost(budget.cost)
 	budget.tree = tree
 	ctx = WithBudgetTree(ctx, tree)
-	history, err := r.prepareHistory(ctx, sessionID, turnID)
+	history, err := r.compactor.prepareHistory(ctx, sessionID, turnID)
 	if err != nil {
 		return turnFailure(result, err)
 	}
@@ -206,9 +206,9 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		iterations++
 		result.Iterations = iterations
 
-		requestHistory := r.microCompact(ctx, history, session, turnID)
-		if r.shouldCompact(snapshot, requestHistory) {
-			outcome, compactErr := r.compact(ctx, compactionReasonPreflight, session, turnID, history)
+		requestHistory := r.compactor.microCompact(ctx, history, session, turnID)
+		if r.compactor.shouldCompact(snapshot, requestHistory) {
+			outcome, compactErr := r.compactor.compact(ctx, compactionReasonPreflight, session, turnID, history)
 			if outcome.usage.Total() > 0 {
 				// A compaction summary is a model call and counts against the
 				// turn budget even when the segment switch later failed.
@@ -235,7 +235,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 				history = outcome.history
 				snapshot = outcome.snapshot
 				result.SessionID = sessionID
-				requestHistory = r.microCompact(ctx, history, session, turnID)
+				requestHistory = r.compactor.microCompact(ctx, history, session, turnID)
 			}
 		}
 		// Compaction may have crossed the budget with its summary call; stop
@@ -243,7 +243,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		if dimension, used, limit, over := budget.exceeded(); over {
 			return r.finishBudget(ctx, result, session, turnID, input.QueueID, nil, dimension, used, limit)
 		}
-		requestEstimate := r.estimateRequest(snapshot, requestHistory)
+		requestEstimate := r.compactor.estimateRequest(snapshot, requestHistory)
 		providerHistory, err := r.providerHistory(ctx, requestHistory, r.target.Info.SupportsVision)
 		if err != nil {
 			return turnFailure(result, err)
