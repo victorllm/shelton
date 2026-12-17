@@ -686,19 +686,6 @@ type runtimeSession struct {
 
 const backgroundCompactionTimeout = 5 * time.Minute
 
-func (s *sessionEventSink) Emit(ctx context.Context, event model.Event) {
-	if s.runtime != nil {
-		s.runtime.stampStableEventID(&event)
-	}
-	if s.observe != nil && event.SessionID != "" {
-		s.observe(event.SessionID)
-	}
-	if s.onEvent != nil {
-		s.onEvent(event)
-	}
-	s.bus.Emit(ctx, event)
-}
-
 type kernelStoreAdapter struct{ *sqlite.Store }
 
 func (a kernelStoreAdapter) Binding(ctx context.Context, key string) (kernel.Binding, error) {
@@ -1074,15 +1061,6 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 		observability.SessionID(result.SessionID),
 		slog.Int("estimated_tokens", estimate.EstimatedTokens),
 		slog.Bool("compressed", result.Compressed))
-}
-
-// sessionEventSink forwards runner events to the session bus and records any
-// new segment ids for approval routing.
-type sessionEventSink struct {
-	bus     *agentevent.Bus
-	runtime *Runtime
-	observe func(string)
-	onEvent func(model.Event)
 }
 
 func (r *Runtime) stampStableEventID(event *model.Event) {
@@ -1622,7 +1600,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		lastUsed:       time.Now(),
 		toolVersion:    toolVersion,
 	}
-	sink := &sessionEventSink{runtime: r, bus: events, observe: managed.observeEventSession, onEvent: managed.observeTurnEvent}
+	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: managed.observeEventSession, OnEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
 		Next:   sink,
 		Store:  r.store,
@@ -1730,7 +1708,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.model",
 			"session tools are no longer available")
 	}
-	sink := &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession, onEvent: s.observeTurnEvent}
+	sink := &kernel.SessionEventSink{Stamp: s.runtime.stampStableEventID, Bus: s.events, Observe: s.observeEventSession, OnEvent: s.observeTurnEvent}
 	return s.runtime.buildRunner(modelSpec, &kernel.TurnStateSink{
 		Next:   sink,
 		Store:  s.runtime.store,
@@ -1774,7 +1752,7 @@ func (s *runtimeSession) watch() {
 // session bus and audit pipeline as turn events.
 func (s *runtimeSession) emitTitleEvent(event model.Event) {
 	sink := &agentops.AuditEventSink{
-		Next:  &sessionEventSink{runtime: s.runtime, bus: s.events, observe: s.observeEventSession},
+		Next:  &kernel.SessionEventSink{Stamp: s.runtime.stampStableEventID, Bus: s.events, Observe: s.observeEventSession},
 		Audit: s.runtime.audit,
 	}
 	sink.Emit(context.Background(), event)
