@@ -17,6 +17,26 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.50.0] - 2026-12-17
+
+v1.50.0 P0-2 kernel 端口与基础迁移收口。
+
+### Added
+
+- kernel SessionDeps/事件/查询/队列/模型/contract 端口与测试；
+- kernel NewID、SessionDeleteCloseTimeout。
+
+### Changed
+
+- app session 查询 helper 路由到 kernel lifecycle service；
+- newID/delete timeout 收口到 kernel；
+- 文档与计划记录 partial 状态。
+
+### Limits
+
+- runtimeSession/session actor/submit/queue/lifecycle/model state/contract 主实现仍在 internal/app；
+- 零迁移，schema 仍 v16。
+
 ## [1.40.0] - 2026-12-17
 
 v1.40.0 P0-2 kernel Runtime 端口与基础收口。
