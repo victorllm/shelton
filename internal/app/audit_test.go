@@ -17,6 +17,7 @@ import (
 	"shelton/internal/config"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 	"shelton/internal/store/sqlite"
 )
 
@@ -245,5 +246,51 @@ func TestAuditSinkRecordsAttachmentFindingCount(t *testing.T) {
 	}
 	if strings.Contains(found.Detail, "secret") {
 		t.Fatalf("detail leaked finding/content: %q", found.Detail)
+	}
+}
+
+func TestAuditSinkPersistsCanonicalPolicyDecision(t *testing.T) {
+	sink, store, paths := newTestAuditSink(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	sink.RecordPolicyDecision(ctx, policy.DecisionRecord{
+		ID: "pd_1", SessionID: "sess-p", TurnID: "turn-p", ToolCallID: "call-p",
+		ToolName: "terminal", Toolset: "core", Decision: policy.DecisionBlocked,
+		RuleID: "shell.hard_block", ReasonCode: "COMMAND_BLOCKED",
+		Risk: policy.RiskBlocked, RequestHash: "ph_123", ConfigRevision: 4,
+		ToolSnapshotVersion: 2, BackendKind: policy.BackendHost,
+	})
+	sink.RecordTool(ctx, model.ToolAuditRecord{
+		SessionID: "sess-p", TurnID: "turn-p", ToolCallID: "call-p",
+		ToolName: "terminal", Status: "error", DurationMS: 3,
+		DecisionID: "pd_1", ApprovalID: "ap_1", ConfigRevision: 4,
+		ToolSnapshotVersion: 2, CreatedAt: now,
+	})
+
+	result, err := store.QueryAudit(ctx, model.AuditQuery{SessionID: "sess-p", Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryAudit: %v", err)
+	}
+	if len(result.PolicyDecisions) != 1 || result.PolicyDecisions[0].ID != "pd_1" ||
+		result.PolicyDecisions[0].RuleID != "shell.hard_block" ||
+		result.PolicyDecisions[0].RequestHash != "ph_123" {
+		t.Fatalf("policy decisions = %+v", result.PolicyDecisions)
+	}
+	if len(result.ToolAudits) != 1 || result.ToolAudits[0].DecisionID != "pd_1" {
+		t.Fatalf("tool audits = %+v", result.ToolAudits)
+	}
+	events := readAuditEvents(t, paths.LogsDir())
+	decisionEvent := auditEventByType(t, events, "policy.decision")
+	if decisionEvent.DecisionID != "pd_1" || decisionEvent.RuleID != "shell.hard_block" ||
+		decisionEvent.ReasonCode != "COMMAND_BLOCKED" || decisionEvent.RequestHash != "ph_123" ||
+		decisionEvent.BackendKind != "host" || decisionEvent.ConfigRevision != 4 {
+		t.Fatalf("policy.decision event = %+v", decisionEvent)
+	}
+	if decisionEvent.Detail != "" || strings.Contains(decisionEvent.Detail, "command") {
+		t.Fatalf("policy.decision leaked detail: %q", decisionEvent.Detail)
+	}
+	toolEvent := auditEventByType(t, events, "tool.call")
+	if toolEvent.DecisionID != "pd_1" || toolEvent.ApprovalID != "ap_1" {
+		t.Fatalf("tool.call linkage = %+v", toolEvent)
 	}
 }

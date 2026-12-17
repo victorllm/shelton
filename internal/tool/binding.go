@@ -14,6 +14,9 @@ type ExecutionBinding struct {
 	Scope       policy.ExecutionScope
 	Resources   policy.Resources
 	RequestHash string
+	// OnViolation is called when execution detects a policy mismatch. It only
+	// increments bounded metrics and never changes the fail-closed result.
+	OnViolation func()
 }
 
 type executionBindingKey struct{}
@@ -43,10 +46,18 @@ func VerifyExecutionResources(ctx context.Context, expected policy.Resources) er
 	if !ok || binding.RequestHash == "" {
 		return NewError(CodeSecurityViolation, "tool execution has no policy binding")
 	}
+	notify := func() {
+		if binding.OnViolation != nil {
+			defer func() { _ = recover() }()
+			binding.OnViolation()
+		}
+	}
 	if session := SessionFromContext(ctx); session != "" && binding.Scope.SessionID != "" && binding.Scope.SessionID != session {
+		notify()
 		return NewError(CodeSecurityViolation, "execution session does not match the authorized scope")
 	}
 	if !reflect.DeepEqual(binding.Resources, expected) {
+		notify()
 		return NewError(CodeSecurityViolation, "execution resources do not match the authorized policy request")
 	}
 	return nil

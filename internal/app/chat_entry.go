@@ -255,7 +255,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	startupFactory := &agentops.ExecutionStackFactory{
 		Cfg: cfg, Paths: res.Paths, Router: router, Store: store, ConversationUsage: store,
 		Memories: memories, Approvals: approvals, ProfileEnv: res.Env, Version: opts.Version,
-		Searcher: store, Logger: logger,
+		Searcher: store, Logger: logger, Audit: audit, ConfigRevision: 1,
 	}
 	composed, err := startupFactory.NewChatTools(ctx, agentops.StackProfile{Workspace: cfg.Agent.Workspace, CronManager: cronService})
 	if err != nil {

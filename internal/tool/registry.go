@@ -47,6 +47,8 @@ type Options struct {
 	Headless bool
 	// ConfigRevision is the immutable configuration snapshot revision.
 	ConfigRevision uint64
+	// PolicyMetrics receives bounded decision and integrity counters.
+	PolicyMetrics policy.Metrics
 }
 
 func (o Options) withDefaults() Options {

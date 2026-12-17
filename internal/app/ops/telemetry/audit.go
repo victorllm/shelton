@@ -15,6 +15,7 @@ import (
 	"shelton/internal/gateway"
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 	"shelton/internal/store"
 )
 
@@ -72,6 +73,7 @@ func (a *AuditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 		Time: record.CreatedAt, Type: "tool.call", SessionID: record.SessionID,
 		TurnID: record.TurnID, ToolCallID: record.ToolCallID, ToolName: record.ToolName,
 		Status: record.Status, DurationMS: record.DurationMS, ApprovalID: record.ApprovalID,
+		DecisionID:     record.DecisionID,
 		ConfigRevision: record.ConfigRevision, ToolSnapshotVersion: record.ToolSnapshotVersion,
 		RuntimeStartedAt: record.RuntimeStartedAt,
 	}
@@ -92,6 +94,25 @@ func (a *AuditSink) RecordTool(ctx context.Context, record model.ToolAuditRecord
 				slog.String("event_type", event.Type), observability.Err(err))
 		}
 	}
+}
+
+// RecordPolicyDecision implements policy.DecisionSink and writes one canonical
+// policy.decision row. DecisionRecord contains only safe identifiers and
+// bounded labels, never raw commands, paths, URLs or arguments.
+func (a *AuditSink) RecordPolicyDecision(ctx context.Context, record policy.DecisionRecord) {
+	if a == nil {
+		return
+	}
+	event := observability.AuditEvent{
+		Time: time.Now().UTC(), Type: "policy.decision",
+		SessionID: record.SessionID, TurnID: record.TurnID,
+		ToolCallID: record.ToolCallID, ToolName: record.ToolName, Toolset: record.Toolset,
+		DecisionID: record.ID, Decision: string(record.Decision), Status: string(record.Risk),
+		RuleID: record.RuleID, ReasonCode: record.ReasonCode, RequestHash: record.RequestHash,
+		ApprovalID: record.ApprovalID, BackendKind: string(record.BackendKind),
+		ConfigRevision: record.ConfigRevision, ToolSnapshotVersion: record.ToolSnapshotVersion,
+	}
+	a.Write(event)
 }
 
 // Record implements approval.AuditSink.
@@ -453,6 +474,7 @@ func (a *AuditSink) RetentionEvent(status, detail string) {
 }
 
 var _ approval.AuditSink = (*AuditSink)(nil)
+var _ policy.DecisionSink = (*AuditSink)(nil)
 var _ gateway.AuditSink = (*AuditSink)(nil)
 var _ gateway.CommandAuditSink = (*AuditSink)(nil)
 

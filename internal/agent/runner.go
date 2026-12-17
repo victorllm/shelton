@@ -1734,6 +1734,7 @@ func (r *Runner) executeToolCalls(ctx context.Context, session model.Session, tu
 func (r *Runner) executeToolCall(ctx context.Context, session model.Session, turnID string, call model.ToolCall) model.ToolResult {
 	startedAt := time.Now()
 	var result model.ToolResult
+	var policyResult tool.PolicyResult
 	if r.metrics != nil {
 		defer func() {
 			status := "ok"
@@ -1764,7 +1765,15 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		toolCtx := tool.WithSession(ctx, session.ID)
 		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
 		toolCtx = tool.WithAvailableTools(toolCtx, r.toolNames)
+		versions := AuditVersionsFromContext(ctx)
+		toolCtx = tool.WithAuditVersions(toolCtx, tool.AuditVersions{
+			ConfigRevision:      versions.ConfigRevision,
+			ToolSnapshotVersion: versions.ToolSnapshotVersion,
+		})
+		var policyHolder *tool.PolicyResultHolder
+		toolCtx, policyHolder = tool.WithPolicyResultHolder(toolCtx)
 		executed, err := r.tools.Invoke(toolCtx, call)
+		policyResult = policyHolder.Get()
 		switch {
 		case err != nil && ctx.Err() != nil:
 			result = interruptedToolResult(call)
@@ -1790,7 +1799,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		status = "error"
 	}
 	duration := time.Since(startedAt)
-	r.recordToolAudit(ctx, session, turnID, call, result, status, startedAt)
+	r.recordToolAudit(ctx, session, turnID, call, result, status, startedAt, policyResult)
 	r.logger.Debug("tool call finished",
 		observability.Component("agent"),
 		observability.SessionID(session.ID),
@@ -1851,7 +1860,7 @@ func (r *Runner) recordUsage(ctx context.Context, record model.UsageRecord) erro
 // recordToolAudit writes one redacted audit record with a short deadline.
 // Audit persistence is best-effort: a failure is logged and never changes the
 // tool result or turn outcome.
-func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, turnID string, call model.ToolCall, result model.ToolResult, status string, startedAt time.Time) {
+func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, turnID string, call model.ToolCall, result model.ToolResult, status string, startedAt time.Time, policyResult tool.PolicyResult) {
 	if r.toolAudit == nil {
 		return
 	}
@@ -1868,6 +1877,8 @@ func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, tur
 		ResultSummary:       r.toolResultAuditSummary(result),
 		Status:              status,
 		DurationMS:          time.Since(startedAt).Milliseconds(),
+		DecisionID:          policyResult.DecisionID,
+		ApprovalID:          policyResult.ApprovalID,
 		CreatedAt:           startedAt.UTC(),
 	}
 	defer func() {

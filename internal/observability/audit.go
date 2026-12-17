@@ -31,7 +31,13 @@ type AuditEvent struct {
 	ToolCallID          string    `json:"tool_call_id,omitempty"`
 	ToolName            string    `json:"tool_name,omitempty"`
 	ApprovalID          string    `json:"approval_id,omitempty"`
+	DecisionID          string    `json:"decision_id,omitempty"`
 	Decision            string    `json:"decision,omitempty"`
+	RuleID              string    `json:"rule_id,omitempty"`
+	ReasonCode          string    `json:"reason_code,omitempty"`
+	RequestHash         string    `json:"request_hash,omitempty"`
+	BackendKind         string    `json:"backend_kind,omitempty"`
+	Toolset             string    `json:"toolset,omitempty"`
 	Status              string    `json:"status,omitempty"`
 	JobID               string    `json:"job_id,omitempty"`
 	Platform            string    `json:"platform,omitempty"`

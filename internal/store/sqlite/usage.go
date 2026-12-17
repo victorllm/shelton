@@ -289,7 +289,7 @@ func (s *Store) RecordApproval(ctx context.Context, record model.ApprovalRecord)
 func (s *Store) ToolAuditRecords(ctx context.Context, sessionID string) ([]model.ToolAuditRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT session_id, turn_id, tool_call_id, tool_name, args_redacted,
-		       result_summary, status, duration_ms, approval_id, created_at
+		       result_summary, status, duration_ms, approval_id, decision_id, created_at
 		FROM tool_audit WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, classifyError("store.tool_audit_records", err)
@@ -310,6 +310,7 @@ func (s *Store) ToolAuditRecords(ctx context.Context, sessionID string) ([]model
 			&record.Status,
 			&record.DurationMS,
 			&record.ApprovalID,
+			&record.DecisionID,
 			&createdAt,
 		); err != nil {
 			return nil, classifyError("store.tool_audit_records", err)
@@ -505,12 +506,13 @@ func recordToolAuditTx(ctx context.Context, tx *sql.Tx, record model.ToolAuditRe
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO tool_audit (
 			session_id, turn_id, tool_call_id, tool_name, args_redacted,
-			result_summary, status, duration_ms, approval_id, created_at,
+			result_summary, status, duration_ms, approval_id, decision_id, created_at,
 			config_revision, tool_snapshot_version, runtime_started_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		record.SessionID, record.TurnID, record.ToolCallID, record.ToolName,
 		truncateAudit(record.ArgsRedacted), truncateAudit(record.ResultSummary),
 		record.Status, record.DurationMS, strings.TrimSpace(record.ApprovalID),
+		strings.TrimSpace(record.DecisionID),
 		createdAt.Unix(), record.ConfigRevision, record.ToolSnapshotVersion,
 		auditStartedAt(record.RuntimeStartedAt))
 	return classifyError("store.record_tool_audit", err)

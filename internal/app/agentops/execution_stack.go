@@ -88,16 +88,20 @@ func (f *ExecutionStackFactory) NewChatTools(ctx context.Context, profile StackP
 	if strings.TrimSpace(profile.Workspace) == "" {
 		return nil, model.NewError(model.CodeInvalidInput, "app.stack", "workspace is empty")
 	}
-	var policyMetrics policy.MismatchObserver
-	if observer, ok := f.Metrics.(policy.MismatchObserver); ok {
-		policyMetrics = observer
+	var policyMetrics policy.Metrics
+	if metrics, ok := f.Metrics.(policy.Metrics); ok {
+		policyMetrics = metrics
+	}
+	var policyAudit policy.DecisionSink
+	if audit, ok := f.Audit.(policy.DecisionSink); ok {
+		policyAudit = audit
 	}
 	return NewChatTools(ctx, f.Cfg, f.Paths, f.Memories, f.Approvals,
 		profile.CronManager, f.Searcher, f.ProfileEnv, f.Version, f.Logger,
 		ChatToolsConfig{
 			Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP,
 			Headless: profile.Headless, ConfigRevision: f.ConfigRevision,
-			PolicyMetrics: policyMetrics,
+			PolicyMetrics: policyMetrics, PolicyAudit: policyAudit,
 		})
 }
 

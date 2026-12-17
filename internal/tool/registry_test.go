@@ -3,6 +3,7 @@ package tool_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -720,4 +721,55 @@ func TestRegistryRejectsExecutionResourceMismatch(t *testing.T) {
 		t.Fatalf("Invoke error = %v", err)
 	}
 	assertErrorCode(t, result, tool.CodeSecurityViolation)
+}
+
+type decisionSinkRecorder struct{ records []policy.DecisionRecord }
+
+func (r *decisionSinkRecorder) RecordPolicyDecision(_ context.Context, record policy.DecisionRecord) {
+	r.records = append(r.records, record)
+}
+
+func TestRegistryInvokeRecordsExactlyOnePolicyDecision(t *testing.T) {
+	sink := &decisionSinkRecorder{}
+	engine := policy.NewEngine(policy.EngineConfig{
+		Evaluators: []policy.RuleEvaluator{policy.ShellRiskEvaluator{}},
+		Decisions:  sink,
+	})
+	registry := tool.NewRegistry(tool.Options{
+		Logger: discardLogger(), Policy: engine, ConfigRevision: 9,
+	})
+	descriptor := policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "shell.exec", ResourceKind: "command", Operation: "execute"}},
+		SideEffect:   true, Provenance: policy.ProvenanceBuiltin,
+	}
+	probe := &preparedProbeTool{fakeTool: newFakeTool("terminal", "core")}
+	probe.fakeTool.descriptor = &descriptor
+	var executed int
+	probe.prepared = tool.NewPreparation(descriptor,
+		policy.Resources{Command: "echo super-secret-value", Cwd: "/workspace"},
+		func(context.Context) (tool.Result, error) {
+			executed++
+			return tool.Result{Content: "ok"}, nil
+		})
+	if err := registry.Register(probe); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	set := freeze(t, registry, "core")
+	result, err := set.Execute(context.Background(), tool.Call{
+		ID: "call-decision", Name: "terminal", Arguments: []byte(`{}`),
+	})
+	if err != nil || result.IsError || executed != 1 {
+		t.Fatalf("Execute result=%+v err=%v executed=%d", result, err, executed)
+	}
+	if len(sink.records) != 1 {
+		t.Fatalf("policy records = %d, want exactly 1: %+v", len(sink.records), sink.records)
+	}
+	record := sink.records[0]
+	if record.ToolCallID != "call-decision" || record.RuleID != "shell.safe" ||
+		record.RequestHash == "" || record.ConfigRevision != 9 || record.Decision != policy.DecisionAllow {
+		t.Fatalf("policy record = %+v", record)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", record), "super-secret-value") {
+		t.Fatalf("policy record captured raw command: %+v", record)
+	}
 }

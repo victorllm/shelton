@@ -353,6 +353,9 @@ func TestMetricsRendersDurationHistograms(t *testing.T) {
 	histograms.ObserveQueueWait("cli", 2*time.Second)
 	histograms.ObserveCron("completed", 3*time.Second)
 	histograms.ObservePolicyMismatch("terminal", "blocked", "allow")
+	histograms.ObservePolicyDecision("blocked", "blocked", "shell.hard_block")
+	histograms.ObservePolicyApprovalWait("require_approval", 20*time.Millisecond)
+	histograms.ObservePolicyHashMismatch("write_file")
 	collector := newMetricsCollector(metricsOptions{
 		version:    "test",
 		commit:     "abc",
@@ -372,6 +375,9 @@ func TestMetricsRendersDurationHistograms(t *testing.T) {
 		`shelton_queue_wait_seconds_count{source="cli"} 1`,
 		`shelton_cron_run_duration_seconds_count{status="completed"} 1`,
 		`shelton_policy_mismatch_total{tool="terminal",primary="blocked",baseline="allow"} 1`,
+		`shelton_policy_decisions_total{decision="blocked",risk="blocked"} 1`,
+		`shelton_policy_approval_wait_seconds_count{decision="require_approval"} 1`,
+		`shelton_policy_hash_mismatch_total{tool="write_file"} 1`,
 	} {
 		requireMetricLine(t, text, line)
 	}

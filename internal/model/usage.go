@@ -80,6 +80,7 @@ type ToolAuditRecord struct {
 	Status              string    `json:"status"`
 	DurationMS          int64     `json:"duration_ms"`
 	ApprovalID          string    `json:"approval_id,omitempty"`
+	DecisionID          string    `json:"decision_id,omitempty"`
 	ConfigRevision      uint64    `json:"config_revision,omitempty"`
 	ToolSnapshotVersion uint64    `json:"tool_snapshot_version,omitempty"`
 	RuntimeStartedAt    time.Time `json:"runtime_started_at,omitempty"`

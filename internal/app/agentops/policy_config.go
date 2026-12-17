@@ -70,7 +70,7 @@ func PathPolicyEvaluatorFromConfig(cfg *config.Config, paths config.Paths, works
 // cannot override a policy deny or block.
 func NewPolicyEngine(cfg *config.Config, paths config.Paths, workspace string,
 	backend policy.BackendCapabilities, approvals *approval.Service,
-	resolver policy.PathResolver, sink policy.DecisionSink,
+	resolver policy.PathResolver, sink policy.DecisionSink, metrics policy.Metrics,
 ) *policy.Engine {
 	var decider policy.ApprovalDecider
 	if approvals != nil {
@@ -88,6 +88,7 @@ func NewPolicyEngine(cfg *config.Config, paths config.Paths, workspace string,
 		Evaluators: evaluators,
 		Approvals:  decider,
 		Decisions:  sink,
+		Metrics:    metrics,
 	})
 }
 
@@ -109,9 +110,9 @@ func NewLegacyBaselineEvaluator(cfg *config.Config) policy.LegacyBaselineEvaluat
 func NewPolicyAuthorizer(cfg *config.Config, paths config.Paths, workspace string,
 	backend policy.BackendCapabilities, approvals *approval.Service,
 	resolver policy.PathResolver, sink policy.DecisionSink,
-	observer policy.MismatchObserver, logger *slog.Logger,
+	metrics policy.Metrics, observer policy.MismatchObserver, logger *slog.Logger,
 ) policy.PolicyAuthorizer {
-	primary := NewPolicyEngine(cfg, paths, workspace, backend, approvals, resolver, sink)
+	primary := NewPolicyEngine(cfg, paths, workspace, backend, approvals, resolver, sink, metrics)
 	mode := policy.RolloutEnforce
 	if cfg != nil {
 		mode = policy.ParseRolloutMode(cfg.Approvals.PolicyRollout)
@@ -127,6 +128,7 @@ func NewPolicyAuthorizer(cfg *config.Config, paths config.Paths, workspace strin
 		Evaluators: []policy.RuleEvaluator{NewLegacyBaselineEvaluator(cfg)},
 		Approvals:  decider,
 		Decisions:  sink,
+		Metrics:    metrics,
 	})
 	return policy.NewRolloutAuthorizer(primary, legacy, mode, observer, logger)
 }

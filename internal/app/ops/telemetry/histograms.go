@@ -51,23 +51,29 @@ type mismatchKey struct {
 }
 
 type Histograms struct {
-	mu               sync.Mutex
-	turns            map[histogramKey]*durationHistogram
-	provider         map[histogramKey]*durationHistogram
-	tools            map[histogramKey]*durationHistogram
-	queues           map[histogramKey]*durationHistogram
-	cron             map[histogramKey]*durationHistogram
-	policyMismatches map[mismatchKey]uint64
+	mu                   sync.Mutex
+	turns                map[histogramKey]*durationHistogram
+	provider             map[histogramKey]*durationHistogram
+	tools                map[histogramKey]*durationHistogram
+	queues               map[histogramKey]*durationHistogram
+	cron                 map[histogramKey]*durationHistogram
+	policyApprovalWait   map[histogramKey]*durationHistogram
+	policyDecisions      map[histogramKey]uint64
+	policyHashMismatches map[string]uint64
+	policyMismatches     map[mismatchKey]uint64
 }
 
 func NewHistograms() *Histograms {
 	return &Histograms{
-		turns:            make(map[histogramKey]*durationHistogram),
-		provider:         make(map[histogramKey]*durationHistogram),
-		tools:            make(map[histogramKey]*durationHistogram),
-		queues:           make(map[histogramKey]*durationHistogram),
-		cron:             make(map[histogramKey]*durationHistogram),
-		policyMismatches: make(map[mismatchKey]uint64),
+		turns:                make(map[histogramKey]*durationHistogram),
+		provider:             make(map[histogramKey]*durationHistogram),
+		tools:                make(map[histogramKey]*durationHistogram),
+		queues:               make(map[histogramKey]*durationHistogram),
+		cron:                 make(map[histogramKey]*durationHistogram),
+		policyApprovalWait:   make(map[histogramKey]*durationHistogram),
+		policyDecisions:      make(map[histogramKey]uint64),
+		policyHashMismatches: make(map[string]uint64),
+		policyMismatches:     make(map[mismatchKey]uint64),
 	}
 }
 
@@ -134,6 +140,46 @@ func (m *Histograms) observe(target map[histogramKey]*durationHistogram, first, 
 	m.mu.Unlock()
 }
 
+// ObservePolicyDecision increments the bounded decision counter.
+func (m *Histograms) ObservePolicyDecision(decision, risk, ruleID string) {
+	if m == nil {
+		return
+	}
+	decision = strings.TrimSpace(decision)
+	if decision == "" {
+		decision = "unknown"
+	}
+	risk = strings.TrimSpace(risk)
+	if risk == "" {
+		risk = "unknown"
+	}
+	m.mu.Lock()
+	m.policyDecisions[histogramKey{first: decision, second: risk}]++
+	m.mu.Unlock()
+}
+
+// ObservePolicyApprovalWait records one approval interaction duration.
+func (m *Histograms) ObservePolicyApprovalWait(decision string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.observe(m.policyApprovalWait, decision, "", duration)
+}
+
+// ObservePolicyHashMismatch records an execution-resource integrity failure.
+func (m *Histograms) ObservePolicyHashMismatch(tool string) {
+	if m == nil {
+		return
+	}
+	tool = strings.TrimSpace(tool)
+	if tool == "" {
+		tool = "unknown"
+	}
+	m.mu.Lock()
+	m.policyHashMismatches[tool]++
+	m.mu.Unlock()
+}
+
 // ObservePolicyMismatch records one shadow policy comparison mismatch. The
 // method intentionally accepts only bounded decision labels and the tool name.
 func (m *Histograms) ObservePolicyMismatch(tool, primary, baseline string) {
@@ -163,7 +209,49 @@ func (m *Histograms) Render(b *strings.Builder) {
 	renderHistogramFamily(b, "shelton_tool_call_duration_seconds", "Tool call duration in seconds.", "tool", "status", m.tools)
 	renderHistogramFamily(b, "shelton_queue_wait_seconds", "Queue wait before claim in seconds.", "source", "", m.queues)
 	renderHistogramFamily(b, "shelton_cron_run_duration_seconds", "Cron run duration in seconds.", "status", "", m.cron)
+	renderHistogramFamily(b, "shelton_policy_approval_wait_seconds", "Policy approval wait duration in seconds.", "decision", "", m.policyApprovalWait)
+	renderPolicyDecisions(b, m.policyDecisions)
+	renderPolicyHashMismatches(b, m.policyHashMismatches)
 	renderPolicyMismatches(b, m.policyMismatches)
+}
+
+func renderPolicyDecisions(b *strings.Builder, series map[histogramKey]uint64) {
+	if len(series) == 0 {
+		return
+	}
+	writeHelpType(b, "shelton_policy_decisions_total", "counter",
+		"Policy decisions by outcome and risk.")
+	keys := make([]histogramKey, 0, len(series))
+	for key := range series {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].first != keys[j].first {
+			return keys[i].first < keys[j].first
+		}
+		return keys[i].second < keys[j].second
+	})
+	for _, key := range keys {
+		fmt.Fprintf(b, "shelton_policy_decisions_total{decision=\"%s\",risk=\"%s\"} %d\n",
+			escapeLabel(key.first), escapeLabel(key.second), series[key])
+	}
+}
+
+func renderPolicyHashMismatches(b *strings.Builder, series map[string]uint64) {
+	if len(series) == 0 {
+		return
+	}
+	writeHelpType(b, "shelton_policy_hash_mismatch_total", "counter",
+		"Execution-time policy resource binding mismatches.")
+	keys := make([]string, 0, len(series))
+	for key := range series {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		fmt.Fprintf(b, "shelton_policy_hash_mismatch_total{tool=\"%s\"} %d\n",
+			escapeLabel(key), series[key])
+	}
 }
 
 func renderPolicyMismatches(b *strings.Builder, series map[mismatchKey]uint64) {

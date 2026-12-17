@@ -3,10 +3,12 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/observability"
 )
 
 // QueryAudit returns redacted tool and approval records newest-first. It never
@@ -25,7 +27,7 @@ func (s *Store) QueryAudit(ctx context.Context, query model.AuditQuery) (model.A
 
 	toolSQL := strings.Builder{}
 	toolSQL.WriteString(`SELECT session_id, turn_id, tool_call_id, tool_name, args_redacted,
-		result_summary, status, duration_ms, approval_id, created_at,
+		result_summary, status, duration_ms, approval_id, decision_id, created_at,
 		config_revision, tool_snapshot_version, runtime_started_at FROM tool_audit`)
 	var toolWhere []string
 	var toolArgs []any
@@ -65,7 +67,7 @@ func (s *Store) QueryAudit(ctx context.Context, query model.AuditQuery) (model.A
 		var runtimeStarted sql.NullInt64
 		if err := toolRows.Scan(&record.SessionID, &record.TurnID, &record.ToolCallID,
 			&record.ToolName, &record.ArgsRedacted, &record.ResultSummary, &record.Status,
-			&record.DurationMS, &record.ApprovalID, &createdAt,
+			&record.DurationMS, &record.ApprovalID, &record.DecisionID, &createdAt,
 			&record.ConfigRevision, &record.ToolSnapshotVersion, &runtimeStarted); err != nil {
 			_ = toolRows.Close()
 			return model.AuditResult{}, classifyError("store.audit.tools", err)
@@ -135,5 +137,69 @@ func (s *Store) QueryAudit(ctx context.Context, query model.AuditQuery) (model.A
 	if err := approvalRows.Err(); err != nil {
 		return model.AuditResult{}, classifyError("store.audit.approvals", err)
 	}
+	policy, err := s.queryPolicyDecisions(ctx, query, limit)
+	if err != nil {
+		return model.AuditResult{}, err
+	}
+	result.PolicyDecisions = policy
 	return result, nil
+}
+
+func (s *Store) queryPolicyDecisions(ctx context.Context, query model.AuditQuery, limit int) ([]model.PolicyDecisionRecord, error) {
+	sqlText := `SELECT created_at, payload FROM audit_events WHERE type = 'policy.decision'`
+	var args []any
+	if !query.Since.IsZero() {
+		sqlText += " AND created_at >= ?"
+		args = append(args, query.Since.UTC().Unix())
+	}
+	if !query.Until.IsZero() {
+		sqlText += " AND created_at < ?"
+		args = append(args, query.Until.UTC().Unix())
+	}
+	sqlText += " ORDER BY created_at DESC, id DESC"
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, classifyError("store.audit.policy_decisions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	records := make([]model.PolicyDecisionRecord, 0, 8)
+	for rows.Next() {
+		var payload string
+		var createdAt int64
+		if err := rows.Scan(&createdAt, &payload); err != nil {
+			return nil, classifyError("store.audit.policy_decisions", err)
+		}
+		var event observability.AuditEvent
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			continue
+		}
+		if query.SessionID != "" && event.SessionID != query.SessionID {
+			continue
+		}
+		if query.ToolName != "" && event.ToolName != query.ToolName {
+			continue
+		}
+		if query.Decision != "" && event.Decision != query.Decision {
+			continue
+		}
+		record := model.PolicyDecisionRecord{
+			ID: event.DecisionID, CreatedAt: event.Time.UTC(), SessionID: event.SessionID,
+			TurnID: event.TurnID, ToolCallID: event.ToolCallID, ToolName: event.ToolName,
+			Toolset: event.Toolset, Decision: event.Decision, RuleID: event.RuleID,
+			ReasonCode: event.ReasonCode, Risk: event.Status, RequestHash: event.RequestHash,
+			ApprovalID: event.ApprovalID, BackendKind: event.BackendKind,
+			ConfigRevision: event.ConfigRevision, ToolSnapshotVersion: event.ToolSnapshotVersion,
+		}
+		if record.CreatedAt.IsZero() {
+			record.CreatedAt = time.Unix(createdAt, 0).UTC()
+		}
+		records = append(records, record)
+		if len(records) >= limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyError("store.audit.policy_decisions", err)
+	}
+	return records, nil
 }

@@ -349,7 +349,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	startupFactory := &agentops.ExecutionStackFactory{
 		Cfg: cfg, Paths: res.Paths, Router: router, Store: store, ConversationUsage: store,
 		Memories: memories, Approvals: approvals, ProfileEnv: res.Env, Version: options.Version,
-		Searcher: store, Logger: logger,
+		Searcher: store, Logger: logger, Audit: audit, ConfigRevision: 1,
 	}
 	composed, err := startupFactory.NewChatTools(ctx, agentops.StackProfile{Workspace: workspaces.Default(), CronManager: cronService})
 	if err != nil {

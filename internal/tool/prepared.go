@@ -144,13 +144,22 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 		}
 		return newErrorResult(call, CodeToolError, "policy evaluation failed", false), nil
 	}
+	recordPolicyResult(ctx, decision)
 	if decision.Kind != policy.DecisionAllow {
 		return policyDecisionError(call, decision), nil
 	}
 	if preparation.run == nil {
 		return newErrorResult(call, CodeToolError, "tool preparation has no execution closure", false), nil
 	}
-	binding := ExecutionBinding{Scope: scope, Resources: preparation.Resources, RequestHash: request.RequestHash}
+	binding := ExecutionBinding{
+		Scope: scope, Resources: preparation.Resources, RequestHash: request.RequestHash,
+		OnViolation: func() {
+			if r.options.PolicyMetrics != nil {
+				defer func() { _ = recover() }()
+				r.options.PolicyMetrics.ObservePolicyHashMismatch(call.Name)
+			}
+		},
+	}
 	result, err = preparation.run(WithExecutionBinding(ctx, binding))
 	if err != nil {
 		return r.mapToolError(ctx, call, err)
@@ -183,10 +192,10 @@ func (r *Registry) trustedScope(ctx context.Context, scope policy.ExecutionScope
 }
 
 func requestConfigRevision(scope policy.ExecutionScope, options Options) uint64 {
-	if options.ConfigRevision != 0 {
-		return options.ConfigRevision
+	if scope.ConfigRevision != 0 {
+		return scope.ConfigRevision
 	}
-	return scope.ConfigRevision
+	return options.ConfigRevision
 }
 
 func (r *Registry) mapToolError(ctx context.Context, call Call, err error) (Result, error) {

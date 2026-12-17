@@ -18,9 +18,9 @@ import (
 const auditUsage = `Usage:
   shelton audit query [flags]
 
-Read redacted tool and approval audit records. The profile database is opened
-read-only, so this works while serve is running. Prompt text, responses and raw
-tool arguments are never returned.
+Read redacted tool, approval and policy-decision audit records. The profile
+database is opened read-only, so this works while serve is running. Prompt
+text, responses and raw tool arguments are never returned.
 
 Flags:
   --session ID     only this session id
@@ -127,6 +127,12 @@ func runAuditQuery(args []string, out, errOut io.Writer) int {
 			record.CreatedAt.UTC().Format(time.RFC3339), record.SessionID,
 			record.ToolName, record.Risk, record.Decision)
 	}
+	fmt.Fprintf(out, "policy_decisions: %d\n", len(result.PolicyDecisions))
+	for _, record := range result.PolicyDecisions {
+		fmt.Fprintf(out, "  %s  %s  %s  %s  %s\n",
+			record.CreatedAt.UTC().Format(time.RFC3339), record.SessionID,
+			record.ToolName, record.Decision, record.RuleID)
+	}
 	if *export != "" {
 		fmt.Fprintf(out, "exported audit JSONL to %s\n", *export)
 	}
@@ -155,6 +161,14 @@ func writeAuditJSONL(path string, result model.AuditResult) error {
 	if writeErr == nil {
 		for _, record := range result.Approvals {
 			writeErr = encoder.Encode(map[string]any{"kind": "approval", "record": record})
+			if writeErr != nil {
+				break
+			}
+		}
+	}
+	if writeErr == nil {
+		for _, record := range result.PolicyDecisions {
+			writeErr = encoder.Encode(map[string]any{"kind": "policy_decision", "record": record})
 			if writeErr != nil {
 				break
 			}

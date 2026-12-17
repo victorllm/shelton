@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // PolicyAuthorizer is the single V2 policy decision interface used by the tool
@@ -46,6 +47,7 @@ type EngineConfig struct {
 	Evaluators []RuleEvaluator
 	Approvals  ApprovalDecider
 	Decisions  DecisionSink
+	Metrics    Metrics
 	NewID      func(prefix string) (string, error)
 }
 
@@ -56,6 +58,7 @@ type Engine struct {
 	evaluators []RuleEvaluator
 	approvals  ApprovalDecider
 	decisions  DecisionSink
+	metrics    Metrics
 	newID      func(string) (string, error)
 }
 
@@ -69,6 +72,7 @@ func NewEngine(config EngineConfig) *Engine {
 		evaluators: append([]RuleEvaluator(nil), config.Evaluators...),
 		approvals:  config.Approvals,
 		decisions:  config.Decisions,
+		metrics:    config.Metrics,
 		newID:      newID,
 	}
 }
@@ -206,7 +210,14 @@ func (e *Engine) Authorize(ctx context.Context, request PolicyRequest) (Decision
 				Reasons:  []string{decision.RuleID}, Summary: decision.Reason,
 				RequestHash: request.RequestHash,
 			}
+			approvalStarted := time.Now()
 			outcome, err := e.approvals.Decide(ctx, ticket)
+			if e.metrics != nil {
+				func() {
+					defer func() { _ = recover() }()
+					e.metrics.ObservePolicyApprovalWait(string(decision.Kind), time.Since(approvalStarted))
+				}()
+			}
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return Decision{}, ctxErr
@@ -303,6 +314,12 @@ func (e *Engine) finish(ctx context.Context, request PolicyRequest, decision Dec
 	}
 	if decision.RequestHash == "" {
 		decision.RequestHash = request.RequestHash
+	}
+	if e != nil && e.metrics != nil {
+		func() {
+			defer func() { _ = recover() }()
+			e.metrics.ObservePolicyDecision(string(decision.Kind), string(decision.Risk), decision.RuleID)
+		}()
 	}
 	if e != nil && e.decisions != nil {
 		record := DecisionRecord{
