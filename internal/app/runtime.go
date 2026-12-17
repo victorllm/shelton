@@ -1492,7 +1492,7 @@ func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Bindi
 	// active segment under the same conversation so history remains linked.
 	parentID := binding.ActiveSessionID
 	now := time.Now().UTC()
-	sessionID, err := newID("sess")
+	sessionID, err := kernel.NewID("sess")
 	if err != nil {
 		return model.Session{}, err
 	}
@@ -1525,7 +1525,7 @@ func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Bindi
 // The resolved workspace is persisted in conversation metadata so a later
 // process can reopen the session in the same directory without a migration.
 func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now time.Time, parentSessionID, workspace string) (string, string, error) {
-	conversationID, err := newID("conv")
+	conversationID, err := kernel.NewID("conv")
 	if err != nil {
 		return "", "", err
 	}
@@ -1541,7 +1541,7 @@ func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now 
 	if err := r.store.CreateConversation(ctx, conversation); err != nil {
 		return "", "", err
 	}
-	sessionID, err := newID("sess")
+	sessionID, err := kernel.NewID("sess")
 	if err != nil {
 		return "", "", err
 	}
@@ -2031,13 +2031,13 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 	var submitErr error
 	if delivery != nil {
 		if delivery.ID == "" {
-			delivery.ID, err = newID("gwd")
+			delivery.ID, err = kernel.NewID("gwd")
 			if err != nil {
 				return localapi.Submitted{}, "", err
 			}
 		}
 		if queueID == "" {
-			queueID, err = newID("q")
+			queueID, err = kernel.NewID("q")
 			if err != nil {
 				return localapi.Submitted{}, "", err
 			}
@@ -3327,7 +3327,7 @@ func (r *Runtime) resumeSession(ctx context.Context, identifier string,
 	if err := r.checkConversationIdle(ctx, identifier); err != nil {
 		return kernel.SessionLifecycleResult{}, err
 	}
-	newSessionID, _ := newID("sess")
+	newSessionID, _ := kernel.NewID("sess")
 	resumed, err := r.store.ResumeConversation(ctx, identifier, key, newSessionID, request.Switch, time.Now().UTC())
 	if err != nil {
 		return kernel.SessionLifecycleResult{}, err
@@ -3384,8 +3384,8 @@ func (r *Runtime) forkSession(ctx context.Context, identifier string,
 		}
 		boundary = parsed
 	}
-	conversationID, _ := newID("conv")
-	sessionID, _ := newID("sess")
+	conversationID, _ := kernel.NewID("conv")
+	sessionID, _ := kernel.NewID("sess")
 	forked, err := r.store.ForkConversation(ctx, identifier, conversationID, sessionID, key,
 		request.Title, boundary, time.Now().UTC())
 	if err != nil {
@@ -3594,7 +3594,7 @@ func queueSourceFor(key string) string {
 }
 
 func (q *runtimeQueueStore) Enqueue(ctx context.Context, text string, attachments []model.ContentPart) (string, error) {
-	id, err := newID("q")
+	id, err := kernel.NewID("q")
 	if err != nil {
 		return "", err
 	}

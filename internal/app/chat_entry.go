@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -432,12 +430,4 @@ func isTerminalInput(r io.Reader) bool                  { return chatrt.IsTermin
 
 func splitSlashCommand(line string) (name, args string, ok bool) {
 	return chatrt.SplitSlashCommand(line)
-}
-
-func newID(prefix string) (string, error) {
-	var raw [12]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", model.WrapError(model.CodeInternal, "app.id", err)
-	}
-	return prefix + "-" + hex.EncodeToString(raw[:]), nil
 }
