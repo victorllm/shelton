@@ -3,6 +3,8 @@ package kernel
 import (
 	"log/slog"
 
+	"time"
+
 	"shelton/internal/config"
 )
 
@@ -62,3 +64,7 @@ func (r *Runtime) Logger() *slog.Logger {
 	}
 	return r.logger
 }
+
+// SessionDeleteCloseTimeout bounds actor teardown while a delete holds the
+// session lifecycle write lock.
+const SessionDeleteCloseTimeout = 30 * time.Second

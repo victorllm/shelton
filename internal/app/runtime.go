@@ -2908,7 +2908,7 @@ func convertModelState(state localapi.SessionModelResponse) contract.ModelState 
 
 // sessionDeleteCloseTimeout bounds actor teardown while a delete holds the
 // session lifecycle write lock.
-const sessionDeleteCloseTimeout = 30 * time.Second
+const sessionDeleteCloseTimeout = kernel.SessionDeleteCloseTimeout
 
 // DeleteSession implements localapi.Runtime. It previews or deletes one
 // conversation cascade while the runtime is live (design.md §30.5).
