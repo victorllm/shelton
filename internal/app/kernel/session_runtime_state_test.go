@@ -46,3 +46,23 @@ func TestSessionRuntimeStateLifecycleAndApprovals(t *testing.T) {
 		t.Fatal("closed state should reject new session ids")
 	}
 }
+
+func TestSessionRuntimeStateConcurrentAccess(t *testing.T) {
+	state := NewSessionRuntimeState("sess-1", "m")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			state.SetModel("m")
+			state.ObserveSessionID("sess-1")
+			state.Touch(time.Now())
+			_ = state.BudgetSnapshot()
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		_ = state.CurrentModel()
+		_ = state.KnownSessionIDs()
+		_ = state.ToolsStale()
+	}
+	<-done
+}
