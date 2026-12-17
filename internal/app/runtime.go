@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -126,7 +125,7 @@ type Runtime struct {
 	version          string
 
 	approvals      *approval.Service
-	approvalEvents *approvalEventRouter
+	approvalEvents *kernel.ApprovalEventRouter
 
 	contractMu    sync.Mutex
 	contractPlane *localCommandPlane
@@ -268,7 +267,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	}
 	audit.SetAsync(true)
 
-	approvalRouter := newApprovalEventRouter(logger)
+	approvalRouter := kernel.NewApprovalEventRouter(logger)
 	approvals, err := approval.New(approval.Options{
 		Timeout:           time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		SessionGrantStore: newFileSessionGrantStore(res.Paths.RunDir()),
@@ -700,80 +699,6 @@ func (s *sessionEventSink) Emit(ctx context.Context, event model.Event) {
 	s.bus.Emit(ctx, event)
 }
 
-func newApprovalEventRouter(logger *slog.Logger) *approvalEventRouter {
-	return &approvalEventRouter{
-		logger:     logger,
-		bySession:  make(map[string]*agentevent.Bus),
-		byApproval: make(map[string]*agentevent.Bus),
-		all:        make(map[*agentevent.Bus]struct{}),
-	}
-}
-
-func (r *approvalEventRouter) register(sessionID string, bus *agentevent.Bus) {
-	if sessionID == "" || bus == nil {
-		return
-	}
-	r.mu.Lock()
-	r.bySession[sessionID] = bus
-	r.all[bus] = struct{}{}
-	r.mu.Unlock()
-}
-
-func (r *approvalEventRouter) unregister(sessionIDs map[string]struct{}, bus *agentevent.Bus) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for id := range sessionIDs {
-		if r.bySession[id] == bus {
-			delete(r.bySession, id)
-		}
-	}
-	delete(r.all, bus)
-	for id, target := range r.byApproval {
-		if target == bus {
-			delete(r.byApproval, id)
-		}
-	}
-}
-
-// Emit implements approval.EventSink.
-func (r *approvalEventRouter) Emit(ctx context.Context, event model.Event) {
-	approvalID := approvalIDFromEvent(event)
-	switch event.Type {
-	case model.EventApprovalRequested:
-		r.mu.Lock()
-		bus := r.bySession[event.SessionID]
-		if approvalID != "" {
-			if bus != nil {
-				r.byApproval[approvalID] = bus
-			} else {
-				delete(r.byApproval, approvalID)
-			}
-		}
-		buses := r.targetsLocked(bus)
-		r.mu.Unlock()
-		emitToAll(ctx, buses, event)
-	case model.EventApprovalResolved:
-		r.mu.Lock()
-		bus := r.byApproval[approvalID]
-		delete(r.byApproval, approvalID)
-		buses := r.targetsLocked(bus)
-		r.mu.Unlock()
-		emitToAll(ctx, buses, event)
-	default:
-		return
-	}
-}
-
-// targetsLocked returns the preferred bus when known, otherwise every
-// registered bus. Approval events carry no secrets beyond the pending command;
-// an unroutable event is delivered rather than dropped.
-func (r *approvalEventRouter) targetsLocked(preferred *agentevent.Bus) []*agentevent.Bus {
-	if preferred == nil {
-		return nil
-	}
-	return []*agentevent.Bus{preferred}
-}
-
 type kernelStoreAdapter struct{ *sqlite.Store }
 
 func (a kernelStoreAdapter) Binding(ctx context.Context, key string) (kernel.Binding, error) {
@@ -1160,18 +1085,6 @@ type sessionEventSink struct {
 	onEvent func(model.Event)
 }
 
-// approvalEventRouter routes process-wide approval events to the event bus of
-// the session that owns them. Bucket events are emitted without a session id,
-// so the router remembers which bus saw the matching request.
-type approvalEventRouter struct {
-	logger *slog.Logger
-
-	mu         sync.Mutex
-	bySession  map[string]*agentevent.Bus
-	byApproval map[string]*agentevent.Bus
-	all        map[*agentevent.Bus]struct{}
-}
-
 func (r *Runtime) stampStableEventID(event *model.Event) {
 	if r == nil || event == nil || (event.SessionID == "" && event.ConversationID == "") || event.StableSessionID != "" {
 		return
@@ -1189,25 +1102,6 @@ func (r *Runtime) stampStableEventID(event *model.Event) {
 	}
 	r.eventStableIDs.Set(key, id)
 	event.StableSessionID = id
-}
-
-func emitToAll(ctx context.Context, buses []*agentevent.Bus, event model.Event) {
-	for _, bus := range buses {
-		bus.Emit(ctx, event)
-	}
-}
-
-func approvalIDFromEvent(event model.Event) string {
-	if len(event.Data) == 0 {
-		return ""
-	}
-	var payload struct {
-		ApprovalID string `json:"approval_id"`
-	}
-	if err := json.Unmarshal(event.Data, &payload); err != nil {
-		return ""
-	}
-	return payload.ApprovalID
 }
 
 // OpenSession implements localapi.Runtime. It creates or reopens key with the
@@ -1788,7 +1682,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		}
 	}
 	managed.actor = actor
-	r.approvalEvents.register(sessionID, events)
+	r.approvalEvents.Register(sessionID, events)
 	go managed.watch()
 	return managed, nil
 }
@@ -1930,7 +1824,7 @@ func (s *runtimeSession) observeEventSession(sessionID string) {
 	s.sessionIDs[sessionID] = struct{}{}
 	s.current = sessionID
 	s.mu.Unlock()
-	s.runtime.approvalEvents.register(sessionID, s.events)
+	s.runtime.approvalEvents.Register(sessionID, s.events)
 }
 
 // adopt records a completed turn's active segment and rebinds the key when the
@@ -2073,7 +1967,7 @@ func (s *runtimeSession) close(ctx context.Context) error {
 			closeErr = err
 		}
 	}
-	s.runtime.approvalEvents.unregister(s.knownSessionIDs(), s.events)
+	s.runtime.approvalEvents.Unregister(s.knownSessionIDs(), s.events)
 	if s.events != nil {
 		s.events.Close()
 	}
