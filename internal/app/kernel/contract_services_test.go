@@ -16,3 +16,10 @@ func TestContractPortInterfacesExist(t *testing.T) {
 		t.Fatal("model catalog port mismatch")
 	}
 }
+
+func TestContractServicesZeroValueAccessors(t *testing.T) {
+	var services ContractServices
+	if services.Session != nil || services.Model != nil || services.Command != nil {
+		t.Fatal("contract services must be empty zero value")
+	}
+}
