@@ -101,7 +101,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 			}
 			err = model.WrapError(model.CodeInternal, "agent.turn", panicErr)
 		}
-		r.logTurn(result, err)
+		r.journal.logTurn(result, err)
 		// Emit while the per-session turn guard is still held so a following
 		// turn cannot publish turn.started before this turn.finished.
 		usage := result.Usage
@@ -109,12 +109,12 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		finished.Status = string(result.Status)
 		finished.Usage = &usage
 		finished.Error = eventError(err)
-		r.completeTurnDelivery(ctx, input.QueueID, result, err)
-		r.emitEvent(ctx, finished)
+		r.journal.completeTurnDelivery(ctx, input.QueueID, result, err)
+		r.journal.emitEvent(ctx, finished)
 		release()
 	}()
 
-	r.emitEvent(ctx, newEvent(model.EventTurnStarted))
+	r.journal.emitEvent(ctx, newEvent(model.EventTurnStarted))
 
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -258,7 +258,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 			MaxTokens:   r.maxTokens,
 			CacheKey:    snapshot.ContentHash,
 		}
-		r.emitEvent(ctx, newEvent(model.EventModelStarted))
+		r.journal.emitEvent(ctx, newEvent(model.EventModelStarted))
 		modelStarted := time.Now()
 		events, err := r.target.Provider.Stream(ctx, request)
 		if err != nil {
@@ -275,14 +275,14 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 				}
 				delta := newEvent(model.EventModelDelta)
 				delta.Text = event.Text
-				r.emitEvent(ctx, delta)
+				r.journal.emitEvent(ctx, delta)
 			case provider.EventReasoningDelta:
 				if event.Text == "" {
 					return
 				}
 				delta := newEvent(model.EventModelReasoning)
 				delta.Text = event.Text
-				r.emitEvent(ctx, delta)
+				r.journal.emitEvent(ctx, delta)
 			case provider.EventUsage:
 				if event.Usage == nil {
 					return
@@ -290,7 +290,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 				usage := *event.Usage
 				usageEvent := newEvent(model.EventModelUsage)
 				usageEvent.Usage = &usage
-				r.emitEvent(ctx, usageEvent)
+				r.journal.emitEvent(ctx, usageEvent)
 			}
 		})
 		if err != nil {
@@ -314,7 +314,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		if r.calibrator != nil {
 			r.calibrator.Observe(requestEstimate, response.Usage.InputTokens)
 		}
-		if err := r.recordUsage(ctx, agentUsageRecord(sessionID, servedBy, response.Usage, latency)); err != nil {
+		if err := r.journal.recordUsage(ctx, agentUsageRecord(sessionID, servedBy, response.Usage, latency)); err != nil {
 			return turnFailure(result, err)
 		}
 		budget.add(response.Usage)
@@ -324,7 +324,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		if !response.Message.HasToolCalls() {
 			// A final answer completes even when this call crossed the budget;
 			// the cap only prevents further model calls and tool executions.
-			stored, err := r.appendFinalMessage(ctx, input.QueueID, sessionID, response.Message,
+			stored, err := r.journal.appendFinalMessage(ctx, input.QueueID, sessionID, response.Message,
 				TurnStatusCompleted, "", "")
 			if err != nil {
 				return turnFailure(result, err)
@@ -371,7 +371,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 
 		if iterations >= r.maxIterations {
 			summary := model.AssistantMessage(budgetSummary(iterations))
-			storedSummary, err := r.appendFinalMessage(ctx, input.QueueID, sessionID, summary,
+			storedSummary, err := r.journal.appendFinalMessage(ctx, input.QueueID, sessionID, summary,
 				TurnStatusBudgetExceeded, "", "")
 			if err != nil {
 				return turnFailure(result, err)

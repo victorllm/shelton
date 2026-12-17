@@ -445,6 +445,7 @@ type Runner struct {
 	toolNames       []string
 	toolParallelism int
 	toolAudit       ToolAuditSink
+	journal         *turnJournal
 
 	mu     sync.Mutex
 	active map[string]string
@@ -624,6 +625,7 @@ func NewRunner(store Store, target provider.Target, options Options) (*Runner, e
 		toolNames:              toolNames,
 		toolParallelism:        toolParallelism,
 		toolAudit:              options.ToolAudit,
+		journal:                newTurnJournal(store, options.Tools, options.ToolAudit, options.EventSink, logger),
 		active:                 make(map[string]string),
 		snapshots:              make(map[string]prompt.Snapshot),
 	}, nil
@@ -958,7 +960,7 @@ func (r *Runner) compact(ctx context.Context, reason string, parent model.Sessio
 	outcome := compactionOutcome{}
 	if summaryUsage.InputTokens > 0 || summaryUsage.OutputTokens > 0 {
 		summaryUsage.CostUSD = summaryTarget.Info.EstimateCost(summaryUsage)
-		if err := r.recordUsage(ctx,
+		if err := r.journal.recordUsage(ctx,
 			agentUsageRecord(parent.ID, summaryTarget, summaryUsage, summaryLatency)); err != nil {
 			return compactionOutcome{}, err
 		}
@@ -1136,7 +1138,7 @@ func (r *Runner) emitCompressedEvent(ctx context.Context, parent, child model.Se
 	if err != nil {
 		return
 	}
-	r.emitEvent(ctx, model.Event{
+	r.journal.emitEvent(ctx, model.Event{
 		Type:           model.EventContextCompressed,
 		At:             time.Now().UTC(),
 		SessionID:      child.ID,
@@ -1256,16 +1258,6 @@ func (r *Runner) beginTurn(sessionID string) (string, func(), error) {
 	return turnID, release, nil
 }
 
-func (r *Runner) emitEvent(ctx context.Context, event model.Event) {
-	if r.eventSink == nil {
-		return
-	}
-	if event.At.IsZero() {
-		event.At = time.Now().UTC()
-	}
-	r.eventSink.Emit(ctx, event)
-}
-
 // eventError copies only the safe, structured fields of a turn error. The
 // wrapped error text is intentionally omitted from events; callers already
 // receive the typed error from RunTurn and logs apply their own handling.
@@ -1286,28 +1278,6 @@ func eventError(err error) *model.Error {
 		Code:    model.CodeInternal,
 		Op:      "agent.turn",
 		Message: "turn failed",
-	}
-}
-
-func (r *Runner) logTurn(result TurnResult, err error) {
-	attrs := []any{
-		observability.Component("agent"),
-		observability.SessionID(result.SessionID),
-		observability.TurnID(result.TurnID),
-		slog.String("status", string(result.Status)),
-		slog.Int("iterations", result.Iterations),
-		slog.Int("input_tokens", result.Usage.InputTokens),
-		slog.Int("output_tokens", result.Usage.OutputTokens),
-	}
-	switch {
-	case err == nil:
-		r.logger.Info("turn finished", attrs...)
-	case model.IsCode(err, model.CodeCanceled):
-		attrs = append(attrs, observability.Err(err))
-		r.logger.Info("turn canceled", attrs...)
-	default:
-		attrs = append(attrs, observability.Err(err))
-		r.logger.Warn("turn failed", attrs...)
 	}
 }
 
@@ -1390,8 +1360,8 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 			r.metrics.ObserveTool(call.Name, status, time.Since(startedAt))
 		}()
 	}
-	r.emitToolEvent(ctx, model.EventToolStarted, session, turnID, call, "", "", map[string]string{
-		"args_preview": r.toolArgumentsPreview(call),
+	r.journal.emitToolEvent(ctx, model.EventToolStarted, session, turnID, call, "", "", map[string]string{
+		"args_preview": r.journal.toolArgumentsPreview(call),
 	})
 
 	switch {
@@ -1442,7 +1412,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		status = "error"
 	}
 	duration := time.Since(startedAt)
-	r.recordToolAudit(ctx, session, turnID, call, result, status, startedAt, policyResult)
+	r.journal.recordToolAudit(ctx, session, turnID, call, result, status, startedAt, policyResult)
 	r.logger.Debug("tool call finished",
 		observability.Component("agent"),
 		observability.SessionID(session.ID),
@@ -1451,7 +1421,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		observability.ToolCallID(call.ID),
 		slog.String("status", status),
 		slog.Int64("duration_ms", duration.Milliseconds()))
-	r.emitToolEvent(ctx, model.EventToolFinished, session, turnID, call, "", status, struct {
+	r.journal.emitToolEvent(ctx, model.EventToolFinished, session, turnID, call, "", status, struct {
 		DurationMS int64    `json:"duration_ms"`
 		Artifacts  []string `json:"artifacts,omitempty"`
 	}{
@@ -1491,63 +1461,6 @@ func agentUsageRecord(sessionID string, target provider.Target, usage model.Usag
 	}
 }
 
-// recordUsage prefers the store's atomic session+event recorder and falls
-// back to session-only totals for simpler stores.
-func (r *Runner) recordUsage(ctx context.Context, record model.UsageRecord) error {
-	if recorder, ok := r.store.(UsageRecorder); ok {
-		return recorder.RecordUsage(ctx, record)
-	}
-	return r.store.AddSessionUsage(ctx, record.SessionID, record.Usage)
-}
-
-// recordToolAudit writes one redacted audit record with a short deadline.
-// Audit persistence is best-effort: a failure is logged and never changes the
-// tool result or turn outcome.
-func (r *Runner) recordToolAudit(ctx context.Context, session model.Session, turnID string, call model.ToolCall, result model.ToolResult, status string, startedAt time.Time, policyResult tool.PolicyResult) {
-	if r.toolAudit == nil {
-		return
-	}
-	versions := AuditVersionsFromContext(ctx)
-	record := model.ToolAuditRecord{
-		SessionID:           session.ID,
-		ConfigRevision:      versions.ConfigRevision,
-		ToolSnapshotVersion: versions.ToolSnapshotVersion,
-		RuntimeStartedAt:    versions.RuntimeStartedAt,
-		TurnID:              turnID,
-		ToolCallID:          call.ID,
-		ToolName:            call.Name,
-		ArgsRedacted:        r.toolArgumentsPreview(call),
-		ResultSummary:       r.toolResultAuditSummary(result),
-		Status:              status,
-		DurationMS:          time.Since(startedAt).Milliseconds(),
-		DecisionID:          policyResult.DecisionID,
-		ApprovalID:          policyResult.ApprovalID,
-		CreatedAt:           startedAt.UTC(),
-	}
-	defer func() {
-		if value := recover(); value != nil {
-			r.logger.Warn("tool audit sink panicked",
-				observability.Component("agent"),
-				observability.SessionID(session.ID),
-				observability.TurnID(turnID),
-				observability.ToolName(call.Name),
-				slog.Any("panic", value))
-		}
-	}()
-	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolAuditTimeout)
-	defer cancel()
-	r.toolAudit.RecordTool(auditCtx, record)
-}
-
-func (r *Runner) toolResultAuditSummary(result model.ToolResult) string {
-	if r.tools != nil {
-		if sanitized := strings.TrimSpace(r.tools.AuditResultSummary(result.Name, result)); sanitized != "" {
-			return boundToolArgumentsPreview(sanitized)
-		}
-	}
-	return toolResultAuditSummary(result)
-}
-
 func toolResultAuditSummary(result model.ToolResult) string {
 	summary := strings.TrimSpace(observability.RedactString(result.Content))
 	if summary == "" && len(result.Artifacts) > 0 {
@@ -1557,35 +1470,6 @@ func toolResultAuditSummary(result model.ToolResult) string {
 		return summary
 	}
 	return string([]rune(summary)[:toolResultSummaryRunes]) + "..."
-}
-
-func (r *Runner) emitToolEvent(ctx context.Context, eventType model.EventType, session model.Session, turnID string, call model.ToolCall, text, status string, data any) {
-	event := model.Event{
-		Type:           eventType,
-		At:             time.Now().UTC(),
-		SessionID:      session.ID,
-		ConversationID: session.ConversationID,
-		TurnID:         turnID,
-		ToolCallID:     call.ID,
-		ToolName:       call.Name,
-		Text:           text,
-		Status:         status,
-	}
-	if data != nil {
-		if raw, err := model.MarshalStable(data); err == nil {
-			event.Data = raw
-		}
-	}
-	r.emitEvent(ctx, event)
-}
-
-func (r *Runner) toolArgumentsPreview(call model.ToolCall) string {
-	if r.tools != nil {
-		if sanitized := strings.TrimSpace(r.tools.AuditArguments(call.Name, call.Arguments)); sanitized != "" {
-			return boundToolArgumentsPreview(sanitized)
-		}
-	}
-	return toolArgumentsPreview(call.Arguments)
 }
 
 func toolArgumentsPreview(raw json.RawMessage) string {
@@ -1755,7 +1639,7 @@ func (r *Runner) emitBudgetEvent(ctx context.Context, eventType model.EventType,
 	if err != nil {
 		return
 	}
-	r.emitEvent(ctx, model.Event{
+	r.journal.emitEvent(ctx, model.Event{
 		Type:           eventType,
 		At:             time.Now().UTC(),
 		SessionID:      session.ID,
@@ -1825,7 +1709,7 @@ func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session mo
 		}
 	}
 	summary := model.AssistantMessage(budgetSummaryFor(dimension, used, limit))
-	stored, err := r.appendFinalMessage(ctx, queueID, session.ID, summary,
+	stored, err := r.journal.appendFinalMessage(ctx, queueID, session.ID, summary,
 		TurnStatusBudgetExceeded, "", "")
 	if err != nil {
 		return turnFailure(result, err)
@@ -1842,43 +1726,6 @@ func (r *Runner) finishBudget(ctx context.Context, result TurnResult, session mo
 	result.Status = TurnStatusBudgetExceeded
 	result.Message = stored
 	return result, nil
-}
-
-func (r *Runner) appendFinalMessage(ctx context.Context, queueID, sessionID string,
-	message model.Message, status TurnStatus, errorCode, errorSummary string,
-) (model.Message, error) {
-	if queueID != "" {
-		if recorder, ok := r.store.(TurnDeliveryRecorder); ok {
-			return recorder.AppendMessageAndCompleteTurnDelivery(ctx, sessionID, message,
-				queueID, string(status), errorCode, errorSummary)
-		}
-	}
-	return r.store.AppendMessage(ctx, sessionID, message)
-}
-
-func (r *Runner) completeTurnDelivery(ctx context.Context, queueID string, result TurnResult, runErr error) {
-	if strings.TrimSpace(queueID) == "" {
-		return
-	}
-	recorder, ok := r.store.(TurnDeliveryRecorder)
-	if !ok {
-		return
-	}
-	errorCode := ""
-	errorSummary := ""
-	if runErr != nil {
-		errorCode = string(model.CodeOf(runErr))
-		errorSummary = boundDeliverySummary(observability.RedactString(runErr.Error()))
-	}
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), toolResultPersistTimeout)
-	defer cancel()
-	if err := recorder.CompleteTurnDelivery(persistCtx, queueID, string(result.Status), errorCode, errorSummary); err != nil {
-		r.logger.Warn("could not record turn delivery result",
-			observability.Component("agent"),
-			observability.SessionID(result.SessionID),
-			observability.TurnID(result.TurnID),
-			observability.Err(err))
-	}
 }
 
 func boundDeliverySummary(value string) string {
