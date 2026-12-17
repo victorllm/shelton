@@ -56,7 +56,7 @@ func TestSessionRuntimeStateConcurrentAccess(t *testing.T) {
 			state.SetModel("m")
 			state.ObserveSessionID("sess-1")
 			state.Touch(time.Now())
-			_ = state.BudgetSnapshot()
+			_, _, _, _ = state.BudgetSnapshot()
 		}
 	}()
 	for i := 0; i < 100; i++ {
