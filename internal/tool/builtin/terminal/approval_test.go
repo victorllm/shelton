@@ -236,7 +236,7 @@ func TestTerminalSessionApprovalWiring(t *testing.T) {
 	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
 	environment := &fakeEnvironment{execResult: env.ExecResult{Stdout: "done"}}
 	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
-	sessionA := approval.WithSession(context.Background(), "session-a")
+	sessionA := tool.WithSession(context.Background(), "session-a")
 
 	results := executeAsync(instance, sessionA, `{"command":"chmod 777 file"}`)
 	pending := waitForApproval(t, broker)
@@ -260,7 +260,7 @@ func TestTerminalSessionApprovalWiring(t *testing.T) {
 	}
 
 	// A different session must still prompt and can be denied.
-	sessionB := approval.WithSession(context.Background(), "session-b")
+	sessionB := tool.WithSession(context.Background(), "session-b")
 	other := executeAsync(instance, sessionB, `{"command":"chmod 777 file"}`)
 	otherPending := waitForApproval(t, broker)
 	if otherPending.SessionID != "session-b" {

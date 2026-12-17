@@ -159,7 +159,7 @@ type failurePayload struct {
 	Error string         `json:"error"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers.
 func (t *sessionSearchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
@@ -168,6 +168,10 @@ func (t *sessionSearchTool) Execute(ctx context.Context, call tool.Call) (tool.R
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid session_search arguments")
 	}
+	return t.executeArguments(ctx, call, args)
+}
+
+func (t *sessionSearchTool) executeArguments(ctx context.Context, call tool.Call, args arguments) (tool.Result, error) {
 	query, failure := t.buildQuery(args)
 	if failure != nil {
 		return failureResult(call, *failure)

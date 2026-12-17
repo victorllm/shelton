@@ -120,24 +120,41 @@ type searchOutput struct {
 	Truncated bool               `json:"truncated"`
 }
 
-// Execute implements tool.Tool.
-func (t *searchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+type searchPlan struct {
+	query string
+	count int
+}
+
+func (t *searchTool) preparePlan(call tool.Call) (searchPlan, error) {
 	var arguments searchArguments
 	if err := json.Unmarshal(call.Arguments, &arguments); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid web_search arguments")
+		return searchPlan{}, tool.Errorf(tool.CodeInvalidArguments, "invalid web_search arguments")
 	}
 	query := strings.TrimSpace(arguments.Query)
 	if query == "" || utf8.RuneCountInString(query) > maxQueryRunes {
-		return tool.Result{}, tool.Errorf(CodeInvalidQuery, "query must be between 1 and 500 characters")
+		return searchPlan{}, tool.Errorf(CodeInvalidQuery, "query must be between 1 and 500 characters")
 	}
 	count := t.maxResults
 	if arguments.Count != 0 {
 		if arguments.Count < 1 || arguments.Count > 10 {
-			return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "count must be between 1 and 10")
+			return searchPlan{}, tool.Errorf(tool.CodeInvalidArguments, "count must be between 1 and 10")
 		}
 		count = arguments.Count
 	}
-	results, err := t.searcher.Search(ctx, query, count)
+	return searchPlan{query: query, count: count}, nil
+}
+
+// Execute implements tool.Tool.
+func (t *searchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	plan, err := t.preparePlan(call)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	return t.executePlan(ctx, call, plan)
+}
+
+func (t *searchTool) executePlan(ctx context.Context, call tool.Call, plan searchPlan) (tool.Result, error) {
+	results, err := t.searcher.Search(ctx, plan.query, plan.count)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tool.Result{}, ctxErr
@@ -150,9 +167,9 @@ func (t *searchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, 
 	output := searchOutput{
 		Untrusted: true,
 		Provider:  t.searcher.Provider(),
-		Query:     query,
+		Query:     plan.query,
 		Results:   results,
-		Truncated: len(results) >= count,
+		Truncated: len(results) >= plan.count,
 	}
 	encoded, err := model.MarshalStable(output)
 	if err != nil {

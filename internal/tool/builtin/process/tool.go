@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 )
 
@@ -122,7 +123,7 @@ type waitPayload struct {
 	WaitTimedOut bool          `json:"wait_timed_out,omitempty"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers.
 func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if ctx == nil {
 		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
@@ -131,7 +132,10 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid process arguments")
 	}
+	return t.executeArguments(ctx, args)
+}
 
+func (t *Tool) executeArguments(ctx context.Context, args arguments) (tool.Result, error) {
 	switch args.Action {
 	case "list":
 		statuses, err := t.processes.List(ctx)
@@ -172,6 +176,35 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 		}
 	}
 	return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "unknown action %q", args.Action)
+}
+
+// PolicyDescriptor declares background-process management capability.
+func (*Tool) PolicyDescriptor() policy.Descriptor {
+	return policy.Descriptor{
+		Capabilities: []policy.Capability{{
+			Name: "process.manage", ResourceKind: "process", Operation: "execute",
+		}},
+		SideEffect: true, Destructive: true,
+		Provenance: policy.ProvenanceBuiltin,
+	}
+}
+
+// Prepare parses the action once and returns the process fact for policy
+// evaluation plus an execution closure bound to the parsed arguments.
+func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+	if ctx == nil {
+		return tool.Preparation{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
+	}
+	var args arguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return tool.Preparation{}, tool.Errorf(tool.CodeInvalidArguments, "invalid process arguments")
+	}
+	resources := policy.Resources{Process: &policy.ProcessRef{
+		ProcessID: strings.TrimSpace(args.ProcessID), Action: strings.TrimSpace(args.Action),
+	}}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		return t.executeArguments(runCtx, args)
+	}), nil
 }
 
 func (t *Tool) wait(ctx context.Context, id string, rawTimeout *float64) (tool.Result, error) {

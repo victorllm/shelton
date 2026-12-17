@@ -53,8 +53,25 @@ type writeResult struct {
 	Created      bool   `json:"created"`
 }
 
+type writePlan struct {
+	path    string
+	display string
+	content string
+}
+
+func (t *writeTool) preparePlan(call tool.Call) (writePlan, error) {
+	var args writeArguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return writePlan{}, tool.Errorf(tool.CodeInvalidArguments, "invalid write_file arguments")
+	}
+	return writePlan{path: args.Path, display: displayPath(args.Path), content: args.Content}, nil
+}
+
 // Execute implements tool.Tool.
 func (t *writeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	if ctx == nil {
+		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
+	}
 	var args writeArguments
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid write_file arguments")
@@ -62,11 +79,17 @@ func (t *writeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 	if err := requirePath(ctx, args.Path); err != nil {
 		return tool.Result{}, err
 	}
-	display := displayPath(args.Path)
+	plan, err := t.preparePlan(call)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	return t.executePlan(ctx, plan)
+}
 
+func (t *writeTool) executePlan(ctx context.Context, plan writePlan) (tool.Result, error) {
 	permission := fs.FileMode(0o644)
 	created := false
-	info, err := t.config.environment.Stat(ctx, args.Path)
+	info, err := t.config.environment.Stat(ctx, plan.path)
 	switch {
 	case err == nil:
 		permission = info.Mode.Perm()
@@ -76,23 +99,23 @@ func (t *writeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 	case model.IsCode(err, model.CodeNotFound):
 		created = true
 	default:
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
 
 	handle, err := t.config.beginCheckpoint(ctx, t.Name())
 	if err != nil {
 		return tool.Result{}, err
 	}
-	if err := t.config.environment.WriteFile(ctx, args.Path, []byte(args.Content), permission); err != nil {
+	if err := t.config.environment.WriteFile(ctx, plan.path, []byte(plan.content), permission); err != nil {
 		t.config.abortCheckpoint(ctx, handle)
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
-	if err := t.config.finishCheckpoint(ctx, handle, []string{args.Path}); err != nil {
+	if err := t.config.finishCheckpoint(ctx, handle, []string{plan.path}); err != nil {
 		return tool.Result{}, err
 	}
 	return marshalResult(writeResult{
-		Path:         display,
-		BytesWritten: len(args.Content),
+		Path:         plan.display,
+		BytesWritten: len(plan.content),
 		Created:      created,
 	})
 }

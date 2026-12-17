@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"shelton/internal/approval"
 	"shelton/internal/ctxmgr"
 	"shelton/internal/model"
 	"shelton/internal/observability"
@@ -1762,7 +1761,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 			IsError: true,
 		}
 	default:
-		toolCtx := approval.WithSession(ctx, session.ID)
+		toolCtx := tool.WithSession(ctx, session.ID)
 		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
 		toolCtx = tool.WithAvailableTools(toolCtx, r.toolNames)
 		executed, err := r.tools.Execute(toolCtx, call)

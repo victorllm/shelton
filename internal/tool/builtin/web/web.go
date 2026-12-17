@@ -143,25 +143,42 @@ type extractOutput struct {
 	Content            string   `json:"content"`
 }
 
-// Execute implements tool.Tool.
-func (t *extractTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+type extractPlan struct {
+	rawURL   string
+	maxChars int
+}
+
+func (t *extractTool) preparePlan(call tool.Call) (extractPlan, error) {
 	var arguments extractArguments
 	if err := json.Unmarshal(call.Arguments, &arguments); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid web_extract arguments")
+		return extractPlan{}, tool.Errorf(tool.CodeInvalidArguments, "invalid web_extract arguments")
 	}
 	rawURL := strings.TrimSpace(arguments.URL)
 	if rawURL == "" || len(rawURL) > maxURLBytes {
-		return tool.Result{}, tool.Errorf(CodeInvalidURL, "url must be a non-empty http(s) URL of at most 2048 bytes")
+		return extractPlan{}, tool.Errorf(CodeInvalidURL, "url must be a non-empty http(s) URL of at most 2048 bytes")
 	}
 	maxChars := t.maxChars
 	if arguments.MaxChars != 0 {
 		if arguments.MaxChars < minMaxChars || arguments.MaxChars > maxMaxChars {
-			return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments,
+			return extractPlan{}, tool.Errorf(tool.CodeInvalidArguments,
 				"max_chars must be between %d and %d", minMaxChars, maxMaxChars)
 		}
 		maxChars = arguments.MaxChars
 	}
-	response, err := t.fetcher.Get(ctx, rawURL)
+	return extractPlan{rawURL: rawURL, maxChars: maxChars}, nil
+}
+
+// Execute implements tool.Tool.
+func (t *extractTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	plan, err := t.preparePlan(call)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	return t.executePlan(ctx, call, plan)
+}
+
+func (t *extractTool) executePlan(ctx context.Context, call tool.Call, plan extractPlan) (tool.Result, error) {
+	response, err := t.fetcher.Get(ctx, plan.rawURL)
 	if err != nil {
 		return tool.Result{}, mapFetchError(ctx, err)
 	}
@@ -186,14 +203,14 @@ func (t *extractTool) Execute(ctx context.Context, call tool.Call) (tool.Result,
 	}
 	content := extraction.Text
 	truncated := false
-	if count := utf8.RuneCountInString(content); count > maxChars {
-		content = string([]rune(content)[:maxChars])
+	if count := utf8.RuneCountInString(content); count > plan.maxChars {
+		content = string([]rune(content)[:plan.maxChars])
 		truncated = true
 	}
 	warnings := injectionWarnings(extraction.Title + "\n" + content)
 	output := extractOutput{
 		Untrusted:          true,
-		URL:                rawURL,
+		URL:                plan.rawURL,
 		FinalURL:           response.FinalURL,
 		Status:             response.StatusCode,
 		Title:              extraction.Title,

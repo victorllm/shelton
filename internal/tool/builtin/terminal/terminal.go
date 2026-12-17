@@ -149,52 +149,70 @@ type backgroundResult struct {
 	Running   bool   `json:"running"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers. Registry-managed calls use
+// Prepare and execute the prepared closure only after authorization.
 func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if ctx == nil {
 		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
 	}
+	execution, err := t.parseExecution(call)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	if err := t.authorize(ctx, call, execution.command, execution.cwd); err != nil {
+		return tool.Result{}, err
+	}
+	return t.runExecution(ctx, execution)
+}
+
+type preparedExecution struct {
+	command    string
+	cwd        string
+	background bool
+	timeout    time.Duration
+}
+
+func (t *Tool) parseExecution(call tool.Call) (preparedExecution, error) {
 	var args arguments
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid terminal arguments")
+		return preparedExecution{}, tool.Errorf(tool.CodeInvalidArguments, "invalid terminal arguments")
 	}
 	command := strings.TrimSpace(args.Command)
 	if command == "" {
-		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "command is required")
+		return preparedExecution{}, tool.NewError(tool.CodeInvalidArguments, "command is required")
 	}
-
-	var timeout time.Duration
+	execution := preparedExecution{command: command, cwd: args.Cwd, background: args.Background}
 	if args.Background {
 		if args.Timeout != nil {
-			return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "timeout cannot be used with background")
+			return preparedExecution{}, tool.NewError(tool.CodeInvalidArguments, "timeout cannot be used with background")
 		}
 		if t.processes == nil {
-			return tool.Result{}, tool.NewError(tool.CodeToolError, "background processes are not available")
+			return preparedExecution{}, tool.NewError(tool.CodeToolError, "background processes are not available")
 		}
-	} else {
-		var err error
-		timeout, err = t.foregroundTimeout(args.Timeout)
-		if err != nil {
-			return tool.Result{}, err
-		}
+		return execution, nil
 	}
-	if err := t.authorize(ctx, call, command, args.Cwd); err != nil {
-		return tool.Result{}, err
+	timeout, err := t.foregroundTimeout(args.Timeout)
+	if err != nil {
+		return preparedExecution{}, err
 	}
-	if args.Background {
+	execution.timeout = timeout
+	return execution, nil
+}
+
+func (t *Tool) runExecution(ctx context.Context, execution preparedExecution) (tool.Result, error) {
+	if execution.background {
 		// A background process outlives this call, so its post-command diff
 		// cannot be captured here. It remains outside checkpoint coverage.
-		return t.startBackground(ctx, command, args.Cwd)
+		return t.startBackground(ctx, execution.command, execution.cwd)
 	}
-
 	handle, err := t.beginCheckpoint(ctx)
 	if err != nil {
 		return tool.Result{}, err
 	}
 	result, execErr := t.environment.Exec(ctx, env.ExecSpec{
-		Command: command,
-		Cwd:     args.Cwd,
-		Timeout: timeout,
+		Command: execution.command,
+		Cwd:     execution.cwd,
+		Timeout: execution.timeout,
 	})
 	finishErr := t.finishCheckpoint(ctx, handle)
 	if execErr != nil {
@@ -276,7 +294,7 @@ func (t *Tool) authorize(ctx context.Context, call tool.Call, command, cwd strin
 	}
 	if t.approvals != nil {
 		outcome, err := t.approvals.Request(ctx, approval.Request{
-			SessionID:  approval.SessionFromContext(ctx),
+			SessionID:  tool.SessionFromContext(ctx),
 			ToolCallID: call.ID,
 			ToolName:   t.Name(),
 			Command:    command,

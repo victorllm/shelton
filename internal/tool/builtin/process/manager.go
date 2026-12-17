@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"shelton/internal/approval"
 	"shelton/internal/env"
+	"shelton/internal/tool"
 )
 
 // DefaultMaxProcesses bounds retained process records, including completed
@@ -100,7 +100,7 @@ func (m *Manager) Start(ctx context.Context, environment env.Environment, spec e
 		return Status{}, errors.New("process start: environment is nil")
 	}
 
-	owner := strings.TrimSpace(approval.SessionFromContext(ctx))
+	owner := strings.TrimSpace(tool.SessionFromContext(ctx))
 	if m.requireOwner && owner == "" {
 		return Status{}, ErrOwnerRequired
 	}
@@ -152,7 +152,7 @@ func (m *Manager) List(ctx context.Context) ([]Status, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
+	sessionID := strings.TrimSpace(tool.SessionFromContext(ctx))
 	if m.requireOwner && sessionID == "" {
 		return nil, ErrOwnerRequired
 	}
@@ -339,7 +339,7 @@ func (m *Manager) lookup(ctx context.Context, id string) (*record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sessionID := strings.TrimSpace(approval.SessionFromContext(ctx))
+	sessionID := strings.TrimSpace(tool.SessionFromContext(ctx))
 	if m.requireOwner && sessionID == "" {
 		return nil, ErrOwnerRequired
 	}

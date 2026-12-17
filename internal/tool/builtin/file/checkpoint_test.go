@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"shelton/internal/approval"
 	"shelton/internal/checkpoint"
 	"shelton/internal/env/local"
 	"shelton/internal/tool"
@@ -68,7 +67,7 @@ func newCheckpointHarness(t *testing.T, mutate func(*checkpoint.Options)) *check
 
 func (h *checkpointHarness) execute(t *testing.T, name, arguments string) tool.Result {
 	t.Helper()
-	ctx := approval.WithSession(context.Background(), "session-file")
+	ctx := tool.WithSession(context.Background(), "session-file")
 	result, err := h.set.Execute(ctx, tool.Call{
 		ID:        "call-" + name,
 		Name:      name,

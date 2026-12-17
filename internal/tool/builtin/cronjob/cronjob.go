@@ -201,7 +201,7 @@ type failurePayload struct {
 	Error  string         `json:"error"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers.
 func (t *cronTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
@@ -210,6 +210,10 @@ func (t *cronTool) Execute(ctx context.Context, call tool.Call) (tool.Result, er
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return t.failure(call, "", CodeInvalidArguments, "invalid cronjob arguments")
 	}
+	return t.executeArguments(ctx, call, args)
+}
+
+func (t *cronTool) executeArguments(ctx context.Context, call tool.Call, args arguments) (tool.Result, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
 	case "create":

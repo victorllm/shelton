@@ -123,7 +123,7 @@ type failurePayload struct {
 	Entries *[]string          `json:"entries,omitempty"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers.
 func (t *memoryTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
@@ -132,7 +132,10 @@ func (t *memoryTool) Execute(ctx context.Context, call tool.Call) (tool.Result, 
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid memory arguments")
 	}
+	return t.executeArguments(ctx, call, args)
+}
 
+func (t *memoryTool) executeArguments(ctx context.Context, call tool.Call, args arguments) (tool.Result, error) {
 	target := memorystore.Target(args.Target)
 	action := strings.TrimSpace(args.Action)
 	if !target.Valid() {

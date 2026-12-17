@@ -37,6 +37,7 @@ type fakeTool struct {
 	availabilityCalls *atomic.Int32
 	availabilityPanic bool
 	execute           func(context.Context, tool.Call) (tool.Result, error)
+	descriptor        *policy.Descriptor
 }
 
 func (f *fakeTool) Name() string        { return f.name }
@@ -54,6 +55,17 @@ func (f *fakeTool) IsAvailable(context.Context) bool {
 		panic("availability boom")
 	}
 	return !f.unavailable
+}
+
+func (f *fakeTool) PolicyDescriptor() policy.Descriptor {
+	if f.descriptor != nil {
+		return *f.descriptor
+	}
+	return policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "test.call", ResourceKind: "tool", Operation: "call"}},
+		ReadOnly:     true,
+		Provenance:   policy.ProvenanceBuiltin,
+	}
 }
 
 func (f *fakeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
@@ -153,6 +165,25 @@ func TestRegisterRejectsInvalidTools(t *testing.T) {
 				t.Fatalf("Register() = %v, want error containing %q", err, test.want)
 			}
 		})
+	}
+}
+
+type undescribedTool struct{}
+
+func (undescribedTool) Name() string                     { return "undescribed" }
+func (undescribedTool) Description() string              { return "no descriptor" }
+func (undescribedTool) Toolset() string                  { return "core" }
+func (undescribedTool) Schema() json.RawMessage          { return json.RawMessage(emptyObjectSchema) }
+func (undescribedTool) IsAvailable(context.Context) bool { return true }
+func (undescribedTool) Execute(context.Context, tool.Call) (tool.Result, error) {
+	return tool.Result{Content: `{}`}, nil
+}
+
+func TestRegisterRejectsToolWithoutPolicyDescriptor(t *testing.T) {
+	registry := newRegistry(tool.Options{})
+	err := registry.Register(undescribedTool{})
+	if err == nil || !strings.Contains(err.Error(), "PolicyDescriptor") {
+		t.Fatalf("Register() = %v, want PolicyDescriptor error", err)
 	}
 }
 
@@ -569,11 +600,13 @@ func (p *preparedProbeTool) Prepare(context.Context, tool.Call, policy.Execution
 
 func TestRegistryInvokeExecutesOnlyAllowedPreparedClosure(t *testing.T) {
 	ran := 0
-	probe := &preparedProbeTool{fakeTool: newFakeTool("probe", "core"), ran: &ran}
-	probe.prepared = tool.NewPreparation(policy.Descriptor{
+	descriptor := policy.Descriptor{
 		Capabilities: []policy.Capability{{Name: "probe.run", ResourceKind: "command", Operation: "execute"}},
-		SideEffect:   true, Destructive: true,
-	}, policy.Resources{}, func(context.Context) (tool.Result, error) {
+		SideEffect:   true, Destructive: true, Provenance: policy.ProvenanceBuiltin,
+	}
+	probe := &preparedProbeTool{fakeTool: newFakeTool("probe", "core"), ran: &ran}
+	probe.fakeTool.descriptor = &descriptor
+	probe.prepared = tool.NewPreparation(descriptor, policy.Resources{}, func(context.Context) (tool.Result, error) {
 		ran++
 		return tool.Result{Content: "ok"}, nil
 	})

@@ -3,7 +3,6 @@ package file
 import (
 	"context"
 
-	"shelton/internal/approval"
 	"shelton/internal/checkpoint"
 	"shelton/internal/tool"
 )
@@ -13,7 +12,7 @@ func (c *config) beginCheckpoint(ctx context.Context, toolName string) (*checkpo
 		return nil, nil
 	}
 	handle, err := c.checkpoints.Begin(ctx, checkpoint.Meta{
-		SessionID: approval.SessionFromContext(ctx),
+		SessionID: tool.SessionFromContext(ctx),
 		Tool:      toolName,
 	})
 	if err != nil {

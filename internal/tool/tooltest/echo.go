@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 )
 
@@ -41,20 +42,50 @@ func (*Echo) Toolset() string { return "agent" }
 // IsAvailable implements tool.Tool.
 func (*Echo) IsAvailable(context.Context) bool { return true }
 
-// Execute implements tool.Tool.
+type arguments struct {
+	Message   string `json:"message"`
+	Uppercase bool   `json:"uppercase"`
+}
+
+// PolicyDescriptor declares that echo is a read-only, side-effect-free tool.
+func (*Echo) PolicyDescriptor() policy.Descriptor {
+	return policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "echo.call", ResourceKind: "tool", Operation: "call"}},
+		ReadOnly:     true,
+		Provenance:   policy.ProvenanceBuiltin,
+	}
+}
+
+// Prepare parses arguments once and returns a closure bound to the parsed
+// values. The registry executes it only after policy authorization.
+func (t *Echo) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+	if err := ctx.Err(); err != nil {
+		return tool.Preparation{}, err
+	}
+	var args arguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return tool.Preparation{}, tool.Errorf(tool.CodeInvalidArguments, "invalid echo arguments")
+	}
+	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{}, func(context.Context) (tool.Result, error) {
+		return echoResult(args)
+	}), nil
+}
+
+// Execute implements tool.Tool for direct callers.
 func (*Echo) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
-	var arguments struct {
-		Message   string `json:"message"`
-		Uppercase bool   `json:"uppercase"`
-	}
-	if err := json.Unmarshal(call.Arguments, &arguments); err != nil {
+	var args arguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid echo arguments")
 	}
-	message := arguments.Message
-	if arguments.Uppercase {
+	return echoResult(args)
+}
+
+func echoResult(args arguments) (tool.Result, error) {
+	message := args.Message
+	if args.Uppercase {
 		message = strings.ToUpper(message)
 	}
 	payload, err := model.MarshalStable(struct {

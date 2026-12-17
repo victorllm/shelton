@@ -85,6 +85,7 @@ type ExecutionScope struct {
 // PolicyRequest is the complete trusted input to evaluators.
 type PolicyRequest struct {
 	Scope          ExecutionScope
+	ToolCallID     string
 	ToolName       string
 	Toolset        string
 	Descriptor     Descriptor
@@ -98,6 +99,9 @@ type PolicyRequest struct {
 func (r PolicyRequest) Validate() error {
 	if strings.TrimSpace(r.ToolName) == "" {
 		return fmt.Errorf("policy: tool name is empty")
+	}
+	if strings.TrimSpace(r.ToolCallID) == "" {
+		return fmt.Errorf("policy: tool call id is empty")
 	}
 	if len(r.Descriptor.Capabilities) == 0 {
 		return fmt.Errorf("policy: tool descriptor has no capabilities")

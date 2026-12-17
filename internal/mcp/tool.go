@@ -33,6 +33,7 @@ type Tool struct {
 	description string
 	schema      json.RawMessage
 	readOnly    bool
+	destructive bool
 }
 
 func newTool(client *Client, approvals *approval.Broker, definition DiscoveredTool,
@@ -46,6 +47,7 @@ func newTool(client *Client, approvals *approval.Broker, definition DiscoveredTo
 		description: description,
 		schema:      schema,
 		readOnly:    definition.ReadOnly,
+		destructive: definition.Destructive,
 	}
 }
 
@@ -65,6 +67,34 @@ func (t *Tool) Toolset() string { return "mcp:" + t.server }
 // restarted on the next call, so availability is not tied to one process.
 func (t *Tool) IsAvailable(ctx context.Context) bool {
 	return ctx == nil || ctx.Err() == nil
+}
+
+// PolicyDescriptor declares a remote MCP call. Server-supplied readOnly and
+// destructive hints are facts, not trust: provenance stays untrusted_mcp and
+// policy must not infer allow from them alone.
+func (t *Tool) PolicyDescriptor() policy.Descriptor {
+	return policy.Descriptor{
+		Capabilities: []policy.Capability{{
+			Name: "mcp.call", ResourceKind: "mcp_tool", Operation: "call",
+		}},
+		SideEffect: true, Destructive: true,
+		Provenance: policy.ProvenanceUntrustedMCP,
+	}
+}
+
+// Prepare returns the remote server/tool facts and a closure that directly
+// invokes the client after authorization.
+func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+	if ctx == nil {
+		return tool.Preparation{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
+	}
+	resources := policy.Resources{MCP: &policy.MCPRef{
+		Server: t.server, Tool: t.remoteName, ReadOnly: t.readOnly,
+		Destructive: t.destructive, Untrusted: true,
+	}}
+	return tool.NewPreparation(t.PolicyDescriptor(), resources, func(runCtx context.Context) (tool.Result, error) {
+		return t.callTool(runCtx, call)
+	}), nil
 }
 
 // RequiresApproval reports that every MCP call needs an approval decision,
@@ -88,7 +118,7 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 	}
 	if !policy.Evaluated(ctx) {
 		outcome, err := t.approvals.RequestTool(ctx, approval.ToolRequest{
-			SessionID:  approval.SessionFromContext(ctx),
+			SessionID:  tool.SessionFromContext(ctx),
 			ToolCallID: call.ID,
 			ToolName:   t.name,
 			ReadOnly:   t.readOnly,
@@ -112,6 +142,10 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 		}
 	}
 
+	return t.callTool(ctx, call)
+}
+
+func (t *Tool) callTool(ctx context.Context, call tool.Call) (tool.Result, error) {
 	result, err := t.client.CallTool(ctx, t.remoteName, call.Arguments)
 	if err != nil {
 		return tool.Result{}, mapClientError(err)

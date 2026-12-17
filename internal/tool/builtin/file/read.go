@@ -62,14 +62,17 @@ type readResult struct {
 	NextOffset int    `json:"next_offset,omitempty"`
 }
 
-// Execute implements tool.Tool.
-func (t *readTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+type readPlan struct {
+	path    string
+	display string
+	offset  int
+	limit   int
+}
+
+func (t *readTool) preparePlan(call tool.Call) (readPlan, error) {
 	var args readArguments
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid read_file arguments")
-	}
-	if err := requirePath(ctx, args.Path); err != nil {
-		return tool.Result{}, err
+		return readPlan{}, tool.Errorf(tool.CodeInvalidArguments, "invalid read_file arguments")
 	}
 	offset := 1
 	if args.Offset != nil {
@@ -83,39 +86,60 @@ func (t *readTool) Execute(ctx context.Context, call tool.Call) (tool.Result, er
 		limit = *args.Limit
 	}
 	if offset <= 0 {
-		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "offset must be at least 1")
+		return readPlan{}, tool.NewError(tool.CodeInvalidArguments, "offset must be at least 1")
 	}
 	if limit <= 0 {
-		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "limit must be at least 1")
+		return readPlan{}, tool.NewError(tool.CodeInvalidArguments, "limit must be at least 1")
 	}
 	if limit > t.config.maxReadLines {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "limit exceeds the maximum of %d lines", t.config.maxReadLines)
+		return readPlan{}, tool.Errorf(tool.CodeInvalidArguments, "limit exceeds the maximum of %d lines", t.config.maxReadLines)
 	}
+	return readPlan{path: args.Path, display: displayPath(args.Path), offset: offset, limit: limit}, nil
+}
 
-	display := displayPath(args.Path)
-	info, err := t.config.environment.Stat(ctx, args.Path)
+// Execute implements tool.Tool.
+func (t *readTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	if ctx == nil {
+		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
+	}
+	var args readArguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid read_file arguments")
+	}
+	if err := requirePath(ctx, args.Path); err != nil {
+		return tool.Result{}, err
+	}
+	plan, err := t.preparePlan(call)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, err
+	}
+	return t.executePlan(ctx, plan)
+}
+
+func (t *readTool) executePlan(ctx context.Context, plan readPlan) (tool.Result, error) {
+	info, err := t.config.environment.Stat(ctx, plan.path)
+	if err != nil {
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
 	if info.Size > t.config.maxReadBytes {
-		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", display, info.Size, t.config.maxReadBytes)
+		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", plan.display, info.Size, t.config.maxReadBytes)
 	}
-	data, err := t.config.environment.ReadFile(ctx, args.Path, 0, 0)
+	data, err := t.config.environment.ReadFile(ctx, plan.path, 0, 0)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
 	if int64(len(data)) > t.config.maxReadBytes {
-		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", display, t.config.maxReadBytes)
+		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", plan.display, t.config.maxReadBytes)
 	}
 	if looksBinary(data) {
-		return tool.Result{}, tool.Errorf(CodeBinaryFile, "%s: file appears to be binary", display)
+		return tool.Result{}, tool.Errorf(CodeBinaryFile, "%s: file appears to be binary", plan.display)
 	}
 
 	lines := splitLines(data)
-	content, endLine, truncated, hasMore := formatReadLines(lines, offset, limit, t.config.maxOutputChars)
+	content, endLine, truncated, hasMore := formatReadLines(lines, plan.offset, plan.limit, t.config.maxOutputChars)
 	result := readResult{
-		Path:       display,
-		StartLine:  offset,
+		Path:       plan.display,
+		StartLine:  plan.offset,
 		EndLine:    endLine,
 		TotalLines: len(lines),
 		SizeBytes:  info.Size,

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"shelton/internal/approval"
 	"shelton/internal/model"
 	"shelton/internal/subagent"
 	"shelton/internal/tool"
@@ -25,7 +24,7 @@ func (m *fakeManager) Delegate(_ context.Context, request subagent.Request) (sub
 }
 
 func toolContext() context.Context {
-	ctx := approval.WithSession(context.Background(), "sess-parent")
+	ctx := tool.WithSession(context.Background(), "sess-parent")
 	ctx = tool.WithResultScope(ctx, "conv-parent", "turn-1")
 	return tool.WithAvailableTools(ctx, []string{"delegate_task", "terminal", "read_file", "memory"})
 }

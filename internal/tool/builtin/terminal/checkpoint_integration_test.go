@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"shelton/internal/approval"
 	"shelton/internal/checkpoint"
 	"shelton/internal/env/local"
 	"shelton/internal/tool"
@@ -61,7 +60,7 @@ func TestTerminalCheckpointRollsBackShellChanges(t *testing.T) {
 	if err := os.WriteFile(path, []byte("before\n"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	ctx := approval.WithSession(context.Background(), "session-terminal")
+	ctx := tool.WithSession(context.Background(), "session-terminal")
 	result, err := set.Execute(ctx, tool.Call{
 		ID:        "call-terminal",
 		Name:      "terminal",

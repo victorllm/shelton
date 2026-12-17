@@ -13,7 +13,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"shelton/internal/approval"
 	"shelton/internal/model"
 	"shelton/internal/observability"
 	"shelton/internal/policy"
@@ -43,6 +42,12 @@ type Options struct {
 	Policy policy.Authorizer
 	// Backend describes the execution isolation for policy evaluation.
 	Backend policy.BackendCapabilities
+	// Workspace is the trusted execution workspace attached to policy scopes.
+	Workspace string
+	// Headless marks stacks that have no interactive approval frontend.
+	Headless bool
+	// ConfigRevision is the immutable configuration snapshot revision.
+	ConfigRevision uint64
 }
 
 func (o Options) withDefaults() Options {
@@ -75,6 +80,7 @@ type registeredTool struct {
 	toolset     string
 	schema      any
 	schemaJSON  json.RawMessage
+	descriptor  policy.Descriptor
 }
 
 type frozenTool struct {
@@ -82,6 +88,7 @@ type frozenTool struct {
 	definition ToolDefinition
 	toolset    string
 	schema     any
+	descriptor policy.Descriptor
 }
 
 // Registry owns explicitly registered tools. Schemas and descriptions are
@@ -133,6 +140,10 @@ func (r *Registry) Register(t Tool) (err error) {
 	if err != nil {
 		return fmt.Errorf("tool %q schema is invalid: %w", name, err)
 	}
+	descriptor, err := captureDescriptor(t)
+	if err != nil {
+		return fmt.Errorf("tool %q policy descriptor is invalid: %w", name, err)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,8 +157,40 @@ func (r *Registry) Register(t Tool) (err error) {
 		toolset:     toolset,
 		schema:      schema,
 		schemaJSON:  canonical,
+		descriptor:  descriptor,
 	}
 	return nil
+}
+
+func captureDescriptor(t Tool) (policy.Descriptor, error) {
+	provider, ok := t.(PolicyDescriptorProvider)
+	if !ok {
+		return policy.Descriptor{}, fmt.Errorf("PolicyDescriptor() is not implemented")
+	}
+	descriptor := provider.PolicyDescriptor()
+	if len(descriptor.Capabilities) == 0 {
+		return policy.Descriptor{}, fmt.Errorf("no capabilities declared")
+	}
+	if descriptor.Provenance == "" {
+		descriptor.Provenance = policy.ProvenanceBuiltin
+	}
+	seen := make(map[policy.Capability]bool, len(descriptor.Capabilities))
+	capabilities := make([]policy.Capability, 0, len(descriptor.Capabilities))
+	for _, capability := range descriptor.Capabilities {
+		capability.Name = strings.TrimSpace(capability.Name)
+		capability.ResourceKind = strings.TrimSpace(capability.ResourceKind)
+		capability.Operation = strings.TrimSpace(capability.Operation)
+		if capability.Name == "" || capability.ResourceKind == "" || capability.Operation == "" {
+			return policy.Descriptor{}, fmt.Errorf("capability is incomplete")
+		}
+		if seen[capability] {
+			continue
+		}
+		seen[capability] = true
+		capabilities = append(capabilities, capability)
+	}
+	descriptor.Capabilities = capabilities
+	return descriptor, nil
 }
 
 // SetPolicy replaces the authorization gate for embedded/test registries.
@@ -277,7 +320,7 @@ func (r *Registry) Freeze(ctx context.Context, specs ...string) (*Set, error) {
 			Description: item.description,
 			Parameters:  bytes.Clone(item.schemaJSON),
 		}
-		frozen = append(frozen, &frozenTool{tool: item.tool, definition: definition, toolset: item.toolset, schema: item.schema})
+		frozen = append(frozen, &frozenTool{tool: item.tool, definition: definition, toolset: item.toolset, schema: item.schema, descriptor: item.descriptor})
 		definitions = append(definitions, definition)
 	}
 	if len(frozen) == 0 {
@@ -329,6 +372,7 @@ func (r *Registry) FreezeNames(ctx context.Context, names []string) (*Set, error
 			definition: ToolDefinition{Name: item.name, Description: item.description, Parameters: bytes.Clone(item.schemaJSON)},
 			toolset:    item.toolset,
 			schema:     item.schema,
+			descriptor: item.descriptor,
 		})
 		definitions = append(definitions, ToolDefinition{
 			Name:        item.name,
@@ -398,7 +442,7 @@ func (s *Set) Execute(ctx context.Context, call Call) (Result, error) {
 		return newErrorResult(call, CodeUnknownTool,
 			fmt.Sprintf("tool %q is not available in this toolset", call.Name), false), nil
 	}
-	return s.registry.execute(ctx, item, call)
+	return s.registry.invokeFrozen(ctx, item, call, s.registry.scopeFromContext(ctx, "tool.call"))
 }
 
 func (s *Set) find(name string) *frozenTool {
@@ -466,11 +510,13 @@ func (r *Registry) Execute(ctx context.Context, call Call) (Result, error) {
 		return newErrorResult(call, CodeUnknownTool,
 			fmt.Sprintf("tool %q is not available", call.Name), false), nil
 	}
-	frozen := &frozenTool{tool: item.tool, schema: item.schema}
-	return r.execute(ctx, frozen, call)
+	frozen := &frozenTool{tool: item.tool, schema: item.schema, descriptor: item.descriptor}
+	return r.invokeFrozen(ctx, frozen, call, r.scopeFromContext(ctx, "tool.execute"))
 }
 
-func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (result Result, err error) {
+// executeLegacy is retained for tools that have not yet moved to the prepared
+// path. v1.37-10 removes it once every registered tool implements Preparer.
+func (r *Registry) executeLegacy(ctx context.Context, item *frozenTool, call Call) (result Result, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			_ = observability.Recover(value, r.options.Logger, componentName)
@@ -551,7 +597,7 @@ func (r *Registry) execute(ctx context.Context, item *frozenTool, call Call) (re
 
 func (r *Registry) authorizeWith(authorizer policy.Authorizer, ctx context.Context, item *frozenTool, call Call) (policy.Decision, error) {
 	request := policy.Request{
-		SessionID:      approval.SessionFromContext(ctx),
+		SessionID:      SessionFromContext(ctx),
 		ToolCallID:     call.ID,
 		ToolName:       call.Name,
 		Toolset:        item.toolset,
@@ -589,6 +635,18 @@ func (r *Registry) authorizeWith(authorizer policy.Authorizer, ctx context.Conte
 		}
 	}
 	return authorizer.Authorize(ctx, request)
+}
+
+func (r *Registry) scopeFromContext(ctx context.Context, _ string) policy.ExecutionScope {
+	scope := policy.ExecutionScope{
+		SessionID:      SessionFromContext(ctx),
+		TurnID:         TurnFromContext(ctx),
+		Workspace:      r.options.Workspace,
+		ConfigRevision: r.options.ConfigRevision,
+		Backend:        r.options.Backend,
+		Headless:       r.options.Headless,
+	}
+	return scope
 }
 
 func (r *Registry) snapshot() []*registeredTool {

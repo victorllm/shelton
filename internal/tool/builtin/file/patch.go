@@ -58,8 +58,36 @@ type patchResult struct {
 	SizeBytes    int    `json:"size_bytes"`
 }
 
+type patchPlan struct {
+	path       string
+	display    string
+	oldString  string
+	newString  string
+	replaceAll bool
+}
+
+func (t *patchTool) preparePlan(call tool.Call) (patchPlan, error) {
+	var args patchArguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return patchPlan{}, tool.Errorf(tool.CodeInvalidArguments, "invalid patch arguments")
+	}
+	if args.OldString == nil || *args.OldString == "" {
+		return patchPlan{}, tool.NewError(tool.CodeInvalidArguments, "old_string is required")
+	}
+	if args.NewString == nil {
+		return patchPlan{}, tool.NewError(tool.CodeInvalidArguments, "new_string is required")
+	}
+	return patchPlan{
+		path: args.Path, display: displayPath(args.Path),
+		oldString: *args.OldString, newString: *args.NewString, replaceAll: args.ReplaceAll,
+	}, nil
+}
+
 // Execute implements tool.Tool.
 func (t *patchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	if ctx == nil {
+		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "context is nil")
+	}
 	var args patchArguments
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid patch arguments")
@@ -67,48 +95,46 @@ func (t *patchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 	if err := requirePath(ctx, args.Path); err != nil {
 		return tool.Result{}, err
 	}
-	if args.OldString == nil || *args.OldString == "" {
-		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "old_string is required")
-	}
-	if args.NewString == nil {
-		return tool.Result{}, tool.NewError(tool.CodeInvalidArguments, "new_string is required")
-	}
-	oldString := *args.OldString
-	newString := *args.NewString
-	display := displayPath(args.Path)
-
-	info, err := t.config.environment.Stat(ctx, args.Path)
+	plan, err := t.preparePlan(call)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, err
+	}
+	return t.executePlan(ctx, plan)
+}
+
+func (t *patchTool) executePlan(ctx context.Context, plan patchPlan) (tool.Result, error) {
+	info, err := t.config.environment.Stat(ctx, plan.path)
+	if err != nil {
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
 	if info.Size > t.config.maxReadBytes {
-		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", display, info.Size, t.config.maxReadBytes)
+		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file is %d bytes; maximum is %d", plan.display, info.Size, t.config.maxReadBytes)
 	}
-	data, err := t.config.environment.ReadFile(ctx, args.Path, 0, 0)
+	data, err := t.config.environment.ReadFile(ctx, plan.path, 0, 0)
 	if err != nil {
-		return tool.Result{}, mapEnvironmentError(err, display)
+		return tool.Result{}, mapEnvironmentError(err, plan.display)
 	}
 	if int64(len(data)) > t.config.maxReadBytes {
-		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", display, t.config.maxReadBytes)
+		return tool.Result{}, tool.Errorf(CodeFileTooLarge, "%s: file exceeds %d bytes", plan.display, t.config.maxReadBytes)
 	}
 	if looksBinary(data) {
-		return tool.Result{}, tool.Errorf(CodeBinaryFile, "%s: file appears to be binary", display)
+		return tool.Result{}, tool.Errorf(CodeBinaryFile, "%s: file appears to be binary", plan.display)
 	}
 
 	content := string(data)
-	count := strings.Count(content, oldString)
+	count := strings.Count(content, plan.oldString)
 	if count == 0 {
-		return tool.Result{}, tool.Errorf(CodePatchConflict, "%s: old_string was not found", display)
+		return tool.Result{}, tool.Errorf(CodePatchConflict, "%s: old_string was not found", plan.display)
 	}
-	if count > 1 && !args.ReplaceAll {
+	if count > 1 && !plan.replaceAll {
 		return tool.Result{}, tool.Errorf(CodePatchConflict,
-			"%s: old_string occurs %d times; provide more context or set replace_all", display, count)
+			"%s: old_string occurs %d times; provide more context or set replace_all", plan.display, count)
 	}
 	replacements := count
-	if !args.ReplaceAll {
+	if !plan.replaceAll {
 		replacements = 1
 	}
-	updated := strings.Replace(content, oldString, newString, replacements)
+	updated := strings.Replace(content, plan.oldString, plan.newString, replacements)
 	changed := updated != content
 
 	permission := info.Mode.Perm()
@@ -120,16 +146,16 @@ func (t *patchTool) Execute(ctx context.Context, call tool.Call) (tool.Result, e
 		if err != nil {
 			return tool.Result{}, err
 		}
-		if err := t.config.environment.WriteFile(ctx, args.Path, []byte(updated), permission); err != nil {
+		if err := t.config.environment.WriteFile(ctx, plan.path, []byte(updated), permission); err != nil {
 			t.config.abortCheckpoint(ctx, handle)
-			return tool.Result{}, mapEnvironmentError(err, display)
+			return tool.Result{}, mapEnvironmentError(err, plan.display)
 		}
-		if err := t.config.finishCheckpoint(ctx, handle, []string{args.Path}); err != nil {
+		if err := t.config.finishCheckpoint(ctx, handle, []string{plan.path}); err != nil {
 			return tool.Result{}, err
 		}
 	}
 	return marshalResult(patchResult{
-		Path:         display,
+		Path:         plan.display,
 		Replacements: replacements,
 		Changed:      changed,
 		SizeBytes:    len(updated),

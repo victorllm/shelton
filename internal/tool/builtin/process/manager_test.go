@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"shelton/internal/approval"
 	"shelton/internal/env"
+	"shelton/internal/tool"
 )
 
 type fakeHandle struct {
@@ -515,8 +515,8 @@ func TestManagerScopesProcessesBySession(t *testing.T) {
 	environment := &fakeEnvironment{}
 	manager := NewManager(ManagerOptions{})
 	t.Cleanup(func() { _ = manager.Close(context.Background()) })
-	ctxA := approval.WithSession(context.Background(), "session-a")
-	ctxB := approval.WithSession(context.Background(), "session-b")
+	ctxA := tool.WithSession(context.Background(), "session-a")
+	ctxB := tool.WithSession(context.Background(), "session-b")
 	a, err := manager.Start(ctxA, environment, env.ExecSpec{Command: "a"})
 	if err != nil {
 		t.Fatalf("Start A: %v", err)

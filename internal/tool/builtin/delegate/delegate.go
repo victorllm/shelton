@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"shelton/internal/agent"
-	"shelton/internal/approval"
 	"shelton/internal/model"
 	"shelton/internal/subagent"
 	"shelton/internal/tool"
@@ -116,7 +115,7 @@ type response struct {
 	Message string                  `json:"message"`
 }
 
-// Execute implements tool.Tool.
+// Execute implements tool.Tool for direct callers.
 func (t *delegateTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
@@ -125,6 +124,10 @@ func (t *delegateTool) Execute(ctx context.Context, call tool.Call) (tool.Result
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return failure(call, CodeDelegationInvalid, "invalid delegate_task arguments")
 	}
+	return t.executeArguments(ctx, call, args)
+}
+
+func (t *delegateTool) executeArguments(ctx context.Context, call tool.Call, args arguments) (tool.Result, error) {
 	hasGoal := strings.TrimSpace(args.Goal) != ""
 	if hasGoal && len(args.Tasks) > 0 {
 		return failure(call, CodeDelegationInvalid, "pass either goal/context or tasks, not both")
@@ -143,7 +146,7 @@ func (t *delegateTool) Execute(ctx context.Context, call tool.Call) (tool.Result
 	}
 
 	parentConversationID := tool.ConversationFromContext(ctx)
-	parentSessionID := approval.SessionFromContext(ctx)
+	parentSessionID := tool.SessionFromContext(ctx)
 	inherited := tool.AvailableToolsFromContext(ctx)
 	if parentConversationID == "" || parentSessionID == "" || len(inherited) == 0 {
 		return failure(call, CodeDelegationUnavailable,

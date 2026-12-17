@@ -190,13 +190,25 @@ func (t *viewTool) Execute(ctx context.Context, call tool.Call) (tool.Result, er
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
+	args, err := parseViewArguments(call)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	return t.executeArguments(call, args)
+}
+
+func parseViewArguments(call tool.Call) (viewArguments, error) {
 	var args viewArguments
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid skill_view arguments")
+		return viewArguments{}, tool.Errorf(tool.CodeInvalidArguments, "invalid skill_view arguments")
 	}
 	if strings.TrimSpace(args.Name) == "" {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "skill_view requires a non-empty name")
+		return viewArguments{}, tool.Errorf(tool.CodeInvalidArguments, "skill_view requires a non-empty name")
 	}
+	return args, nil
+}
+
+func (t *viewTool) executeArguments(call tool.Call, args viewArguments) (tool.Result, error) {
 	view, err := t.manager.View(args.Name, args.Path)
 	if err != nil {
 		return tool.Result{}, skillError(err)
@@ -245,18 +257,30 @@ func (t *manageTool) Execute(ctx context.Context, call tool.Call) (tool.Result, 
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
-	var args manageArguments
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "invalid skill_manage arguments")
-	}
-	action := strings.TrimSpace(args.Action)
-	name := strings.TrimSpace(args.Name)
-	if name == "" {
-		return tool.Result{}, tool.Errorf(tool.CodeInvalidArguments, "skill_manage requires a non-empty name")
-	}
-	if err := validateArguments(action, args); err != nil {
+	args, err := parseManageArguments(call)
+	if err != nil {
 		return tool.Result{}, err
 	}
+	return t.executeArguments(call, args)
+}
+
+func parseManageArguments(call tool.Call) (manageArguments, error) {
+	var args manageArguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return manageArguments{}, tool.Errorf(tool.CodeInvalidArguments, "invalid skill_manage arguments")
+	}
+	if strings.TrimSpace(args.Action) == "" || strings.TrimSpace(args.Name) == "" {
+		return manageArguments{}, tool.Errorf(tool.CodeInvalidArguments, "skill_manage requires action and a non-empty name")
+	}
+	if err := validateArguments(strings.TrimSpace(args.Action), args); err != nil {
+		return manageArguments{}, err
+	}
+	return args, nil
+}
+
+func (t *manageTool) executeArguments(call tool.Call, args manageArguments) (tool.Result, error) {
+	action := strings.TrimSpace(args.Action)
+	name := strings.TrimSpace(args.Name)
 	result, err := t.manager.Manage(action, skillstore.ManageRequest{
 		Name:      name,
 		Category:  args.Category,

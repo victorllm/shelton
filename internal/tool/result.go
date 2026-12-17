@@ -17,6 +17,31 @@ import (
 // the full output contains without paying for all of it.
 const artifactPreviewRunes = 2_000
 
+type sessionScopeKey struct{}
+
+// WithSession attaches a session id to ctx for tools and execution-time
+// identity checks. The central policy gate reads it to build the trusted scope.
+func WithSession(ctx context.Context, sessionID string) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionScopeKey{}, strings.TrimSpace(sessionID))
+}
+
+// SessionFromContext returns the session id attached by WithSession, or "".
+func SessionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	sessionID, _ := ctx.Value(sessionScopeKey{}).(string)
+	return sessionID
+}
+
+// TurnFromContext returns the turn id from the result scope, if present.
+func TurnFromContext(ctx context.Context) string {
+	return resultScopeFromContext(ctx).turnID
+}
+
 type resultScopeKey struct{}
 
 // WithResultScope attaches the conversation and turn identifiers used to group

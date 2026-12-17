@@ -95,8 +95,16 @@ func RequiresApproval(ctx context.Context, t Tool, call Call) (required bool) {
 	return policy.RequiresApproval(ctx, call)
 }
 
-// PolicyRequestProvider lets a tool describe its call in the normalized policy
-// vocabulary. The registry evaluates the request once before Execute.
+// PolicyRequestProvider is the legacy transitional interface. It is removed
+// after Policy V2 enforcement; new tools must implement PolicyDescriptorProvider
+// and Preparer instead.
 type PolicyRequestProvider interface {
 	PolicyRequest(ctx context.Context, call Call) (policy.Request, error)
+}
+
+// PolicyDescriptorProvider declares immutable capability facts. The registry
+// captures and freezes the descriptor at registration time; descriptors never
+// contain risk or approval conclusions.
+type PolicyDescriptorProvider interface {
+	PolicyDescriptor() policy.Descriptor
 }

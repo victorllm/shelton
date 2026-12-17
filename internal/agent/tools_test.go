@@ -13,6 +13,7 @@ import (
 
 	"shelton/internal/agent"
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/provider"
 	"shelton/internal/provider/fake"
 	"shelton/internal/tool"
@@ -44,6 +45,14 @@ func (t *testTool) Schema() json.RawMessage {
 		},
 		"additionalProperties": false
 	}`)
+}
+
+func (t *testTool) PolicyDescriptor() policy.Descriptor {
+	return policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "test.call", ResourceKind: "tool", Operation: "call"}},
+		ReadOnly:     true,
+		Provenance:   policy.ProvenanceBuiltin,
+	}
 }
 
 func (t *testTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
