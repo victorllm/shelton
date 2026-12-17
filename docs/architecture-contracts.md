@@ -158,3 +158,31 @@ workspace.
   may reference concrete SQLite types.
 - The tool Registry requires a policy authorizer; tools do not invoke the approval
   broker directly. Profile-mutating commands acquire the profile lock.
+
+
+## v1.37 Policy V2 Contract
+
+Policy V2 makes one PolicyEngine the only allow/deny decision point.
+
+- Tools describe facts through immutable `Descriptor` and `Resources`; they do
+  not return RiskSafe/RiskDangerous or RequiresApproval conclusions.
+- Every tool implements `Prepare`, producing a normalized resource set plus a
+  private execution closure bound to a stable `RequestHash`.
+- `ExecutionScope` (session, turn, principal, origin, workspace, config
+  revision, tool snapshot and backend capabilities) is passed explicitly and
+  injected by the execution stack, never forged by a tool.
+- Evaluators return independent constraints; aggregation is monotonic:
+  `blocked > deny > require_approval > allow`. An allow rule cannot clear a
+  hard block or deny.
+- `PolicyEngine` returns only final `allow`, `deny` or `blocked`. Approval is
+  an internal stage; the approval service only handles UI, waiting, timeout and
+  grant state.
+- Docker isolation may waive only host-approval constraints marked waivable.
+  Hard blacklists, protected paths, network blocks and explicit denies are
+  never waived.
+- PathGuard, NetGuard and process ownership checks are execution-time
+  enforcement. They may only narrow a policy allow and must fail closed on a
+  resource mismatch; they are not a second allow-rule engine.
+- Every decision is persisted with a rule ID, request hash, config revision,
+  tool snapshot version and approval ID when applicable, without secrets or
+  raw command/URL payloads.
