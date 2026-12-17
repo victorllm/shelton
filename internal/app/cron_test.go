@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"shelton/internal/app/agentops"
 	"shelton/internal/app/kernel"
-	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/cron"
 	"shelton/internal/model"
+	"shelton/internal/policy"
 )
 
 func newTestCronExecutor(t *testing.T, runtime *Runtime) *cronExecutor {
@@ -234,45 +235,42 @@ func TestCronExecutorRejectsUnsupportedBackend(t *testing.T) {
 	}
 }
 
-func TestNewCronApprovalBroker(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+func TestCronHeadlessPolicyComesFromPolicyEvaluator(t *testing.T) {
 	cfg := &config.Config{Approvals: config.ApprovalsConfig{
 		CronMode:         "",
 		CommandAllowlist: []string{"chmod 777 file"},
 	}}
-	broker, err := newCronApprovalBroker(cfg, logger, nil)
-	if err != nil {
-		t.Fatalf("newCronApprovalBroker() error = %v", err)
+	deny := agentops.ApprovalPolicyEvaluatorFromConfig(cfg)
+	req := policy.PolicyRequest{
+		Scope:      policy.ExecutionScope{SessionID: "cron", Headless: true},
+		ToolCallID: "call-1", ToolName: "terminal", Toolset: "core",
+		Descriptor: policy.Descriptor{Capabilities: []policy.Capability{{Name: "shell.exec", ResourceKind: "command", Operation: "execute"}}, SideEffect: true},
+		Resources:  policy.Resources{Command: "chmod 777 file", Cwd: "/workspace"},
+		Backend:    policy.HostBackend(), RequestHash: "test",
 	}
-	outcome, err := broker.Request(context.Background(), approvalTestRequest("chmod 777 file"))
-	if err != nil {
-		t.Fatalf("Request() error = %v", err)
+	constraints, err := deny.Evaluate(context.Background(), req)
+	if err != nil || len(constraints) != 1 || constraints[0].Kind != policy.ConstraintDeny {
+		t.Fatalf("default cron policy = %+v err=%v, want deny", constraints, err)
 	}
-	if outcome.Allowed {
-		t.Fatalf("default cron approval outcome = %+v, want denied", outcome)
-	}
-	if safe, err := broker.Request(context.Background(), approvalTestRequest("echo ok")); err != nil || !safe.Allowed {
-		t.Fatalf("safe request = %+v, %v", safe, err)
+	safeReq := req
+	safeReq.Resources.Command = "echo ok"
+	constraints, err = deny.Evaluate(context.Background(), safeReq)
+	if err != nil || len(constraints) != 0 {
+		t.Fatalf("safe cron policy = %+v err=%v, want no override", constraints, err)
 	}
 
 	cfg.Approvals.CronMode = "allow_safe"
-	broker, err = newCronApprovalBroker(cfg, logger, nil)
-	if err != nil {
-		t.Fatalf("allow_safe broker error = %v", err)
-	}
-	outcome, err = broker.Request(context.Background(), approvalTestRequest("chmod 777 file"))
-	if err != nil || !outcome.Allowed {
-		t.Fatalf("allow_safe outcome = %+v, %v", outcome, err)
+	allowSafe := agentops.ApprovalPolicyEvaluatorFromConfig(cfg)
+	constraints, err = allowSafe.Evaluate(context.Background(), req)
+	if err != nil || len(constraints) != 1 || constraints[0].Kind != policy.ConstraintAllow || !constraints[0].WaiveApproval {
+		t.Fatalf("allow_safe policy = %+v err=%v, want waivable allow", constraints, err)
 	}
 
-	cfg.Approvals.CronMode = "invalid"
-	if _, err := newCronApprovalBroker(cfg, logger, nil); err == nil {
-		t.Fatal("invalid cron approval mode was accepted")
+	// The approval service itself carries no cron mode or allowlist.
+	broker, err := newCronApprovalBroker(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	if err != nil || broker == nil {
+		t.Fatalf("newCronApprovalBroker() = %v, %v", broker, err)
 	}
-}
-
-func approvalTestRequest(command string) approval.Request {
-	return approval.Request{Command: command}
 }
 
 type cronDelivery struct {

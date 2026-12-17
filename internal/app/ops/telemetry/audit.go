@@ -113,7 +113,7 @@ func (a *AuditSink) Record(ctx context.Context, record approval.Record) {
 		Time: record.ResolvedAt, Type: "approval.decision", SessionID: record.SessionID,
 		TurnID: record.TurnID, ToolCallID: record.ToolCallID, ToolName: record.ToolName,
 		ApprovalID: record.ID, Decision: record.Decision, Status: string(record.Risk),
-		Detail: "mode=" + string(record.Mode) + reasonDetail(reasons),
+		Detail: "decision=" + record.Decision + reasonDetail(reasons),
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()

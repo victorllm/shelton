@@ -49,7 +49,7 @@ type Executor struct {
 	Store          ExecutorStore
 	Router         *provider.Router
 	Skills         *skillstore.Manager
-	Approvals      *approval.Broker
+	Approvals      *approval.Service
 	MCP            *mcpclient.Manager
 	Logger         *slog.Logger
 	Audit          *telemetry.AuditSink

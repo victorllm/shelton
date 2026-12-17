@@ -381,17 +381,16 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 	return runtime.RunInteractive(ctx)
 }
 
-func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit approval.AuditSink, grants approval.SessionGrantStore, always approval.AlwaysGrantStore, logger *slog.Logger, interactive bool) (*approval.Broker, error) {
-	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
+func newChatApprovalBroker(cfg *config.Config, sink approval.EventSink, audit approval.AuditSink, grants approval.SessionGrantStore, always approval.AlwaysGrantStore, logger *slog.Logger, interactive bool) (*approval.Service, error) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode))
 	if mode == "" {
-		mode = approval.ModeManual
+		mode = "manual"
 	}
-	if !interactive && mode != approval.ModeOff {
+	if !interactive && mode != "off" {
 		return nil, nil
 	}
 	broker, err := approval.New(approval.Options{
-		Mode: mode, Timeout: time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
-		Allowlist: cfg.Approvals.CommandAllowlist, Policy: localplane.ApprovalPolicyRules(cfg),
+		Timeout:           time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
 		SessionGrantStore: grants, AlwaysGrantStore: always, AlwaysGrantTTL: localplane.AlwaysGrantTTL(cfg),
 		EventSink: sink, Audit: audit, Logger: logger,
 	})

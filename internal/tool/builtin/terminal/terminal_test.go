@@ -12,6 +12,7 @@ import (
 
 	"shelton/internal/env"
 	"shelton/internal/model"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
 	"shelton/internal/tool/builtin/terminal"
@@ -116,6 +117,11 @@ func newTestTool(t *testing.T, options terminal.Options) *terminal.Tool {
 
 func execute(t *testing.T, instance *terminal.Tool, ctx context.Context, arguments string) (tool.Result, error) {
 	t.Helper()
+	if ctx != nil {
+		// Unit tests that exercise execution behavior bypass only the
+		// authorization gate; execution-time hard-blacklist defense still runs.
+		ctx = policy.WithEvaluated(ctx)
+	}
 	return instance.Execute(ctx, tool.Call{
 		ID:        "call-1",
 		Name:      "terminal",

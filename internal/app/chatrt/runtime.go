@@ -47,7 +47,7 @@ type Options struct {
 	Skills            *skillstore.Manager
 	Memories          *memorystore.Manager
 	Subagents         *subagent.Manager
-	Broker            *approval.Broker
+	Broker            *approval.Service
 	Commands          *command.Registry
 	NewRunner         func(string) (*agent.Runner, error)
 	Logger            *slog.Logger
@@ -105,7 +105,7 @@ type Runtime struct {
 	skills          *skillstore.Manager
 	memories        *memorystore.Manager
 	subagents       *subagent.Manager
-	broker          *approval.Broker
+	broker          *approval.Service
 	commands        *command.Registry
 	newRunner       func(modelSpec string) (*agent.Runner, error)
 	logger          *slog.Logger

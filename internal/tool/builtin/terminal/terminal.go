@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"shelton/internal/approval"
 	"shelton/internal/checkpoint"
 	"shelton/internal/env"
 	"shelton/internal/model"
 	"shelton/internal/policy"
+	"shelton/internal/security/shell"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
 )
@@ -44,14 +44,9 @@ type Options struct {
 	Processes      *process.Manager
 	DefaultTimeout time.Duration
 	MaxTimeout     time.Duration
-	// Approvals is the interactive approval broker. Without one, dangerous
-	// commands fail closed. A container backend may omit it only together with
-	// ContainerBackend=true.
-	Approvals *approval.Broker
-	// ContainerBackend marks the execution environment as a disposable
-	// container or remote sandbox. Host dangerous-command checks are skipped
-	// because the container is the boundary, but the hard blacklist still
-	// rejects obvious host-destroying commands to prevent accidents.
+	// ContainerBackend is retained for compatibility with callers built before
+	// Policy V2. Isolation is evaluated by PolicyEngine from trusted backend
+	// capabilities; the terminal tool never makes the isolation decision.
 	ContainerBackend bool
 	// Checkpoints, when non-nil, snapshots the workspace before a foreground
 	// command. Background commands are not covered.
@@ -64,7 +59,6 @@ type Tool struct {
 	processes        *process.Manager
 	defaultTimeout   time.Duration
 	maxTimeout       time.Duration
-	approvals        *approval.Broker
 	containerBackend bool
 	checkpoints      *checkpoint.Manager
 }
@@ -94,7 +88,6 @@ func New(options Options) (*Tool, error) {
 		processes:        options.Processes,
 		defaultTimeout:   defaultTimeout,
 		maxTimeout:       maxTimeout,
-		approvals:        options.Approvals,
 		containerBackend: options.ContainerBackend,
 		checkpoints:      options.Checkpoints,
 	}, nil
@@ -159,9 +152,6 @@ func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error)
 	if err != nil {
 		return tool.Result{}, err
 	}
-	if err := t.authorize(ctx, call, execution.command, execution.cwd); err != nil {
-		return tool.Result{}, err
-	}
 	return t.runExecution(ctx, execution)
 }
 
@@ -200,6 +190,18 @@ func (t *Tool) parseExecution(call tool.Call) (preparedExecution, error) {
 }
 
 func (t *Tool) runExecution(ctx context.Context, execution preparedExecution) (tool.Result, error) {
+	// Defense in depth: a policy decision must already exist, and the hard
+	// blacklist is re-checked immediately before execution. Execution can only
+	// tighten a policy allow into a block; it can never create an allow.
+	if !policy.Evaluated(ctx) {
+		return tool.Result{}, tool.NewError(tool.CodeApprovalRequired,
+			"terminal commands must be invoked through the policy gate")
+	}
+	assessment := shell.AssessInDir(execution.command, execution.cwd)
+	if assessment.Blocked() {
+		return tool.Result{}, tool.NewError(tool.CodeCommandBlocked,
+			"command blocked by hard blacklist: "+assessment.Summary())
+	}
 	if execution.background {
 		// A background process outlives this call, so its post-command diff
 		// cannot be captured here. It remains outside checkpoint coverage.
@@ -235,72 +237,6 @@ func (t *Tool) runExecution(ctx context.Context, execution preparedExecution) (t
 		return tool.Result{}, tool.Errorf(tool.CodeToolError, "encode terminal result")
 	}
 	return tool.Result{Content: string(payload), IsError: result.TimedOut}, nil
-}
-
-// authorize enforces the hard blacklist and requests interactive approval for
-// dangerous commands. It runs before any execution path starts, including
-// background processes, so a denial never leaves a process behind.
-//
-// With a broker, every non-container command goes through Broker.Request so
-// hard-blacklist denials and dangerous commands share one audit and event
-// path. Container commands skip host dangerous checks but still reject the
-// hard blacklist locally.
-func (t *Tool) authorize(ctx context.Context, call tool.Call, command, cwd string) error {
-	if policy.Evaluated(ctx) {
-		// The central registry gate already evaluated isolation, approvals and
-		// the hard blacklist. Keep a local blacklist check as defense in depth.
-		assessment := approval.AssessInDir(command, cwd)
-		if assessment.Blocked() {
-			return blockedToolError(assessment)
-		}
-		return nil
-	}
-	if t.containerBackend {
-		assessment := approval.AssessInDir(command, cwd)
-		if assessment.Blocked() {
-			return blockedToolError(assessment)
-		}
-		return nil
-	}
-	if t.approvals != nil {
-		outcome, err := t.approvals.Request(ctx, approval.Request{
-			SessionID:  tool.SessionFromContext(ctx),
-			ToolCallID: call.ID,
-			ToolName:   t.Name(),
-			Command:    command,
-			Cwd:        cwd,
-		})
-		if err != nil {
-			var blocked *approval.BlockedError
-			if errors.As(err, &blocked) {
-				return blockedToolError(blocked.Assessment)
-			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-			return tool.Errorf(tool.CodeToolError, "approval: %v", err)
-		}
-		if outcome.Allowed {
-			return nil
-		}
-		if outcome.Decision == approval.DecisionTimeout {
-			return tool.NewError(tool.CodeApprovalTimeout, "approval timed out; command was not executed")
-		}
-		return tool.NewError(tool.CodeApprovalDenied, "command was not approved")
-	}
-
-	assessment := approval.AssessInDir(command, cwd)
-	if assessment.Blocked() {
-		return blockedToolError(assessment)
-	}
-	if assessment.RequiresApproval() {
-		return tool.NewError(tool.CodeApprovalRequired, "command requires approval: "+assessment.Summary())
-	}
-	return nil
-}
-
-func blockedToolError(assessment approval.Assessment) error {
-	return tool.NewError(tool.CodeCommandBlocked, "command blocked by hard blacklist: "+assessment.Summary())
 }
 
 func (t *Tool) startBackground(ctx context.Context, command, cwd string) (tool.Result, error) {

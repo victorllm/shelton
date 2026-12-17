@@ -39,7 +39,7 @@ type Options struct {
 	Build            BuildFunc
 	Snapshots        *agentops.SnapshotService
 	MCP              *mcpclient.Manager
-	Approvals        *approval.Broker
+	Approvals        *approval.Service
 	OnStale          func(workspace string)
 }
 
@@ -62,7 +62,7 @@ type Runtime struct {
 	build            BuildFunc
 	snapshots        *agentops.SnapshotService
 	mcp              *mcpclient.Manager
-	approvals        *approval.Broker
+	approvals        *approval.Service
 	onStale          func(string)
 	closed           bool
 }
@@ -257,7 +257,7 @@ func (r *Runtime) ReloadMCP(ctx context.Context) (MCPReloadResult, error) {
 			return nil, nil, nil
 		}
 		tools.Registry().UnregisterToolsetPrefix("mcp:")
-		if _, err := r.mcp.RegisterTools(tools.Registry(), r.approvals); err != nil {
+		if _, err := r.mcp.RegisterTools(tools.Registry()); err != nil {
 			return nil, nil, model.WrapError(model.CodeInternal, "app.toolruntime.mcp", err)
 		}
 		set, err := tools.Freeze(ctx)

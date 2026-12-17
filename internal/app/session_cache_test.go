@@ -15,6 +15,7 @@ import (
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/app/sessionregistry"
 	"shelton/internal/approval"
+	"shelton/internal/policy"
 	"shelton/internal/session"
 	"shelton/internal/subagent"
 )
@@ -302,10 +303,7 @@ func TestRuntimeSessionCacheProtectsRunningAndQueuedSession(t *testing.T) {
 }
 
 func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
-	broker, err := approval.New(approval.Options{
-		Mode:    approval.ModeManual,
-		Timeout: 5 * time.Second,
-	})
+	broker, err := approval.New(approval.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("approval.New() error = %v", err)
 	}
@@ -343,9 +341,11 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = broker.Request(ctx, approval.Request{
-			SessionID: sessionID,
-			Command:   "chmod 600 notes.txt",
+		_, _ = broker.Decide(ctx, policy.ApprovalTicket{
+			Scope:    policy.ExecutionScope{SessionID: sessionID},
+			ToolName: "terminal", ToolCallID: "call-1",
+			Command: "chmod 600 notes.txt", Risk: policy.RiskDangerous,
+			IsShell: true, RequestHash: "test",
 		})
 	}()
 	waitCacheCondition(t, "the approval to become pending", 5*time.Second, func() bool {

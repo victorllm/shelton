@@ -93,7 +93,7 @@ type Runtime struct {
 	// cronService backs the cronjob tool; cronApprovals is the headless broker
 	// used by command tools inside cron runs.
 	cronService   *cron.Service
-	cronApprovals *approval.Broker
+	cronApprovals *approval.Service
 	subagents     *subagent.Manager
 	// budgetCounters aggregates budget warnings and terminations for health and
 	// metrics. It is shared by session, cron and subagent runners.
@@ -126,7 +126,7 @@ type Runtime struct {
 	logClose         io.Closer
 	version          string
 
-	approvals      *approval.Broker
+	approvals      *approval.Service
 	approvalEvents *approvalEventRouter
 
 	contractMu    sync.Mutex
@@ -270,15 +270,8 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 	audit.SetAsync(true)
 
 	approvalRouter := newApprovalEventRouter(logger)
-	mode := approval.Mode(strings.ToLower(strings.TrimSpace(cfg.Approvals.Mode)))
-	if mode == "" {
-		mode = approval.ModeManual
-	}
 	approvals, err := approval.New(approval.Options{
-		Mode:              mode,
 		Timeout:           time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
-		Allowlist:         cfg.Approvals.CommandAllowlist,
-		Policy:            localplane.ApprovalPolicyRules(cfg),
 		SessionGrantStore: newFileSessionGrantStore(res.Paths.RunDir()),
 		AlwaysGrantStore:  localplane.AlwaysGrantStoreFor(cfg, res.Paths.RunDir()),
 		AlwaysGrantTTL:    localplane.AlwaysGrantTTL(cfg),

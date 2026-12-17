@@ -64,7 +64,7 @@ func PathPolicyEvaluatorFromConfig(cfg *config.Config, paths config.Paths, works
 // per-call mutable state. The approval broker supplies interaction only; it
 // cannot override a policy deny or block.
 func NewPolicyEngine(cfg *config.Config, paths config.Paths, workspace string,
-	backend policy.BackendCapabilities, approvals *approval.Broker,
+	backend policy.BackendCapabilities, approvals *approval.Service,
 	resolver policy.PathResolver, sink policy.DecisionSink,
 ) *policy.Engine {
 	var decider policy.ApprovalDecider

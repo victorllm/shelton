@@ -66,7 +66,7 @@ type ExecutionStackFactory struct {
 	ConversationUsage agent.ConversationUsageReader
 	Memories          *memorystore.Manager
 	SkillsManager     *skillstore.Manager
-	Approvals         *approval.Broker
+	Approvals         *approval.Service
 	ProfileEnv        map[string]string
 	Version           string
 	Searcher          sessionsearch.Searcher

@@ -171,7 +171,6 @@ func TestAuditSinkPersistsToolAndApprovalTrail(t *testing.T) {
 		Risk:           approval.RiskDangerous,
 		Reasons:        []approval.Reason{{Code: approval.ReasonPipeToShell}},
 		Decision:       "denied",
-		Mode:           approval.ModeManual,
 		CreatedAt:      now,
 		ResolvedAt:     now.Add(time.Minute),
 	})
@@ -197,7 +196,7 @@ func TestAuditSinkPersistsToolAndApprovalTrail(t *testing.T) {
 	}
 	decision := auditEventByType(t, events, "approval.decision")
 	if decision.ApprovalID != "appr-1" || decision.Decision != "denied" ||
-		!strings.Contains(decision.Detail, "mode=manual") ||
+		!strings.Contains(decision.Detail, "decision=denied") ||
 		!strings.Contains(decision.Detail, string(approval.ReasonPipeToShell)) {
 		t.Errorf("approval.decision event = %+v", decision)
 	}

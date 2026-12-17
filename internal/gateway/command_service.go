@@ -150,7 +150,7 @@ type CommandApproval struct {
 	Command     string
 }
 
-// CommandApprovalDecision is the result reported by approval.Broker. The
+// CommandApprovalDecision is the result reported by approval.Service. The
 // command service never decides an approval itself.
 type CommandApprovalDecision struct {
 	ApprovalID           string
@@ -158,7 +158,7 @@ type CommandApprovalDecision struct {
 	ConfirmationRequired bool
 }
 
-// ApprovalGate is the consumer-side view of approval.Broker. ResolveApproval
+// ApprovalGate is the consumer-side view of approval.Service. ResolveApproval
 // receives the verified session key and principal id so the implementation can
 // reject a decision that does not belong to them atomically, even if a pending
 // list was stale.
@@ -219,7 +219,7 @@ type CommandServiceOptions struct {
 	Handlers map[command.Name]CommandHandler
 	// Skills enables /<skill> fallback for unknown slash commands.
 	Skills SkillExpander
-	// Approvals is the only path to approval.Broker.
+	// Approvals is the only path to approval.Service.
 	Approvals ApprovalGate
 	// Presenter defaults to DefaultApprovalPresenter.
 	Presenter ApprovalPresenter
@@ -241,7 +241,7 @@ type CommandServiceOptions struct {
 
 // CommandService parses and dispatches commands for every frontend. It owns
 // running policy, priority and approval binding, but not execution: handlers
-// call the runtime, and approvals remain authoritative in approval.Broker.
+// call the runtime, and approvals remain authoritative in approval.Service.
 type CommandService struct {
 	registry   *command.Registry
 	handlers   map[command.Name]CommandHandler

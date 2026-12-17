@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"shelton/internal/approval"
 	"shelton/internal/command"
 	"shelton/internal/gateway"
 	"shelton/internal/localapi"
 	"shelton/internal/localapi/localapitest"
+	"shelton/internal/policy"
 	"shelton/internal/session"
 )
 
@@ -354,16 +354,17 @@ func TestLocalCommandPlaneApprovalSessionIsolation(t *testing.T) {
 	}
 
 	type approvalResult struct {
-		outcome approval.Outcome
+		outcome policy.ApprovalOutcome
 		err     error
 	}
 	resolved := make(chan approvalResult, 1)
 	go func() {
-		outcome, requestErr := runtime.approvals.Request(context.Background(), approval.Request{
-			ID:        "appr-cross-1",
-			SessionID: ownerStatus.SessionID,
-			ToolName:  "terminal",
-			Command:   "chmod 777 file",
+		outcome, requestErr := runtime.approvals.Decide(context.Background(), policy.ApprovalTicket{
+			ID:       "appr-cross-1",
+			Scope:    policy.ExecutionScope{SessionID: ownerStatus.SessionID},
+			ToolName: "terminal", ToolCallID: "call-cross",
+			Command: "chmod 777 file", Risk: policy.RiskDangerous,
+			IsShell: true, RequestHash: "test",
 		})
 		resolved <- approvalResult{outcome: outcome, err: requestErr}
 	}()
@@ -494,16 +495,17 @@ func TestAttachControlPlaneSessionIsolation(t *testing.T) {
 	}
 
 	type approvalResult struct {
-		outcome approval.Outcome
+		outcome policy.ApprovalOutcome
 		err     error
 	}
 	resolved := make(chan approvalResult, 1)
 	go func() {
-		outcome, requestErr := runtime.approvals.Request(context.Background(), approval.Request{
-			ID:        "appr-attach-1",
-			SessionID: ownerStatus.SessionID,
-			ToolName:  "terminal",
-			Command:   "chmod 777 file",
+		outcome, requestErr := runtime.approvals.Decide(context.Background(), policy.ApprovalTicket{
+			ID:       "appr-attach-1",
+			Scope:    policy.ExecutionScope{SessionID: ownerStatus.SessionID},
+			ToolName: "terminal", ToolCallID: "call-attach",
+			Command: "chmod 777 file", Risk: policy.RiskDangerous,
+			IsShell: true, RequestHash: "test",
 		})
 		resolved <- approvalResult{outcome: outcome, err: requestErr}
 	}()

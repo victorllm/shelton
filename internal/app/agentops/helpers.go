@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
-	"strings"
 	"time"
 
 	"shelton/internal/agent"
@@ -123,27 +122,16 @@ func NewID(prefix string) (string, error) {
 	return prefix + "-" + hex.EncodeToString(raw[:]), nil
 }
 
-// NewCronApprovalBroker builds the headless broker used by cron/subagent runs.
-func NewCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Broker, error) {
-	mode := approval.HeadlessMode(strings.ToLower(strings.TrimSpace(cfg.Approvals.CronMode)))
-	if mode == "" {
-		mode = approval.HeadlessDeny
-	}
-	rules := make([]approval.PolicyRule, 0, len(cfg.Approvals.Policy))
-	for _, rule := range cfg.Approvals.Policy {
-		rules = append(rules, approval.PolicyRule{
-			Name: strings.TrimSpace(rule.Name), Tool: strings.TrimSpace(rule.Tool),
-			CommandPrefix: strings.TrimSpace(rule.CommandPrefix),
-			CommandGlob:   strings.TrimSpace(rule.CommandGlob),
-			CwdPrefix:     strings.TrimSpace(rule.CwdPrefix),
-			Action:        approval.PolicyAction(strings.ToLower(strings.TrimSpace(rule.Action))),
-		})
+// NewCronApprovalBroker builds the interaction service used by cron/subagent
+// runs. Headless denial is enforced by PolicyEngine before this service is
+// consulted, so it has no mode, allowlist or policy rules.
+func NewCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Service, error) {
+	timeout := time.Duration(0)
+	if cfg != nil {
+		timeout = time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second
 	}
 	broker, err := approval.New(approval.Options{
-		Mode:      approval.ModeManual,
-		Timeout:   time.Duration(cfg.Approvals.TimeoutSeconds) * time.Second,
-		Allowlist: cfg.Approvals.CommandAllowlist,
-		Policy:    rules, Headless: mode, Audit: audit, Logger: logger,
+		Timeout: timeout, Audit: audit, Logger: logger,
 	})
 	if err != nil {
 		return nil, model.WrapError(model.CodeInvalidInput, "app.cron.approval", err)

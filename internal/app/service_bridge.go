@@ -66,7 +66,7 @@ func newCronService(store *sqlite.Store) (*cron.Service, error) {
 	return cronrt.NewService(store)
 }
 
-func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Broker, error) {
+func newCronApprovalBroker(cfg *config.Config, logger *slog.Logger, audit approval.AuditSink) (*approval.Service, error) {
 	return agentops.NewCronApprovalBroker(cfg, logger, audit)
 }
 
@@ -284,9 +284,6 @@ func alwaysGrantStoreFor(cfg *config.Config, runDir string) approval.AlwaysGrant
 	return localplane.AlwaysGrantStoreFor(cfg, runDir)
 }
 func alwaysGrantTTL(cfg *config.Config) time.Duration { return localplane.AlwaysGrantTTL(cfg) }
-func approvalPolicyRules(cfg *config.Config) []approval.PolicyRule {
-	return localplane.ApprovalPolicyRules(cfg)
-}
 func RevokeAlwaysGrantCLI(ctx context.Context, options SessionCLIOptions, command string) error {
 	return localplane.RevokeAlwaysGrantCLI(ctx, localplane.RevokeOptions{Home: options.Home, Profile: options.Profile, ConfigFile: options.ConfigFile}, command)
 }

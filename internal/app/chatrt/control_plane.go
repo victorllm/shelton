@@ -297,10 +297,10 @@ func (e chatSkillExpander) ExpandSkill(ctx context.Context, name, args string) (
 }
 
 // chatApprovalGate scopes approvals to the session the REPL currently shows.
-// approval.Broker remains the only decision point; this gate rejects stale or
+// approval.Service remains the only decision point; this gate rejects stale or
 // foreign ids before they can reach it.
 type chatApprovalGate struct {
-	broker      *approval.Broker
+	broker      *approval.Service
 	chat        *Runtime
 	principalID string
 }

@@ -82,7 +82,7 @@ func PolicyBackend(cfg *config.Config, containerBackend bool) policy.BackendCapa
 }
 
 func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, memories *memorystore.Manager,
-	approvals *approval.Broker, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
+	approvals *approval.Service, cronManager cronjobtools.Manager, searcher sessionsearch.Searcher,
 	profileEnv map[string]string, version string, logger *slog.Logger,
 	toolsConfig ChatToolsConfig) (*ChatTools, error) {
 	if strings.TrimSpace(toolsConfig.Workspace) == "" {
@@ -138,7 +138,6 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		Environment:      environment,
 		Processes:        processes,
 		DefaultTimeout:   timeout,
-		Approvals:        approvals,
 		ContainerBackend: containerBackend,
 		Checkpoints:      checkpoints,
 	}); err != nil {
@@ -178,7 +177,7 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		}
 	}
 	if mcpManager != nil {
-		if _, err := mcpManager.RegisterTools(registry, approvals); err != nil {
+		if _, err := mcpManager.RegisterTools(registry); err != nil {
 			return nil, model.WrapError(model.CodeInternal, "app.tools.mcp", err)
 		}
 	}

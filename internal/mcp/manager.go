@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"shelton/internal/approval"
 	"shelton/internal/observability"
 	"shelton/internal/security"
 	"shelton/internal/tool"
@@ -408,9 +407,9 @@ func sanitizeText(value string, limit int) string {
 	return strings.TrimSpace(builder.String())
 }
 
-// RegisterTools adds every discovered tool to registry. It may be called once
-// per execution context with that context's approval broker.
-func (m *Manager) RegisterTools(registry *tool.Registry, approvals *approval.Broker) (int, error) {
+// RegisterTools adds every discovered tool to registry. Each registry's
+// PolicyEngine supplies authorization; MCP tool wrappers carry no broker.
+func (m *Manager) RegisterTools(registry *tool.Registry) (int, error) {
 	if m == nil {
 		return 0, fmt.Errorf("mcp: manager is nil")
 	}
@@ -427,7 +426,7 @@ func (m *Manager) RegisterTools(registry *tool.Registry, approvals *approval.Bro
 
 	registered := 0
 	for _, item := range tools {
-		wrapper := newTool(item.client, approvals, item.definition, item.name, item.description, item.schema)
+		wrapper := newTool(item.client, item.definition, item.name, item.description, item.schema)
 		if err := registry.Register(wrapper); err != nil {
 			return registered, fmt.Errorf("mcp: register %s: %w", item.name, err)
 		}

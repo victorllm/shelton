@@ -161,6 +161,13 @@ func (e *Engine) Authorize(ctx context.Context, request PolicyRequest) (Decision
 	if decision.Kind == DecisionRequireApproval {
 		decision = (BackendIsolationEvaluator{}).Apply(decision, chosen, request.Backend)
 	}
+	if decision.Kind == DecisionRequireApproval && request.Scope.Headless {
+		decision = Decision{
+			DecisionID: decisionID, Kind: DecisionDeny, Risk: decision.Risk,
+			Code: "APPROVAL_REQUIRED", RuleID: decision.RuleID,
+			Reason: "approval is required in headless mode", RequestHash: request.RequestHash,
+		}
+	}
 	if decision.Kind == DecisionRequireApproval {
 		if e.approvals == nil {
 			decision = Decision{

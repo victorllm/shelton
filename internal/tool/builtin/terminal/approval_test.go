@@ -2,63 +2,71 @@ package terminal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
 	"shelton/internal/approval"
 	"shelton/internal/env"
+	"shelton/internal/policy"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
 	"shelton/internal/tool/builtin/terminal"
 )
-
-type auditRecorder struct {
-	mu      sync.Mutex
-	records []approval.Record
-}
-
-func (r *auditRecorder) Record(_ context.Context, record approval.Record) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.records = append(r.records, record)
-}
-
-func (r *auditRecorder) snapshot() []approval.Record {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]approval.Record(nil), r.records...)
-}
 
 type execution struct {
 	result tool.Result
 	err    error
 }
 
-func newApprovalBroker(t *testing.T, mode approval.Mode, timeout time.Duration, audit approval.AuditSink) *approval.Broker {
+func newApprovalService(t *testing.T, timeout time.Duration, audit approval.AuditSink) *approval.Service {
 	t.Helper()
-	broker, err := approval.New(approval.Options{
-		Mode:    mode,
-		Timeout: timeout,
-		Audit:   audit,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	service, err := approval.New(approval.Options{
+		Timeout: timeout, Audit: audit,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatalf("approval.New: %v", err)
 	}
-	return broker
+	return service
 }
 
-func executeAsync(instance *terminal.Tool, ctx context.Context, arguments string) <-chan execution {
+func terminalPolicyEngine(service *approval.Service, mode string) *policy.Engine {
+	var decider policy.ApprovalDecider
+	if service != nil {
+		decider = service
+	}
+	return policy.NewEngine(policy.EngineConfig{
+		Evaluators: []policy.RuleEvaluator{
+			policy.ShellRiskEvaluator{},
+			policy.ApprovalPolicyEvaluator{Mode: mode},
+		},
+		Approvals: decider,
+	})
+}
+
+func executeThroughPolicy(t *testing.T, instance *terminal.Tool, backend policy.BackendCapabilities,
+	engine *policy.Engine, ctx context.Context, arguments string,
+) <-chan execution {
+	t.Helper()
+	registry := tool.NewRegistry(tool.Options{
+		Policy: engine, Backend: backend, Workspace: "/workspace",
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err := registry.Register(instance); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	set, err := registry.Freeze(context.Background(), "core")
+	if err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
 	results := make(chan execution, 1)
 	go func() {
-		result, err := instance.Execute(ctx, tool.Call{
-			ID:        "call-approval",
-			Name:      "terminal",
-			Arguments: []byte(arguments),
+		result, err := set.Execute(ctx, tool.Call{
+			ID: "call-approval", Name: "terminal", Arguments: []byte(arguments),
 		})
 		results <- execution{result: result, err: err}
 	}()
@@ -76,11 +84,11 @@ func waitExecution(t *testing.T, results <-chan execution) execution {
 	}
 }
 
-func waitForApproval(t *testing.T, broker *approval.Broker) approval.Request {
+func waitForApproval(t *testing.T, service *approval.Service) approval.Request {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		pending := broker.Pending()
+		pending := service.Pending()
 		if len(pending) == 1 {
 			return pending[0]
 		}
@@ -93,7 +101,7 @@ func waitForApproval(t *testing.T, broker *approval.Broker) approval.Request {
 	return approval.Request{}
 }
 
-func TestTerminalHardBlacklistBlocksWithoutBroker(t *testing.T) {
+func TestTerminalHardBlacklistBlocksInExecutionDefense(t *testing.T) {
 	for _, container := range []bool{false, true} {
 		container := container
 		t.Run(map[bool]string{false: "host", true: "container"}[container], func(t *testing.T) {
@@ -111,18 +119,16 @@ func TestTerminalHardBlacklistBlocksWithoutBroker(t *testing.T) {
 	}
 }
 
-func TestTerminalHardBlacklistAuditedUnderOffMode(t *testing.T) {
-	audit := &auditRecorder{}
-	broker := newApprovalBroker(t, approval.ModeOff, time.Second, audit)
+func TestTerminalHardBlacklistBlocksThroughPolicyUnderOffMode(t *testing.T) {
 	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
-
-	_, err := execute(t, instance, context.Background(), `{"command":"rm -rf /"}`)
-	requireToolError(t, err, tool.CodeCommandBlocked)
-	records := audit.snapshot()
-	if len(records) != 1 || records[0].Decision != "blocked" || records[0].Risk != approval.RiskBlocked {
-		t.Fatalf("audit records = %+v", records)
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(nil, "off")
+	result := waitExecution(t, executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"rm -rf /"}`))
+	if result.err != nil {
+		t.Fatalf("Execute: %v", result.err)
 	}
+	requireToolError(t, toolResultError(t, result.result), tool.CodeCommandBlocked)
 	if spec := environment.lastExecSpec(); spec.Command != "" {
 		t.Fatalf("blocked command executed: %+v", spec)
 	}
@@ -135,26 +141,30 @@ func TestTerminalBackgroundHardBlacklistDoesNotStart(t *testing.T) {
 			t.Errorf("manager.Close: %v", err)
 		}
 	})
-	broker := newApprovalBroker(t, approval.ModeOff, time.Second, nil)
 	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{
-		Environment: environment,
-		Processes:   manager,
-		Approvals:   broker,
-	})
-
-	_, err := execute(t, instance, context.Background(), `{"command":"rm -rf /","background":true}`)
-	requireToolError(t, err, tool.CodeCommandBlocked)
+	instance := newTestTool(t, terminal.Options{Environment: environment, Processes: manager})
+	engine := terminalPolicyEngine(nil, "off")
+	result := waitExecution(t, executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"rm -rf /","background":true}`))
+	if result.err != nil {
+		t.Fatalf("Execute: %v", result.err)
+	}
+	requireToolError(t, toolResultError(t, result.result), tool.CodeCommandBlocked)
 	if spec := environment.lastStartSpec(); spec.Command != "" {
 		t.Fatalf("blocked background command started: %+v", spec)
 	}
 }
 
-func TestTerminalDangerousWithoutBrokerFailsClosed(t *testing.T) {
+func TestTerminalDangerousWithoutApprovalServiceFailsClosed(t *testing.T) {
 	environment := &fakeEnvironment{}
 	instance := newTestTool(t, terminal.Options{Environment: environment})
-	_, err := execute(t, instance, context.Background(), `{"command":"chmod 777 file"}`)
-	requireToolError(t, err, tool.CodeApprovalRequired)
+	engine := terminalPolicyEngine(nil, "")
+	result := waitExecution(t, executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file"}`))
+	if result.err != nil {
+		t.Fatalf("Execute: %v", result.err)
+	}
+	requireToolError(t, toolResultError(t, result.result), tool.CodeApprovalRequired)
 	if spec := environment.lastExecSpec(); spec.Command != "" {
 		t.Fatalf("unapproved command executed: %+v", spec)
 	}
@@ -162,13 +172,12 @@ func TestTerminalDangerousWithoutBrokerFailsClosed(t *testing.T) {
 
 func TestTerminalContainerBackendSkipsDangerousApproval(t *testing.T) {
 	environment := &fakeEnvironment{execResult: env.ExecResult{Stdout: "ok"}}
-	instance := newTestTool(t, terminal.Options{
-		Environment:      environment,
-		ContainerBackend: true,
-	})
-	result := mustExecute(t, instance, `{"command":"chmod 777 file"}`)
-	if result.IsError {
-		t.Fatalf("result is an error: %s", result.Content)
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(nil, "")
+	result := waitExecution(t, executeThroughPolicy(t, instance, policy.ContainerBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file"}`))
+	if result.err != nil || result.result.IsError {
+		t.Fatalf("container execution = %+v", result)
 	}
 	if spec := environment.lastExecSpec(); spec.Command != "chmod 777 file" {
 		t.Fatalf("executed command = %q", spec.Command)
@@ -176,130 +185,138 @@ func TestTerminalContainerBackendSkipsDangerousApproval(t *testing.T) {
 }
 
 func TestTerminalApprovalDeniedDoesNotExecute(t *testing.T) {
-	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
+	service := newApprovalService(t, 2*time.Second, nil)
 	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
-
-	results := executeAsync(instance, context.Background(), `{"command":"chmod 777 file"}`)
-	pending := waitForApproval(t, broker)
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(service, "")
+	results := executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file"}`)
+	pending := waitForApproval(t, service)
 	if pending.Command != "chmod 777 file" || pending.ToolName != "terminal" {
 		t.Fatalf("pending request = %+v", pending)
 	}
-	if err := broker.Resolve(pending.ID, approval.DecisionDeny); err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	result := waitExecution(t, results)
-	requireToolError(t, result.err, tool.CodeApprovalDenied)
-	if spec := environment.lastExecSpec(); spec.Command != "" {
-		t.Fatalf("denied command executed: %+v", spec)
-	}
-}
-
-func TestTerminalApprovalTimeoutDoesNotExecute(t *testing.T) {
-	broker := newApprovalBroker(t, approval.ModeManual, 20*time.Millisecond, nil)
-	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
-
-	_, err := execute(t, instance, context.Background(), `{"command":"chmod 777 file"}`)
-	requireToolError(t, err, tool.CodeApprovalTimeout)
-	if spec := environment.lastExecSpec(); spec.Command != "" {
-		t.Fatalf("timed-out command executed: %+v", spec)
-	}
-}
-
-func TestTerminalApprovalOnceExecutes(t *testing.T) {
-	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
-	environment := &fakeEnvironment{execResult: env.ExecResult{Stdout: "done"}}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
-
-	results := executeAsync(instance, context.Background(), `{"command":"chmod 777 file"}`)
-	pending := waitForApproval(t, broker)
-	if err := broker.Resolve(pending.ID, approval.DecisionOnce); err != nil {
+	if err := service.Resolve(pending.ID, approval.DecisionDeny); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 	result := waitExecution(t, results)
 	if result.err != nil {
 		t.Fatalf("Execute: %v", result.err)
 	}
-	if result.result.IsError {
-		t.Fatalf("result is an error: %s", result.result.Content)
+	requireToolError(t, toolResultError(t, result.result), tool.CodeApprovalDenied)
+	if spec := environment.lastExecSpec(); spec.Command != "" {
+		t.Fatalf("denied command executed: %+v", spec)
+	}
+}
+
+func TestTerminalApprovalTimeoutDoesNotExecute(t *testing.T) {
+	service := newApprovalService(t, 20*time.Millisecond, nil)
+	environment := &fakeEnvironment{}
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(service, "")
+	result := waitExecution(t, executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file"}`))
+	if result.err != nil {
+		t.Fatalf("Execute: %v", result.err)
+	}
+	requireToolError(t, toolResultError(t, result.result), tool.CodeApprovalTimeout)
+	if spec := environment.lastExecSpec(); spec.Command != "" {
+		t.Fatalf("timed-out command executed: %+v", spec)
+	}
+}
+
+func TestTerminalApprovalOnceExecutes(t *testing.T) {
+	service := newApprovalService(t, 2*time.Second, nil)
+	environment := &fakeEnvironment{execResult: env.ExecResult{Stdout: "done"}}
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(service, "")
+	results := executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file"}`)
+	pending := waitForApproval(t, service)
+	if err := service.Resolve(pending.ID, approval.DecisionOnce); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	result := waitExecution(t, results)
+	if result.err != nil || result.result.IsError {
+		t.Fatalf("result = %+v", result)
 	}
 	if spec := environment.lastExecSpec(); spec.Command != "chmod 777 file" {
 		t.Fatalf("executed command = %q", spec.Command)
 	}
-	if len(broker.Pending()) != 0 {
-		t.Fatalf("approval still pending: %v", broker.Pending())
+	if len(service.Pending()) != 0 {
+		t.Fatalf("approval still pending: %v", service.Pending())
 	}
 }
 
 func TestTerminalSessionApprovalWiring(t *testing.T) {
-	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
+	service := newApprovalService(t, 2*time.Second, nil)
 	environment := &fakeEnvironment{execResult: env.ExecResult{Stdout: "done"}}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(service, "")
 	sessionA := tool.WithSession(context.Background(), "session-a")
 
-	results := executeAsync(instance, sessionA, `{"command":"chmod 777 file"}`)
-	pending := waitForApproval(t, broker)
+	results := executeThroughPolicy(t, instance, policy.HostBackend(), engine, sessionA, `{"command":"chmod 777 file"}`)
+	pending := waitForApproval(t, service)
 	if pending.SessionID != "session-a" {
 		t.Fatalf("pending session = %q, want session-a", pending.SessionID)
 	}
-	if err := broker.Resolve(pending.ID, approval.DecisionSession); err != nil {
+	if err := service.Resolve(pending.ID, approval.DecisionSession); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 	if result := waitExecution(t, results); result.err != nil || result.result.IsError {
 		t.Fatalf("first execution = %+v", result)
 	}
 
-	// The same session is auto-approved without another prompt.
-	again := executeAsync(instance, sessionA, `{"command":"chmod 777 file"}`)
+	again := executeThroughPolicy(t, instance, policy.HostBackend(), engine, sessionA, `{"command":"chmod 777 file"}`)
 	if result := waitExecution(t, again); result.err != nil || result.result.IsError {
 		t.Fatalf("session auto-approval failed: %+v", result)
 	}
-	if len(broker.Pending()) != 0 {
-		t.Fatalf("session grant prompted again: %v", broker.Pending())
+	if len(service.Pending()) != 0 {
+		t.Fatalf("session grant prompted again: %v", service.Pending())
 	}
 
-	// A different session must still prompt and can be denied.
 	sessionB := tool.WithSession(context.Background(), "session-b")
-	other := executeAsync(instance, sessionB, `{"command":"chmod 777 file"}`)
-	otherPending := waitForApproval(t, broker)
+	other := executeThroughPolicy(t, instance, policy.HostBackend(), engine, sessionB, `{"command":"chmod 777 file"}`)
+	otherPending := waitForApproval(t, service)
 	if otherPending.SessionID != "session-b" {
 		t.Fatalf("other session = %q, want session-b", otherPending.SessionID)
 	}
-	if err := broker.Resolve(otherPending.ID, approval.DecisionDeny); err != nil {
+	if err := service.Resolve(otherPending.ID, approval.DecisionDeny); err != nil {
 		t.Fatalf("Resolve other: %v", err)
 	}
-	requireToolError(t, waitExecution(t, other).err, tool.CodeApprovalDenied)
+	otherResult := waitExecution(t, other)
+	if otherResult.err != nil {
+		t.Fatalf("Execute other: %v", otherResult.err)
+	}
+	requireToolError(t, toolResultError(t, otherResult.result), tool.CodeApprovalDenied)
 }
 
 func TestTerminalBackgroundApprovalBeforeStart(t *testing.T) {
 	manager := process.NewManager(process.ManagerOptions{MaxProcesses: 2})
-	t.Cleanup(func() {
-		if err := manager.Close(context.Background()); err != nil {
-			t.Errorf("manager.Close: %v", err)
-		}
-	})
-	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	service := newApprovalService(t, 2*time.Second, nil)
 	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{
-		Environment: environment,
-		Processes:   manager,
-		Approvals:   broker,
-	})
+	instance := newTestTool(t, terminal.Options{Environment: environment, Processes: manager})
+	engine := terminalPolicyEngine(service, "")
 
-	denied := executeAsync(instance, context.Background(), `{"command":"chmod 777 file","background":true}`)
-	pending := waitForApproval(t, broker)
-	if err := broker.Resolve(pending.ID, approval.DecisionDeny); err != nil {
+	denied := executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 file","background":true}`)
+	pending := waitForApproval(t, service)
+	if err := service.Resolve(pending.ID, approval.DecisionDeny); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	requireToolError(t, waitExecution(t, denied).err, tool.CodeApprovalDenied)
+	deniedResult := waitExecution(t, denied)
+	if deniedResult.err != nil {
+		t.Fatalf("Execute denied: %v", deniedResult.err)
+	}
+	requireToolError(t, toolResultError(t, deniedResult.result), tool.CodeApprovalDenied)
 	if spec := environment.lastStartSpec(); spec.Command != "" {
 		t.Fatalf("denied background command started: %+v", spec)
 	}
 
-	approved := executeAsync(instance, context.Background(), `{"command":"chmod 777 approved","background":true}`)
-	approvedPending := waitForApproval(t, broker)
-	if err := broker.Resolve(approvedPending.ID, approval.DecisionOnce); err != nil {
+	approved := executeThroughPolicy(t, instance, policy.HostBackend(), engine,
+		context.Background(), `{"command":"chmod 777 approved","background":true}`)
+	approvedPending := waitForApproval(t, service)
+	if err := service.Resolve(approvedPending.ID, approval.DecisionOnce); err != nil {
 		t.Fatalf("Resolve approved: %v", err)
 	}
 	result := waitExecution(t, approved)
@@ -312,13 +329,14 @@ func TestTerminalBackgroundApprovalBeforeStart(t *testing.T) {
 }
 
 func TestTerminalApprovalContextCancellation(t *testing.T) {
-	broker := newApprovalBroker(t, approval.ModeManual, 2*time.Second, nil)
+	service := newApprovalService(t, 2*time.Second, nil)
 	environment := &fakeEnvironment{}
-	instance := newTestTool(t, terminal.Options{Environment: environment, Approvals: broker})
+	instance := newTestTool(t, terminal.Options{Environment: environment})
+	engine := terminalPolicyEngine(service, "")
 	ctx, cancel := context.WithCancel(context.Background())
 
-	results := executeAsync(instance, ctx, `{"command":"chmod 777 file"}`)
-	waitForApproval(t, broker)
+	results := executeThroughPolicy(t, instance, policy.HostBackend(), engine, ctx, `{"command":"chmod 777 file"}`)
+	waitForApproval(t, service)
 	cancel()
 	result := waitExecution(t, results)
 	if !errors.Is(result.err, context.Canceled) {
@@ -327,4 +345,19 @@ func TestTerminalApprovalContextCancellation(t *testing.T) {
 	if spec := environment.lastExecSpec(); spec.Command != "" {
 		t.Fatalf("canceled command executed: %+v", spec)
 	}
+}
+
+func toolResultError(t *testing.T, result tool.Result) error {
+	t.Helper()
+	if !result.IsError {
+		return nil
+	}
+	var payload struct {
+		Error string         `json:"error"`
+		Code  tool.ErrorCode `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("decode error result %q: %v", result.Content, err)
+	}
+	return tool.NewError(payload.Code, payload.Error)
 }

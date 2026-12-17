@@ -106,7 +106,7 @@ type SubagentExecutor struct {
 	Router         *provider.Router
 	Memories       *memorystore.Manager
 	Skills         *skillstore.Manager
-	Approvals      *approval.Broker
+	Approvals      *approval.Service
 	MCP            *mcpclient.Manager
 	Logger         *slog.Logger
 	Audit          *telemetry.AuditSink
