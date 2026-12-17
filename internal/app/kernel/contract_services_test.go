@@ -8,3 +8,11 @@ func TestContractServicesBundleShape(t *testing.T) {
 		t.Fatal("zero ContractServices bundle must be empty")
 	}
 }
+
+func TestContractPortInterfacesExist(t *testing.T) {
+	var _ ContractServices
+	var catalog ModelCatalog = fakeCatalog{}
+	if catalog.Info("x").ID != "x" {
+		t.Fatal("model catalog port mismatch")
+	}
+}
