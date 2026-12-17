@@ -24,3 +24,10 @@ func TestModelCatalogPortContract(t *testing.T) {
 		t.Fatalf("Info = %+v", info)
 	}
 }
+
+func TestModelCatalogInfoStable(t *testing.T) {
+	catalog := fakeCatalog{}
+	if catalog.Info("local/model").ID != "local/model" {
+		t.Fatal("model info mismatch")
+	}
+}
