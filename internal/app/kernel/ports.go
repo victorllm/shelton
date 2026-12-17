@@ -8,6 +8,7 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/approval"
 	"shelton/internal/config"
+	"shelton/internal/contract"
 	"shelton/internal/model"
 	"shelton/internal/policy"
 	"shelton/internal/tool"
@@ -77,4 +78,10 @@ type RuntimeDeps struct {
 	Policy    PolicyAuthorizer
 	Clock     func() time.Time
 	NewID     func(prefix string) (string, error)
+}
+
+// ModelCatalog is the provider/catalog port used by kernel model state.
+type ModelCatalog interface {
+	Catalog(ctx context.Context) (contract.ModelCatalog, error)
+	Info(spec string) contract.ModelInfo
 }
