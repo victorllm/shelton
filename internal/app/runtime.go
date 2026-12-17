@@ -650,7 +650,7 @@ type runtimeSession struct {
 	runtime        *Runtime
 	key            string
 	conversationID string
-	modelSpec      string
+	state          *kernel.SessionRuntimeState
 	runner         *agent.Runner
 	actor          *session.Actor
 	events         *agentevent.Bus
@@ -660,28 +660,15 @@ type runtimeSession struct {
 	workspace string
 	stack     *toolruntime.Stack
 
-	mu         sync.Mutex
-	sessionIDs map[string]struct{}
-	current    string
-	closed     bool
 	// lifecycle serialises runner mutations (/model, /skills reload) against
 	// turn submissions. switching is read by Submit without blocking so a
 	// submission during a switch gets a conflict instead of queueing on the
 	// old runner.
 	lifecycle sync.RWMutex
 	switching atomic.Bool
-	// lastUsed is the LRU timestamp exposed through kernel.Timed.
-	lastUsed time.Time
 	// backgroundCompacting prevents overlapping post-turn compaction attempts
 	// for the same session key.
 	backgroundCompacting atomic.Bool
-	// lastTurn* is the most recent terminal turn observed for /budget. It is
-	// protected by s.mu and never contains message text.
-	lastTurnStatus string
-	lastTurnUsage  model.Usage
-	lastTurnAt     time.Time
-	toolVersion    uint64
-	toolsStale     bool
 }
 
 const backgroundCompactionTimeout = 5 * time.Minute
@@ -1578,16 +1565,13 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		runtime:        r,
 		key:            key,
 		conversationID: conversationID,
-		modelSpec:      modelSpec,
+		state:          kernel.NewSessionRuntimeState(sessionID, modelSpec),
 		workspace:      stack.Workspace,
 		stack:          stack,
-		sessionIDs:     map[string]struct{}{sessionID: {}},
-		current:        sessionID,
 		events:         events,
 		watchDone:      make(chan struct{}),
-		lastUsed:       time.Now(),
-		toolVersion:    toolVersion,
 	}
+	managed.state.SetToolVersion(toolVersion)
 	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: managed.observeEventSession, OnEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
 		Next:   sink,
@@ -1669,17 +1653,9 @@ func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace 
 }
 
 // currentModel returns the model the session's runner is configured with.
-func (s *runtimeSession) currentModel() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.modelSpec
-}
+func (s *runtimeSession) currentModel() string { return s.state.CurrentModel() }
 
-func (s *runtimeSession) setModel(modelSpec string) {
-	s.mu.Lock()
-	s.modelSpec = modelSpec
-	s.mu.Unlock()
-}
+func (s *runtimeSession) setModel(modelSpec string) { s.state.SetModel(modelSpec) }
 
 // newRunner builds a replacement runner with the given model, same event
 // wiring, tools and workspace as the current one. The caller holds the
@@ -1739,41 +1715,17 @@ func (s *runtimeSession) emitTitleEvent(event model.Event) {
 	sink.Emit(context.Background(), event)
 }
 
-// observeTurnEvent retains the latest terminal turn usage and status for
-// /budget. It only copies numeric fields and the fixed status enum.
-func (s *runtimeSession) observeTurnEvent(event model.Event) {
-	if event.Type != model.EventTurnFinished {
-		return
-	}
-	s.mu.Lock()
-	s.lastTurnStatus = event.Status
-	s.lastTurnAt = event.At
-	if event.Usage != nil {
-		s.lastTurnUsage = *event.Usage
-	}
-	s.mu.Unlock()
-}
+// observeTurnEvent retains the latest terminal turn usage and status for /budget.
+func (s *runtimeSession) observeTurnEvent(event model.Event) { s.state.ObserveTurnEvent(event) }
 
-// observeEventSession registers a segment id seen in an event. Compression can
-// switch the segment mid-turn; approval events must already be routable before
-// the turn outcome arrives.
+// observeEventSession registers a segment id seen in an event.
 func (s *runtimeSession) observeEventSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
+	if s.state.ObserveSessionID(sessionID) {
+		s.runtime.approvalEvents.Register(sessionID, s.events)
 	}
-	if _, known := s.sessionIDs[sessionID]; known {
-		s.mu.Unlock()
-		return
-	}
-	s.sessionIDs[sessionID] = struct{}{}
-	s.current = sessionID
-	s.mu.Unlock()
-	s.runtime.approvalEvents.Register(sessionID, s.events)
 }
 
 // adopt records a completed turn's active segment and rebinds the key when the
@@ -1786,10 +1738,7 @@ func (s *runtimeSession) adopt(sessionID string, rebind bool) {
 	if !rebind {
 		return
 	}
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || !s.isCurrent() {
+	if s.state.IsClosed() || !s.isCurrent() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeBindTimeout)
@@ -1815,95 +1764,38 @@ func (s *runtimeSession) isCurrent() bool {
 	return ok && current == s
 }
 
-func (s *runtimeSession) currentSessionID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.current
-}
+func (s *runtimeSession) currentSessionID() string { return s.state.CurrentSessionID() }
 
-// knownSessionIDs returns every segment observed for this session key.
-func (s *runtimeSession) knownSessionIDs() map[string]struct{} {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	known := make(map[string]struct{}, len(s.sessionIDs))
-	for id := range s.sessionIDs {
-		known[id] = struct{}{}
-	}
-	return known
-}
+func (s *runtimeSession) knownSessionIDs() map[string]struct{} { return s.state.KnownSessionIDs() }
 
-func (s *runtimeSession) hasSessionID(id string) bool {
-	if id == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.sessionIDs[id]
-	return ok
-}
+func (s *runtimeSession) hasSessionID(id string) bool { return s.state.HasSessionID(id) }
 
-// hasAnySessionID reports whether any of ids belongs to this session key.
 func (s *runtimeSession) hasAnySessionID(ids map[string]struct{}) bool {
-	if len(ids) == 0 {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id := range ids {
-		if _, ok := s.sessionIDs[id]; ok {
-			return true
-		}
-	}
-	return false
+	return s.state.HasAnySessionID(ids)
 }
 
 func (s *runtimeSession) pendingApprovals(all []approval.Request) []localapi.PendingApproval {
-	known := s.knownSessionIDs()
-	pending := make([]localapi.PendingApproval, 0, len(all))
-	for _, request := range all {
-		if _, ok := known[request.SessionID]; !ok {
-			continue
-		}
-		pending = append(pending, localapi.PendingApproval{
-			ID:       request.ID,
-			ToolName: request.ToolName,
-			Command:  request.Command,
-		})
+	views := s.state.PendingApprovalViews(all)
+	pending := make([]localapi.PendingApproval, 0, len(views))
+	for _, view := range views {
+		pending = append(pending, localapi.PendingApproval{ID: view.ID, ToolName: view.ToolName, Command: view.Command})
 	}
 	return pending
 }
 
 // LastUsed implements kernel.Timed.
-func (s *runtimeSession) LastUsed() time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastUsed
-}
+func (s *runtimeSession) LastUsed() time.Time { return s.state.LastUsed() }
 
 // Touch implements kernel.Timed.
-func (s *runtimeSession) Touch(at time.Time) {
-	s.mu.Lock()
-	s.lastUsed = at
-	s.mu.Unlock()
-}
+func (s *runtimeSession) Touch(at time.Time) { s.state.Touch(at) }
 
-// beginClose prevents binding refreshes from a session being replaced.
-func (s *runtimeSession) beginClose() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-}
+func (s *runtimeSession) beginClose() { s.state.BeginClose() }
 
-// isClosed reports whether the session has started closing. Operations that
-// already hold a pointer must re-check after taking the lifecycle lock: a
-// delete or /new may have replaced the session while they waited.
 func (s *runtimeSession) isClosed() bool {
 	if s == nil {
 		return true
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
+	return s.state.IsClosed()
 }
 
 // close stops the actor, then tears down the event bus and approval routes and
@@ -2025,7 +1917,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 	}
 	settings := r.settings()
 	versions := agent.AuditVersions{ConfigRevision: settings.Revision,
-		ToolSnapshotVersion: managed.toolVersion, RuntimeStartedAt: settings.StartedAt}
+		ToolSnapshotVersion: managed.state.ToolVersion(), RuntimeStartedAt: settings.StartedAt}
 	actorCtx := agent.WithAuditVersions(ctx, versions)
 
 	var submitErr error
@@ -2313,9 +2205,7 @@ func (r *Runtime) markSessionToolsStale(workspace string) {
 		}
 	}
 	for _, managed := range sessions {
-		managed.mu.Lock()
-		managed.toolsStale = true
-		managed.mu.Unlock()
+		managed.state.SetToolsStale(true)
 	}
 }
 
@@ -2323,9 +2213,7 @@ func (r *Runtime) sessionToolsStale(managed *runtimeSession) bool {
 	if managed == nil {
 		return false
 	}
-	managed.mu.Lock()
-	defer managed.mu.Unlock()
-	return managed.toolsStale
+	return managed.state.ToolsStale()
 }
 
 func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runtimeSession) error {
@@ -2357,10 +2245,8 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 		return err
 	}
 	managed.runner = runner
-	managed.mu.Lock()
-	managed.toolVersion = snapshot.Version
-	managed.toolsStale = false
-	managed.mu.Unlock()
+	managed.state.SetToolVersion(snapshot.Version)
+	managed.state.SetToolsStale(false)
 	_ = ctx
 	return nil
 }
@@ -2464,12 +2350,7 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 	status := BudgetStatus{Key: managed.key}
 	conversationID := managed.conversationID
 	activeSessionID := ""
-	managed.mu.Lock()
-	activeSessionID = managed.current
-	status.LastTurnStatus = managed.lastTurnStatus
-	status.LastTurnAt = managed.lastTurnAt
-	status.LastTurnUsage = managed.lastTurnUsage
-	managed.mu.Unlock()
+	activeSessionID, status.LastTurnStatus, status.LastTurnAt, status.LastTurnUsage = managed.state.BudgetSnapshot()
 	if activeSessionID == "" {
 		activeSessionID = managed.actor.SessionID()
 	}

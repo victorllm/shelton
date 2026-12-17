@@ -1,0 +1,232 @@
+package kernel
+
+import (
+	"sync"
+	"time"
+
+	"shelton/internal/approval"
+	"shelton/internal/model"
+)
+
+// SessionRuntimeState owns the concurrent per-session state previously embedded
+// directly in app.runtimeSession.
+type SessionRuntimeState struct {
+	mu sync.Mutex
+
+	modelSpec      string
+	sessionIDs     map[string]struct{}
+	current        string
+	closed         bool
+	lastUsed       time.Time
+	lastTurnStatus string
+	lastTurnUsage  model.Usage
+	lastTurnAt     time.Time
+	toolVersion    uint64
+	toolsStale     bool
+}
+
+func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
+	state := &SessionRuntimeState{
+		modelSpec:  modelSpec,
+		sessionIDs: make(map[string]struct{}),
+		lastUsed:   time.Now().UTC(),
+	}
+	if sessionID != "" {
+		state.sessionIDs[sessionID] = struct{}{}
+		state.current = sessionID
+	}
+	return state
+}
+
+func (s *SessionRuntimeState) CurrentModel() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.modelSpec
+}
+
+func (s *SessionRuntimeState) SetModel(modelSpec string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.modelSpec = modelSpec
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) ObserveTurnEvent(event model.Event) {
+	if s == nil || event.Type != model.EventTurnFinished {
+		return
+	}
+	s.mu.Lock()
+	s.lastTurnStatus = event.Status
+	s.lastTurnAt = event.At
+	if event.Usage != nil {
+		s.lastTurnUsage = *event.Usage
+	}
+	s.mu.Unlock()
+}
+
+// ObserveSessionID records a newly observed segment and reports whether it is
+// new so the caller can register its approval route.
+func (s *SessionRuntimeState) ObserveSessionID(sessionID string) bool {
+	if s == nil || sessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if _, known := s.sessionIDs[sessionID]; known {
+		return false
+	}
+	s.sessionIDs[sessionID] = struct{}{}
+	s.current = sessionID
+	return true
+}
+
+func (s *SessionRuntimeState) IsClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *SessionRuntimeState) CurrentSessionID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current
+}
+
+func (s *SessionRuntimeState) KnownSessionIDs() map[string]struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	known := make(map[string]struct{}, len(s.sessionIDs))
+	for id := range s.sessionIDs {
+		known[id] = struct{}{}
+	}
+	return known
+}
+
+func (s *SessionRuntimeState) HasSessionID(id string) bool {
+	if s == nil || id == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.sessionIDs[id]
+	return ok
+}
+
+func (s *SessionRuntimeState) HasAnySessionID(ids map[string]struct{}) bool {
+	if s == nil || len(ids) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range ids {
+		if _, ok := s.sessionIDs[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SessionRuntimeState) PendingApprovalViews(all []approval.Request) []PendingApprovalView {
+	if s == nil {
+		return nil
+	}
+	known := s.KnownSessionIDs()
+	out := make([]PendingApprovalView, 0, len(all))
+	for _, request := range all {
+		if _, ok := known[request.SessionID]; !ok {
+			continue
+		}
+		out = append(out, PendingApprovalView{ID: request.ID, ToolName: request.ToolName, Command: request.Command})
+	}
+	return out
+}
+
+func (s *SessionRuntimeState) LastUsed() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastUsed
+}
+
+func (s *SessionRuntimeState) Touch(at time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastUsed = at
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) SetToolsStale(stale bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.toolsStale = stale
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) ToolsStale() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toolsStale
+}
+
+func (s *SessionRuntimeState) SetToolVersion(version uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.toolVersion = version
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) ToolVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toolVersion
+}
+
+// BudgetSnapshot exposes the last terminal turn observation for budget views.
+func (s *SessionRuntimeState) BudgetSnapshot() (current, status string, at time.Time, usage model.Usage) {
+	if s == nil {
+		return "", "", time.Time{}, model.Usage{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current, s.lastTurnStatus, s.lastTurnAt, s.lastTurnUsage
+}
+
+func (s *SessionRuntimeState) BeginClose() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}

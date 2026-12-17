@@ -322,10 +322,9 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 		conversationID: "conv-approval",
 		actor:          actor,
 		events:         events,
-		sessionIDs:     map[string]struct{}{sessionID: {}},
-		current:        sessionID,
-		lastUsed:       time.Now().Add(-time.Minute),
+		state:          kernel.NewSessionRuntimeState(sessionID, ""),
 	}
+	managed.state.Touch(time.Now().Add(-time.Minute))
 	runtime := &Runtime{
 		approvals: broker,
 		sessions:  newSessionCacheForTest(1, time.Minute, managed),
@@ -438,9 +437,7 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 		conversationID: conversationID,
 		actor:          actor,
 		events:         events,
-		sessionIDs:     map[string]struct{}{activeSegmentID: {}},
-		current:        activeSegmentID,
-		lastUsed:       time.Now(),
+		state:          kernel.NewSessionRuntimeState(activeSegmentID, ""),
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
