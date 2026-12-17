@@ -121,7 +121,7 @@ type Runtime struct {
 	backgroundClosed bool
 	backgroundCtx    context.Context
 	backgroundCancel context.CancelFunc
-	supervisor       *backgroundSupervisor
+	supervisor       *kernel.BackgroundSupervisor
 	lock             *profileLock
 	logClose         io.Closer
 	version          string
@@ -404,7 +404,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		attachments:        attachmentStore,
 		backgroundCtx:      backgroundCtx,
 		backgroundCancel:   backgroundCancel,
-		supervisor:         newBackgroundSupervisor(),
+		supervisor:         kernel.NewBackgroundSupervisor(),
 		paths:              res.Paths,
 		logger:             logger,
 		store:              store,

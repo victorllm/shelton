@@ -1,4 +1,4 @@
-package app
+package kernel
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 )
 
 func TestBackgroundSupervisorTracksErrorsAndWaits(t *testing.T) {
-	s := newBackgroundSupervisor()
+	s := NewBackgroundSupervisor()
 	s.Go(context.Background(), "one", func(context.Context) error {
 		time.Sleep(5 * time.Millisecond)
 		return errors.New("boom")

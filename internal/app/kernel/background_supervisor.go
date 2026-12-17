@@ -1,4 +1,4 @@
-package app
+package kernel
 
 import (
 	"context"
@@ -6,19 +6,19 @@ import (
 	"sync"
 )
 
-// backgroundSupervisor tracks detached background workers and their failures.
+// BackgroundSupervisor tracks detached background workers and their failures.
 // Workers receive a shutdown context and are waited for during Runtime.Close.
-type backgroundSupervisor struct {
+type BackgroundSupervisor struct {
 	mu   sync.Mutex
 	errs map[string]error
 	wg   sync.WaitGroup
 }
 
-func newBackgroundSupervisor() *backgroundSupervisor {
-	return &backgroundSupervisor{errs: make(map[string]error)}
+func NewBackgroundSupervisor() *BackgroundSupervisor {
+	return &BackgroundSupervisor{errs: make(map[string]error)}
 }
 
-func (s *backgroundSupervisor) Go(ctx context.Context, name string, fn func(context.Context) error) {
+func (s *BackgroundSupervisor) Go(ctx context.Context, name string, fn func(context.Context) error) {
 	if s == nil || fn == nil {
 		return
 	}
@@ -33,7 +33,7 @@ func (s *backgroundSupervisor) Go(ctx context.Context, name string, fn func(cont
 	}()
 }
 
-func (s *backgroundSupervisor) Wait(ctx context.Context) error {
+func (s *BackgroundSupervisor) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -47,7 +47,7 @@ func (s *backgroundSupervisor) Wait(ctx context.Context) error {
 	}
 }
 
-func (s *backgroundSupervisor) ErrorSummary() string {
+func (s *BackgroundSupervisor) ErrorSummary() string {
 	if s == nil {
 		return ""
 	}
