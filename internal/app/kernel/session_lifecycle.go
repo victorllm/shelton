@@ -19,6 +19,10 @@ type SessionResolverPort interface {
 	Binding(ctx context.Context, key string) (Binding, error)
 	StableID(ctx context.Context, conversationID string) (string, error)
 	PublicID(ctx context.Context, identifier string) (string, error)
+	Record(ctx context.Context, id string) (model.Session, error)
+	Conversation(ctx context.Context, id string) (model.Conversation, error)
+	Messages(ctx context.Context, sessionID string) ([]model.Message, error)
+	StableEventID(ctx context.Context, sessionID, conversationID string) (string, error)
 }
 
 // Service is the single session identity facade.
@@ -82,4 +86,17 @@ func (s *SessionLifecycleService) PublicSessionID(ctx context.Context, key strin
 		return "", model.NewError(model.CodeInternal, "kernel.session_lifecycle", "resolver is not configured")
 	}
 	return s.resolver.PublicID(ctx, key)
+}
+
+func (s *SessionLifecycleService) Record(ctx context.Context, id string) (model.Session, error) {
+	return s.resolver.Record(ctx, id)
+}
+func (s *SessionLifecycleService) Conversation(ctx context.Context, id string) (model.Conversation, error) {
+	return s.resolver.Conversation(ctx, id)
+}
+func (s *SessionLifecycleService) Messages(ctx context.Context, sessionID string) ([]model.Message, error) {
+	return s.resolver.Messages(ctx, sessionID)
+}
+func (s *SessionLifecycleService) StableEventID(ctx context.Context, sessionID, conversationID string) (string, error) {
+	return s.resolver.StableEventID(ctx, sessionID, conversationID)
 }

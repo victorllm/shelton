@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"shelton/internal/model"
 	"testing"
 )
 
@@ -18,6 +19,16 @@ func (fakeResolver) Binding(context.Context, string) (Binding, error) {
 }
 func (fakeResolver) StableID(context.Context, string) (string, error) { return "sess-root", nil }
 func (fakeResolver) PublicID(context.Context, string) (string, error) { return "sess-root", nil }
+func (fakeResolver) Record(context.Context, string) (model.Session, error) {
+	return model.Session{ID: "sess-1"}, nil
+}
+func (fakeResolver) Conversation(context.Context, string) (model.Conversation, error) {
+	return model.Conversation{ID: "conv-1"}, nil
+}
+func (fakeResolver) Messages(context.Context, string) ([]model.Message, error) { return nil, nil }
+func (fakeResolver) StableEventID(context.Context, string, string) (string, error) {
+	return "sess-root", nil
+}
 
 func TestResolveProjectsCanonicalRef(t *testing.T) {
 	svc := NewSessionLifecycle(fakeResolver{})
