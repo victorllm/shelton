@@ -234,6 +234,26 @@
 - [x] v1.50.0-15 gates/tests
 - [x] v1.50.0-16 docs/final verification/release
 
+## v1.51.0 P0-2 Runtime 核心迁移（进行中/部分完成）
+
+计划：`docs/v1.51.0-plan.md`（未发布；剩余项 `[~]` 如实记录）。
+
+- [x] v1.51.0-01 基线冻结
+- [~] v1.51.0-02 runtimeSession 类型/状态迁移
+- [~] v1.51.0-03 runtimeSession runner/watch/adopt/close
+- [~] v1.51.0-04 session cache/reaper 运行时所有权
+- [~] v1.51.0-05 submit/queue/attachments
+- [~] v1.51.0-06 interrupt/subscribe/events
+- [~] v1.51.0-07 resolve/open/new/messages/status
+- [~] v1.51.0-08 resume/fork/archive/unarchive
+- [~] v1.51.0-09 delete session
+- [~] v1.51.0-10 model state/switch
+- [~] v1.51.0-11 contract session
+- [~] v1.51.0-12 contract model/command
+- [~] v1.51.0-13 app facade/bridge 收薄
+- [x] v1.51.0-14 port adapters/tests/gates
+- [x] v1.51.0-15 docs/final verification/release preparation
+
 ## 门禁
 
 - 每个提交：`make check`

@@ -17,7 +17,7 @@ internal/app/gatewaycp   gateway discovery/事件/恢复辅助
 internal/app/chatrt      流式渲染与命令格式化
 internal/app/localplane  本地命令面策略/错误/effect
 internal/app/agentops    workspace/MCP/tools snapshot/checkpoint/env/skills
-internal/app/kernel      Runtime options/settings/cache/session resolver 核心类型
+internal/app/kernel      Runtime ports/settings/session lifecycle/cache/event sink 核心类型（v1.51 迁移中）
 internal/store/sqlite   持久化（唯一写路径）
 internal/agent           Runner/预算/工具循环
 internal/gateway        control plane + Telegram/Webhook
@@ -33,6 +33,7 @@ internal/policy         唯一 PolicyEngine、事实模型、evaluator 与决策
 - `app` 是唯一 composition root；入口只做协议/认证/ID/错误/展示适配。
 - `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；依赖 allowlist 由 `scripts/check-deps.go` + `scripts/app-deps-allow.json` 强制；`internal/app` 文件与 wrapper 由 `scripts/check-migration/main.go` + `scripts/app-files-allow.json` 强制，AST 边界由 `scripts/check-ast/main.go` 强制。
 - Runtime 配置快照由 `kernel.SettingsStore` 持有，`config.Config.Clone()` 提供显式拷贝；`localapi.NewServer` 需要显式 contract 服务，旧 runtime adapter 仅位于 `internal/localapi/localapitest` 兼容测试。
+- v1.51.0 P0-2 迁移进行中：kernel 已具备 SessionDeps/ports、SessionLifecycleService 查询、SessionCache、事件/turn sink 与辅助函数；runtimeSession runner/watch/close、session actor/cache 运行时所有权、submit/queue、lifecycle/resume/fork/delete、model state 与 contract services 仍在 `internal/app`，详见 `docs/v1.51.0-plan.md`。
 - 新入口与能力优先使用 `internal/contract` 服务，不重建业务逻辑。
 - 不要创建 `internal/context`，使用 `internal/ctxmgr`。
 - 单 profile 单 Runtime，必须持有 profile 锁；同 session key 由 Actor 串行。

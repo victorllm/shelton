@@ -38,7 +38,7 @@ internal/app/gatewaycp/
 internal/app/chatrt/
 internal/app/localplane/
 internal/app/agentops/
-internal/app/kernel/
+internal/app/kernel/       # Runtime ports/settings/session lifecycle/cache/event sink（v1.51 迁移中）
 internal/config/          # config、home、profile、校验
 internal/model/           # Message/Event/Usage 等纯类型
 internal/agent/           # Runner、turn 状态机、工具循环
@@ -59,6 +59,7 @@ internal/subagent/        # worker pool、生命周期
 internal/mcp/             # stdio 与 Streamable HTTP MCP client
 internal/web/             # HTML/文本提取
 internal/websearch/       # SearXNG/Brave provider
+internal/policy/          # 唯一 PolicyEngine、事实模型、constraint 聚合与决策审计端口
 internal/approval/        # 审批 UI、等待/超时与会话/always 授权状态机（不是策略决策）
 internal/security/        # 路径、注入扫描、脱敏、NetGuard SSRF
 internal/observability/   # slog、audit、usage、doctor
