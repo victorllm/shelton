@@ -188,7 +188,7 @@ SSH 后端使用远端自己的固定保护列表，本地 `protected_paths` 不
   或错误。
 - `Mcp-Session-Id` 由客户端管理；会话失效只对 initialize/list 重试一次，
   `tools/call` 不自动重放，避免副作用。
-- 所有 MCP 调用仍经过审批 Broker，结果按不可信数据包装。
+- 所有 MCP 调用仍经过唯一 `PolicyEngine`（默认要求审批，`ApprovalService` 仅处理交互），结果按不可信数据包装。
 
 ## 7. 本地 API
 

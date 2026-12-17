@@ -10,13 +10,14 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**v1.36.0 已发布**（2026-12-17；schema v15）。本版本闭合 TurnDelivery/Outbox
-终态与审批通知持久化、审计异步导出、Gateway/Cron/AgentOps 持久层端口化、SessionLifecycle 与
-Runtime contract 拆分、进程 session owner 强制化、后台 supervisor 与更强架构门禁；完整任务见
-[docs/v1.36-plan.md](./docs/v1.36-plan.md)。
+当前状态：**v1.37.0 已发布**（2026-12-17；schema v16）。本版本将策略收口为唯一
+`PolicyEngine` 决策点：工具仅提供不可变 descriptor 与规范化资源，ApprovalService 只负责
+交互/授权状态，执行层绑定授权资源并保留 PathGuard/NetGuard/进程 owner 纵深防御；
+`policy.decision` 与 `tool_audit.decision_id` 形成单一审计链。完整任务见
+[docs/v1.37-plan.md](./docs/v1.37-plan.md)。
 
 完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
-[docs/release-notes-v1.36.md](./docs/release-notes-v1.36.md) 与
+[docs/release-notes-v1.37.0.md](./docs/release-notes-v1.37.0.md) 与
 [docs/archive/README.md](./docs/archive/README.md)。
 
 ## 能做什么
@@ -387,7 +388,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/doc-governance.md](./docs/doc-governance.md) | 文档治理基线、事实来源与检查规则 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更时间线 |
 | [PLAN.md](./PLAN.md) | 当前任务与基线 |
-| [docs/release-notes-v1.36.md](./docs/release-notes-v1.36.md) | 最新版本发布说明 |
+| [docs/release-notes-v1.37.0.md](./docs/release-notes-v1.37.0.md) | 最新版本发布说明 |
 | [docs/README.md](./docs/README.md) | 完整文档索引 |
 | [docs/archive/README.md](./docs/archive/README.md) | 历史版本、计划、报告与设计归档 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |

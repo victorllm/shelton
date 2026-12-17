@@ -291,9 +291,11 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if _, err := client.SessionStatus(ctx, sourceKey); err != nil {
+	sourceStatus, err := client.SessionStatus(ctx, sourceKey)
+	if err != nil {
 		t.Fatalf("source session: %v", err)
 	}
+	sourceID := sourceStatus.SessionID
 
 	chrome := startBrowserCDP(t, chromePath)
 	chrome.call("Emulation.setDeviceMetricsOverride", map[string]any{
@@ -317,6 +319,7 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
     (document.querySelector("#conn-status").textContent || "").includes("Connected"));
   const confirm = window.confirm;
   window.confirm = () => true;
+  const SOURCE_ID = %q;
   window.prompt = (msg, def) => {
     if ((msg || "").includes("New session key")) return %q;
     if ((msg || "").includes("Fork title")) return "Browser fork";
@@ -328,20 +331,20 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
   archivedBox.checked = true;
   document.querySelector('[data-refresh="sessions"]').click();
   await waitFor("session row", () => [...document.querySelectorAll("#sessions-list tr")]
-    .some((row) => (row.textContent || "").includes("web:local:browser-life")));
+    .some((row) => (row.textContent || "").includes(SOURCE_ID)));
   const sourceRow = [...document.querySelectorAll("#sessions-list tr")]
-    .find((row) => (row.textContent || "").includes("web:local:browser-life"));
+    .find((row) => (row.textContent || "").includes(SOURCE_ID));
   sourceRow.click();
   await waitFor("archive button", () => [...document.querySelectorAll("#session-detail button")]
     .some((b) => b.textContent === "Archive"));
   [...document.querySelectorAll("#session-detail button")].find((b) => b.textContent === "Archive").click();
   await waitFor("archived row", async () => {
     const rows = [...document.querySelectorAll("#sessions-list tr")];
-    return rows.some((row) => (row.textContent || "").includes("web:local:browser-life") &&
+    return rows.some((row) => (row.textContent || "").includes(SOURCE_ID) &&
       (row.textContent || "").includes("archived"));
   });
   const archivedRow = [...document.querySelectorAll("#sessions-list tr")]
-    .find((row) => (row.textContent || "").includes("web:local:browser-life") &&
+    .find((row) => (row.textContent || "").includes(SOURCE_ID) &&
       (row.textContent || "").includes("archived"));
   archivedRow.click();
   await waitFor("unarchive button", () => [...document.querySelectorAll("#session-detail button")]
@@ -356,7 +359,7 @@ func TestDashboardSessionLifecycleBrowserSmoke(t *testing.T) {
     document.querySelector("#chat-key").value === %q);
   return {bannerVisible, forkKey: document.querySelector("#chat-key").value,
     archivedChecked: archivedBox.checked};
-`, forkKey, forkKey)
+`, sourceID, forkKey, forkKey)
 	value := chrome.evaluate(browserExpression(script, token))
 	var report struct {
 		BannerVisible   bool   `json:"bannerVisible"`

@@ -59,7 +59,7 @@ internal/subagent/        # worker pool、生命周期
 internal/mcp/             # stdio 与 Streamable HTTP MCP client
 internal/web/             # HTML/文本提取
 internal/websearch/       # SearXNG/Brave provider
-internal/approval/        # 审批、硬黑名单、Broker
+internal/approval/        # 审批 UI、等待/超时与会话/always 授权状态机（不是策略决策）
 internal/security/        # 路径、注入扫描、脱敏、NetGuard SSRF
 internal/observability/   # slog、audit、usage、doctor
 internal/tui/             # REPL（M0 纯 REPL；Bubble Tea 未接入）
@@ -138,15 +138,12 @@ go test -race ./internal/session -count=1
 ## 5. 新增工具
 
 1. 在 `internal/tool/builtin/<name>` 实现 `tool.Tool`：
-   - `Name()`、`Description()`、`Schema()`、`Execute(ctx, args)`；
+   - `Name()`、`Description()`、`Schema()`、`IsAvailable()`、`PolicyDescriptor()`、`Prepare()`、`Execute()`；
    - schema 封闭（`additionalProperties: false`），必填字段明确；
-   - 参数用 `encoding/json` 解码并校验；
+   - `Prepare()` 只解析参数并返回规范化 `policy.Resources` 与私有执行闭包，不返回风险/审批结论；
    - 错误返回结构化 `tool.NewError(code, message)`，不要 panic。
-2. 在 `internal/app/tools.go` 注册，并决定：
-   - toolset（`core`/`memory`/`skills`/`agent`/`mcp:<server>`）；
-   - 父 Agent、cron、subagent、readonly 预设是否可见；
-   - 是否需要审批（`Broker.RequestTool`）。
-3. 路径/命令/网络输入必须走 `security.PathGuard`、审批和硬黑名单。
+2. 在 `internal/app/agentops/tools.go` 通过 `ExecutionStackFactory` 注册到 Registry；所有调用经唯一 `PolicyEngine`。需要审批时由 `ApprovalService` 交互，工具自身不调用它。
+3. 路径/命令/网络输入在 policy evaluator 中声明规则，执行层保留 PathGuard/NetGuard/硬黑名单纵深防御。
 4. 大输出使用统一的 artifact/截断路径，不要直接返回无限字符串。
 5. 测试覆盖 schema、错误码、取消、边界、权限与脱敏；并发工具跑 `-race`。
 6. 更新 `docs/tools.md`、`config.example.yaml`（如有配置）和 `PLAN.md`。

@@ -16,7 +16,7 @@ shelton serve
 shelton attach ──HTTP/JSON + SSE──> local API ──> Runtime
 ```
 
-- Runtime 是唯一打开 SQLite、创建 Runner/Actor、持有审批 Broker 的进程；`serve` 是它的前台宿主。
+- Runtime 是唯一打开 SQLite、创建 Runner/Actor、持有 ApprovalService 与 PolicyEngine 的进程；`serve` 是它的前台宿主。
 - `attach` 不读取配置以外的本地状态，不打开 SQLite，不获取 profile 锁；所有读写都经过本地 API。
 - `shelton chat` 保持 standalone：在自己的进程内装配 Runtime，语义与之前一致，不依赖 `serve`。
 - 同一 profile 的 `serve` 与 `chat` 仍受同一把 profile 锁约束，第二个进程会报锁冲突。
@@ -158,7 +158,7 @@ curl -N -H "Authorization: Bearer $TOKEN" \
 - Unix socket：运行目录 `0700`、socket `0600`，只有同用户可连接；启动时只删除死 socket，避免抢占活跃实例。
 - TCP：强制回环地址；bearer token 32 字节随机、常量时间比较；token 文件 `0600`、不写日志。token 不是远程认证方案，不要把 `--listen` 指向非回环地址。
 - 请求解析：有界请求体、严格 JSON、路径参数校验 session key；错误响应不回显内部路径或密钥。
-- 审批：`attach` 的 `/approve`/`/deny` 与 standalone chat 一样直接调用本地 API/Broker；硬黑名单与超时拒绝逻辑不变，gateway 未接入前不存在远程触发路径。
+- 审批：`attach` 的 `/approve`/`/deny` 与 standalone chat 一样直接调用本地 API/ApprovalService；硬黑名单与超时拒绝逻辑不变，gateway 未接入前不存在远程触发路径。
 - CLI 不直接写 DB：`attach` 只调用 API；SQLite 写入仍由 Runtime 的 Store 串行路径完成。
 
 ## 5. 恢复与重连

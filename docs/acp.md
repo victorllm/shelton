@@ -225,7 +225,7 @@ ACP 进程重启后，客户端用同一 `sessionId` 调用 `session/load` 即�
 
 - 不暴露两步 `always`/`confirm`。
 - 客户端取消、返回错误、关闭连接或等待超时：一律 `deny`。
-- 若 Broker 已先行超时或由其他前端解决（`approval.resolved`、Local API
+- 若 ApprovalService 已先行超时或由其他前端解决（`approval.resolved`、Local API
   404/409），ACP 只清除本地等待，不重复决定。
 - 服务端仍按 `(sessionKey, principalID, approvalID)` 校验；ACP 不能批准其他
   session 的审批。硬黑名单与 `approvals.mode` 语义不变。
@@ -260,7 +260,7 @@ token、prompt 正文或工具参数。
   预检，不能指定白名单外的目录。
 - 工具参数不会作为 `tool_call` 的 rawInput 转发；工具进度文本经脱敏并截断。
 - prompt 正文不写日志或审计；既有审计仍只记录脱敏摘要。
-- 审批决定仍由运行中的 Broker 校验 session/principal 边界。
+- 审批决定仍由运行中的 ApprovalService 校验 session/principal 边界；策略判定由 PolicyEngine 完成。
 
 ## 10. 已知限制
 
@@ -276,7 +276,7 @@ token、prompt 正文或工具参数。
   ACP session 的目录。
 - 无多用户/RBAC；ACP 使用本机 Local API 的本地 owner 身份。
 - `terminal.backend=ssh` 时 ACP 不可用（health 不暴露本地 workspace）。
-- 审批安全网超时为 5 分 30 秒（Broker 通常更早超时）。
+- 审批安全网超时为 5 分 30 秒（ApprovalService 通常更早超时）。
 
 
 ## 跨入口 Session

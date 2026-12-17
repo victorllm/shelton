@@ -194,7 +194,7 @@ shelton restore --from <archive> --yes
 - 交互式 TTY 才会显示审批；
 - `attach` 支持 `/approve`/`/deny`；
 - 审批超时默认拒绝（`approvals.timeout_seconds`，默认 300）；
-- `always` 需要二次确认，且只写 Broker 内存，不写回配置。
+- `always` 需要二次确认；shell 授权写入独立 AlwaysGrant 存储（受 TTL/`persist_always` 控制），不改写配置。
 
 ### 6.2 命令被硬黑名单拒绝
 

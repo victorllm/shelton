@@ -392,7 +392,7 @@ Prometheus 文本；控制面关闭时省略 gateway 指标，单个数据源失
 `approval.resolved`），同时写入审计 JSONL（`approval.request`/
 `approval.decision`）。控制面把外部渠道的审批生命周期投影为
 `gateway_events` 的 `gateway.approval.requested`/`gateway.approval.resolved`；
-summary 只含 approval id、工具名或决定，不含命令正文。Broker 仍是唯一决策点。
+summary 只含 approval id、工具名或决定，不含命令正文。`PolicyEngine` 是唯一决策点，`ApprovalService` 只负责交互与授权状态。
 未授权与限流拒绝另写 `gateway.command.rejected` 审计，只含
 channel/session/principal/rejection/error code，不含消息正文或参数。
 

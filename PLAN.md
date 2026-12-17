@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.36.0（2026-12-17，tag v1.36.0）。schema v15（迁移 0009–0015）。
+当前版本基线：v1.37.0（2026-12-17，tag v1.37.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -143,6 +143,25 @@
 - [x] v1.34-11 curator CLI 去 sqlite 直接依赖
 - [x] v1.34-12 wrapper 清零与 allowlist 收口
 - [x] v1.34-13 文档与最终验证（偏差见 plan delivery notes）
+
+## v1.37 Policy V2 单一决策点
+
+计划：`docs/v1.37-plan.md`。
+
+- [x] v1.37-01 冻结 Policy V2 决策契约与基线
+- [x] v1.37-02 Policy V2 facts/constraints/单调聚合
+- [x] v1.37-03 工具 Prepare、请求哈希与 Registry.Invoke
+- [x] v1.37-04 全部工具声明 Descriptor 与 Prepare
+- [x] v1.37-05 抽取 Shell/Path/Web 策略评估器
+- [x] v1.37-06 迁移 MCP、审批规则、allowlist、headless
+- [x] v1.37-07 唯一 PolicyEngine 与后端隔离判定
+- [x] v1.37-08 拆分 ApprovalService，移除 Broker 策略职责
+- [x] v1.37-09 Shadow Compare 与 rollout 开关
+- [x] v1.37-10 强制 Registry 走 Policy，删除工具 fallback
+- [x] v1.37-11 执行期资源绑定与纵深防御
+- [x] v1.37-12 Policy Decision 单一审计与指标
+- [x] v1.37-13 架构门禁与旧接口清理
+- [x] v1.37-14 端到端验收与 v1.37.0 发布
 
 ## 门禁
 

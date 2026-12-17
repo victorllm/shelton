@@ -4,7 +4,7 @@ M2-07 实现 `design.md` §16.2 的 stdio MCP Client；v1.5/M9 增加 Streamable
 HTTP transport。Shelton 连接显式配置的 MCP server，完成 `initialize` 与
 `tools/list`，把发现的工具注册为 `mcp__<server>__<tool>`
 （toolset `mcp:<server>`），调用时执行 `tools/call`。MCP 结果按不可信数据
-处理，所有调用经过审批 Broker。
+处理，所有调用经过唯一 PolicyEngine；需要审批时由 ApprovalService 交互。
 
 ## 1. 配置
 
@@ -75,7 +75,7 @@ mcp:
 
 | 场景 | 行为 |
 |---|---|
-| `approvals.mode=manual`（默认）或 `smart` | 每次 MCP 调用都发 `approval.requested`，显示限定工具名；`once` 只放行本次，`session` 放行本 session 的同名工具，`always` 需二次确认且只写入 Broker 内存 allowlist，不写入 shell `command_allowlist` |
+| `approvals.mode=manual`（默认）或 `smart` | 每次 MCP 调用都发 `approval.requested`，显示限定工具名；`once` 只放行本次，`session` 放行本 session 的同名工具，`always` 需二次确认且只写入进程内 tool grant，不写入 shell `command_allowlist` |
 | `approvals.mode=off` | 直接放行；配置校验会产生 warning |
 | 无前端（管道/`-q`） | fail-closed：`APPROVAL_REQUIRED` |
 | headless `deny`（cron/subagent 默认） | 拒绝所有 MCP 调用 |
@@ -120,7 +120,7 @@ MCP `annotations.readOnlyHint`/`destructiveHint` 仅作参考，server 可以撒
 ## 7. 与其他执行上下文
 
 - 父 Agent：MCP 工具出现在普通工具列表中，调用经当前前端审批。
-- 子 Agent：继承父 turn 冻结工具名中的 MCP 工具（在扣除禁用工具之后），但使用子 Agent 自己的 headless Broker；默认 `cron_mode=deny` 会拒绝，`allow_safe` 只放行 readOnly 工具。
+- 子 Agent：继承父 turn 冻结工具名中的 MCP 工具（在扣除禁用工具之后），但使用自己的 headless 策略；默认 `cron_mode=deny` 会拒绝，MCP readOnly 注解默认不可信，不能自动放行。
 - Cron：每次 run 的注册表都包含已启用的 MCP 工具，同样走 headless 审批。
 - 所有上下文共享同一个 MCP manager 与 server 进程；关闭 Runtime/`chat` 时统一杀死进程组。
 
@@ -130,7 +130,7 @@ MCP `annotations.readOnlyHint`/`destructiveHint` 仅作参考，server 可以撒
 # client/manager：发现、分页、过滤、崩溃恢复、超时、env 隔离、审批、结果截断
 go test ./internal/mcp/... -count=1 -v
 
-# 审批 Broker 的非 shell 工具路径
+# PolicyEngine + ApprovalService 的非 shell 工具路径
 go test ./internal/approval -run RequestTool -count=1 -v
 
 # app 装配：配置映射、include/exclude、注册表导入

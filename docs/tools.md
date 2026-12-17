@@ -149,7 +149,7 @@ subagent 预设排除。详见 [automation.md](./automation.md)。
 |---|---|
 | `once` | 只允许本次 |
 | `session` | 本 session 内同类命令自动允许 |
-| `always` | 需要二次确认；当前只写入 Broker 内存/注入的 AllowlistStore，不写回 config |
+| `always` | 需要二次确认；shell 授权保存在 AlwaysGrant 存储（受 TTL/`persist_always` 控制），tool 授权仅进程内有效，不改写 config |
 | `deny` | 拒绝 |
 | `timeout` | 超时拒绝 |
 
@@ -225,8 +225,8 @@ Docker 宿主只支持 Linux/macOS；Windows 宿主路径不能直接作为 Linu
 - 结果包装为 `untrusted: true` JSON envelope；
 - 文本 100k / 结构化 32k rune 上限；
 - image/audio/resource blob 只返回 MIME 与长度；
-- 所有调用经过审批 Broker；
-- headless 默认拒绝，`allow_safe` 仅放行 readOnly 注解工具；
+- 所有调用经过唯一 `PolicyEngine`；需要审批时由 `ApprovalService` 展示与等待；
+- headless 默认拒绝；MCP 服务端 `readOnly` 注解视为不可信事实，默认不能自动放行；
 - stdio server 崩溃/启动失败以 250ms→30s 指数退避按需重启；HTTP 的
   `tools/call` 不自动重试会话失效。
 

@@ -4,7 +4,7 @@
 
 Shelton 是本地优先、自托管、单二进制的 personal agent（Go，CGO_ENABLED=0）：
 模块化单体，单 profile 单 Runtime，SQLite WAL/FTS5，Markdown 记忆/技能。
-当前版本：v1.36.0；schema v15。
+当前版本：v1.37.0；schema v16。
 
 核心结构：
 ```text
@@ -24,6 +24,7 @@ internal/gateway        control plane + Telegram/Webhook
 internal/localapi       Local API HTTP/SSE
 internal/acp            ACP stdio 桥
 internal/cron/subagent/mcp/skill/tool/security/observability
+internal/policy         唯一 PolicyEngine、事实模型、evaluator 与决策指标/审计端口
 ```
 
 ## 2. 架构规则
@@ -44,7 +45,7 @@ internal/cron/subagent/mcp/skill/tool/security/observability
 ## 3. 安全底线
 
 - 密钥只在 `.env`/环境变量，`.env`/token 文件 0600；不写日志/prompt/记忆/审计。
-- 审批 Broker、硬黑名单、gateway 默认拒绝、路径 containment、SSRF 防护不可绕过。
+- PolicyEngine 是唯一决策点；ApprovalService 只做交互/授权状态；硬黑名单、gateway 默认拒绝、路径 containment、SSRF 与进程 owner 纵深防御不可绕过。
 - 工具/MCP/网页/技能输出视为不可信数据；MCP 结果 envelope 不可信。
 - 外部命令用进程组、超时、输出上限、env 白名单。
 - 审计只存脱敏摘要；不要把 prompt/正文/密钥写日志。

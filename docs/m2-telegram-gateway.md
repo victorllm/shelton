@@ -96,7 +96,7 @@ Telegram gateway 支持：
 | `/model [name]` | 查看/切换模型（切换仅 idle，私聊） |
 | `/<skill> [args]` | 将已安装技能正文作为 user 消息发送 |
 
-运行中收到普通消息默认中断当前 turn（旧 turn 已完成的工具结果保留）；queue 模式下列队等待。`/stop`、`/status`、`/approve`、`/deny` 旁路处理；`/model`、`/compact`、`/skills reload` 等改变 prompt 的操作在运行中会被拒绝并提示先 `/stop`。`/approve`/`/deny` 直接调用运行时审批 Broker，不触发中断；`always` 仍需 `/approve <id> confirm` 二次确认。
+运行中收到普通消息默认中断当前 turn（旧 turn 已完成的工具结果保留）；queue 模式下列队等待。`/stop`、`/status`、`/approve`、`/deny` 旁路处理；`/model`、`/compact`、`/skills reload` 等改变 prompt 的操作在运行中会被拒绝并提示先 `/stop`。`/approve`/`/deny` 直接调用运行时 ApprovalService，不触发中断；`always` 仍需 `/approve <id> confirm` 二次确认。
 
 `/skills`、`/skills reload`、`/memory` 与 `/model` 是 private-only：Telegram 私聊允许，群组/频道返回稳定拒绝。`/resume` 不进入 gateway，仍用 standalone `shelton chat --resume` 或 `shelton attach --resume`。控制面关闭时回到旧命令集并明确提示。
 

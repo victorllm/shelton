@@ -17,6 +17,33 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.37.0] - 2026-12-17
+
+v1.37.0 Policy V2：唯一策略决策点、执行期资源绑定与统一策略审计。
+
+### Added
+
+- `PolicyEngine` 唯一决策管线：shell/path/web/MCP/approval/headless/backend 隔离评估器与单调约束聚合；
+- 不可变工具 `Descriptor`、`Prepare` 事实归一化、`RequestHash` 与 `ExecutionBinding`；
+- `approval.Service`（原 Broker 策略职责移除）只处理审批 UI、等待/超时、session/always grant；
+- 迁移 `0016_policy_decision_id`，规范化 `policy.decision` 审计事件与 `tool_audit.decision_id` 关联；
+- 策略指标：决策结果、审批等待、执行资源 hash mismatch、shadow mismatch 计数；
+- 进程 session owner、PathGuard、NetGuard 与硬黑名单的执行期纵深防御和 TOCTOU 测试。
+
+### Changed
+
+- 所有内置工具与 MCP 工具不再导入 `internal/approval`，也不再自评 `RequiresApproval`/`Risk`；
+- Registry 构造强制 PolicyEngine（缺省注入 fail-closed DenyAll），注册要求 Descriptor 与 Prepare；
+- 所有入口经 `ExecutionStackFactory` 注入同一 PolicyEngine/ApprovalService/审计 sink；
+- CLI audit query、Local API、Dashboard 统一读取 SQLite canonical audit；
+- 架构门禁新增 tool/MCP→approval 禁令、Policy 独立依赖边、Descriptor/Prepare 完整性与执行入口检查。
+
+### Limits
+
+- SSH 远端文件路径解析由远端执行环境完成，本地 policy 只做词法 containment；
+- 真实 Docker/SSH、外部渠道与 72h soak 仍需部署环境验收；
+- 旧 v1.36 profile 升级到 schema v16 后不可被 v1.36 二进制直接读取，回滚前需备份。
+
 ## [1.36.0] - 2026-12-17
 
 v1.36.0 状态闭环、持久层端口与 Runtime 薄化。
