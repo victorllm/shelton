@@ -17,6 +17,29 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.39.0] - 2026-12-17
+
+v1.39.0 kernel Runtime ports、session cache 与事件路由基础迁移。
+
+### Added
+
+- kernel Runtime ports：RuntimeStore/ToolRuntime/ApprovalService/RunnerFactory/ToolStackHandle/EventSink/PolicyAuthorizer；
+- kernel `SessionCache`、`ApprovalEventRouter`、`SessionEventSink`、`TurnStateSink`；
+- SessionLifecycleService `Exists`/`PublicSessionID`；
+- kernel Runtime import AST 门禁。
+
+### Changed
+
+- session cache/reaper registry 迁入 kernel；
+- approval/turn/session event sink 迁入 kernel；
+- session exists/public session ID 通过 kernel lifecycle service；
+- 补充 kernel 测试并更新 v1.39 计划偏差记录。
+
+### Limits
+
+- session actor/submit/queue/lifecycle/model state/contract services 主实现仍在 internal/app；
+- 零迁移，schema 仍 v16。
+
 ## [1.38.0] - 2026-12-17
 
 v1.38.0 AgentRunner 分解与 kernel Runtime 骨架。

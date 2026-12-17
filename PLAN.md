@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.38.0（2026-12-17，tag v1.38.0）。schema v16（迁移 0009–0016）。
+当前版本基线：v1.39.0（2026-12-17，tag v1.39.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -179,6 +179,21 @@
 - [~] v1.38.0-10 session lifecycle/messages/model state -> kernel
 - [~] v1.38.0-11 app 收薄 facade/bridge
 - [x] v1.38.0-12 门禁、测试与验证
+
+## v1.39.0 kernel Runtime ports 与基础迁移
+
+计划：`docs/v1.39.0-plan.md`（部分项 `[~]` 如实记录）。
+
+- [x] v1.39.0-01 冻结基线与迁移矩阵
+- [x] v1.39.0-02 kernel Runtime ports
+- [x] v1.39.0-03 session cache/reaper registry -> kernel
+- [~] v1.39.0-04 submit/queue/interrupt/subscribe -> kernel
+- [~] v1.39.0-05 resolve/open/new/messages -> kernel
+- [~] v1.39.0-06 resume/fork/archive/unarchive/delete/model state -> kernel
+- [~] v1.39.0-07 contract services -> kernel
+- [~] v1.39.0-08 app facade/bridge 收薄
+- [x] v1.39.0-09 端口门禁与测试
+- [x] v1.39.0-10 文档与验证
 
 ## 门禁
 
