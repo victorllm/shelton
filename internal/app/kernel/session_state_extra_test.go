@@ -12,3 +12,11 @@ func TestActiveSessionStateProjection(t *testing.T) {
 		t.Fatalf("ref = %+v", ref)
 	}
 }
+
+func TestSessionStateContractRefFlags(t *testing.T) {
+	state := SessionState{ID: "s", Archived: true, QueueMode: true, Queued: 2}
+	ref := state.ContractRef()
+	if !ref.Archived || !ref.QueueMode || ref.Queued != 2 {
+		t.Fatalf("ref = %+v", ref)
+	}
+}
