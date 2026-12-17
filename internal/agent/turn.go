@@ -350,7 +350,7 @@ func (t *turnRun) run(ctx context.Context) (result TurnResult, err error) {
 		}
 		history = append(history, storedAssistant)
 
-		toolResults, toolCancelErr := r.executeToolCalls(ctx, session, turnID, response.Message.ToolCalls)
+		toolResults, toolCancelErr := r.toolExec.executeToolCalls(ctx, session, turnID, response.Message.ToolCalls)
 		toolMessages := make([]model.Message, 0, len(toolResults))
 		for _, toolResult := range toolResults {
 			toolMessages = append(toolMessages, toolResult.Message())
