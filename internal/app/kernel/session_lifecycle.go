@@ -5,8 +5,11 @@ package kernel
 
 import (
 	"context"
+	"strings"
 
 	"shelton/internal/contract"
+	"shelton/internal/model"
+	"shelton/internal/session"
 )
 
 // Resolver is the consumer-side session resolution port.
@@ -53,4 +56,22 @@ func (s *SessionLifecycleService) StableID(ctx context.Context, conversationID s
 
 func (s *SessionLifecycleService) PublicID(ctx context.Context, identifier string) (string, error) {
 	return s.resolver.PublicID(ctx, identifier)
+}
+
+// Exists reports whether a key has a persisted binding without creating one.
+func (s *SessionLifecycleService) Exists(ctx context.Context, key string) (bool, error) {
+	key = strings.TrimSpace(key)
+	if err := session.ValidateKey(key); err != nil {
+		return false, err
+	}
+	if s == nil || s.resolver == nil {
+		return false, model.NewError(model.CodeInternal, "kernel.session_lifecycle", "resolver is not configured")
+	}
+	if _, err := s.resolver.Binding(ctx, key); err != nil {
+		if model.IsCode(err, model.CodeNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

@@ -1166,17 +1166,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 // SessionExists implements localapi.Runtime. It only reads the persisted
 // binding: an unknown key returns false and no conversation is created.
 func (r *Runtime) SessionExists(ctx context.Context, key string) (bool, error) {
-	key = strings.TrimSpace(key)
-	if err := session.ValidateKey(key); err != nil {
-		return false, err
-	}
-	if _, err := r.store.Binding(ctx, key); err != nil {
-		if model.IsCode(err, model.CodeNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return r.sessionLifecycle.Exists(ctx, key)
 }
 
 // ResolveSession implements localapi.Runtime. It follows compression to the
