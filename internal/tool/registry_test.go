@@ -556,3 +556,39 @@ func TestRegistryFailsClosedWhenPolicyOmittedForPolicyTool(t *testing.T) {
 	}
 	assertErrorCode(t, result, tool.CodeApprovalRequired)
 }
+
+type preparedProbeTool struct {
+	*fakeTool
+	prepared tool.Preparation
+	ran      *int
+}
+
+func (p *preparedProbeTool) Prepare(context.Context, tool.Call, policy.ExecutionScope) (tool.Preparation, error) {
+	return p.prepared, nil
+}
+
+func TestRegistryInvokeExecutesOnlyAllowedPreparedClosure(t *testing.T) {
+	ran := 0
+	probe := &preparedProbeTool{fakeTool: newFakeTool("probe", "core"), ran: &ran}
+	probe.prepared = tool.NewPreparation(policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "probe.run", ResourceKind: "command", Operation: "execute"}},
+		SideEffect:   true, Destructive: true,
+	}, policy.Resources{}, func(context.Context) (tool.Result, error) {
+		ran++
+		return tool.Result{Content: "ok"}, nil
+	})
+	authorizer := &policyProbeAuthorizer{decision: policy.Decision{Kind: policy.DecisionDeny, Reason: "denied"}}
+	registry := newRegistry(tool.Options{Policy: authorizer})
+	registerAll(t, registry, probe)
+	result, err := registry.Invoke(context.Background(), tool.Call{ID: "invoke-1", Name: "probe", Arguments: []byte(`{}`)},
+		policy.ExecutionScope{SessionID: "s1"})
+	if err != nil || !result.IsError || ran != 0 {
+		t.Fatalf("Invoke denied result=%+v err=%v ran=%d", result, err, ran)
+	}
+	authorizer.decision = policy.Decision{Kind: policy.DecisionAllow}
+	result, err = registry.Invoke(context.Background(), tool.Call{ID: "invoke-2", Name: "probe", Arguments: []byte(`{}`)},
+		policy.ExecutionScope{SessionID: "s1"})
+	if err != nil || result.IsError || ran != 1 {
+		t.Fatalf("Invoke allowed result=%+v err=%v ran=%d", result, err, ran)
+	}
+}

@@ -78,6 +78,7 @@ type ExecutionScope struct {
 	Workspace           string
 	ConfigRevision      uint64
 	ToolSnapshotVersion uint64
+	Backend             BackendCapabilities
 	Headless            bool
 }
 
