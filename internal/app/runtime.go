@@ -2054,7 +2054,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 		queueMessage := model.SessionQueueMessage{
 			ID: queueID, SessionKey: managed.key, ConversationID: managed.conversationID,
 			Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
-			Source: queueSourceFor(managed.key), State: model.SessionQueueQueued,
+			Source: kernel.QueueSourceFor(managed.key), State: model.SessionQueueQueued,
 			Priority: 50, CreatedAt: now,
 		}
 		if err := r.store.AcceptSessionMessageWithDelivery(ctx, queueMessage, *delivery, 16); err != nil {
@@ -3571,25 +3571,8 @@ type runtimeQueueStore struct {
 
 func newRuntimeQueueStore(store *sqlite.Store, key, conversationID string, metrics *metricsHistograms) *runtimeQueueStore {
 	return &runtimeQueueStore{
-		store: store, key: key, conversationID: conversationID, source: queueSourceFor(key),
+		store: store, key: key, conversationID: conversationID, source: kernel.QueueSourceFor(key),
 		metrics: metrics, enqueued: make(map[string]time.Time),
-	}
-}
-
-func queueSourceFor(key string) string {
-	switch {
-	case strings.HasPrefix(key, "cli:"):
-		return "cli"
-	case strings.HasPrefix(key, "web:"):
-		return "web"
-	case strings.HasPrefix(key, "acp:"):
-		return "acp"
-	case strings.HasPrefix(key, "api:"):
-		return "api"
-	case strings.HasPrefix(key, "gw:"):
-		return "gateway"
-	default:
-		return "local"
 	}
 }
 
