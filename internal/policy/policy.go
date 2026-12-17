@@ -136,7 +136,10 @@ type Decision struct {
 	Risk   Risk
 	Reason string
 	// Code is an optional stable tool error code for the caller to surface.
-	Code string
+	Code        string
+	RuleID      string
+	ApprovalID  string
+	RequestHash string
 }
 
 // Evaluator is the single policy decision point.
