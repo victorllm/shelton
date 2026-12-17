@@ -1,11 +1,10 @@
-package app
+package kernel
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"shelton/internal/app/kernel"
 	"testing"
 	"time"
 
@@ -37,7 +36,7 @@ func (e *recordingEmitter) Emit(_ context.Context, event model.Event) {
 func TestTurnStateSinkMarksAndClearsAroundTurn(t *testing.T) {
 	store := &recordingTurnStore{}
 	next := &recordingEmitter{}
-	sink := &kernel.TurnStateSink{Next: next, Store: store, Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	sink := &TurnStateSink{Next: next, Store: store, Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 	ctx := context.Background()
 
 	sink.Emit(ctx, model.Event{Type: model.EventTurnStarted, SessionID: "sess-1", TurnID: "turn-1"})
@@ -69,7 +68,7 @@ func TestTurnStateSinkMarksAndClearsAroundTurn(t *testing.T) {
 func TestTurnStateSinkFailureDoesNotBlockEvents(t *testing.T) {
 	store := &recordingTurnStore{err: errors.New("disk full")}
 	next := &recordingEmitter{}
-	sink := &kernel.TurnStateSink{Next: next, Store: store, Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	sink := &TurnStateSink{Next: next, Store: store, Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 
 	sink.Emit(context.Background(), model.Event{Type: model.EventTurnStarted, SessionID: "sess-1", TurnID: "turn-1"})
 	if len(next.events) != 1 {
@@ -78,7 +77,7 @@ func TestTurnStateSinkFailureDoesNotBlockEvents(t *testing.T) {
 }
 
 func TestTurnStateSinkUsesOwnTimeout(t *testing.T) {
-	sink := &kernel.TurnStateSink{Next: nil, Store: &timeoutTurnStore{}, Logger: nil}
+	sink := &TurnStateSink{Next: nil, Store: &timeoutTurnStore{}, Logger: nil}
 	done := make(chan struct{})
 	go func() {
 		sink.Emit(context.Background(), model.Event{Type: model.EventTurnStarted, SessionID: "s", TurnID: "t"})
