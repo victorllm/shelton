@@ -1,4 +1,4 @@
-package approval
+package shell
 
 import (
 	"path"

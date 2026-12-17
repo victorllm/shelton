@@ -134,6 +134,10 @@ type Constraint struct {
 	Code                string
 	Risk                Risk
 	WaivableByIsolation bool
+	// WaiveApproval marks an explicit configured allow/mode-off rule that
+	// resolves a risk-derived approval requirement. It never clears block or
+	// deny constraints.
+	WaiveApproval bool
 }
 
 // ApprovalTicket carries the already-classified facts for an approval UI. It
@@ -185,18 +189,68 @@ func constraintRank(k ConstraintKind) int {
 }
 
 // AggregateConstraints combines independent evaluator results monotonically.
+// Hard blocks and explicit denies always win. A configured allow rule marked
+// WaiveApproval may resolve a risk-derived approval requirement, but never a
+// block or deny.
 func AggregateConstraints(constraints []Constraint) Decision {
+	decision, _ := AggregateConstraintsWithMeta(constraints)
+	return decision
+}
+
+// AggregateConstraintsWithMeta returns both the aggregated decision and the
+// winning constraint so the engine can apply backend-isolation waivers.
+func AggregateConstraintsWithMeta(constraints []Constraint) (Decision, Constraint) {
 	if len(constraints) == 0 {
 		return Decision{Kind: DecisionDeny, Risk: RiskDangerous,
-			Code: "POLICY_UNCLASSIFIED", Reason: "no policy evaluator accepted the operation"}
+			Code: "POLICY_UNCLASSIFIED", Reason: "no policy evaluator accepted the operation"}, Constraint{}
 	}
-	chosen := constraints[0]
-	chosenRank := constraintRank(chosen.Kind)
-	for _, item := range constraints[1:] {
-		rank := constraintRank(item.Kind)
-		if rank > chosenRank {
-			chosen, chosenRank = item, rank
+	var blocked, denied, required, allowed, waiver *Constraint
+	for index := range constraints {
+		item := constraints[index]
+		switch item.Kind {
+		case ConstraintBlocked:
+			if blocked == nil {
+				copied := item
+				blocked = &copied
+			}
+		case ConstraintDeny:
+			if denied == nil {
+				copied := item
+				denied = &copied
+			}
+		case ConstraintRequireApproval:
+			if required == nil {
+				copied := item
+				required = &copied
+			}
+		case ConstraintAllow:
+			if allowed == nil {
+				copied := item
+				allowed = &copied
+			}
+			if item.WaiveApproval && waiver == nil {
+				copied := item
+				waiver = &copied
+			}
 		}
+	}
+	chosen := Constraint{}
+	switch {
+	case blocked != nil:
+		chosen = *blocked
+	case denied != nil:
+		chosen = *denied
+	case required != nil:
+		if waiver != nil {
+			return Decision{Kind: DecisionAllow, Risk: required.Risk,
+				Reason: waiver.Reason, Code: "APPROVAL_WAIVED", RuleID: waiver.RuleID}, *waiver
+		}
+		chosen = *required
+	case allowed != nil:
+		chosen = *allowed
+	default:
+		return Decision{Kind: DecisionDeny, Risk: RiskDangerous,
+			Code: "POLICY_UNCLASSIFIED", Reason: "no policy evaluator accepted the operation"}, Constraint{}
 	}
 	decision := Decision{Risk: chosen.Risk, Reason: chosen.Reason, Code: chosen.Code,
 		RuleID: chosen.RuleID}
@@ -213,7 +267,7 @@ func AggregateConstraints(constraints []Constraint) Decision {
 		decision.Kind = DecisionDeny
 		decision.Code = "POLICY_UNKNOWN"
 	}
-	return decision
+	return decision, chosen
 }
 
 // WaiveHostApproval applies backend isolation only to approval requirements

@@ -123,6 +123,7 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		Logger:       logger,
 		Policy:       policy.NewAuthorizer(approvals),
 		Backend:      PolicyBackend(cfg, containerBackend),
+		Workspace:    workspace,
 	})
 
 	timeout := time.Duration(cfg.Terminal.TimeoutSeconds) * time.Second

@@ -26,3 +26,19 @@ func TestIsolationWaivesOnlyWaivableApproval(t *testing.T) {
 		t.Fatalf("blocked waived = %+v, want blocked", got)
 	}
 }
+
+func TestAggregateConstraintsExplicitAllowCannotClearBlockOrDeny(t *testing.T) {
+	allowed := Constraint{Kind: ConstraintAllow, RuleID: "mode-off", WaiveApproval: true}
+	require := Constraint{Kind: ConstraintRequireApproval, RuleID: "shell.risk", Risk: RiskDangerous}
+	if got := AggregateConstraints([]Constraint{require, allowed}); got.Kind != DecisionAllow || got.RuleID != "mode-off" {
+		t.Fatalf("waived approval = %+v, want allow mode-off", got)
+	}
+	deny := Constraint{Kind: ConstraintDeny, RuleID: "explicit-deny", Risk: RiskDangerous}
+	if got := AggregateConstraints([]Constraint{deny, allowed}); got.Kind != DecisionDeny || got.RuleID != "explicit-deny" {
+		t.Fatalf("allow overrode deny: %+v", got)
+	}
+	blocked := Constraint{Kind: ConstraintBlocked, RuleID: "hard-block", Risk: RiskBlocked}
+	if got := AggregateConstraints([]Constraint{require, blocked, allowed}); got.Kind != DecisionBlocked {
+		t.Fatalf("allow overrode hard block: %+v", got)
+	}
+}

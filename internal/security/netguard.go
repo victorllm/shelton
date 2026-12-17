@@ -470,6 +470,60 @@ func domainMatches(entry, host string) bool {
 	return host == entry || strings.HasSuffix(host, "."+entry)
 }
 
+// PolicyURLHost validates URL syntax and returns the normalized hostname for
+// policy evaluation. It does not resolve DNS or open a connection.
+func PolicyURLHost(rawURL string) (string, error) {
+	_, host, err := parseNetTarget(rawURL)
+	if err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
+// ParseIPLiteral returns the normalized address when host is an IP literal.
+func ParseIPLiteral(host string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// IsPublicAddress reports whether addr is a routable public address allowed by
+// the SSRF baseline. Loopback, private, link-local, multicast and metadata
+// ranges are rejected.
+func IsPublicAddress(addr netip.Addr) bool {
+	return isPublicAddr(addr)
+}
+
+// DomainPolicyAllows applies the same deny-wins domain allowlist matching used
+// by NetGuard. Invalid entries never widen access.
+func DomainPolicyAllows(host string, allowed, denied []string) (allowedOK, deniedHit bool) {
+	host = normalizeHost(host)
+	for _, entry := range denied {
+		normalized, err := normalizeDomainEntry(entry)
+		if err != nil {
+			continue
+		}
+		if domainMatches(normalized, host) {
+			return false, true
+		}
+	}
+	if len(allowed) == 0 {
+		return true, false
+	}
+	for _, entry := range allowed {
+		normalized, err := normalizeDomainEntry(entry)
+		if err != nil {
+			continue
+		}
+		if domainMatches(normalized, host) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
 // ValidateDomainEntry reports whether entry is a bare host or suffix accepted
 // by NetGuard domain policy.
 func ValidateDomainEntry(entry string) error {

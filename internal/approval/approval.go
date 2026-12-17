@@ -12,94 +12,62 @@ package approval
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/security/shell"
 )
 
-// Risk is the classification of one shell command.
-type Risk string
+// Risk, ReasonCode, Reason and Assessment are aliases of the pure shell
+// classifier types. The approval layer no longer owns or invokes the hard
+// blacklist; they remain aliases only for approval UI records and transitional
+// callers until v1.37-08 removes the legacy broker policy path.
+type Risk = shell.Risk
 
 const (
-	// RiskSafe means the command matches no dangerous pattern.
-	RiskSafe Risk = "safe"
-	// RiskDangerous means the command requires approval (or is auto-approved by
-	// mode off, a config allowlist or a session grant).
-	RiskDangerous Risk = "dangerous"
-	// RiskBlocked means the command matched the hard blacklist. It must never
-	// be executed, regardless of approval mode or an earlier decision.
-	RiskBlocked Risk = "blocked"
+	RiskSafe      = shell.RiskSafe
+	RiskDangerous = shell.RiskDangerous
+	RiskBlocked   = shell.RiskBlocked
 )
 
-// ReasonCode is a stable identifier for one classification rule.
-type ReasonCode string
+type ReasonCode = shell.ReasonCode
 
 const (
-	ReasonRootDelete        ReasonCode = "root_delete"
-	ReasonNoPreserveRoot    ReasonCode = "no_preserve_root"
-	ReasonForkBomb          ReasonCode = "fork_bomb"
-	ReasonFilesystemFormat  ReasonCode = "filesystem_format"
-	ReasonBlockDeviceWrite  ReasonCode = "block_device_write"
-	ReasonRecursiveDelete   ReasonCode = "recursive_delete"
-	ReasonRootPathDelete    ReasonCode = "root_path_delete"
-	ReasonPermissionChange  ReasonCode = "permission_change"
-	ReasonDiskOperation     ReasonCode = "disk_operation"
-	ReasonDestructiveSQL    ReasonCode = "destructive_sql"
-	ReasonSensitivePath     ReasonCode = "sensitive_path"
-	ReasonSensitiveWorkdir  ReasonCode = "sensitive_workdir"
-	ReasonServiceControl    ReasonCode = "service_control"
-	ReasonKillAll           ReasonCode = "kill_all"
-	ReasonInterpreter       ReasonCode = "interpreter_execution"
-	ReasonPipeToShell       ReasonCode = "pipe_to_shell"
-	ReasonProcessSubstitute ReasonCode = "process_substitution"
-	ReasonIndirectDelete    ReasonCode = "indirect_delete"
-	ReasonInPlaceEdit       ReasonCode = "in_place_edit"
-	ReasonPrivilege         ReasonCode = "privilege_escalation"
-	ReasonSelfTermination   ReasonCode = "self_termination"
-	ReasonBackgroundGateway ReasonCode = "background_gateway"
-	// ReasonToolApproval marks a non-shell tool call, such as an MCP tool,
-	// that always needs an explicit policy decision.
-	ReasonToolApproval ReasonCode = "tool_approval"
-	// ReasonPolicy marks a configured allow/deny/require rule.
-	ReasonPolicy ReasonCode = "policy_rule"
+	ReasonRootDelete        = shell.ReasonRootDelete
+	ReasonNoPreserveRoot    = shell.ReasonNoPreserveRoot
+	ReasonForkBomb          = shell.ReasonForkBomb
+	ReasonFilesystemFormat  = shell.ReasonFilesystemFormat
+	ReasonBlockDeviceWrite  = shell.ReasonBlockDeviceWrite
+	ReasonRecursiveDelete   = shell.ReasonRecursiveDelete
+	ReasonRootPathDelete    = shell.ReasonRootPathDelete
+	ReasonPermissionChange  = shell.ReasonPermissionChange
+	ReasonDiskOperation     = shell.ReasonDiskOperation
+	ReasonDestructiveSQL    = shell.ReasonDestructiveSQL
+	ReasonSensitivePath     = shell.ReasonSensitivePath
+	ReasonSensitiveWorkdir  = shell.ReasonSensitiveWorkdir
+	ReasonServiceControl    = shell.ReasonServiceControl
+	ReasonKillAll           = shell.ReasonKillAll
+	ReasonInterpreter       = shell.ReasonInterpreter
+	ReasonPipeToShell       = shell.ReasonPipeToShell
+	ReasonProcessSubstitute = shell.ReasonProcessSubstitute
+	ReasonIndirectDelete    = shell.ReasonIndirectDelete
+	ReasonInPlaceEdit       = shell.ReasonInPlaceEdit
+	ReasonPrivilege         = shell.ReasonPrivilege
+	ReasonSelfTermination   = shell.ReasonSelfTermination
+	ReasonBackgroundGateway = shell.ReasonBackgroundGateway
+	ReasonToolApproval      = shell.ReasonToolApproval
+	ReasonPolicy            = shell.ReasonPolicy
 )
 
-// Reason is one human-readable explanation for a risk assessment.
-type Reason struct {
-	Code        ReasonCode `json:"code"`
-	Description string     `json:"description"`
-}
+type Reason = shell.Reason
 
-// Assessment is the classifier's verdict for one command.
-type Assessment struct {
-	Risk    Risk     `json:"risk"`
-	Reasons []Reason `json:"reasons,omitempty"`
-}
+type Assessment = shell.Assessment
 
-// Blocked reports whether the command matched the hard blacklist.
-func (a Assessment) Blocked() bool { return a.Risk == RiskBlocked }
+// Assess classifies a command without a working directory.
+func Assess(command string) shell.Assessment { return shell.Assess(command) }
 
-// RequiresApproval reports whether the command should be confirmed before it
-// runs. Blocked commands never reach approval.
-func (a Assessment) RequiresApproval() bool { return a.Risk == RiskDangerous }
-
-// Summary renders the reasons for a tool error or log line without exposing
-// the command itself.
-func (a Assessment) Summary() string {
-	if len(a.Reasons) == 0 {
-		return string(a.Risk)
-	}
-	parts := make([]string, 0, len(a.Reasons))
-	for _, reason := range a.Reasons {
-		if reason.Description != "" {
-			parts = append(parts, reason.Description)
-			continue
-		}
-		parts = append(parts, string(reason.Code))
-	}
-	return strings.Join(parts, "; ")
-}
+// AssessInDir classifies a command in a working directory.
+func AssessInDir(command, cwd string) shell.Assessment { return shell.AssessInDir(command, cwd) }
 
 // Decision is a response to one approval request. Timeout is produced by the
 // broker, but frontends may also resolve a request as timeout to fail closed.
