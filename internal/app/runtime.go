@@ -71,7 +71,7 @@ type Runtime struct {
 	logger           *slog.Logger
 	store            *sqlite.Store
 	sessionResolver  *kernel.SessionResolver
-	eventStableIDs   *boundedIDCache
+	eventStableIDs   *kernel.BoundedIDCache
 	router           *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
@@ -438,7 +438,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 			kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 			kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds)),
 	}
-	runtime.eventStableIDs = newBoundedIDCache(4096)
+	runtime.eventStableIDs = kernel.NewBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
 	runtime.core = kernel.NewRuntime(kernel.RuntimeDeps{

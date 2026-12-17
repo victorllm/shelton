@@ -1,9 +1,9 @@
-package app
+package kernel
 
 import "testing"
 
 func TestBoundedIDCacheDoesNotGrowWithoutBound(t *testing.T) {
-	cache := newBoundedIDCache(3)
+	cache := NewBoundedIDCache(3)
 	for _, key := range []string{"a", "b", "c", "d", "e"} {
 		cache.Set(key, "id-"+key)
 	}

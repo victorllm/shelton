@@ -1,24 +1,24 @@
-package app
+package kernel
 
 import "sync"
 
-// boundedIDCache bounds stable-event-id memoization. Event identity is derived
+// BoundedIDCache bounds stable-event-id memoization. Event identity is derived
 // from durable state; the cache is only an optimization and must never grow
 // without bound in a long-running profile.
-type boundedIDCache struct {
+type BoundedIDCache struct {
 	mu      sync.Mutex
 	entries map[string]string
 	max     int
 }
 
-func newBoundedIDCache(max int) *boundedIDCache {
+func NewBoundedIDCache(max int) *BoundedIDCache {
 	if max <= 0 {
 		max = 4096
 	}
-	return &boundedIDCache{entries: make(map[string]string), max: max}
+	return &BoundedIDCache{entries: make(map[string]string), max: max}
 }
 
-func (c *boundedIDCache) Get(key string) (string, bool) {
+func (c *BoundedIDCache) Get(key string) (string, bool) {
 	if c == nil {
 		return "", false
 	}
@@ -28,7 +28,7 @@ func (c *boundedIDCache) Get(key string) (string, bool) {
 	return value, ok
 }
 
-func (c *boundedIDCache) Set(key, value string) {
+func (c *BoundedIDCache) Set(key, value string) {
 	if c == nil || key == "" {
 		return
 	}
@@ -40,7 +40,7 @@ func (c *boundedIDCache) Set(key, value string) {
 	c.entries[key] = value
 }
 
-func (c *boundedIDCache) Delete(key string) {
+func (c *BoundedIDCache) Delete(key string) {
 	if c == nil {
 		return
 	}
@@ -49,7 +49,7 @@ func (c *boundedIDCache) Delete(key string) {
 	c.mu.Unlock()
 }
 
-func (c *boundedIDCache) Len() int {
+func (c *BoundedIDCache) Len() int {
 	if c == nil {
 		return 0
 	}
