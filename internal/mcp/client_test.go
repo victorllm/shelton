@@ -204,7 +204,14 @@ func discardLogger() *slog.Logger {
 
 func registerAll(t *testing.T, manager *Manager, registry *tool.Registry, broker *approval.Broker) {
 	t.Helper()
-	registry.SetPolicy(policy.NewAuthorizer(broker))
+	var decider policy.ApprovalDecider
+	if broker != nil {
+		decider = broker
+	}
+	registry.SetPolicy(policy.NewEngine(policy.EngineConfig{
+		Evaluators: []policy.RuleEvaluator{policy.MCPPolicyEvaluator{}},
+		Approvals:  decider,
+	}))
 	if _, err := manager.RegisterTools(registry, broker); err != nil {
 		t.Fatalf("RegisterTools() error = %v", err)
 	}

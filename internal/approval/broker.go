@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"shelton/internal/model"
 	"shelton/internal/observability"
+	"shelton/internal/policy"
 )
 
 // DefaultTimeout is the fail-closed approval timeout from design.md §17.3.
@@ -233,6 +235,48 @@ func New(options Options) (*Broker, error) {
 		sessionHashes:  sessionHashes,
 		alwaysHashes:   alwaysHashes,
 		pending:        make(map[string]*pendingRequest),
+	}, nil
+}
+
+// Decide implements policy.ApprovalDecider. During the v1.37 migration it
+// delegates to the legacy Request/RequestTool interaction paths; v1.37-08
+// removes their policy/classification responsibilities so this method only
+// prompts and resolves grants.
+func (b *Broker) Decide(ctx context.Context, ticket policy.ApprovalTicket) (policy.ApprovalOutcome, error) {
+	if b == nil {
+		return policy.ApprovalOutcome{}, fmt.Errorf("approval: broker is nil")
+	}
+	var (
+		outcome Outcome
+		err     error
+	)
+	if ticket.IsShell {
+		outcome, err = b.Request(ctx, Request{
+			ID: ticket.ID, SessionID: ticket.Scope.SessionID, TurnID: ticket.Scope.TurnID,
+			ToolCallID: ticket.ToolCallID, ToolName: ticket.ToolName,
+			Command: ticket.Command, Cwd: ticket.Cwd,
+		})
+	} else {
+		outcome, err = b.RequestTool(ctx, ToolRequest{
+			ID: ticket.ID, SessionID: ticket.Scope.SessionID, TurnID: ticket.Scope.TurnID,
+			ToolCallID: ticket.ToolCallID, ToolName: ticket.ToolName,
+			ReadOnly: ticket.ReadOnly,
+		})
+	}
+	if err != nil {
+		var blocked *BlockedError
+		if errors.As(err, &blocked) {
+			return policy.ApprovalOutcome{
+				Allowed: false, Blocked: true, ApprovalID: ticket.ID,
+				Decision: "blocked", Reason: blocked.Assessment.Summary(),
+			}, nil
+		}
+		return policy.ApprovalOutcome{}, err
+	}
+	return policy.ApprovalOutcome{
+		Allowed: outcome.Allowed, ApprovalID: ticket.ID,
+		Decision: string(outcome.Decision), Reason: outcome.Reason,
+		Timeout: outcome.Decision == DecisionTimeout,
 	}, nil
 }
 

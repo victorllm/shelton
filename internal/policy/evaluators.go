@@ -289,3 +289,41 @@ func FormatConstraintReason(c Constraint) string {
 	}
 	return fmt.Sprintf("%s: %s", c.RuleID, c.Reason)
 }
+
+// BuiltinToolEvaluator recognizes the known, operator-trusted built-in tools
+// that do not have a dedicated risk evaluator. Unknown capabilities are not
+// allowed here, so an unclassified tool still fails closed.
+type BuiltinToolEvaluator struct{}
+
+var knownBuiltinCapabilities = map[string]bool{
+	"process.manage":    true,
+	"memory.write":      true,
+	"session.search":    true,
+	"skill.list":        true,
+	"skill.read":        true,
+	"skill.write":       true,
+	"cron.manage":       true,
+	"subagent.delegate": true,
+	"echo.call":         true,
+}
+
+// Evaluate implements RuleEvaluator.
+func (BuiltinToolEvaluator) Evaluate(ctx context.Context, request PolicyRequest) ([]Constraint, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if request.Descriptor.Provenance != ProvenanceBuiltin {
+		return nil, nil
+	}
+	for _, capability := range request.Descriptor.Capabilities {
+		if knownBuiltinCapabilities[capability.Name] {
+			return []Constraint{{
+				Kind: ConstraintAllow, RuleID: "builtin.known", Risk: RiskSafe,
+				Reason: "recognized built-in capability",
+			}}, nil
+		}
+	}
+	return nil, nil
+}
+
+var _ RuleEvaluator = BuiltinToolEvaluator{}

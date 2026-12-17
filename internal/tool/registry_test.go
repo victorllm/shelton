@@ -62,7 +62,7 @@ func (f *fakeTool) PolicyDescriptor() policy.Descriptor {
 		return *f.descriptor
 	}
 	return policy.Descriptor{
-		Capabilities: []policy.Capability{{Name: "test.call", ResourceKind: "tool", Operation: "call"}},
+		Capabilities: []policy.Capability{{Name: "echo.call", ResourceKind: "tool", Operation: "call"}},
 		ReadOnly:     true,
 		Provenance:   policy.ProvenanceBuiltin,
 	}
@@ -490,20 +490,24 @@ func assertErrorCode(t *testing.T, result tool.Result, want tool.ErrorCode) {
 
 type policyProbeTool struct {
 	*fakeTool
-	request policy.Request
+	resources policy.Resources
 }
 
-func (p *policyProbeTool) PolicyRequest(context.Context, tool.Call) (policy.Request, error) {
-	return p.request, nil
+func (p *policyProbeTool) Prepare(context.Context, tool.Call, policy.ExecutionScope) (tool.Preparation, error) {
+	return tool.NewPreparation(p.PolicyDescriptor(), p.resources, func(ctx context.Context) (tool.Result, error) {
+		return p.fakeTool.Execute(ctx, tool.Call{ID: "call-policy", Name: p.Name(), Arguments: []byte(`{}`)})
+	}), nil
 }
 
 type policyProbeAuthorizer struct {
 	calls    int
+	request  policy.PolicyRequest
 	decision policy.Decision
 }
 
-func (p *policyProbeAuthorizer) Authorize(_ context.Context, _ policy.Request) (policy.Decision, error) {
+func (p *policyProbeAuthorizer) Authorize(_ context.Context, request policy.PolicyRequest) (policy.Decision, error) {
 	p.calls++
+	p.request = request
 	return p.decision, nil
 }
 
@@ -514,13 +518,15 @@ func TestRegistryEvaluatesPolicyOnceBeforeExecution(t *testing.T) {
 	}}
 	registry := newRegistry(tool.Options{Policy: authorizer})
 	executed := 0
-	probe := &policyProbeTool{
-		fakeTool: newFakeTool("terminal", "core"),
-		request: policy.Request{
-			IsShell: true, Command: "rm -rf /", AssessmentRisk: policy.RiskBlocked,
-			Backend: policy.HostBackend(),
-		},
+	descriptor := policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "shell.exec", ResourceKind: "command", Operation: "execute"}},
+		SideEffect:   true, Provenance: policy.ProvenanceBuiltin,
 	}
+	probe := &policyProbeTool{
+		fakeTool:  newFakeTool("terminal", "core"),
+		resources: policy.Resources{Command: "rm -rf /", Cwd: "/workspace"},
+	}
+	probe.fakeTool.descriptor = &descriptor
 	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
 		executed++
 		if !policy.Evaluated(ctx) {
@@ -544,6 +550,10 @@ func TestRegistryEvaluatesPolicyOnceBeforeExecution(t *testing.T) {
 	if executed != 0 {
 		t.Fatalf("tool executed %d times after blocked decision", executed)
 	}
+	if authorizer.request.ToolName != "terminal" || authorizer.request.ToolCallID != "call-policy" ||
+		authorizer.request.Resources.Command != "rm -rf /" || authorizer.request.RequestHash == "" {
+		t.Fatalf("policy request = %+v", authorizer.request)
+	}
 	assertErrorCode(t, result, tool.CodeCommandBlocked)
 }
 
@@ -552,8 +562,8 @@ func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
 	registry := newRegistry(tool.Options{Policy: authorizer})
 	seen := false
 	probe := &policyProbeTool{
-		fakeTool: newFakeTool("probe", "core"),
-		request:  policy.Request{AssessmentRisk: policy.RiskSafe, Backend: policy.HostBackend()},
+		fakeTool:  newFakeTool("probe", "core"),
+		resources: policy.Resources{},
 	}
 	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
 		seen = policy.Evaluated(ctx)
@@ -572,11 +582,15 @@ func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
 
 func TestRegistryFailsClosedWhenPolicyOmittedForPolicyTool(t *testing.T) {
 	registry := newRegistry(tool.Options{})
-	probe := &policyProbeTool{
-		fakeTool: newFakeTool("terminal", "core"),
-		request: policy.Request{IsShell: true, Command: "rm -rf ./x",
-			AssessmentRisk: policy.RiskDangerous, Backend: policy.HostBackend()},
+	descriptor := policy.Descriptor{
+		Capabilities: []policy.Capability{{Name: "shell.exec", ResourceKind: "command", Operation: "execute"}},
+		SideEffect:   true, Provenance: policy.ProvenanceBuiltin,
 	}
+	probe := &policyProbeTool{
+		fakeTool:  newFakeTool("terminal", "core"),
+		resources: policy.Resources{Command: "rm -rf ./x", Cwd: "/workspace"},
+	}
+	probe.fakeTool.descriptor = &descriptor
 	registerAll(t, registry, probe)
 	set := freeze(t, registry, "core")
 	result, err := set.Execute(context.Background(), tool.Call{

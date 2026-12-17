@@ -51,6 +51,8 @@ type StackProfile struct {
 	ToolParallelism   int
 	ConversationUsage agent.ConversationUsageReader
 	BudgetTree        *agent.BudgetTree
+	// Headless marks cron/subagent/background stacks with no approval UI.
+	Headless bool
 }
 
 // ExecutionStackFactory is the single assembly point for runners and their
@@ -72,6 +74,7 @@ type ExecutionStackFactory struct {
 	Audit             agent.ToolAuditSink
 	BudgetCounters    *agent.BudgetCounters
 	Metrics           agent.MetricsRecorder
+	ConfigRevision    uint64
 }
 
 // NewChatTools builds an unfrozen tool stack for one workspace. Callers that
@@ -86,7 +89,10 @@ func (f *ExecutionStackFactory) NewChatTools(ctx context.Context, profile StackP
 	}
 	return NewChatTools(ctx, f.Cfg, f.Paths, f.Memories, f.Approvals,
 		profile.CronManager, f.Searcher, f.ProfileEnv, f.Version, f.Logger,
-		ChatToolsConfig{Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP})
+		ChatToolsConfig{
+			Workspace: profile.Workspace, SharedMCP: profile.SharedMCP, MCP: profile.MCP,
+			Headless: profile.Headless, ConfigRevision: f.ConfigRevision,
+		})
 }
 
 // BuildTools constructs one immutable workspace stack for the requested

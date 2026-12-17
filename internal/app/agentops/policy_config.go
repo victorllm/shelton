@@ -3,6 +3,7 @@ package agentops
 import (
 	"strings"
 
+	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/policy"
 )
@@ -56,4 +57,31 @@ func PathPolicyEvaluatorFromConfig(cfg *config.Config, paths config.Paths, works
 		ProtectedPaths: protected,
 		Resolver:       resolver,
 	}
+}
+
+// NewPolicyEngine builds the single PolicyEngine for one workspace tool stack.
+// Evaluators are constructed from the immutable config snapshot and capture no
+// per-call mutable state. The approval broker supplies interaction only; it
+// cannot override a policy deny or block.
+func NewPolicyEngine(cfg *config.Config, paths config.Paths, workspace string,
+	backend policy.BackendCapabilities, approvals *approval.Broker,
+	resolver policy.PathResolver, sink policy.DecisionSink,
+) *policy.Engine {
+	var decider policy.ApprovalDecider
+	if approvals != nil {
+		decider = approvals
+	}
+	evaluators := []policy.RuleEvaluator{
+		policy.ShellRiskEvaluator{},
+		PathPolicyEvaluatorFromConfig(cfg, paths, workspace, resolver),
+		WebPolicyEvaluatorFromConfig(cfg),
+		policy.MCPPolicyEvaluator{},
+		ApprovalPolicyEvaluatorFromConfig(cfg),
+		policy.BuiltinToolEvaluator{},
+	}
+	return policy.NewEngine(policy.EngineConfig{
+		Evaluators: evaluators,
+		Approvals:  decider,
+		Decisions:  sink,
+	})
 }

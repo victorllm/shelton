@@ -245,36 +245,6 @@ func (t *Tool) runExecution(ctx context.Context, execution preparedExecution) (t
 // hard-blacklist denials and dangerous commands share one audit and event
 // path. Container commands skip host dangerous checks but still reject the
 // hard blacklist locally.
-// PolicyRequest describes the command to the central policy gate. Command
-// classification stays here because only the terminal tool understands shell
-// arguments; the decision and approval prompt move to the registry.
-func (t *Tool) PolicyRequest(_ context.Context, call tool.Call) (policy.Request, error) {
-	var args arguments
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return policy.Request{}, tool.Errorf(tool.CodeInvalidArguments, "invalid terminal arguments")
-	}
-	command := strings.TrimSpace(args.Command)
-	if command == "" {
-		return policy.Request{}, tool.NewError(tool.CodeInvalidArguments, "command is required")
-	}
-	assessment := approval.AssessInDir(command, args.Cwd)
-	risk := policy.RiskSafe
-	switch assessment.Risk {
-	case approval.RiskBlocked:
-		risk = policy.RiskBlocked
-	case approval.RiskDangerous:
-		risk = policy.RiskDangerous
-	}
-	backend := policy.HostBackend()
-	if t.containerBackend {
-		backend = policy.ContainerBackend()
-	}
-	return policy.Request{
-		IsShell: true, Command: command, Cwd: args.Cwd,
-		AssessmentRisk: risk, AssessmentSummary: assessment.Summary(), Backend: backend,
-	}, nil
-}
-
 func (t *Tool) authorize(ctx context.Context, call tool.Call, command, cwd string) error {
 	if policy.Evaluated(ctx) {
 		// The central registry gate already evaluated isolation, approvals and

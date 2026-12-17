@@ -7,7 +7,6 @@ package policy
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 // BackendKind identifies the execution mechanism applying a tool call.
@@ -83,43 +82,6 @@ func (r Risk) Valid() bool {
 	}
 }
 
-// Request is the normalized policy input for one capability invocation.
-type Request struct {
-	SessionID         string
-	TurnID            string
-	ToolCallID        string
-	ToolName          string
-	Toolset           string
-	IsShell           bool
-	Command           string
-	Cwd               string
-	ReadOnly          bool
-	RequiresApproval  bool
-	AssessmentRisk    Risk
-	AssessmentSummary string
-	Backend           BackendCapabilities
-}
-
-// Validate checks the minimum fields needed for a stable decision.
-func (r Request) Validate() error {
-	if strings.TrimSpace(r.ToolName) == "" {
-		return fmt.Errorf("policy: tool name is empty")
-	}
-	if r.AssessmentRisk == "" {
-		r.AssessmentRisk = RiskSafe
-	}
-	if !r.AssessmentRisk.Valid() {
-		return fmt.Errorf("policy: invalid assessment risk %q", r.AssessmentRisk)
-	}
-	if err := r.Backend.Validate(); err != nil {
-		return err
-	}
-	if r.IsShell && strings.TrimSpace(r.Command) == "" {
-		return fmt.Errorf("policy: shell command is empty")
-	}
-	return nil
-}
-
 // DecisionKind is the single outcome of policy evaluation.
 type DecisionKind string
 
@@ -138,65 +100,10 @@ type Decision struct {
 	// Code is an optional stable tool error code for the caller to surface.
 	Code        string
 	RuleID      string
+	DecisionID  string
 	ApprovalID  string
 	RequestHash string
 }
-
-// Evaluator is the single policy decision point.
-type Evaluator interface {
-	Evaluate(ctx context.Context, request Request) (Decision, error)
-}
-
-// Func adapts a function to Evaluator.
-type Func func(context.Context, Request) (Decision, error)
-
-// Evaluate implements Evaluator.
-func (f Func) Evaluate(ctx context.Context, request Request) (Decision, error) {
-	return f(ctx, request)
-}
-
-// DefaultEvaluator enforces the static capability rules shared by every entry
-// point. Approval mode, allowlists, headless rules and UI remain the approval
-// broker's responsibility after this evaluator returns RequireApproval.
-type DefaultEvaluator struct{}
-
-// Evaluate implements Evaluator.
-func (DefaultEvaluator) Evaluate(ctx context.Context, request Request) (Decision, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return Decision{}, err
-		}
-	}
-	if err := request.Validate(); err != nil {
-		return Decision{}, err
-	}
-	risk := request.AssessmentRisk
-	if risk == "" {
-		risk = RiskSafe
-	}
-	if risk == RiskBlocked {
-		return Decision{Kind: DecisionBlocked, Risk: risk,
-			Reason: strings.TrimSpace(request.AssessmentSummary)}, nil
-	}
-	if request.Backend.SuppressesHostApproval {
-		return Decision{Kind: DecisionAllow, Risk: risk,
-			Reason: "execution backend isolation substitutes for host approval"}, nil
-	}
-	if request.IsShell {
-		if risk == RiskDangerous || request.RequiresApproval {
-			return Decision{Kind: DecisionRequireApproval, Risk: risk,
-				Reason: strings.TrimSpace(request.AssessmentSummary)}, nil
-		}
-		return Decision{Kind: DecisionAllow, Risk: risk, Reason: "shell command is safe"}, nil
-	}
-	if request.RequiresApproval {
-		return Decision{Kind: DecisionRequireApproval, Risk: risk,
-			Reason: "tool requires an explicit approval decision"}, nil
-	}
-	return Decision{Kind: DecisionAllow, Risk: risk, Reason: "tool does not require approval"}, nil
-}
-
-var _ Evaluator = DefaultEvaluator{}
 
 type evaluatedKey struct{}
 

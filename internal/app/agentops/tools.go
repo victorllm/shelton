@@ -57,6 +57,10 @@ type ChatToolsConfig struct {
 	// SharedMCP true means the runtime has no MCP servers configured.
 	SharedMCP bool
 	MCP       *mcpclient.Manager
+	// Headless marks a stack without any interactive approval frontend.
+	Headless bool
+	// ConfigRevision binds policy decisions to the immutable config snapshot.
+	ConfigRevision uint64
 }
 
 // newChatTools builds the configured execution environment for one workspace
@@ -118,12 +122,15 @@ func NewChatTools(ctx context.Context, cfg *config.Config, paths config.Paths, m
 		_ = processes.Close(closeCtx)
 		_ = environment.Close()
 	}()
+	backend := PolicyBackend(cfg, containerBackend)
 	registry := tool.NewRegistry(tool.Options{
-		ArtifactsDir: paths.ArtifactsDir(),
-		Logger:       logger,
-		Policy:       policy.NewAuthorizer(approvals),
-		Backend:      PolicyBackend(cfg, containerBackend),
-		Workspace:    workspace,
+		ArtifactsDir:   paths.ArtifactsDir(),
+		Logger:         logger,
+		Policy:         NewPolicyEngine(cfg, paths, workspace, backend, approvals, nil, nil),
+		Backend:        backend,
+		Workspace:      workspace,
+		Headless:       toolsConfig.Headless,
+		ConfigRevision: toolsConfig.ConfigRevision,
 	})
 
 	timeout := time.Duration(cfg.Terminal.TimeoutSeconds) * time.Second

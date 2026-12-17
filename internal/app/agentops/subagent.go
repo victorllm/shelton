@@ -145,6 +145,7 @@ func (e *SubagentExecutor) Execute(ctx context.Context, request subagent.Executo
 		RegisterSkills: e.Skills != nil, SharedMCP: true, MCP: e.MCP,
 		MaxIterations:     e.Cfg.Delegation.MaxIterations,
 		ConversationUsage: conversationUsage, BudgetTree: request.TreeBudget,
+		Headless: true,
 	}
 	runner, tools, err := e.stackFactory().BuildRunner(ctx, modelSpec, profile)
 	if err != nil {
@@ -258,7 +259,7 @@ func (e *SubagentExecutor) stackFactory() *ExecutionStackFactory {
 		Cfg: e.Cfg, Paths: e.Paths, Router: e.Router, Store: e.Store,
 		ConversationUsage: e.Store, Memories: e.Memories, SkillsManager: e.Skills,
 		Approvals: e.Approvals, Searcher: e.Store, Logger: e.Logger, Audit: e.Audit,
-		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics,
+		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics, ConfigRevision: 1,
 	}
 }
 
@@ -270,7 +271,7 @@ func (e *SubagentExecutor) buildTools(ctx context.Context, inherited []string) (
 	tools, set, err := e.stackFactory().BuildTools(ctx, StackProfile{
 		Name: "subagent", Workspace: workspace, Memory: e.Memories, Skills: e.Skills,
 		BuildTools: true, AllowedToolNames: InheritedSubagentTools(inherited),
-		RegisterSkills: e.Skills != nil, SharedMCP: true, MCP: e.MCP,
+		RegisterSkills: e.Skills != nil, SharedMCP: true, MCP: e.MCP, Headless: true,
 	})
 	if err != nil {
 		return nil, nil, err

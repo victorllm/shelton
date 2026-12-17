@@ -151,6 +151,7 @@ type ApprovalTicket struct {
 	Cwd         string
 	Risk        Risk
 	ReadOnly    bool
+	IsShell     bool
 	Reasons     []string
 	Summary     string
 	RequestHash string
@@ -159,6 +160,7 @@ type ApprovalTicket struct {
 // ApprovalOutcome is the result of an approval interaction or grant lookup.
 type ApprovalOutcome struct {
 	Allowed    bool
+	Blocked    bool
 	ApprovalID string
 	Decision   string
 	Reason     string

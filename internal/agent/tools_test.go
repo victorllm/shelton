@@ -49,7 +49,7 @@ func (t *testTool) Schema() json.RawMessage {
 
 func (t *testTool) PolicyDescriptor() policy.Descriptor {
 	return policy.Descriptor{
-		Capabilities: []policy.Capability{{Name: "test.call", ResourceKind: "tool", Operation: "call"}},
+		Capabilities: []policy.Capability{{Name: "echo.call", ResourceKind: "tool", Operation: "call"}},
 		ReadOnly:     true,
 		Provenance:   policy.ProvenanceBuiltin,
 	}

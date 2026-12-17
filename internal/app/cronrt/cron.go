@@ -156,7 +156,7 @@ func (e *Executor) stackFactory() *agentops.ExecutionStackFactory {
 		Cfg: e.Cfg, Paths: e.Paths, Router: e.Router, Store: e.Store,
 		ConversationUsage: e.Store, SkillsManager: e.Skills, Approvals: e.Approvals,
 		ProfileEnv: e.ProfileEnv, Searcher: e.Store, Logger: e.Logger, Audit: e.Audit,
-		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics,
+		BudgetCounters: e.BudgetCounters, Metrics: e.Metrics, ConfigRevision: 1,
 	}
 }
 
@@ -167,7 +167,7 @@ func (e *Executor) runAgent(ctx context.Context, job model.CronJob, workdir stri
 		EventSink: &agentops.AuditEventSink{Audit: e.Audit}, ToolAudit: e.Audit,
 		BuildTools: true, ToolPreset: "cron", RegisterSkills: e.Skills != nil,
 		SharedMCP: true, MCP: e.MCP, MaxIterations: e.Cfg.Agent.MaxIterations,
-		ConversationUsage: e.Store,
+		ConversationUsage: e.Store, Headless: true,
 	}
 	runner, tools, err := e.stackFactory().BuildRunner(ctx, e.Cfg.Model.Default, profile)
 	if err != nil {
@@ -222,7 +222,7 @@ func (e *Executor) BuildTools(ctx context.Context, workdir string) (*tool.Set, f
 	tools, set, err := e.stackFactory().BuildTools(ctx, agentops.StackProfile{
 		Name: "cron", Workspace: workdir, Home: e.Paths.Home(), Skills: e.Skills,
 		BuildTools: true, ToolPreset: "cron", RegisterSkills: e.Skills != nil,
-		SharedMCP: true, MCP: e.MCP,
+		SharedMCP: true, MCP: e.MCP, Headless: true,
 	})
 	if err != nil {
 		return nil, nil, err

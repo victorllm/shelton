@@ -101,15 +101,6 @@ func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionSc
 // even when the server marks it read-only.
 func (t *Tool) RequiresApproval(ctx context.Context, call tool.Call) bool { return true }
 
-// PolicyRequest marks every MCP call as requiring an explicit decision.
-func (t *Tool) PolicyRequest(context.Context, tool.Call) (policy.Request, error) {
-	return policy.Request{
-		ReadOnly: t.readOnly, RequiresApproval: true,
-		AssessmentRisk:    policy.RiskDangerous,
-		AssessmentSummary: "MCP tool call requires approval",
-	}, nil
-}
-
 // Execute requests approval through the central gate, then performs tools/call.
 func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if !policy.Evaluated(ctx) && t.approvals == nil {

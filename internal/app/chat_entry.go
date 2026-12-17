@@ -304,7 +304,7 @@ func Chat(parent context.Context, opts ChatOptions) (ChatResult, error) {
 		ConversationUsage: store, Memories: memories, SkillsManager: skills,
 		Approvals: approvals, ProfileEnv: res.Env, Version: opts.Version,
 		Searcher: store, Logger: logger, Audit: audit,
-		BudgetCounters: budgetCounters,
+		BudgetCounters: budgetCounters, ConfigRevision: 1,
 	}
 	buildRunner := func(modelSpec string) (*agent.Runner, error) {
 		profile := agentops.DefaultProfile("chat", cfg.Agent.Workspace, res.Paths.Home())

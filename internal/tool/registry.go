@@ -36,10 +36,9 @@ type Options struct {
 	// artifact spilling and falls back to head/tail truncation.
 	ArtifactsDir string
 	Logger       *slog.Logger
-	// Policy is the single authorization gate evaluated before each tool call.
-	// Nil selects the default gate with no approval frontend (fail closed for
-	// operations that require approval).
-	Policy policy.Authorizer
+	// Policy is the single Policy V2 authorization engine evaluated before
+	// each tool call. Nil selects the fail-closed baseline engine.
+	Policy policy.PolicyAuthorizer
 	// Backend describes the execution isolation for policy evaluation.
 	Backend policy.BackendCapabilities
 	// Workspace is the trusted execution workspace attached to policy scopes.
@@ -194,7 +193,7 @@ func captureDescriptor(t Tool) (policy.Descriptor, error) {
 }
 
 // SetPolicy replaces the authorization gate for embedded/test registries.
-func (r *Registry) SetPolicy(authorizer policy.Authorizer) {
+func (r *Registry) SetPolicy(authorizer policy.PolicyAuthorizer) {
 	if r == nil {
 		return
 	}
@@ -512,129 +511,6 @@ func (r *Registry) Execute(ctx context.Context, call Call) (Result, error) {
 	}
 	frozen := &frozenTool{tool: item.tool, schema: item.schema, descriptor: item.descriptor}
 	return r.invokeFrozen(ctx, frozen, call, r.scopeFromContext(ctx, "tool.execute"))
-}
-
-// executeLegacy is retained for tools that have not yet moved to the prepared
-// path. v1.37-10 removes it once every registered tool implements Preparer.
-func (r *Registry) executeLegacy(ctx context.Context, item *frozenTool, call Call) (result Result, err error) {
-	defer func() {
-		if value := recover(); value != nil {
-			_ = observability.Recover(value, r.options.Logger, componentName)
-			result = newErrorResult(call, CodeToolPanic, "tool panicked", false)
-			err = nil
-		}
-	}()
-
-	if len(call.Arguments) > r.options.MaxArgumentBytes {
-		return newErrorResult(call, CodeArgumentsTooLarge,
-			fmt.Sprintf("arguments exceed %d bytes", r.options.MaxArgumentBytes), false), nil
-	}
-	if validationErr := validateArguments(item.schema, call.Arguments); validationErr != nil {
-		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
-	}
-	policyAuthorizer := r.options.Policy
-	if policyAuthorizer == nil {
-		if _, needsPolicy := item.tool.(PolicyRequestProvider); needsPolicy {
-			policyAuthorizer = policy.NewAuthorizer(nil)
-		}
-	}
-	if policyAuthorizer != nil {
-		decision, err := r.authorizeWith(policyAuthorizer, ctx, item, call)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Result{}, toolContextError(operationExecute, ctxErr)
-			}
-			return newErrorResult(call, CodeToolError, "policy evaluation failed", false), nil
-		}
-		switch decision.Kind {
-		case policy.DecisionAllow:
-			ctx = policy.WithEvaluated(ctx)
-		case policy.DecisionBlocked:
-			code := CodeCommandBlocked
-			if decision.Code != "" {
-				code = ErrorCode(decision.Code)
-			}
-			return newErrorResult(call, code, decision.Reason, false), nil
-		case policy.DecisionDeny, policy.DecisionRequireApproval:
-			code := CodeApprovalDenied
-			switch decision.Code {
-			case "APPROVAL_TIMEOUT":
-				code = CodeApprovalTimeout
-			case "APPROVAL_REQUIRED":
-				code = CodeApprovalRequired
-			case "APPROVAL_DENIED":
-				code = CodeApprovalDenied
-			}
-			message := strings.TrimSpace(decision.Reason)
-			if message == "" {
-				message = "operation was not approved"
-			}
-			return newErrorResult(call, code, message, false), nil
-		default:
-			return newErrorResult(call, CodeToolError, "policy returned an unknown decision", false), nil
-		}
-	}
-
-	result, err = item.tool.Execute(ctx, call)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return Result{}, toolContextError(operationExecute, ctxErr)
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Result{}, toolContextError(operationExecute, err)
-		}
-		code, message, retryable := toolErrorDetails(err)
-		r.options.Logger.Warn("tool call failed",
-			observability.Component(componentName),
-			observability.ToolName(call.Name),
-			observability.ToolCallID(call.ID),
-			slog.String("code", string(code)),
-		)
-		return newErrorResult(call, code, message, retryable), nil
-	}
-	return finalizeResult(ctx, r.options, call, result), nil
-}
-
-func (r *Registry) authorizeWith(authorizer policy.Authorizer, ctx context.Context, item *frozenTool, call Call) (policy.Decision, error) {
-	request := policy.Request{
-		SessionID:      SessionFromContext(ctx),
-		ToolCallID:     call.ID,
-		ToolName:       call.Name,
-		Toolset:        item.toolset,
-		AssessmentRisk: policy.RiskSafe,
-		Backend:        r.options.Backend,
-	}
-	if provider, ok := item.tool.(PolicyRequestProvider); ok {
-		provided, err := provider.PolicyRequest(ctx, call)
-		if err != nil {
-			return policy.Decision{}, err
-		}
-		if provided.SessionID != "" {
-			request.SessionID = provided.SessionID
-		}
-		if provided.TurnID != "" {
-			request.TurnID = provided.TurnID
-		}
-		request.IsShell = provided.IsShell
-		if provided.Command != "" {
-			request.Command = provided.Command
-		}
-		if provided.Cwd != "" {
-			request.Cwd = provided.Cwd
-		}
-		request.ReadOnly = provided.ReadOnly
-		request.RequiresApproval = provided.RequiresApproval
-		if provided.AssessmentRisk != "" {
-			request.AssessmentRisk = provided.AssessmentRisk
-		}
-		if provided.AssessmentSummary != "" {
-			request.AssessmentSummary = provided.AssessmentSummary
-		}
-		if provided.Backend.Kind != "" {
-			request.Backend = provided.Backend
-		}
-	}
-	return authorizer.Authorize(ctx, request)
 }
 
 func (r *Registry) scopeFromContext(ctx context.Context, _ string) policy.ExecutionScope {

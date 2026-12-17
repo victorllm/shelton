@@ -110,20 +110,27 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
 	}
 
-	preparer, ok := item.tool.(Preparer)
-	if !ok {
-		// Transitional compatibility for synthetic tools. v1.37-10 removes
-		// this branch and rejects registrations without Preparer.
-		return r.executeLegacy(ctx, item, call)
-	}
 	scope = r.trustedScope(ctx, scope)
-	preparation, prepErr := preparer.Prepare(ctx, call, scope)
-	if prepErr != nil {
-		return r.mapToolError(ctx, call, prepErr)
-	}
-	if !reflect.DeepEqual(preparation.Descriptor, item.descriptor) {
-		return newErrorResult(call, CodeToolError,
-			"tool policy descriptor changed after registration", false), nil
+	var preparation Preparation
+	if preparer, ok := item.tool.(Preparer); ok {
+		preparation, err = preparer.Prepare(ctx, call, scope)
+		if err != nil {
+			return r.mapToolError(ctx, call, err)
+		}
+		if !reflect.DeepEqual(preparation.Descriptor, item.descriptor) {
+			return newErrorResult(call, CodeToolError,
+				"tool policy descriptor changed after registration", false), nil
+		}
+	} else {
+		// Transitional synthetic preparation for legacy test tools. The
+		// frozen descriptor still governs policy; v1.37-10 rejects tools that
+		// do not implement Preparer at registration time.
+		preparation = Preparation{
+			Descriptor: item.descriptor, Resources: policy.Resources{},
+			run: func(runCtx context.Context) (Result, error) {
+				return item.tool.Execute(runCtx, call)
+			},
+		}
 	}
 	request := policy.PolicyRequest{
 		Scope: scope, ToolCallID: call.ID, ToolName: call.Name, Toolset: item.toolset,
@@ -140,10 +147,11 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 
 	authorizer := r.options.Policy
 	if authorizer == nil {
-		// Fail closed: an unconfigured registry never evaluates as allow.
-		authorizer = policy.NewAuthorizer(nil)
+		// Never bypass policy: the baseline engine evaluates every call and
+		// denies anything that requires approval without a frontend.
+		authorizer = policy.DefaultEngine(nil)
 	}
-	decision, err := authorizer.Authorize(ctx, r.legacyRequestForInvocation(ctx, item, call, request))
+	decision, err := authorizer.Authorize(ctx, request)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Result{}, toolContextError(operationExecute, ctxErr)
@@ -217,70 +225,30 @@ func (r *Registry) mapToolError(ctx context.Context, call Call, err error) (Resu
 
 func policyDecisionError(call Call, decision policy.Decision) Result {
 	code := CodeApprovalDenied
-	if decision.Code == "APPROVAL_TIMEOUT" {
+	switch decision.Code {
+	case "APPROVAL_TIMEOUT":
 		code = CodeApprovalTimeout
-	} else if decision.Kind == policy.DecisionBlocked {
-		code = CodeCommandBlocked
-		if decision.Code != "" {
+	case "APPROVAL_REQUIRED":
+		code = CodeApprovalRequired
+	case "APPROVAL_DENIED", "APPROVAL_FAILED", "":
+		if decision.Kind == policy.DecisionBlocked {
+			code = CodeCommandBlocked
+		}
+	default:
+		if decision.Kind == policy.DecisionBlocked || decision.Kind == policy.DecisionDeny {
 			code = ErrorCode(decision.Code)
 		}
-	} else if decision.Code == "APPROVAL_REQUIRED" {
-		code = CodeApprovalRequired
+	}
+	if decision.Kind == policy.DecisionBlocked && code == CodeApprovalDenied {
+		code = CodeCommandBlocked
 	}
 	message := strings.TrimSpace(decision.Reason)
 	if message == "" {
-		message = "operation was not approved"
+		if decision.Kind == policy.DecisionBlocked {
+			message = "operation was blocked by policy"
+		} else {
+			message = "operation was not approved"
+		}
 	}
 	return newErrorResult(call, code, message, false)
-}
-
-// legacyRequestForInvocation preserves the v1.36 analyzer behavior during the
-// migration window. v1.37-07 replaces this adapter with the PolicyEngine.
-func (r *Registry) legacyRequestForInvocation(ctx context.Context, item *frozenTool, call Call,
-	request policy.PolicyRequest,
-) policy.Request {
-	legacy := legacyRequestFromV2(request)
-	if provider, ok := item.tool.(PolicyRequestProvider); ok {
-		if provided, err := provider.PolicyRequest(ctx, call); err == nil {
-			legacy.IsShell = provided.IsShell
-			legacy.Command = provided.Command
-			legacy.Cwd = provided.Cwd
-			legacy.ReadOnly = provided.ReadOnly
-			legacy.RequiresApproval = provided.RequiresApproval
-			if provided.AssessmentRisk != "" {
-				legacy.AssessmentRisk = provided.AssessmentRisk
-			}
-			legacy.AssessmentSummary = provided.AssessmentSummary
-		}
-	}
-	// Backend isolation is always supplied by the registry, never by the tool.
-	legacy.Backend = request.Backend
-	return legacy
-}
-
-// legacyRequestFromV2 adapts a V2 request to the transitional policy.Request.
-// It is removed after the PolicyEngine cutover.
-func legacyRequestFromV2(request policy.PolicyRequest) policy.Request {
-	risk := policy.RiskSafe
-	requiresApproval := false
-	for _, capability := range request.Descriptor.Capabilities {
-		if capability.ResourceKind == "command" {
-			risk = policy.RiskDangerous
-		}
-	}
-	if request.Resources.MCP != nil {
-		requiresApproval = true
-		risk = policy.RiskDangerous
-	}
-	if request.Descriptor.ReadOnly {
-		requiresApproval = false
-	}
-	return policy.Request{
-		SessionID: request.Scope.SessionID, TurnID: request.Scope.TurnID,
-		ToolCallID: request.ToolCallID, ToolName: request.ToolName, Toolset: request.Toolset,
-		IsShell: request.Resources.Command != "", Command: request.Resources.Command,
-		Cwd: request.Resources.Cwd, ReadOnly: request.Descriptor.ReadOnly,
-		RequiresApproval: requiresApproval, AssessmentRisk: risk,
-		Backend: request.Backend,
-	}
 }
