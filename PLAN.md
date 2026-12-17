@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.39.0（2026-12-17，tag v1.39.0）。schema v16（迁移 0009–0016）。
+当前版本基线：v1.40.0（2026-12-17，tag v1.40.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -194,6 +194,24 @@
 - [~] v1.39.0-08 app facade/bridge 收薄
 - [x] v1.39.0-09 端口门禁与测试
 - [x] v1.39.0-10 文档与验证
+
+## v1.40.0 P0-2 Runtime 端口与基础收口
+
+计划：`docs/v1.40.0-plan.md`（剩余项 `[~]` 如实记录）。
+
+- [x] v1.40.0-01 基线冻结
+- [x] v1.40.0-02 SessionDeps 端口
+- [x] v1.40.0-03 SessionLifecycleService 查询方法
+- [~] v1.40.0-04 submit/queue/interrupt/subscribe
+- [~] v1.40.0-05 resolve/open/new/messages
+- [~] v1.40.0-06 resume/fork/archive/unarchive
+- [~] v1.40.0-07 delete session
+- [~] v1.40.0-08 model state/switch
+- [~] v1.40.0-09 model catalog
+- [~] v1.40.0-10 contract services
+- [~] v1.40.0-11 app facade 收薄
+- [x] v1.40.0-12 端口测试与门禁
+- [x] v1.40.0-13 文档与验证
 
 ## 门禁
 

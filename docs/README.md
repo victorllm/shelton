@@ -1,6 +1,6 @@
 # Shelton 文档
 
-> 当前版本：v1.39.0（2026-12-17，schema v16）。
+> 当前版本：v1.40.0（2026-12-17，schema v16）。
 > 最新发布：PolicyEngine 唯一决策点、ApprovalService 拆分、资源绑定纵深防御与统一策略审计。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.40.0.md](./release-notes-v1.40.0.md) | v1.40.0 P0-2 Runtime 端口与基础收口 |
 | [release-notes-v1.39.0.md](./release-notes-v1.39.0.md) | v1.39.0 kernel Runtime ports 与事件/会话基础迁移 |
 | [release-notes-v1.38.0.md](./release-notes-v1.38.0.md) | v1.38.0 AgentRunner 分解与 kernel Runtime 骨架 |
 | [release-notes-v1.37.0.md](./release-notes-v1.37.0.md) | v1.37.0 Policy V2 唯一决策点、执行绑定与统一审计 |

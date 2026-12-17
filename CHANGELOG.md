@@ -17,6 +17,26 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.40.0] - 2026-12-17
+
+v1.40.0 P0-2 kernel Runtime 端口与基础收口。
+
+### Added
+
+- kernel SessionDeps/ports、SessionLifecycleService 查询方法、ModelCatalog/ContractServices 端口；
+- kernel event routing/turn state sink 测试。
+
+### Changed
+
+- app session query helpers 路由到 kernel生命周期服务；
+- app kernel store/localapi adapters 隔离；
+- 文档与计划记录 partial 状态。
+
+### Limits
+
+- session actor/submit/queue/lifecycle/model state/contract services 主实现仍在 internal/app；
+- 零迁移，schema 仍 v16。
+
 ## [1.39.0] - 2026-12-17
 
 v1.39.0 kernel Runtime ports、session cache 与事件路由基础迁移。
