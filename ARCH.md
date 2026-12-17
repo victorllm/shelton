@@ -99,6 +99,7 @@ gateway/cron/subagent ── session.Manager / agent.Runner 接口
 - 事件转发使用源端携带的稳定身份；`kernel.SessionResolver` 通过消费侧 `kernel.Binding` 解耦 sqlite 类型。
 - Runtime 配置以 `kernel.SettingsStore` 的不可变快照为单一事实源；公开 `Config()` 返回隔离拷贝。
 - 工具/能力策略由 `internal/policy.PolicyEngine` 唯一决策；`internal/approval.Service` 只做审批交互与授权状态；硬黑名单、路径/SSRF 与执行层防御不能放宽 policy allow。
+- `internal/app/kernel` 已承载 transport-neutral CommandPlane ports 与 `ContractCommandService` 实现（v1.52.0 V1）；其它 Runtime 核心迁移仍在进行。
 - `internal/app/kernel` 目前已承载 Runtime ports/skeleton、`SettingsStore`、`SessionResolver`、`SessionLifecycleService` 查询、`SessionCache`、`BoundedIDCache`、`BackgroundSupervisor`、`TurnStateSink`、`SessionEventSink`、`ApprovalEventRouter` 与 `NewID`；v1.51.0 仍在迁移 `runtimeSession` runner/watch/close、session actor/cache 运行时所有权、submit/queue/events、session lifecycle/resume/fork/archive/delete、model state 与 contract services（剩余项记录于 `docs/v1.51.0-plan.md`）。
 
 ## 5. Agent turn
