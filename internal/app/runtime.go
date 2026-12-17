@@ -1662,15 +1662,8 @@ func (r *Runtime) stackFactory() *agentops.ExecutionStackFactory {
 		Approvals: r.approvals, ProfileEnv: r.settings().Env(), Version: r.version,
 		Searcher: r.store, Logger: r.logger, Audit: r.audit,
 		BudgetCounters: r.budgetCounters, Metrics: r.metrics,
-		ConfigRevision: settingsRevision(r.settings()),
+		ConfigRevision: kernel.SettingsRevision(r.settings()),
 	}
-}
-
-func settingsRevision(settings *kernel.Settings) uint64 {
-	if settings == nil {
-		return 0
-	}
-	return settings.Revision
 }
 
 func (r *Runtime) buildRunner(modelSpec string, sink agent.EventSink, workspace string, tools *tool.Set) (*agent.Runner, error) {

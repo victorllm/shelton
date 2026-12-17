@@ -26,3 +26,11 @@ func (s *SettingsStore) Publish(settings *Settings) {
 	}
 	s.current.Store(settings.clone())
 }
+
+// SettingsRevision returns the revision of a settings snapshot, or zero.
+func SettingsRevision(settings *Settings) uint64 {
+	if settings == nil {
+		return 0
+	}
+	return settings.Revision
+}
