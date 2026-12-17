@@ -85,3 +85,10 @@ type ModelCatalog interface {
 	Catalog(ctx context.Context) (contract.ModelCatalog, error)
 	Info(spec string) contract.ModelInfo
 }
+
+// ContractServices bundles the canonical contract services exposed to entries.
+type ContractServices struct {
+	Session contract.SessionService
+	Model   contract.ModelService
+	Command contract.CommandService
+}
