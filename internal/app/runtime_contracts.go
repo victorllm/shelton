@@ -65,25 +65,25 @@ func pendingLocalFromContract(items []contract.PendingApproval) []localapi.Pendi
 // Session resolver helpers keep all direct store lookups out of the contract
 // services and entry adapters.
 func (r *Runtime) sessionBinding(ctx context.Context, key string) (kernel.Binding, error) {
-	return r.sessionResolver.Binding(ctx, key)
+	return r.sessionLifecycle.Binding(ctx, key)
 }
 func (r *Runtime) sessionRecord(ctx context.Context, id string) (model.Session, error) {
-	return r.sessionResolver.Record(ctx, id)
+	return r.sessionLifecycle.Record(ctx, id)
 }
 func (r *Runtime) sessionConversation(ctx context.Context, id string) (model.Conversation, error) {
-	return r.sessionResolver.Conversation(ctx, id)
+	return r.sessionLifecycle.Conversation(ctx, id)
 }
 func (r *Runtime) sessionStableID(ctx context.Context, conversationID string) (string, error) {
-	return r.sessionResolver.StableID(ctx, conversationID)
+	return r.sessionLifecycle.StableID(ctx, conversationID)
 }
 func (r *Runtime) sessionStableEventID(ctx context.Context, sessionID, conversationID string) (string, error) {
-	return r.sessionResolver.StableEventID(ctx, sessionID, conversationID)
+	return r.sessionLifecycle.StableEventID(ctx, sessionID, conversationID)
 }
 func (r *Runtime) sessionPublicID(ctx context.Context, identifier string) (string, error) {
-	return r.sessionResolver.PublicID(ctx, identifier)
+	return r.sessionLifecycle.PublicID(ctx, identifier)
 }
 func (r *Runtime) sessionMessages(ctx context.Context, sessionID string) ([]model.Message, error) {
-	return r.sessionResolver.Messages(ctx, sessionID)
+	return r.sessionLifecycle.Messages(ctx, sessionID)
 }
 
 // ReloadConfig reloads config.yaml/.env, classifies the diff and applies only

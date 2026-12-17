@@ -49,3 +49,20 @@ func TestSessionLifecycleExistsAndPublicID(t *testing.T) {
 		t.Fatalf("PublicSessionID = %q, %v", id, err)
 	}
 }
+
+func TestSessionLifecycleQueryMethods(t *testing.T) {
+	svc := NewSessionLifecycle(fakeResolver{})
+	ctx := context.Background()
+	if record, err := svc.Record(ctx, "sess-1"); err != nil || record.ID != "sess-1" {
+		t.Fatalf("Record = %+v, %v", record, err)
+	}
+	if conv, err := svc.Conversation(ctx, "conv-1"); err != nil || conv.ID != "conv-1" {
+		t.Fatalf("Conversation = %+v, %v", conv, err)
+	}
+	if _, err := svc.Messages(ctx, "sess-1"); err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if id, err := svc.StableEventID(ctx, "sess-1", "conv-1"); err != nil || id != "sess-root" {
+		t.Fatalf("StableEventID = %q, %v", id, err)
+	}
+}
