@@ -110,27 +110,19 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 		return newErrorResult(call, CodeInvalidArguments, validationErr.Error(), false), nil
 	}
 
+	preparer, ok := item.tool.(Preparer)
+	if !ok {
+		return newErrorResult(call, CodeToolError,
+			"tool does not implement Prepare", false), nil
+	}
 	scope = r.trustedScope(ctx, scope)
-	var preparation Preparation
-	if preparer, ok := item.tool.(Preparer); ok {
-		preparation, err = preparer.Prepare(ctx, call, scope)
-		if err != nil {
-			return r.mapToolError(ctx, call, err)
-		}
-		if !reflect.DeepEqual(preparation.Descriptor, item.descriptor) {
-			return newErrorResult(call, CodeToolError,
-				"tool policy descriptor changed after registration", false), nil
-		}
-	} else {
-		// Transitional synthetic preparation for legacy test tools. The
-		// frozen descriptor still governs policy; v1.37-10 rejects tools that
-		// do not implement Preparer at registration time.
-		preparation = Preparation{
-			Descriptor: item.descriptor, Resources: policy.Resources{},
-			run: func(runCtx context.Context) (Result, error) {
-				return item.tool.Execute(runCtx, call)
-			},
-		}
+	preparation, err := preparer.Prepare(ctx, call, scope)
+	if err != nil {
+		return r.mapToolError(ctx, call, err)
+	}
+	if !reflect.DeepEqual(preparation.Descriptor, item.descriptor) {
+		return newErrorResult(call, CodeToolError,
+			"tool policy descriptor changed after registration", false), nil
 	}
 	request := policy.PolicyRequest{
 		Scope: scope, ToolCallID: call.ID, ToolName: call.Name, Toolset: item.toolset,
@@ -145,13 +137,7 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 		return newErrorResult(call, CodeToolError, "policy request is invalid", false), nil
 	}
 
-	authorizer := r.options.Policy
-	if authorizer == nil {
-		// Never bypass policy: the baseline engine evaluates every call and
-		// denies anything that requires approval without a frontend.
-		authorizer = policy.DefaultEngine(nil)
-	}
-	decision, err := authorizer.Authorize(ctx, request)
+	decision, err := r.options.Policy.Authorize(ctx, request)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Result{}, toolContextError(operationExecute, ctxErr)
@@ -164,8 +150,7 @@ func (r *Registry) invokeFrozen(ctx context.Context, item *frozenTool, call Call
 	if preparation.run == nil {
 		return newErrorResult(call, CodeToolError, "tool preparation has no execution closure", false), nil
 	}
-	execCtx := policy.WithEvaluated(ctx)
-	result, err = preparation.run(execCtx)
+	result, err = preparation.run(ctx)
 	if err != nil {
 		return r.mapToolError(ctx, call, err)
 	}

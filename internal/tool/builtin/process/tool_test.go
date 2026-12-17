@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"shelton/internal/env"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 )
 
@@ -60,7 +61,7 @@ func TestNewRequiresManager(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Fatal("New without a manager should fail")
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{}); err == nil {
 		t.Fatal("Register without a manager should fail")
 	}
@@ -243,7 +244,7 @@ func TestWaitTimeoutAboveConfiguredMaximum(t *testing.T) {
 func TestRegisterAndFreeze(t *testing.T) {
 	manager := NewManager(ManagerOptions{})
 	t.Cleanup(func() { _ = manager.Close(context.Background()) })
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Processes: manager}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}

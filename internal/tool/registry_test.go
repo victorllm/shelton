@@ -11,6 +11,7 @@ import (
 
 	"shelton/internal/model"
 	"shelton/internal/policy"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/tooltest"
 )
@@ -68,6 +69,13 @@ func (f *fakeTool) PolicyDescriptor() policy.Descriptor {
 	}
 }
 
+func (f *fakeTool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+	descriptor := f.PolicyDescriptor()
+	return tool.NewPreparation(descriptor, policy.Resources{}, func(runCtx context.Context) (tool.Result, error) {
+		return f.Execute(runCtx, call)
+	}), nil
+}
+
 func (f *fakeTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	if f.execute != nil {
 		return f.execute(ctx, call)
@@ -91,6 +99,9 @@ func discardLogger() *slog.Logger {
 func newRegistry(options tool.Options) *tool.Registry {
 	if options.Logger == nil {
 		options.Logger = discardLogger()
+	}
+	if options.Policy == nil {
+		options.Policy = policytest.AllowAll()
 	}
 	return tool.NewRegistry(options)
 }
@@ -529,9 +540,6 @@ func TestRegistryEvaluatesPolicyOnceBeforeExecution(t *testing.T) {
 	probe.fakeTool.descriptor = &descriptor
 	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
 		executed++
-		if !policy.Evaluated(ctx) {
-			t.Error("tool execution context was not marked policy-evaluated")
-		}
 		return tool.Result{Content: "ok"}, nil
 	}
 	registerAll(t, registry, probe)
@@ -557,16 +565,16 @@ func TestRegistryEvaluatesPolicyOnceBeforeExecution(t *testing.T) {
 	assertErrorCode(t, result, tool.CodeCommandBlocked)
 }
 
-func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
+func TestRegistryExecutesAllowedPreparedCall(t *testing.T) {
 	authorizer := &policyProbeAuthorizer{decision: policy.Decision{Kind: policy.DecisionAllow}}
 	registry := newRegistry(tool.Options{Policy: authorizer})
-	seen := false
+	executed := false
 	probe := &policyProbeTool{
 		fakeTool:  newFakeTool("probe", "core"),
 		resources: policy.Resources{},
 	}
 	probe.execute = func(ctx context.Context, call tool.Call) (tool.Result, error) {
-		seen = policy.Evaluated(ctx)
+		executed = true
 		return tool.Result{Content: "ok"}, nil
 	}
 	registerAll(t, registry, probe)
@@ -575,13 +583,13 @@ func TestRegistryMarksAllowedCallAsPolicyEvaluated(t *testing.T) {
 	if err != nil || result.IsError {
 		t.Fatalf("Set.Execute = %+v err=%v", result, err)
 	}
-	if !seen || authorizer.calls != 1 {
-		t.Fatalf("evaluated=%v calls=%d, want true/1", seen, authorizer.calls)
+	if !executed || authorizer.calls != 1 {
+		t.Fatalf("executed=%v calls=%d, want true/1", executed, authorizer.calls)
 	}
 }
 
 func TestRegistryFailsClosedWhenPolicyOmittedForPolicyTool(t *testing.T) {
-	registry := newRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Logger: discardLogger()})
 	descriptor := policy.Descriptor{
 		Capabilities: []policy.Capability{{Name: "shell.exec", ResourceKind: "command", Operation: "execute"}},
 		SideEffect:   true, Provenance: policy.ProvenanceBuiltin,
@@ -599,7 +607,29 @@ func TestRegistryFailsClosedWhenPolicyOmittedForPolicyTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Set.Execute: %v", err)
 	}
-	assertErrorCode(t, result, tool.CodeApprovalRequired)
+	assertErrorCode(t, result, tool.ErrorCode("POLICY_UNAVAILABLE"))
+}
+
+type missingPrepareTool struct{}
+
+func (missingPrepareTool) Name() string                     { return "missing_prepare" }
+func (missingPrepareTool) Description() string              { return "no prepare" }
+func (missingPrepareTool) Toolset() string                  { return "core" }
+func (missingPrepareTool) Schema() json.RawMessage          { return json.RawMessage(emptyObjectSchema) }
+func (missingPrepareTool) IsAvailable(context.Context) bool { return true }
+func (missingPrepareTool) Execute(context.Context, tool.Call) (tool.Result, error) {
+	return tool.Result{Content: `{}`}, nil
+}
+func (missingPrepareTool) PolicyDescriptor() policy.Descriptor {
+	return policy.Descriptor{Capabilities: []policy.Capability{{Name: "echo.call", ResourceKind: "tool", Operation: "call"}}}
+}
+
+func TestRegisterRejectsToolWithoutPrepare(t *testing.T) {
+	registry := newRegistry(tool.Options{})
+	err := registry.Register(missingPrepareTool{})
+	if err == nil || !strings.Contains(err.Error(), "Prepare") {
+		t.Fatalf("Register() = %v, want Prepare error", err)
+	}
 }
 
 type preparedProbeTool struct {

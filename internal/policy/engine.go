@@ -341,3 +341,17 @@ func randomPolicyID(prefix string) (string, error) {
 }
 
 var _ PolicyAuthorizer = (*Engine)(nil)
+
+type denyAllAuthorizer struct{}
+
+func (denyAllAuthorizer) Authorize(_ context.Context, request PolicyRequest) (Decision, error) {
+	return Decision{
+		Kind: DecisionDeny, Risk: RiskDangerous, Code: "POLICY_UNAVAILABLE",
+		Reason:      "no policy engine was configured for this tool registry",
+		RequestHash: request.RequestHash,
+	}, nil
+}
+
+// DenyAllAuthorizer is the explicit fail-closed fallback used when a registry
+// is constructed without a policy engine. It never allows execution.
+func DenyAllAuthorizer() PolicyAuthorizer { return denyAllAuthorizer{} }

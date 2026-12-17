@@ -99,11 +99,17 @@ type Registry struct {
 	options Options
 }
 
-// NewRegistry creates an empty registry.
+// NewRegistry creates an empty registry. A nil Policy is replaced by the
+// explicit fail-closed DenyAll authorizer; production compositions must inject
+// a PolicyEngine.
 func NewRegistry(options Options) *Registry {
+	options = options.withDefaults()
+	if options.Policy == nil {
+		options.Policy = policy.DenyAllAuthorizer()
+	}
 	return &Registry{
 		tools:   make(map[string]*registeredTool),
-		options: options.withDefaults(),
+		options: options,
 	}
 }
 
@@ -142,6 +148,9 @@ func (r *Registry) Register(t Tool) (err error) {
 	descriptor, err := captureDescriptor(t)
 	if err != nil {
 		return fmt.Errorf("tool %q policy descriptor is invalid: %w", name, err)
+	}
+	if _, ok := t.(Preparer); !ok {
+		return fmt.Errorf("tool %q does not implement Prepare()", name)
 	}
 
 	r.mu.Lock()
@@ -427,21 +436,27 @@ func (s *Set) Interactive(name string) bool {
 	return IsInteractive(item.tool)
 }
 
-// Execute runs a call against this frozen snapshot. Calls naming tools outside
-// the snapshot are rejected with a structured UNKNOWN_TOOL result.
-func (s *Set) Execute(ctx context.Context, call Call) (Result, error) {
+// Invoke runs a call against this frozen snapshot through the unique
+// Registry.Invoke policy path. Calls naming tools outside the snapshot are
+// rejected with a structured UNKNOWN_TOOL result.
+func (s *Set) Invoke(ctx context.Context, call Call) (Result, error) {
 	if err := validateCallIdentity(ctx, call); err != nil {
 		return Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, toolContextError(operationExecute, err)
 	}
-	item := s.find(call.Name)
-	if item == nil {
+	if s.find(call.Name) == nil {
 		return newErrorResult(call, CodeUnknownTool,
 			fmt.Sprintf("tool %q is not available in this toolset", call.Name), false), nil
 	}
-	return s.registry.invokeFrozen(ctx, item, call, s.registry.scopeFromContext(ctx, "tool.call"))
+	return s.registry.Invoke(ctx, call, s.registry.scopeFromContext(ctx, "tool.call"))
+}
+
+// Execute is the compatibility spelling for Invoke. It follows the same
+// policy-enforced path and cannot bypass authorization.
+func (s *Set) Execute(ctx context.Context, call Call) (Result, error) {
+	return s.Invoke(ctx, call)
 }
 
 func (s *Set) find(name string) *frozenTool {
@@ -509,8 +524,7 @@ func (r *Registry) Execute(ctx context.Context, call Call) (Result, error) {
 		return newErrorResult(call, CodeUnknownTool,
 			fmt.Sprintf("tool %q is not available", call.Name), false), nil
 	}
-	frozen := &frozenTool{tool: item.tool, schema: item.schema, descriptor: item.descriptor}
-	return r.invokeFrozen(ctx, frozen, call, r.scopeFromContext(ctx, "tool.execute"))
+	return r.Invoke(ctx, call, r.scopeFromContext(ctx, "tool.execute"))
 }
 
 func (r *Registry) scopeFromContext(ctx context.Context, _ string) policy.ExecutionScope {

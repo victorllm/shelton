@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"shelton/internal/model"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/subagent"
 	"shelton/internal/tool"
 )
@@ -66,7 +67,7 @@ func TestSingleTaskDelegation(t *testing.T) {
 		BatchID: "batch-1",
 		Jobs:    []subagent.SubmittedJob{{ID: "job-1", TaskIndex: 0, Status: model.SubagentQueued}},
 	}}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, manager); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
@@ -206,7 +207,7 @@ func TestRegisterRequiresDependencies(t *testing.T) {
 	if err := Register(nil, &fakeManager{}); err == nil {
 		t.Fatal("Register(nil) error = nil")
 	}
-	if err := Register(tool.NewRegistry(tool.Options{}), nil); err == nil {
+	if err := Register(tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()}), nil); err == nil {
 		t.Fatal("Register(nil manager) error = nil")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	memorystore "shelton/internal/memory"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	toolmemory "shelton/internal/tool/builtin/memory"
 )
@@ -26,7 +27,7 @@ func newHarness(t *testing.T, memoryLimit, userLimit int) *harness {
 	if err != nil {
 		t.Fatalf("memory.New: %v", err)
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := toolmemory.Register(registry, toolmemory.Options{Manager: manager}); err != nil {
 		t.Fatalf("memory.Register: %v", err)
 	}
@@ -105,7 +106,7 @@ func TestRegister(t *testing.T) {
 	if err := toolmemory.Register(nil, toolmemory.Options{}); err == nil {
 		t.Fatal("Register(nil registry) succeeded")
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := toolmemory.Register(registry, toolmemory.Options{}); err == nil {
 		t.Fatal("Register without a manager succeeded")
 	}

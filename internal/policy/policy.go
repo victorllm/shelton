@@ -4,10 +4,7 @@
 // backend describes its isolation, and one evaluator returns the decision.
 package policy
 
-import (
-	"context"
-	"fmt"
-)
+import "fmt"
 
 // BackendKind identifies the execution mechanism applying a tool call.
 type BackendKind string
@@ -103,25 +100,4 @@ type Decision struct {
 	DecisionID  string
 	ApprovalID  string
 	RequestHash string
-}
-
-type evaluatedKey struct{}
-
-// WithEvaluated marks a context whose capability decision was already made by
-// the central policy gate. Tool-local fallback checks use it to avoid asking
-// for approval twice.
-func WithEvaluated(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, evaluatedKey{}, true)
-}
-
-// Evaluated reports whether the central policy gate already decided the call.
-func Evaluated(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	value, _ := ctx.Value(evaluatedKey{}).(bool)
-	return value
 }

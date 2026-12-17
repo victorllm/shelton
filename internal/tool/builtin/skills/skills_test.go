@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"shelton/internal/model"
+	"shelton/internal/policy/policytest"
 	skillstore "shelton/internal/skill"
 	"shelton/internal/tool"
 )
@@ -36,7 +37,7 @@ func newTestSet(t *testing.T, root string, options skillstore.Options) *tool.Set
 	if err != nil {
 		t.Fatalf("skill.New: %v", err)
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Manager: manager}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -84,7 +85,7 @@ func TestRegister(t *testing.T) {
 	if err := Register(nil, Options{Manager: &skillstore.Manager{}}); err == nil {
 		t.Fatal("Register accepted a nil registry")
 	}
-	if err := Register(tool.NewRegistry(tool.Options{}), Options{}); err == nil {
+	if err := Register(tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()}), Options{}); err == nil {
 		t.Fatal("Register accepted a nil manager")
 	}
 	set := newTestSet(t, t.TempDir(), skillstore.Options{})

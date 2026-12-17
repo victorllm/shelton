@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/file"
 )
@@ -63,7 +64,7 @@ func TestFileToolSchemasRejectInvalidArguments(t *testing.T) {
 }
 
 func TestRegisterRequiresEnvironment(t *testing.T) {
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := file.Register(registry, file.Options{}); err == nil {
 		t.Fatal("Register without an environment should fail")
 	}

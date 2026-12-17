@@ -321,32 +321,6 @@ func TestExecuteConcurrentCalls(t *testing.T) {
 	wg.Wait()
 }
 
-type approvalProbe struct {
-	*fakeTool
-	required bool
-	panics   bool
-}
-
-func (a *approvalProbe) RequiresApproval(context.Context, tool.Call) bool {
-	if a.panics {
-		panic("approval boom")
-	}
-	return a.required
-}
-
-func TestRequiresApproval(t *testing.T) {
-	call := tool.Call{ID: "call-1", Name: "probe", Arguments: json.RawMessage(`{}`)}
-	if tool.RequiresApproval(context.Background(), newFakeTool("probe", "agent"), call) {
-		t.Error("tool without policy requires approval")
-	}
-	if !tool.RequiresApproval(context.Background(), &approvalProbe{fakeTool: newFakeTool("probe", "agent"), required: true}, call) {
-		t.Error("policy result = false, want true")
-	}
-	if !tool.RequiresApproval(context.Background(), &approvalProbe{fakeTool: newFakeTool("probe", "agent"), panics: true}, call) {
-		t.Error("panicking policy must fail closed")
-	}
-}
-
 func TestExecuteToolErrorWrapsPlainError(t *testing.T) {
 	registry, probe := probeRegistry(t, emptyObjectSchema, tool.Options{})
 	probe.execute = func(context.Context, tool.Call) (tool.Result, error) {

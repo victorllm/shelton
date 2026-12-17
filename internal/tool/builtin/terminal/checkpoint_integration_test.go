@@ -14,6 +14,7 @@ import (
 
 	"shelton/internal/checkpoint"
 	"shelton/internal/env/local"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
 	"shelton/internal/tool/builtin/terminal"
@@ -39,7 +40,7 @@ func TestTerminalCheckpointRollsBackShellChanges(t *testing.T) {
 		t.Fatalf("checkpoint.New: %v", err)
 	}
 	processes := process.NewManager(process.ManagerOptions{MaxProcesses: 4})
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := terminal.Register(registry, terminal.Options{
 		Environment: environment,
 		Processes:   processes,

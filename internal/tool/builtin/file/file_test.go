@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"shelton/internal/env/local"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/file"
 )
@@ -38,7 +39,7 @@ func newHarness(t *testing.T, configure func(*file.Options)) *harness {
 	if configure != nil {
 		configure(&options)
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := file.Register(registry, options); err != nil {
 		t.Fatalf("file.Register: %v", err)
 	}

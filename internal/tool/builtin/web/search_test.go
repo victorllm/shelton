@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/websearch"
 )
@@ -134,7 +135,7 @@ func TestWebSearchAuditSanitizers(t *testing.T) {
 }
 
 func TestRegisterSearchValidation(t *testing.T) {
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := RegisterSearch(nil, SearchOptions{Searcher: &fakeSearcher{}}); err == nil {
 		t.Fatal("nil registry should fail")
 	}

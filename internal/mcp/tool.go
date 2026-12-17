@@ -97,10 +97,6 @@ func (t *Tool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionSc
 // Execute implements tool.Tool for direct callers. Registry-managed calls use
 // Prepare and execute callTool only after PolicyEngine authorization.
 func (t *Tool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
-	if !policy.Evaluated(ctx) {
-		return tool.Result{}, tool.NewError(tool.CodeApprovalRequired,
-			"MCP tool calls must be invoked through the policy gate")
-	}
 	return t.callTool(ctx, call)
 }
 

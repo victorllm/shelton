@@ -14,6 +14,7 @@ import (
 	"shelton/internal/agent"
 	"shelton/internal/model"
 	"shelton/internal/policy"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/provider"
 	"shelton/internal/provider/fake"
 	"shelton/internal/tool"
@@ -55,6 +56,12 @@ func (t *testTool) PolicyDescriptor() policy.Descriptor {
 	}
 }
 
+func (t *testTool) Prepare(ctx context.Context, call tool.Call, _ policy.ExecutionScope) (tool.Preparation, error) {
+	return tool.NewPreparation(t.PolicyDescriptor(), policy.Resources{}, func(runCtx context.Context) (tool.Result, error) {
+		return t.Execute(runCtx, call)
+	}), nil
+}
+
 func (t *testTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
 	return t.execute(ctx, call)
 }
@@ -65,6 +72,7 @@ func newToolSet(t *testing.T, artifactsDir string, maxRunes int, tools ...tool.T
 		ArtifactsDir:   artifactsDir,
 		MaxResultRunes: maxRunes,
 		Logger:         discardLogger(),
+		Policy:         policytest.AllowAll(),
 	})
 	for _, item := range tools {
 		if err := registry.Register(item); err != nil {

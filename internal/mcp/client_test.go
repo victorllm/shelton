@@ -16,6 +16,7 @@ import (
 	"shelton/internal/mcp/mcptest"
 	"shelton/internal/model"
 	"shelton/internal/policy"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 )
 
@@ -194,7 +195,7 @@ func testManager(t *testing.T, server string, mutate func(*ServerConfig)) (*Mana
 		t.Fatalf("Start() error = %v", err)
 	}
 	t.Cleanup(manager.Close)
-	registry := tool.NewRegistry(tool.Options{Logger: discardLogger()})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll(), Logger: discardLogger()})
 	return manager, registry
 }
 

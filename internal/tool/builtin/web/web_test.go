@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"shelton/internal/policy/policytest"
 	"shelton/internal/security"
 	"shelton/internal/tool"
 )
@@ -211,7 +212,7 @@ func TestAuditSanitizers(t *testing.T) {
 }
 
 func TestRegisterValidation(t *testing.T) {
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(nil, Options{Fetcher: &fakeFetcher{}}); err == nil {
 		t.Fatal("nil registry should fail")
 	}

@@ -14,6 +14,7 @@ import (
 
 	"shelton/internal/config"
 	"shelton/internal/model"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/provider"
 	"shelton/internal/store/sqlite"
 	"shelton/internal/subagent"
@@ -107,7 +108,7 @@ func TestChatWithoutDelegationDoesNotAdvertiseDelegateTask(t *testing.T) {
 func TestSetupSubagentDelegationDisabled(t *testing.T) {
 	manager, err := setupSubagentDelegation(&config.Config{Delegation: config.DelegationConfig{Enabled: false}},
 		config.Paths{}, &sqlite.Store{}, &provider.Router{}, nil, nil, nil,
-		tool.NewRegistry(tool.Options{}), nil, nil, nil, nil)
+		tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()}), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("setupSubagentDelegation() error = %v", err)
 	}

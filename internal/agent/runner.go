@@ -1764,7 +1764,7 @@ func (r *Runner) executeToolCall(ctx context.Context, session model.Session, tur
 		toolCtx := tool.WithSession(ctx, session.ID)
 		toolCtx = tool.WithResultScope(toolCtx, session.ConversationID, turnID)
 		toolCtx = tool.WithAvailableTools(toolCtx, r.toolNames)
-		executed, err := r.tools.Execute(toolCtx, call)
+		executed, err := r.tools.Invoke(toolCtx, call)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			result = interruptedToolResult(call)

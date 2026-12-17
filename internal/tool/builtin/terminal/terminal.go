@@ -15,7 +15,6 @@ import (
 	"shelton/internal/checkpoint"
 	"shelton/internal/env"
 	"shelton/internal/model"
-	"shelton/internal/policy"
 	"shelton/internal/security/shell"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
@@ -190,13 +189,9 @@ func (t *Tool) parseExecution(call tool.Call) (preparedExecution, error) {
 }
 
 func (t *Tool) runExecution(ctx context.Context, execution preparedExecution) (tool.Result, error) {
-	// Defense in depth: a policy decision must already exist, and the hard
-	// blacklist is re-checked immediately before execution. Execution can only
-	// tighten a policy allow into a block; it can never create an allow.
-	if !policy.Evaluated(ctx) {
-		return tool.Result{}, tool.NewError(tool.CodeApprovalRequired,
-			"terminal commands must be invoked through the policy gate")
-	}
+	// Defense in depth: the hard blacklist is re-checked immediately before
+	// execution. Execution can only tighten a policy allow into a block; it
+	// can never create an allow.
 	assessment := shell.AssessInDir(execution.command, execution.cwd)
 	if assessment.Blocked() {
 		return tool.Result{}, tool.NewError(tool.CodeCommandBlocked,

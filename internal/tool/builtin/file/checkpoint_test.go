@@ -12,6 +12,7 @@ import (
 
 	"shelton/internal/checkpoint"
 	"shelton/internal/env/local"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/file"
 )
@@ -46,7 +47,7 @@ func newCheckpointHarness(t *testing.T, mutate func(*checkpoint.Options)) *check
 	if err != nil {
 		t.Fatalf("checkpoint.New: %v", err)
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := file.Register(registry, file.Options{
 		Environment: environment,
 		Checkpoints: manager,

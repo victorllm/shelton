@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"shelton/internal/env/local"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 	"shelton/internal/tool/builtin/process"
 	"shelton/internal/tool/builtin/terminal"
@@ -36,7 +37,7 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("local.New: %v", err)
 	}
 	manager := process.NewManager(process.ManagerOptions{MaxProcesses: 8})
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := terminal.Register(registry, terminal.Options{
 		Environment: environment,
 		Processes:   manager,

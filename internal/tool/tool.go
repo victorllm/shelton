@@ -33,11 +33,6 @@ type Tool interface {
 	Execute(ctx context.Context, call Call) (Result, error)
 }
 
-// ApprovalPolicy is implemented by tools that sometimes need user approval.
-type ApprovalPolicy interface {
-	RequiresApproval(ctx context.Context, call Call) bool
-}
-
 // AuditSanitizer is implemented by tools whose arguments contain data that
 // must not appear in events or audit logs (for example URL query strings).
 // The returned string must already be safe to persist.
@@ -75,24 +70,6 @@ func IsInteractive(t Tool) (interactive bool) {
 		}
 	}()
 	return marker.Interactive()
-}
-
-// RequiresApproval reports whether a call needs approval. Tools without an
-// ApprovalPolicy never require it. A panicking policy fails closed.
-func RequiresApproval(ctx context.Context, t Tool, call Call) (required bool) {
-	if t == nil {
-		return true
-	}
-	policy, ok := t.(ApprovalPolicy)
-	if !ok {
-		return false
-	}
-	defer func() {
-		if recover() != nil {
-			required = true
-		}
-	}()
-	return policy.RequiresApproval(ctx, call)
 }
 
 // PolicyDescriptorProvider declares immutable capability facts. The registry

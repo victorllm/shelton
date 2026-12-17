@@ -10,6 +10,7 @@ import (
 
 	"shelton/internal/cron"
 	"shelton/internal/model"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 )
 
@@ -77,7 +78,7 @@ func (f *fakeManager) Runs(_ context.Context, ref string, limit int) ([]model.Cr
 
 func executeTool(t *testing.T, manager Manager, arguments string) (tool.Result, failurePayload, successPayload) {
 	t.Helper()
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Manager: manager}); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
@@ -123,10 +124,10 @@ func TestRegisterValidation(t *testing.T) {
 	if err := Register(nil, Options{Manager: &fakeManager{}}); err == nil {
 		t.Fatal("Register(nil registry) succeeded")
 	}
-	if err := Register(tool.NewRegistry(tool.Options{}), Options{}); err == nil {
+	if err := Register(tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()}), Options{}); err == nil {
 		t.Fatal("Register(nil manager) succeeded")
 	}
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Manager: &fakeManager{}}); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
@@ -310,7 +311,7 @@ func TestEmptyListMarshalsArray(t *testing.T) {
 }
 
 func TestCanceledContext(t *testing.T) {
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Manager: &fakeManager{}}); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}

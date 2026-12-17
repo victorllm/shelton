@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"shelton/internal/model"
+	"shelton/internal/policy/policytest"
 	"shelton/internal/tool"
 )
 
@@ -25,7 +26,7 @@ func (f *fakeSearcher) SearchSessionMessages(_ context.Context, query model.Sess
 
 func testTool(t *testing.T, searcher Searcher) *tool.Registry {
 	t.Helper()
-	registry := tool.NewRegistry(tool.Options{})
+	registry := tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()})
 	if err := Register(registry, Options{Searcher: searcher}); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
@@ -208,7 +209,7 @@ func TestRegisterValidatesOptions(t *testing.T) {
 	if err := Register(nil, Options{Searcher: &fakeSearcher{}}); err == nil {
 		t.Fatal("Register(nil) succeeded")
 	}
-	if err := Register(tool.NewRegistry(tool.Options{}), Options{}); err == nil {
+	if err := Register(tool.NewRegistry(tool.Options{Policy: policytest.AllowAll()}), Options{}); err == nil {
 		t.Fatal("Register without a searcher succeeded")
 	}
 }
