@@ -1189,7 +1189,7 @@ func (r *Runtime) ResolveSession(ctx context.Context, identifier string) (locala
 // publicSessionID resolves the stable session id bound to key. It is read-only
 // and returns "" when the key has no persisted binding yet.
 func (r *Runtime) publicSessionID(ctx context.Context, key string) string {
-	publicID, err := r.sessionPublicID(ctx, key)
+	publicID, err := r.sessionLifecycle.PublicSessionID(ctx, key)
 	if err != nil {
 		return ""
 	}

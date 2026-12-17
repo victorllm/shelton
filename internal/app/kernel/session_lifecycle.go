@@ -75,3 +75,11 @@ func (s *SessionLifecycleService) Exists(ctx context.Context, key string) (bool,
 	}
 	return true, nil
 }
+
+// PublicSessionID resolves the stable public id for a session key.
+func (s *SessionLifecycleService) PublicSessionID(ctx context.Context, key string) (string, error) {
+	if s == nil || s.resolver == nil {
+		return "", model.NewError(model.CodeInternal, "kernel.session_lifecycle", "resolver is not configured")
+	}
+	return s.resolver.PublicID(ctx, key)
+}
