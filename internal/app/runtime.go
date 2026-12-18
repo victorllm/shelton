@@ -1085,57 +1085,24 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 // LRU position because command and approval gates use this path.
 func (r *Runtime) lookupSession(key string) *runtimeSession {
 	key = strings.TrimSpace(key)
-	if r.sessionCache() == nil {
+	if r == nil || r.core == nil {
 		return nil
 	}
-	managed, _ := r.sessionCache().GetTouch(key)
-	return managed
+	return r.core.LookupSession(key)
 }
 
-// session returns the managed session for key, creating it on first use.
 func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, error) {
 	key = strings.TrimSpace(key)
 	if err := session.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	if r.sessionCache().Closed() {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
-	}
-	if r.sessionCache().IsDeleting(key) {
-		return nil, kernel.SessionDeletingError()
-	}
-	if managed, ok := r.sessionCache().GetTouch(key); ok {
-		r.enforceSessionCapExcept(key)
-		return managed, nil
-	}
-
-	r.createMu.Lock()
-	if r.sessionCache().Closed() {
-		r.createMu.Unlock()
-		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
-	}
-	if r.sessionCache().IsDeleting(key) {
-		r.createMu.Unlock()
-		return nil, kernel.SessionDeletingError()
-	}
-	if managed, ok := r.sessionCache().GetTouch(key); ok {
-		r.createMu.Unlock()
-		r.enforceSessionCapExcept(key)
-		return managed, nil
-	}
-
-	managed, err := r.openManagedSession(ctx, key)
+	var managed *runtimeSession
+	managed, err := r.core.ResolveOrCreateSession(ctx, key, func(ctx context.Context, key string) (*runtimeSession, error) {
+		return r.openManagedSessionFor(ctx, key, "")
+	})
 	if err != nil {
-		r.createMu.Unlock()
 		return nil, err
 	}
-	if r.sessionCache().Closed() {
-		r.createMu.Unlock()
-		_ = r.closeManagedSession(context.Background(), managed)
-		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
-	}
-	r.sessionCache().Put(key, managed)
-	r.createMu.Unlock()
 	r.enforceSessionCapExcept(key)
 	return managed, nil
 }

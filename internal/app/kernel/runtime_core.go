@@ -1,11 +1,13 @@
 package kernel
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
 
 	"shelton/internal/config"
+	"shelton/internal/model"
 )
 
 // Runtime is the kernel-owned resident runtime core skeleton. Session actor,
@@ -19,6 +21,7 @@ type Runtime struct {
 	sessionsMu        sync.Mutex
 	sessions          *SessionCache[*SessionRuntimeState]
 	sessionSupervisor *SessionCacheSupervisor[*SessionRuntimeState]
+	sessionCreateMu   sync.Mutex
 }
 
 // NewRuntime constructs the kernel runtime core from explicit ports.
@@ -117,4 +120,58 @@ func (r *Runtime) SessionSupervisor() *SessionCacheSupervisor[*SessionRuntimeSta
 		r.sessionSupervisor = NewSessionCacheSupervisor(r.sessions)
 	}
 	return r.sessionSupervisor
+}
+
+// LookupSession returns an already-resident session without creating it and
+// refreshes its LRU position.
+func (r *Runtime) LookupSession(key string) *SessionRuntimeState {
+	if r == nil {
+		return nil
+	}
+	cache := r.SessionCache()
+	if cache == nil {
+		return nil
+	}
+	managed, _ := cache.GetTouch(key)
+	return managed
+}
+
+// ResolveOrCreateSession returns a resident session or creates one through the
+// supplied callback while holding the kernel session create lock.
+func (r *Runtime) ResolveOrCreateSession(ctx context.Context, key string,
+	create func(ctx context.Context, key string) (*SessionRuntimeState, error),
+) (*SessionRuntimeState, error) {
+	if r == nil {
+		return nil, model.NewError(model.CodeInternal, "kernel.session", "runtime is nil")
+	}
+	cache := r.SessionCache()
+	if cache == nil || cache.Closed() {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	if cache.IsDeleting(key) {
+		return nil, SessionDeletingError()
+	}
+	if managed, ok := cache.GetTouch(key); ok {
+		return managed, nil
+	}
+	r.sessionCreateMu.Lock()
+	defer r.sessionCreateMu.Unlock()
+	if cache.Closed() {
+		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
+	}
+	if cache.IsDeleting(key) {
+		return nil, SessionDeletingError()
+	}
+	if managed, ok := cache.GetTouch(key); ok {
+		return managed, nil
+	}
+	if create == nil {
+		return nil, model.NewError(model.CodeInternal, "kernel.session", "create callback is nil")
+	}
+	managed, err := create(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	cache.Put(key, managed)
+	return managed, nil
 }
