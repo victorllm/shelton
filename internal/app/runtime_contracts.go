@@ -126,7 +126,28 @@ func (r *Runtime) ContractCommandService() contract.CommandService {
 
 // ContractModelService returns the internal ModelService implementation.
 func (r *Runtime) ContractModelService() contract.ModelService {
-	return contractModelService{runtime: r}
+	return kernel.NewContractModelService(kernel.ModelServiceDeps{
+		Catalog: func(ctx context.Context) (contract.ModelCatalog, error) {
+			catalog, err := r.ModelCatalog(ctx)
+			if err != nil {
+				return contract.ModelCatalog{}, err
+			}
+			out := contract.ModelCatalog{Default: catalog.Default, Models: make([]contract.ModelInfo, 0, len(catalog.Models))}
+			for _, item := range catalog.Models {
+				out.Models = append(out.Models, contract.ModelInfo{ID: item.ID, Provider: item.Provider,
+					Model: item.Model, DisplayName: item.DisplayName, ContextWindow: item.ContextWindow,
+					MaxOutputTokens: item.MaxOutputTokens, SupportsTools: item.SupportsTools,
+					SupportsVision: item.SupportsVision, SupportsReasoning: item.SupportsReasoning,
+					Priced: item.Priced, Available: item.Available})
+			}
+			return out, nil
+		},
+		State: r.contractModelState,
+		Switch: func(ctx context.Context, key, modelSpec string) error {
+			_, err := r.SwitchModel(ctx, key, modelSpec)
+			return err
+		},
+	})
 }
 
 type contractSessionService struct{ runtime *Runtime }
@@ -357,37 +378,7 @@ func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, c
 	return ref
 }
 
-type contractModelService struct{ runtime *Runtime }
-
-func (s contractModelService) Catalog(ctx context.Context) (contract.ModelCatalog, error) {
-	catalog, err := s.runtime.ModelCatalog(ctx)
-	if err != nil {
-		return contract.ModelCatalog{}, err
-	}
-	out := contract.ModelCatalog{Default: catalog.Default, Models: make([]contract.ModelInfo, 0, len(catalog.Models))}
-	for _, item := range catalog.Models {
-		out.Models = append(out.Models, contract.ModelInfo{ID: item.ID, Provider: item.Provider,
-			Model: item.Model, DisplayName: item.DisplayName, ContextWindow: item.ContextWindow,
-			MaxOutputTokens: item.MaxOutputTokens, SupportsTools: item.SupportsTools,
-			SupportsVision: item.SupportsVision, SupportsReasoning: item.SupportsReasoning,
-			Priced: item.Priced, Available: item.Available})
-	}
-	return out, nil
-}
-
-func (s contractModelService) State(ctx context.Context, key string) (contract.ModelState, error) {
-	return s.runtime.contractModelState(ctx, key)
-}
-
-func (s contractModelService) Switch(ctx context.Context, key, modelSpec string) (contract.ModelState, error) {
-	if _, err := s.runtime.SwitchModel(ctx, key, modelSpec); err != nil {
-		return contract.ModelState{}, err
-	}
-	return s.State(ctx, key)
-}
-
 var _ contract.SessionService = contractSessionService{}
-var _ contract.ModelService = contractModelService{}
 var _ = errors.New
 
 func pendingViewsToContract(views []kernel.PendingApprovalView) []contract.PendingApproval {
