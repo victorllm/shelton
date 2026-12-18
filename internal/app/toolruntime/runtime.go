@@ -339,3 +339,30 @@ func (r *Runtime) Close() {
 		r.closeStack(stack)
 	}
 }
+
+func (s *Stack) WorkspacePath() string {
+	if s == nil {
+		return ""
+	}
+	return s.Workspace
+}
+
+func (s *Stack) ToolSet() *tool.Set {
+	if s == nil {
+		return nil
+	}
+	return s.Set
+}
+
+func (s *Stack) SetToolSet(set *tool.Set) {
+	if s != nil {
+		s.Set = set
+	}
+}
+
+func (s *Stack) CloseProcesses(ctx context.Context, ids []string) error {
+	if s == nil || s.Tools == nil {
+		return nil
+	}
+	return s.Tools.CloseSessionProcesses(ctx, ids)
+}

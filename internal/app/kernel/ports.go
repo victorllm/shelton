@@ -51,6 +51,8 @@ type RunnerFactory interface {
 type ToolStackHandle interface {
 	WorkspacePath() string
 	ToolSet() *tool.Set
+	SetToolSet(*tool.Set)
+	CloseProcesses(ctx context.Context, ids []string) error
 }
 
 // EventSink publishes session events without owning persistence semantics.

@@ -650,8 +650,6 @@ func (r *Runtime) Close() error {
 type runtimeSession struct {
 	runtime *Runtime
 	state   *kernel.SessionRuntimeState
-	// stack is the matching tool stack and is released on close.
-	stack *toolruntime.Stack
 }
 
 const backgroundCompactionTimeout = 5 * time.Minute
@@ -1411,8 +1409,8 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	managed := &runtimeSession{
 		runtime: r,
 		state:   kernel.NewSessionRuntimeState(sessionID, modelSpec),
-		stack:   stack,
 	}
+	managed.state.SetStack(stack)
 	managed.state.SetEvents(events)
 	managed.state.SetIdentity(key, conversationID)
 	managed.state.SetWorkspace(stack.Workspace)
@@ -1505,8 +1503,8 @@ func (s *runtimeSession) setModel(modelSpec string) { s.state.SetModel(modelSpec
 // newRunner builds a replacement runner through kernel session behavior.
 func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 	var toolSet *tool.Set
-	if s.stack != nil {
-		toolSet = s.stack.Set
+	if stack := s.state.Stack(); stack != nil {
+		toolSet = stack.ToolSet()
 	}
 	return kernel.BuildSessionRunner(kernel.RunnerBuildSpec{
 		ModelSpec: modelSpec, Bus: s.state.Events(), Workspace: s.state.Workspace(), ToolSet: toolSet,
@@ -1597,22 +1595,24 @@ func (s *runtimeSession) isClosed() bool {
 
 // close stops the session and releases its resources through the kernel helper.
 func (s *runtimeSession) close(ctx context.Context) error {
-	stack := s.stack
+	stack := s.state.Stack()
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
 		State: s.state, Actor: s.state.Actor(), Events: s.state.Events(), WatchDone: s.state.WatchDoneChan(),
 		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
 		Key: s.state.Key(), ConversationID: s.state.ConversationID(),
 		CloseProcesses: func(ctx context.Context, ids []string) error {
-			if stack != nil && stack.Tools != nil {
-				return stack.Tools.CloseSessionProcesses(ctx, ids)
+			if stack != nil {
+				return stack.CloseProcesses(ctx, ids)
 			}
 			return nil
 		},
 		ReleaseStack: func() {
 			if stack != nil {
-				s.runtime.releaseWorkspaceStack(stack)
+				if concrete, ok := stack.(*toolruntime.Stack); ok {
+					s.runtime.releaseWorkspaceStack(concrete)
+				}
 			}
-			s.stack = nil
+			s.state.SetStack(nil)
 		},
 		Logger: s.runtime.logger,
 	})
@@ -2014,8 +2014,8 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	}
 	managed.state.SetSwitching(true)
 	defer managed.state.SetSwitching(false)
-	if managed.stack != nil {
-		managed.stack.Set = snapshot.Set
+	if stack := managed.state.Stack(); stack != nil {
+		stack.SetToolSet(snapshot.Set)
 	}
 	runner, err := managed.newRunner(managed.currentModel())
 	if err != nil {

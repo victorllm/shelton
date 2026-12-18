@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"shelton/internal/app/agentops"
+	"shelton/internal/app/toolruntime"
 	"strings"
 	"testing"
 	"time"
@@ -146,10 +147,10 @@ approvals:
 
 func runTerminal(t *testing.T, managed *runtimeSession, command string) string {
 	t.Helper()
-	if managed == nil || managed.stack == nil || managed.stack.Set == nil {
+	if managed == nil || managed.state.Stack() == nil || managed.state.Stack().(*toolruntime.Stack).Set == nil {
 		t.Fatal("session has no tool stack")
 	}
-	result, err := managed.stack.Set.Execute(context.Background(), tool.Call{
+	result, err := managed.state.Stack().(*toolruntime.Stack).Set.Execute(context.Background(), tool.Call{
 		ID:        "call-workspace",
 		Name:      "terminal",
 		Arguments: json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)),
@@ -207,7 +208,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if managedA == nil || managedB == nil {
 		t.Fatal("opened sessions are not resident")
 	}
-	if managedA.stack == managedB.stack {
+	if managedA.state.Stack() == managedB.state.Stack() {
 		t.Fatal("sessions in different workspaces share a tool stack")
 	}
 	if managedA.state.Workspace() != statusA.Workspace || managedB.state.Workspace() != statusB.Workspace {
@@ -230,7 +231,8 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 		t.Fatalf("default workspace = %q", statusDefault.Workspace)
 	}
 	managedDefault := runtime.lookupSession("cli:local:default")
-	if !managedDefault.stack.Shared() || managedDefault.stack.Tools != runtime.toolRuntime.Default().Tools {
+	defaultStack := managedDefault.state.Stack().(*toolruntime.Stack)
+	if !defaultStack.Shared() || defaultStack.Tools != runtime.toolRuntime.Default().Tools {
 		t.Fatal("default workspace did not reuse the startup tool stack")
 	}
 
@@ -367,7 +369,7 @@ func TestWorkspaceStackReleasedOnEviction(t *testing.T) {
 		t.Fatalf("reopen alpha: %v", err)
 	}
 	reopened := runtime.lookupSession("cli:local:alpha")
-	if reopened == nil || reopened.stack == first.stack {
+	if reopened == nil || reopened.state.Stack() == first.state.Stack() {
 		t.Fatal("reopened session did not get a fresh workspace stack")
 	}
 	if !strings.Contains(runTerminal(t, reopened, "pwd"), statusAgain.Workspace) {

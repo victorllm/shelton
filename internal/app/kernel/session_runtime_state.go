@@ -37,6 +37,7 @@ type SessionRuntimeState struct {
 	runner               *agent.Runner
 	actor                *session.Actor
 	lifecycle            sync.RWMutex
+	stack                ToolStackHandle
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -395,4 +396,22 @@ func (s *SessionRuntimeState) Unlock() {
 	if s != nil {
 		s.lifecycle.Unlock()
 	}
+}
+
+func (s *SessionRuntimeState) Stack() ToolStackHandle {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stack
+}
+
+func (s *SessionRuntimeState) SetStack(stack ToolStackHandle) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.stack = stack
+	s.mu.Unlock()
 }
