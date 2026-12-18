@@ -160,7 +160,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err := runtime.checkSessionOperation("app.local_command.compact", key, managed); err != nil {
 				return "", err
 			}
-			before, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
+			before, _ := managed.state.Runner().ContextEstimate(ctx, managed.actor.SessionID())
 			result, err := managed.actor.Compact(ctx)
 			if err != nil {
 				return "", err
@@ -173,7 +173,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			}
 			text, note := chatrt.CompactSummaryText(result)
 			if result.Compressed {
-				after, _ := managed.runner.ContextEstimate(ctx, managed.actor.SessionID())
+				after, _ := managed.state.Runner().ContextEstimate(ctx, managed.actor.SessionID())
 				if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
 					text += fmt.Sprintf("\ncontext: %d -> %d tokens", before.EstimatedTokens, after.EstimatedTokens)
 				}

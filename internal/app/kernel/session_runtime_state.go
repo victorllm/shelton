@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"shelton/internal/agent"
+	agentevent "shelton/internal/agent/event"
 	"shelton/internal/approval"
 	"shelton/internal/model"
 )
@@ -30,6 +32,8 @@ type SessionRuntimeState struct {
 	switching            atomic.Bool
 	workspace            string
 	watchDone            chan struct{}
+	events               *agentevent.Bus
+	runner               *agent.Runner
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -312,5 +316,41 @@ func (s *SessionRuntimeState) SetIdentity(key, conversationID string) {
 	s.mu.Lock()
 	s.key = key
 	s.conversationID = conversationID
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) Events() *agentevent.Bus {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.events
+}
+
+func (s *SessionRuntimeState) SetEvents(events *agentevent.Bus) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.events = events
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) Runner() *agent.Runner {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runner
+}
+
+func (s *SessionRuntimeState) SetRunner(runner *agent.Runner) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.runner = runner
 	s.mu.Unlock()
 }
