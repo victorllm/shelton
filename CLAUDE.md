@@ -4,7 +4,7 @@
 
 Shelton 是本地优先、自托管、单二进制的 personal agent（Go，CGO_ENABLED=0）：
 模块化单体，单 profile 单 Runtime，SQLite WAL/FTS5，Markdown 记忆/技能。
-当前版本：v1.55.0；schema v16。
+当前版本：v1.55.0；schema v16。G1–G10 垂直迁移已完成（CP-G1…CP-G10 通过），session/runtime 核心状态机由 kernel 持有，app 为 composition root 与薄 adapter/facade。
 
 核心结构：
 ```text
@@ -35,7 +35,7 @@ internal/policy         唯一 PolicyEngine、事实模型、evaluator 与决策
 - `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；依赖 allowlist 由 `scripts/check-deps.go` + `scripts/app-deps-allow.json` 强制；`internal/app` 文件与 wrapper 由 `scripts/check-migration/main.go` + `scripts/app-files-allow.json` 强制，AST 边界由 `scripts/check-ast/main.go` 强制。
 - Runtime 配置快照由 `kernel.SettingsStore` 持有，`config.Config.Clone()` 提供显式拷贝；`localapi.NewServer` 需要显式 contract 服务，旧 runtime adapter 仅位于 `internal/localapi/localapitest` 兼容测试。
 - v1.52.0 V1 已完成：ContractCommandService 实现迁入 kernel（CommandPlane ports），app 仅保留 localCommandPlane adapter；
-- v1.51.0 P0-2 迁移进行中：kernel 已具备 SessionDeps/ports、SessionLifecycleService 查询、SessionCache、事件/turn sink 与辅助函数；runtimeSession runner/watch/close、session actor/cache 运行时所有权、submit/queue、lifecycle/resume/fork/delete、model state 与 contract services 仍在 `internal/app`，详见 `docs/v1.51.0-plan.md`。
+- kernel 已具备 SessionDeps/ports、SessionLifecycleService、SessionRuntimeState、SessionCache/supervisor、session 构造/runner/watch/actor/queue、submit/queue、events/stable ID、resume/fork/archive/delete、model state/catalog、ContractCommand/Session/Model services；app 保留 composition root、localapi/contract DTO adapters 与薄 facade（`runtime_session_adapter.go`、`runtime_model_adapter.go`、`session_deps_adapter.go`）。
 - 新入口与能力优先使用 `internal/contract` 服务，不重建业务逻辑。
 - 不要创建 `internal/context`，使用 `internal/ctxmgr`。
 - 单 profile 单 Runtime，必须持有 profile 锁；同 session key 由 Actor 串行。

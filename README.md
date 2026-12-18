@@ -10,7 +10,7 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**v1.55.0 已发布**（2026-12-18；schema v16）。本版本按已确认的“接受半迁移”约定推进 v1.55.0 G1–G10 计划，保留 V1 ContractCommandService 迁移与既有 kernel ports；CP-G1 未完全通过，V2–V10 主状态机仍在 app，剩余项已在 `docs/v1.55.0-plan.md` 中如实记录。
+当前状态：**v1.55.0 已发布**（2026-12-18；schema v16）。G1–G10 垂直迁移已完成，CP-G1…CP-G10 通过；session/runtime 核心状态机与 contract services 由 kernel 持有，app 保留 composition root 与薄 facade/adapters。
 
 完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
 [docs/release-notes-v1.55.0.md](./docs/release-notes-v1.55.0.md) 与

@@ -275,3 +275,19 @@
 - 新功能/优化按文档化 task 顺序执行，一个 task 一次提交。
 - 兼容逻辑放边界；核心只保留 canonical 模型。
 - 审计/诊断/metrics/release 结果必须真实可复现。
+
+## v1.55.0 Kernel 垂直迁移与 G1–G10 收口
+
+计划：`docs/v1.55.0-plan.md`（G1–G10 已完成，CP-G1…CP-G10 通过）。
+
+- [x] v1.55.0-01 基线与计划冻结
+- [x] v1.55.0-02~05 G1 session runtime/cache/构造/所有权迁移与 CP-G1
+- [x] v1.55.0-06~10 G2 read lifecycle 迁移与 CP-G2
+- [x] v1.55.0-11~13 G3 submit/queue/attachments 迁移与 CP-G3
+- [x] v1.55.0-14~16 G4 interrupt/subscribe/events/stable ID 与 CP-G4
+- [x] v1.55.0-17~19 G5 resume/fork/archive/unarchive 与 CP-G5
+- [x] v1.55.0-20~22 G6 delete session 与 CP-G6
+- [x] v1.55.0-23~25 G7 model state/switch/catalog/contract model 与 CP-G7
+- [x] v1.55.0-26~28 G8 ContractSessionService 与 CP-G8
+- [x] v1.55.0-29~30 G9 app facade/bridge thinning 与结构门禁 CP-G9
+- [x] v1.55.0-31~32 G10 文档同步、最终 race/gate/release-smoke 与 CP-G10

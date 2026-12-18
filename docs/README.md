@@ -83,7 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [release-notes-v1.55.0.md](./release-notes-v1.55.0.md) | v1.55.0 半迁移增量与执行计划落地 |
+| [release-notes-v1.55.0.md](./release-notes-v1.55.0.md) | v1.55.0 G1–G10 kernel 垂直迁移与收口 |
 | [release-notes-v1.54.0.md](./release-notes-v1.54.0.md) | v1.54.0 ContractCommandService 垂直迁移与 V2/V3 基础收口 |
 | [release-notes-v1.51.0.md](./release-notes-v1.51.0.md) | v1.51.0 P0-2 kernel 端口、查询与适配器增量收口 |
 | [release-notes-v1.50.0.md](./release-notes-v1.50.0.md) | v1.50.0 P0-2 kernel 端口与基础迁移收口 |

@@ -19,15 +19,24 @@
 
 ## [1.55.0] - 2026-12-18
 
-v1.55.0 半迁移增量与执行计划落地。
+v1.55.0 kernel 垂直迁移与 G1–G10 收口。
 
 ### Added
 
-- v1.55.0 G1–G10 执行计划与 32 个任务契约增量提交。
+- v1.55.0 G1–G10 执行计划与 32 个任务契约增量提交；
+- kernel-owned session runtime state/cache/构造/runner/watch/actor/queue；
+- kernel-owned read lifecycle、submit/queue/attachments、events/stable ID、resume/fork/archive/delete、model state/catalog、ContractSession/Model/Command services；
+- app facade 拆分为 runtime_session_adapter.go / runtime_model_adapter.go / session_deps_adapter.go；
+- check-migration runtime.go facade 行数与 contract service 类型守卫。
+
+### Changed
+
+- app session/model/contract 主实现删除或收薄为 composition adapter；
+- 文档同步记录 G1–G10 与 CP-G10 验证证据。
 
 ### Limits
 
-- CP-G1 未完全通过，V2–V10 主状态机仍在 `internal/app`；零迁移，schema 仍 v16。
+- 零迁移，schema 仍 v16；无新增依赖/cgo/config 键/外部协议变化。
 
 ## [1.54.0] - 2026-12-18
 

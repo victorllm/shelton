@@ -1,6 +1,6 @@
 # Shelton 当前架构总结
 
-> 基线：v1.55.0（2026-12-18，schema v16）；P0-2 后续迁移仍在进行。本文是**当前实现速览**，不是路线图；
+> 基线：v1.55.0（2026-12-18，schema v16）；G1–G10 垂直迁移已完成，CP-G1…CP-G10 通过。本文是**当前实现速览**，不是路线图；
 > 架构契约与公共字段可见性以 [docs/architecture-contracts.md](./docs/architecture-contracts.md)
 > 为准，历史设计参考 [design.md](./design.md)，任务状态以 [PLAN.md](./PLAN.md) 为准。
 
@@ -92,15 +92,15 @@ gateway/cron/subagent ── session.Manager / agent.Runner 接口
 - `provider` 不依赖 `tool`/`session`。
 - `app` 是唯一同时依赖所有实现包的地方。
 - `internal/context` 不存在；上下文压缩在 `internal/ctxmgr`。
-- `internal/app` 子包依赖边由 `scripts/check-deps.go` 读取 `scripts/app-deps-allow.json` 强制；app 顶层文件与 wrapper 由 `scripts/check-migration/main.go` + `app-files-allow.json` 强制；AST 边界由 `scripts/check-ast/main.go` 强制；
+- `internal/app` 子包依赖边由 `scripts/check-deps.go` 读取 `scripts/app-deps-allow.json` 强制；app 顶层职责与 runtime facade 行数由 `scripts/check-migration/main.go` 强制；AST 边界由 `scripts/check-ast/main.go` 强制；
   子包不得反向 import `internal/app`，核心子包不得 import `internal/localapi`。
 - `Local API` 的 `NewServer` 必须显式注入 `contract.SessionService`/`ModelService`/`CommandService`；
   Runtime-only 兼容适配器仅保留在 `internal/localapi/localapitest` 供测试/旧嵌入调用。
 - 事件转发使用源端携带的稳定身份；`kernel.SessionResolver` 通过消费侧 `kernel.Binding` 解耦 sqlite 类型。
 - Runtime 配置以 `kernel.SettingsStore` 的不可变快照为单一事实源；公开 `Config()` 返回隔离拷贝。
 - 工具/能力策略由 `internal/policy.PolicyEngine` 唯一决策；`internal/approval.Service` 只做审批交互与授权状态；硬黑名单、路径/SSRF 与执行层防御不能放宽 policy allow。
-- `internal/app/kernel` 已承载 transport-neutral CommandPlane ports 与 `ContractCommandService` 实现（v1.52.0 V1）；其它 Runtime 核心迁移仍在进行。
-- `internal/app/kernel` 目前已承载 Runtime ports/skeleton、`SettingsStore`、`SessionResolver`、`SessionLifecycleService` 查询、`SessionCache`、`BoundedIDCache`、`BackgroundSupervisor`、`TurnStateSink`、`SessionEventSink`、`ApprovalEventRouter` 与 `NewID`；v1.51.0 仍在迁移 `runtimeSession` runner/watch/close、session actor/cache 运行时所有权、submit/queue/events、session lifecycle/resume/fork/archive/delete、model state 与 contract services（剩余项记录于 `docs/v1.51.0-plan.md`）。
+- `internal/app/kernel` 承载 transport-neutral CommandPlane ports 与 `ContractCommandService`、`ContractSessionService`、`ContractModelService` 实现；app 仅保留 composition root、localapi/contract DTO adapters 与薄 facade。
+- `internal/app/kernel` 目前承载 Runtime ports/skeleton、`SettingsStore`、`SessionResolver`、`SessionLifecycleService`、`SessionRuntimeState`、kernel-owned `SessionCache`/supervisor、session 构造/runner/watch/actor/queue 所有权、read lifecycle、submit/queue/attachments、interrupt/subscribe/stable event ID、resume/fork/archive/unarchive、delete session、model state/catalog/switch、contract services 与 queue recovery；app `runtime.go` 保持 composition/process facade，session/model DTO adapters 位于 `runtime_session_adapter.go` / `runtime_model_adapter.go`。
 
 ## 5. Agent turn
 
