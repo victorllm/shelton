@@ -904,15 +904,11 @@ func (r *Runtime) publicSessionID(ctx context.Context, key string) string {
 
 // Interrupt implements localapi.Runtime.
 func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
-	managed, err := r.session(ctx, key)
-	if err != nil {
-		return false, err
-	}
-	interrupted := managed.Actor().Interrupt()
-	if interrupted && r.subagents != nil {
-		r.subagents.CancelParent(managed.ConversationID())
-	}
-	return interrupted, nil
+	return r.core.InterruptSession(ctx, key, r.session, func(conversationID string) {
+		if r.subagents != nil {
+			r.subagents.CancelParent(conversationID)
+		}
+	})
 }
 
 // NewSession implements localapi.Runtime through the kernel new-session plan.
@@ -1113,16 +1109,10 @@ func (r *Runtime) expandSkillCommand(ctx context.Context, text string) (string, 
 // subscription; an existing subscriber keeps the delete from starting, so a
 // stream never outlives the conversation it is watching.
 func (r *Runtime) Subscribe(ctx context.Context, key string) (contract.ModelEventStream, error) {
-	managed, err := r.session(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	managed.RLock()
-	defer managed.RUnlock()
-	if err := r.checkSessionOperation("app.runtime.subscribe", key, managed); err != nil {
-		return nil, err
-	}
-	return managed.Events().Subscribe(), nil
+	return r.core.SubscribeSession(ctx, key, r.session,
+		func(op, key string, state *runtimeSession) error {
+			return r.checkSessionOperation(op, key, state)
+		})
 }
 
 // ResolveApproval implements localapi.Runtime.
