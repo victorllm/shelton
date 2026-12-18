@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"shelton/internal/approval"
@@ -13,16 +14,18 @@ import (
 type SessionRuntimeState struct {
 	mu sync.Mutex
 
-	modelSpec      string
-	sessionIDs     map[string]struct{}
-	current        string
-	closed         bool
-	lastUsed       time.Time
-	lastTurnStatus string
-	lastTurnUsage  model.Usage
-	lastTurnAt     time.Time
-	toolVersion    uint64
-	toolsStale     bool
+	modelSpec            string
+	sessionIDs           map[string]struct{}
+	current              string
+	closed               bool
+	lastUsed             time.Time
+	lastTurnStatus       string
+	lastTurnUsage        model.Usage
+	lastTurnAt           time.Time
+	toolVersion          uint64
+	toolsStale           bool
+	backgroundCompacting atomic.Bool
+	switching            atomic.Bool
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -229,4 +232,25 @@ func (s *SessionRuntimeState) BeginClose() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+}
+
+// TryBeginBackgroundCompaction claims the per-session background compactor.
+func (s *SessionRuntimeState) TryBeginBackgroundCompaction() bool {
+	return s != nil && s.backgroundCompacting.CompareAndSwap(false, true)
+}
+
+func (s *SessionRuntimeState) EndBackgroundCompaction() {
+	if s != nil {
+		s.backgroundCompacting.Store(false)
+	}
+}
+
+func (s *SessionRuntimeState) IsSwitching() bool {
+	return s != nil && s.switching.Load()
+}
+
+func (s *SessionRuntimeState) SetSwitching(value bool) {
+	if s != nil {
+		s.switching.Store(value)
+	}
 }

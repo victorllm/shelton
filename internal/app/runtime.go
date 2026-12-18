@@ -666,10 +666,6 @@ type runtimeSession struct {
 	// submission during a switch gets a conflict instead of queueing on the
 	// old runner.
 	lifecycle sync.RWMutex
-	switching atomic.Bool
-	// backgroundCompacting prevents overlapping post-turn compaction attempts
-	// for the same session key.
-	backgroundCompacting atomic.Bool
 }
 
 const backgroundCompactionTimeout = 5 * time.Minute
@@ -944,19 +940,19 @@ func (r *Runtime) scheduleBackgroundCompact(managed *runtimeSession) {
 		r.config().Context.GatewayThreshold >= 1 {
 		return
 	}
-	if !managed.backgroundCompacting.CompareAndSwap(false, true) {
+	if !managed.state.TryBeginBackgroundCompaction() {
 		return
 	}
 	r.backgroundMu.Lock()
 	if r.backgroundClosed || r.backgroundCtx == nil {
 		r.backgroundMu.Unlock()
-		managed.backgroundCompacting.Store(false)
+		managed.state.EndBackgroundCompaction()
 		return
 	}
 	r.backgroundWG.Add(1)
 	r.backgroundMu.Unlock()
 	go func() {
-		defer managed.backgroundCompacting.Store(false)
+		defer managed.state.EndBackgroundCompaction()
 		defer r.backgroundWG.Done()
 		ctx, cancel := context.WithTimeout(r.backgroundCtx, backgroundCompactionTimeout)
 		defer cancel()
@@ -976,7 +972,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	if sessionID == "" {
 		return
 	}
-	if managed.switching.Load() {
+	if managed.state.IsSwitching() {
 		return
 	}
 	managed.lifecycle.RLock()
@@ -1695,7 +1691,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 	// A model switch or skills reload mutates the runner. Submissions that
 	// arrive during the switch are rejected instead of queueing onto the old
 	// runner; the reader lock keeps the window race-free.
-	if managed.switching.Load() {
+	if managed.state.IsSwitching() {
 		return localapi.Submitted{}, "", model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
@@ -1707,7 +1703,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 	if err := r.checkSessionOperation("app.runtime.submit", key, managed); err != nil {
 		return localapi.Submitted{}, "", err
 	}
-	if managed.switching.Load() {
+	if managed.state.IsSwitching() {
 		return localapi.Submitted{}, "", model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
@@ -1893,8 +1889,8 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 	}
 	managed.lifecycle.Lock()
 	defer managed.lifecycle.Unlock()
-	managed.switching.Store(true)
-	defer managed.switching.Store(false)
+	managed.state.SetSwitching(true)
+	defer managed.state.SetSwitching(false)
 
 	if r.lookupSession(key) != managed {
 		return "", model.NewError(model.CodeConflict, "app.runtime.model",
@@ -1947,8 +1943,8 @@ func (r *Runtime) ReloadSkills(ctx context.Context, key string) (string, error) 
 	}
 	managed.lifecycle.Lock()
 	defer managed.lifecycle.Unlock()
-	managed.switching.Store(true)
-	defer managed.switching.Store(false)
+	managed.state.SetSwitching(true)
+	defer managed.state.SetSwitching(false)
 
 	if r.lookupSession(key) != managed {
 		return "", model.NewError(model.CodeConflict, "app.runtime.skills",
@@ -2025,15 +2021,15 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	if managed.actor.State() != "idle" || managed.actor.Pending() > 0 {
 		return nil
 	}
-	if managed.switching.Load() {
+	if managed.state.IsSwitching() {
 		return nil
 	}
 	snapshot := r.ToolSnapshot(managed.workspace)
 	if snapshot == nil || snapshot.Set == nil {
 		return nil
 	}
-	managed.switching.Store(true)
-	defer managed.switching.Store(false)
+	managed.state.SetSwitching(true)
+	defer managed.state.SetSwitching(false)
 	if managed.stack != nil {
 		managed.stack.Set = snapshot.Set
 	}
