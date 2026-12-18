@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"shelton/internal/app/kernel"
+	"shelton/internal/approval"
 	"shelton/internal/config"
 	"shelton/internal/contract"
 	"shelton/internal/localapi"
@@ -21,28 +22,12 @@ func (r *Runtime) resolveSessionState(ctx context.Context, identifier string) (s
 }
 
 func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionState, error) {
-	managed, err := r.session(ctx, key)
-	if err != nil {
-		return sessionState{}, err
-	}
-	activeID := managed.Actor().SessionID()
-	stableID, err := r.store.StableSessionID(ctx, managed.ConversationID())
-	if err != nil {
-		return sessionState{}, err
-	}
-	stored, err := r.store.GetSession(ctx, activeID)
-	if err != nil {
-		return sessionState{}, err
-	}
-	return kernel.NewActiveSessionState(kernel.ActiveSessionInput{
-		StableID: stableID, Key: managed.Key(), ActiveSegmentID: activeID,
-		ConversationID: managed.ConversationID(), ParentSegmentID: stored.ParentSessionID,
-		Workspace: managed.Workspace(), Model: managed.CurrentModel(),
-		Status: string(stored.Status), Source: string(stored.Source),
-		State: string(managed.Actor().State()), QueueMode: managed.Actor().QueueMode(),
-		Queued: managed.Actor().Pending(), MessageCount: stored.MessageCount,
-		PendingApprovals: pendingViewsToContract(managed.PendingApprovalViews(r.approvals.Pending())),
-	}), nil
+	return r.core.ActiveSessionState(ctx, key, r.session, func() []approval.Request {
+		if r.approvals == nil {
+			return nil
+		}
+		return r.approvals.Pending()
+	})
 }
 
 // Session resolver helpers keep all direct store lookups out of the contract

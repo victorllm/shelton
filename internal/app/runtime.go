@@ -2721,26 +2721,17 @@ func (r *Runtime) recoverTurnDeliveries(ctx context.Context) error {
 
 // SessionQueue returns a non-content durable queue view for one key.
 func (r *Runtime) SessionQueue(ctx context.Context, key string, limit int) (localapi.QueueStatus, error) {
-	if err := session.ValidateKey(key); err != nil {
-		return localapi.QueueStatus{}, err
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	messages, err := r.store.ListQueuedSessionMessages(ctx, key, limit)
+	status, err := r.core.ReadSessionQueue(ctx, key, limit,
+		r.store.ListQueuedSessionMessages, r.store.SessionQueueDepth)
 	if err != nil {
 		return localapi.QueueStatus{}, err
 	}
-	depth, err := r.store.SessionQueueDepth(ctx, key)
-	if err != nil {
-		return localapi.QueueStatus{}, err
-	}
-	status := localapi.QueueStatus{Key: key, Queued: depth}
-	for _, message := range messages {
-		status.Items = append(status.Items, localapi.QueueItem{
-			ID: message.ID, Source: message.Source, CreatedAt: message.CreatedAt,
-			AttachmentCount: len(message.Attachments), TextBytes: len(message.Text),
+	out := localapi.QueueStatus{Key: status.Key, Queued: status.Queued}
+	for _, item := range status.Items {
+		out.Items = append(out.Items, localapi.QueueItem{
+			ID: item.ID, Source: item.Source, CreatedAt: item.CreatedAt,
+			AttachmentCount: item.AttachmentCount, TextBytes: item.TextBytes,
 		})
 	}
-	return status, nil
+	return out, nil
 }
