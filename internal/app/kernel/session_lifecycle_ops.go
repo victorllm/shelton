@@ -172,3 +172,116 @@ func (r *Runtime) ForkSessionRead(ctx context.Context, spec ForkSessionReadSpec)
 	}
 	return SessionLifecycleResult{SessionID: publicID, SessionKey: forked.SessionKey, MessageCount: forked.MessageCount}, nil
 }
+
+type ArchiveSessionReadSpec struct {
+	Identifier              string
+	Request                 contract.ArchiveRequest
+	ResolveConversation     func(ctx context.Context, identifier string) (string, string, string, error)
+	ArchiveConversation     func(ctx context.Context, conversationID, reason string, now time.Time) error
+	CloseConversationActors func(ctx context.Context, conversationID string)
+	StableID                func(ctx context.Context, conversationID string) (string, error)
+	Now                     func() time.Time
+}
+
+func (r *Runtime) ArchiveSessionRead(ctx context.Context, spec ArchiveSessionReadSpec) (SessionLifecycleResult, error) {
+	if ctx == nil {
+		return SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput, "app.runtime.archive_session", "context is nil")
+	}
+	identifier := strings.TrimSpace(spec.Identifier)
+	if identifier == "" {
+		return SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput, "app.runtime.archive_session", "session identifier is required")
+	}
+	r.sessionCreateMu.Lock()
+	defer r.sessionCreateMu.Unlock()
+	conversationID, _, key, err := spec.ResolveConversation(ctx, identifier)
+	if err != nil {
+		return SessionLifecycleResult{}, err
+	}
+	if err := r.CheckConversationIdleByID(conversationID); err != nil {
+		return SessionLifecycleResult{}, err
+	}
+	if err := spec.ArchiveConversation(ctx, conversationID, spec.Request.Reason, spec.Now()); err != nil {
+		return SessionLifecycleResult{}, err
+	}
+	if spec.CloseConversationActors != nil {
+		spec.CloseConversationActors(ctx, conversationID)
+	}
+	publicID, err := spec.StableID(ctx, conversationID)
+	if err != nil {
+		return SessionLifecycleResult{}, err
+	}
+	return SessionLifecycleResult{SessionID: publicID, SessionKey: key, Archived: true}, nil
+}
+
+type UnarchiveSessionReadSpec struct {
+	Identifier            string
+	UnarchiveConversation func(ctx context.Context, identifier string) error
+	ResolveConversation   func(ctx context.Context, identifier string) (string, string, string, error)
+	StableID              func(ctx context.Context, conversationID string) (string, error)
+}
+
+func (r *Runtime) UnarchiveSessionRead(ctx context.Context, spec UnarchiveSessionReadSpec) (SessionLifecycleResult, error) {
+	if ctx == nil {
+		return SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput, "app.runtime.unarchive_session", "context is nil")
+	}
+	identifier := strings.TrimSpace(spec.Identifier)
+	if identifier == "" {
+		return SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput, "app.runtime.unarchive_session", "session identifier is required")
+	}
+	if err := spec.UnarchiveConversation(ctx, identifier); err != nil {
+		return SessionLifecycleResult{}, err
+	}
+	conversationID, sessionID, key, err := spec.ResolveConversation(ctx, identifier)
+	if err != nil {
+		return SessionLifecycleResult{Archived: false}, nil
+	}
+	stableID := sessionID
+	if id, stableErr := spec.StableID(ctx, conversationID); stableErr == nil {
+		stableID = id
+	}
+	return SessionLifecycleResult{SessionID: stableID, SessionKey: key, Archived: false}, nil
+}
+
+// CloseKeyActor removes the resident session for key and invokes closeFn.
+func (r *Runtime) CloseKeyActor(ctx context.Context, key string, closeFn func(context.Context, *SessionRuntimeState) error) error {
+	managed := r.LookupSession(key)
+	if managed == nil {
+		return nil
+	}
+	cache := r.SessionCache()
+	if cache == nil {
+		return nil
+	}
+	if _, ok := cache.Delete(key); !ok {
+		return nil
+	}
+	managed.BeginClose()
+	if closeFn != nil {
+		return closeFn(ctx, managed)
+	}
+	return nil
+}
+
+// CloseConversationActors closes every resident actor for conversationID.
+func (r *Runtime) CloseConversationActors(ctx context.Context, conversationID string,
+	closeFn func(context.Context, *SessionRuntimeState) error) {
+	cache := r.SessionCache()
+	if cache == nil {
+		return
+	}
+	var closing []*SessionRuntimeState
+	for _, entry := range cache.Entries() {
+		if entry.Value.ConversationID() != conversationID {
+			continue
+		}
+		if cache.DeleteIfEqual(entry.Key, entry.Value) {
+			entry.Value.BeginClose()
+			closing = append(closing, entry.Value)
+		}
+	}
+	for _, managed := range closing {
+		if closeFn != nil {
+			_ = closeFn(ctx, managed)
+		}
+	}
+}

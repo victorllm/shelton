@@ -2293,68 +2293,28 @@ func (r *Runtime) forkSession(ctx context.Context, identifier string,
 	})
 }
 
-// ArchiveSession hides a conversation without deleting history. The key is
-// accepted as an id or binding key for the CLI/API; callers should prefer the
-// offline command for a stable key.
+// ArchiveSession hides a conversation through the kernel lifecycle helper.
 func (r *Runtime) archiveSession(ctx context.Context, identifier string,
 	request contract.ArchiveRequest,
 ) (kernel.SessionLifecycleResult, error) {
-	if ctx == nil {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.archive_session", "context is nil")
-	}
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.archive_session", "session identifier is required")
-	}
-	r.createMu.Lock()
-	defer r.createMu.Unlock()
-	conversationID, _, key, err := r.sessionResolver.ResolveConversation(ctx, identifier)
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	if err := r.checkConversationIdleByID(conversationID); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	if err := r.store.ArchiveConversation(ctx, conversationID, request.Reason, time.Now().UTC()); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	r.closeConversationActors(ctx, conversationID)
-	publicID, err := r.store.StableSessionID(ctx, conversationID)
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	return kernel.SessionLifecycleResult{
-		SessionID: publicID, SessionKey: key, Archived: true,
-	}, nil
+	return r.core.ArchiveSessionRead(ctx, kernel.ArchiveSessionReadSpec{
+		Identifier: identifier, Request: request,
+		ResolveConversation:     r.sessionResolver.ResolveConversation,
+		ArchiveConversation:     r.store.ArchiveConversation,
+		CloseConversationActors: r.closeConversationActors,
+		StableID:                r.store.StableSessionID,
+		Now:                     func() time.Time { return time.Now().UTC() },
+	})
 }
 
-// UnarchiveSession restores visibility; it never resumes automatically.
+// UnarchiveSession restores visibility through the kernel lifecycle helper.
 func (r *Runtime) unarchiveSession(ctx context.Context, identifier string) (kernel.SessionLifecycleResult, error) {
-	if ctx == nil {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.unarchive_session", "context is nil")
-	}
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.unarchive_session", "session identifier is required")
-	}
-	if err := r.store.UnarchiveConversation(ctx, identifier); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	conversationID, sessionID, key, resolveErr := r.sessionResolver.ResolveConversation(ctx, identifier)
-	if resolveErr != nil {
-		return kernel.SessionLifecycleResult{Archived: false}, nil
-	}
-	stableID := sessionID
-	if id, stableErr := r.store.StableSessionID(ctx, conversationID); stableErr == nil {
-		stableID = id
-	}
-	return kernel.SessionLifecycleResult{
-		SessionID: stableID, SessionKey: key, Archived: false,
-	}, nil
+	return r.core.UnarchiveSessionRead(ctx, kernel.UnarchiveSessionReadSpec{
+		Identifier:            identifier,
+		UnarchiveConversation: r.store.UnarchiveConversation,
+		ResolveConversation:   r.sessionResolver.ResolveConversation,
+		StableID:              r.store.StableSessionID,
+	})
 }
 
 func (r *Runtime) checkLifecycleKeyIdle(key string) error {
@@ -2374,30 +2334,11 @@ func (r *Runtime) checkConversationIdleByID(conversationID string) error {
 }
 
 func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
-	managed := r.lookupSession(key)
-	if managed == nil {
-		return nil
-	}
-	if _, ok := r.sessionCache().Delete(key); !ok {
-		return nil
-	}
-	managed.BeginClose()
-	return r.closeManagedSession(ctx, managed)
+	return r.core.CloseKeyActor(ctx, key, r.closeManagedSession)
 }
 
 func (r *Runtime) closeConversationActors(ctx context.Context, conversationID string) {
-	var closing []*runtimeSession
-	for _, entry := range r.sessionCache().Entries() {
-		if entry.Value.ConversationID() == conversationID {
-			if r.sessionCache().DeleteIfEqual(entry.Key, entry.Value) {
-				entry.Value.BeginClose()
-				closing = append(closing, entry.Value)
-			}
-		}
-	}
-	for _, managed := range closing {
-		_ = r.closeManagedSession(ctx, managed)
-	}
+	r.core.CloseConversationActors(ctx, conversationID, r.closeManagedSession)
 }
 
 func (r *Runtime) ResumeSession(ctx context.Context, identifier string,
