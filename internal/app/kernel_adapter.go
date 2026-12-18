@@ -18,3 +18,13 @@ func (a kernelStoreAdapter) Binding(ctx context.Context, key string) (kernel.Bin
 		ActiveSessionID: binding.ActiveSessionID, UserID: binding.UserID,
 		UpdatedAt: binding.UpdatedAt}, nil
 }
+
+func toKernelBinding(b sqlite.Binding) kernel.Binding {
+	return kernel.Binding{SessionKey: b.SessionKey, ConversationID: b.ConversationID,
+		ActiveSessionID: b.ActiveSessionID, UserID: b.UserID, UpdatedAt: b.UpdatedAt}
+}
+
+func fromKernelBinding(b kernel.Binding) sqlite.Binding {
+	return sqlite.Binding{SessionKey: b.SessionKey, ConversationID: b.ConversationID,
+		ActiveSessionID: b.ActiveSessionID, UserID: b.UserID, UpdatedAt: b.UpdatedAt}
+}

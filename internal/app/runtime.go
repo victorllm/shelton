@@ -1351,201 +1351,72 @@ func (r *Runtime) openManagedSession(ctx context.Context, key string) (*runtimeS
 	return r.openManagedSessionFor(ctx, key, "")
 }
 
-// openManagedSessionFor resolves the key's persisted binding or creates a new
-// conversation. requestedWorkspace only applies when a new conversation is
-// created; an existing conversation always reopens in its persisted workspace,
-// and an explicit request for a different one is a conflict. Caller must hold
-// createMu.
+// openManagedSessionFor plans the open via kernel and constructs the app-side session handle.
 func (r *Runtime) openManagedSessionFor(ctx context.Context, key, requestedWorkspace string) (*runtimeSession, error) {
-	binding, err := r.store.Binding(ctx, key)
-	if err != nil {
-		if !model.IsCode(err, model.CodeNotFound) {
-			return nil, err
-		}
-		workspace := strings.TrimSpace(requestedWorkspace)
-		if workspace == "" {
-			workspace = r.defaultWorkspace
-		}
-		now := time.Now().UTC()
-		conversationID, sessionID, err := r.createConversation(ctx, r.config().Model.Default, now, "", workspace)
-		if err != nil {
-			return nil, err
-		}
-		if err := r.store.BindSession(ctx, sqlite.Binding{
-			SessionKey:      key,
-			ConversationID:  conversationID,
-			ActiveSessionID: sessionID,
-			UpdatedAt:       now,
-		}); err != nil {
-			return nil, err
-		}
-		return r.newRuntimeSession(ctx, key, conversationID, sessionID, r.config().Model.Default, workspace)
-	}
-
-	conversation, err := r.store.GetConversation(ctx, binding.ConversationID)
-	if err != nil {
-		return nil, err
-	}
-	if conversation.ArchivedAt != nil {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.archived_session",
-			"conversation is archived; unarchive it before chatting")
-	}
-	active, err := r.resolveActiveSegment(ctx, binding)
-	if err != nil {
-		return nil, err
-	}
-	workspace, err := r.workspaceForConversation(ctx, binding.ConversationID)
-	if err != nil {
-		return nil, err
-	}
-	if requested := strings.TrimSpace(requestedWorkspace); requested != "" && !agentops.SameWorkspace(requested, workspace) {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.workspace",
-			"the session is already bound to a different workspace")
-	}
-	modelSpec := strings.TrimSpace(active.Model)
-	if modelSpec == "" {
-		modelSpec = r.config().Model.Default
-	}
-	return r.newRuntimeSession(ctx, key, binding.ConversationID, active.ID, modelSpec, workspace)
-}
-
-// workspaceForConversation returns the canonical workspace persisted with a
-// conversation. Legacy conversations without metadata use the default
-// workspace. A persisted workspace that no longer resolves (removed directory
-// or no longer allowed) fails closed instead of silently falling back.
-func (r *Runtime) workspaceForConversation(ctx context.Context, conversationID string) (string, error) {
-	conversation, err := r.store.GetConversation(ctx, conversationID)
-	if err != nil {
-		return "", err
-	}
-	raw := strings.TrimSpace(conversation.Metadata[model.ConversationMetadataWorkspace])
-	if raw == "" {
-		return r.defaultWorkspace, nil
-	}
-	resolved, err := r.workspaces.Resolve(raw)
-	if err != nil {
-		return "", model.WrapErrorf(model.CodeInvalidInput, "app.runtime.workspace", err,
-			"persisted workspace %q", raw)
-	}
-	return resolved, nil
-}
-
-// resolveActiveSegment follows a binding whose segment was ended by
-// compression, rebinding the key to the conversation's current active child.
-func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Binding) (model.Session, error) {
-	stored, err := r.store.GetSession(ctx, binding.ActiveSessionID)
-	if err == nil {
-		switch stored.Status {
-		case model.SessionActive:
-			return stored, nil
-		case model.SessionInterrupted:
-			// Startup recovery marks crashed turns; reopening keeps the
-			// original segment so attach and --resume see its history.
-			reactivated, reactivateErr := r.store.ReactivateSession(ctx, stored.ID)
-			if reactivateErr != nil {
-				return model.Session{}, reactivateErr
+	plan, err := kernel.PlanOpenSession(ctx, key, requestedWorkspace, kernel.OpenPlanSpec{
+		Binding: func(ctx context.Context, key string) (kernel.Binding, error) {
+			binding, err := r.store.Binding(ctx, key)
+			if err != nil {
+				return kernel.Binding{}, err
 			}
-			r.logger.Info("reopened interrupted session",
-				observability.Component("app.runtime"),
-				observability.SessionID(reactivated.ID))
-			return reactivated, nil
-		}
-	}
-	if err != nil && !model.IsCode(err, model.CodeNotFound) {
-		return model.Session{}, err
-	}
-
-	active, activeErr := r.store.ActiveSession(ctx, binding.ConversationID)
-	if activeErr == nil {
-		if active.ID == binding.ActiveSessionID {
-			return active, nil
-		}
-		if err := r.store.BindSession(ctx, sqlite.Binding{
-			SessionKey:      binding.SessionKey,
-			ConversationID:  binding.ConversationID,
-			ActiveSessionID: active.ID,
-			UserID:          binding.UserID,
-			UpdatedAt:       time.Now().UTC(),
-		}); err != nil {
-			return model.Session{}, err
-		}
-		return active, nil
-	}
-	if !model.IsCode(activeErr, model.CodeNotFound) {
-		return model.Session{}, activeErr
-	}
-
-	// The whole conversation is closed but its binding survives. Start a new
-	// active segment under the same conversation so history remains linked.
-	parentID := binding.ActiveSessionID
-	now := time.Now().UTC()
-	sessionID, err := kernel.NewID("sess")
+			return toKernelBinding(binding), nil
+		},
+		GetConversation: r.store.GetConversation,
+		CreateConversation: func(ctx context.Context, modelSpec string, now time.Time, parent, workspace string) (string, string, error) {
+			return r.createConversation(ctx, modelSpec, now, parent, workspace)
+		},
+		ResolveActiveSegment: func(ctx context.Context, binding kernel.Binding) (model.Session, error) {
+			return r.resolveActiveSegment(ctx, fromKernelBinding(binding))
+		},
+		WorkspaceForConversation: r.workspaceForConversation,
+		BindSession: func(ctx context.Context, binding kernel.Binding) error {
+			return r.store.BindSession(ctx, fromKernelBinding(binding))
+		},
+		DefaultWorkspace: r.defaultWorkspace,
+		DefaultModel:     func() string { return r.config().Model.Default },
+		SameWorkspace:    agentops.SameWorkspace,
+		Now:              func() time.Time { return time.Now().UTC() },
+	})
 	if err != nil {
-		return model.Session{}, err
+		return nil, err
 	}
-	created := model.Session{
-		ID:              sessionID,
-		ConversationID:  binding.ConversationID,
-		ParentSessionID: parentID,
-		Source:          model.SourceCLI,
-		Model:           r.config().Model.Default,
-		Status:          model.SessionActive,
-		StartedAt:       now,
-	}
-	if err := r.store.CreateSession(ctx, created); err != nil {
-		return model.Session{}, err
-	}
-	r.audit.SessionStarted(created)
-	if err := r.store.BindSession(ctx, sqlite.Binding{
-		SessionKey:      binding.SessionKey,
-		ConversationID:  binding.ConversationID,
-		ActiveSessionID: created.ID,
-		UserID:          binding.UserID,
-		UpdatedAt:       now,
-	}); err != nil {
-		return model.Session{}, err
-	}
-	return created, nil
+	return r.newRuntimeSession(ctx, plan.Key, plan.ConversationID, plan.SessionID, plan.ModelSpec, plan.Workspace)
 }
 
-// createConversation creates a CLI conversation and its first active session.
-// The resolved workspace is persisted in conversation metadata so a later
-// process can reopen the session in the same directory without a migration.
+// workspaceForConversation resolves the persisted workspace through the kernel helper.
+func (r *Runtime) workspaceForConversation(ctx context.Context, conversationID string) (string, error) {
+	return kernel.ResolveWorkspaceForConversation(ctx, conversationID, kernel.WorkspaceResolveSpec{
+		GetConversation:  r.store.GetConversation,
+		DefaultWorkspace: r.defaultWorkspace,
+		Resolve:          r.workspaces.Resolve,
+	})
+}
+
+// resolveActiveSegment follows compression rebinding through the kernel helper.
+func (r *Runtime) resolveActiveSegment(ctx context.Context, binding sqlite.Binding) (model.Session, error) {
+	return kernel.ResolveActiveSegment(ctx, toKernelBinding(binding), kernel.ResolveActiveSegmentSpec{
+		GetSession:        r.store.GetSession,
+		ReactivateSession: r.store.ReactivateSession,
+		ActiveSession:     r.store.ActiveSession,
+		BindSession: func(ctx context.Context, b kernel.Binding) error {
+			return r.store.BindSession(ctx, fromKernelBinding(b))
+		},
+		CreateSession:       r.store.CreateSession,
+		AuditSessionStarted: func(session model.Session) { r.audit.SessionStarted(session) },
+		NewID:               kernel.NewID,
+		DefaultModel:        func() string { return r.config().Model.Default },
+		Logger:              r.logger,
+	})
+}
+
+// createConversation creates a conversation through the kernel helper.
 func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now time.Time, parentSessionID, workspace string) (string, string, error) {
-	conversationID, err := kernel.NewID("conv")
-	if err != nil {
-		return "", "", err
-	}
-	conversation := model.Conversation{
-		ID:        conversationID,
-		Kind:      model.ConversationCLI,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if workspace = strings.TrimSpace(workspace); workspace != "" {
-		conversation.Metadata = map[string]string{model.ConversationMetadataWorkspace: workspace}
-	}
-	if err := r.store.CreateConversation(ctx, conversation); err != nil {
-		return "", "", err
-	}
-	sessionID, err := kernel.NewID("sess")
-	if err != nil {
-		return "", "", err
-	}
-	created := model.Session{
-		ID:              sessionID,
-		ConversationID:  conversationID,
-		ParentSessionID: parentSessionID,
-		Source:          model.SourceCLI,
-		Model:           modelSpec,
-		Status:          model.SessionActive,
-		StartedAt:       now,
-	}
-	if err := r.store.CreateSession(ctx, created); err != nil {
-		return "", "", err
-	}
-	r.audit.SessionStarted(created)
-	return conversationID, sessionID, nil
+	return kernel.CreateConversation(ctx, modelSpec, now, parentSessionID, workspace, kernel.CreateConversationSpec{
+		NewID:               kernel.NewID,
+		CreateConversation:  r.store.CreateConversation,
+		CreateSession:       r.store.CreateSession,
+		AuditSessionStarted: func(session model.Session) { r.audit.SessionStarted(session) },
+	})
 }
 
 // newRuntimeSession builds the per-session runner, event bus and actor. The
