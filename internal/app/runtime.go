@@ -596,7 +596,7 @@ func (r *Runtime) Close() error {
 			}
 		}
 		for _, managed := range sessions {
-			if err := managed.close(ctx); err != nil && closeErr == nil {
+			if err := r.closeManagedSession(ctx, managed); err != nil && closeErr == nil {
 				closeErr = err
 			}
 		}
@@ -648,8 +648,7 @@ func (r *Runtime) Close() error {
 
 // runtimeSession owns one session key's actor, runner and event bus.
 type runtimeSession struct {
-	runtime *Runtime
-	state   *kernel.SessionRuntimeState
+	state *kernel.SessionRuntimeState
 }
 
 const backgroundCompactionTimeout = 5 * time.Minute
@@ -762,7 +761,7 @@ func (r *Runtime) closeEvictedSessions(closing []*runtimeSession) {
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
 	defer cancel()
 	for _, managed := range closing {
-		if err := managed.close(ctx); err != nil {
+		if err := r.closeManagedSession(ctx, managed); err != nil {
 			r.logger.Warn("close evicted session",
 				observability.Component("app.runtime"),
 				observability.SessionID(managed.currentSessionID()),
@@ -1003,7 +1002,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 		r.approvals.ClearSession(result.PreviousSessionID)
 	}
 	if result.Compressed && result.SessionID != "" {
-		managed.adopt(result.SessionID, true)
+		r.adoptManagedSession(managed, result.SessionID, true)
 	}
 	r.logger.Info("background compaction completed",
 		observability.Component("app.runtime"),
@@ -1080,7 +1079,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 	}
 	if r.sessions.Closed() {
 		r.createMu.Unlock()
-		_ = managed.close(context.Background())
+		_ = r.closeManagedSession(context.Background(), managed)
 		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
 			"app.runtime.open_session", "runtime is shutting down")
 	}
@@ -1204,7 +1203,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	if old != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
 		defer cancel()
-		if err := old.close(closeCtx); err != nil {
+		if err := r.closeManagedSession(closeCtx, old); err != nil {
 			r.logger.Warn("close previous session",
 				observability.Component("app.runtime"),
 				observability.SessionID(old.currentSessionID()),
@@ -1310,7 +1309,7 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 	}
 	if r.sessions.Closed() {
 		r.createMu.Unlock()
-		_ = managed.close(context.Background())
+		_ = r.closeManagedSession(context.Background(), managed)
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
 	r.sessions.Put(key, managed)
@@ -1407,15 +1406,14 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		toolVersion = snapshot.Version
 	}
 	managed := &runtimeSession{
-		runtime: r,
-		state:   kernel.NewSessionRuntimeState(sessionID, modelSpec),
+		state: kernel.NewSessionRuntimeState(sessionID, modelSpec),
 	}
 	managed.state.SetStack(stack)
 	managed.state.SetEvents(events)
 	managed.state.SetIdentity(key, conversationID)
 	managed.state.SetWorkspace(stack.Workspace)
 	managed.state.SetToolVersion(toolVersion)
-	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: managed.observeEventSession, OnEvent: managed.observeTurnEvent}
+	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: func(id string) { r.observeManagedSessionEvent(managed, id) }, OnEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
 		Next:   sink,
 		Store:  r.store,
@@ -1466,7 +1464,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 	}
 	managed.state.SetActor(actor)
 	r.approvalEvents.Register(sessionID, events)
-	go managed.watch()
+	go r.watchManagedSession(managed)
 	return managed, nil
 }
 
@@ -1500,71 +1498,72 @@ func (s *runtimeSession) currentModel() string { return s.state.CurrentModel() }
 
 func (s *runtimeSession) setModel(modelSpec string) { s.state.SetModel(modelSpec) }
 
-// newRunner builds a replacement runner through kernel session behavior.
-func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
+// newManagedSessionRunner builds a replacement runner through the kernel helper.
+func (r *Runtime) newManagedSessionRunner(s *runtimeSession, modelSpec string) (*agent.Runner, error) {
 	var toolSet *tool.Set
 	if stack := s.state.Stack(); stack != nil {
 		toolSet = stack.ToolSet()
 	}
 	return kernel.BuildSessionRunner(kernel.RunnerBuildSpec{
 		ModelSpec: modelSpec, Bus: s.state.Events(), Workspace: s.state.Workspace(), ToolSet: toolSet,
-		Stamp: s.runtime.stampStableEventID, Observe: s.observeEventSession, OnTurn: s.observeTurnEvent,
-		TurnStore: s.runtime.store, Logger: s.runtime.logger, Turns: s.runtime.turnCounters,
-		Build: s.runtime.buildRunner,
+		Stamp: r.stampStableEventID, Observe: func(id string) { r.observeManagedSessionEvent(s, id) },
+		OnTurn: s.observeTurnEvent, TurnStore: r.store, Logger: r.logger, Turns: r.turnCounters,
+		Build: r.buildRunner,
 	})
 }
 
-func (s *runtimeSession) watch() {
+func (r *Runtime) watchManagedSession(s *runtimeSession) {
 	kernel.WatchSession(kernel.WatchSpec{
-		Actor: s.state.Actor(), State: s.state, ConversationID: s.state.ConversationID(), WatchDone: s.state.WatchDoneChan(),
-		Adopt: s.adopt, NoteCuratorActivity: s.runtime.noteCuratorActivity,
-		Titles: s.runtime.titles, EmitTitleEvent: s.emitTitleEvent,
-		ScheduleBackgroundCompact: func() { s.runtime.scheduleBackgroundCompact(s) },
-		Logger:                    s.runtime.logger,
+		Actor: s.state.Actor(), State: s.state, ConversationID: s.state.ConversationID(),
+		WatchDone:           s.state.WatchDoneChan(),
+		Adopt:               func(id string, rebind bool) { r.adoptManagedSession(s, id, rebind) },
+		NoteCuratorActivity: r.noteCuratorActivity,
+		Titles:              r.titles, EmitTitleEvent: func(e model.Event) { r.emitManagedTitleEvent(s, e) },
+		ScheduleBackgroundCompact: func() { r.scheduleBackgroundCompact(s) },
+		Logger:                    r.logger,
 	})
 }
 
-// emitTitleEvent forwards title-generated budget events through the session bus and audit pipeline.
-func (s *runtimeSession) emitTitleEvent(event model.Event) {
+func (r *Runtime) emitManagedTitleEvent(s *runtimeSession, event model.Event) {
 	kernel.EmitTitleEvent(event, kernel.TitleEventSpec{
-		Bus: s.state.Events(), Stamp: s.runtime.stampStableEventID, Observe: s.observeEventSession,
-		Audit: s.runtime.audit,
+		Bus: s.state.Events(), Stamp: r.stampStableEventID,
+		Observe: func(id string) { r.observeManagedSessionEvent(s, id) }, Audit: r.audit,
 	})
 }
 
-// observeTurnEvent retains the latest terminal turn usage and status for /budget.
 func (s *runtimeSession) observeTurnEvent(event model.Event) { s.state.ObserveTurnEvent(event) }
 
-// observeEventSession registers a segment id seen in an event.
-func (s *runtimeSession) observeEventSession(sessionID string) {
+// observeManagedSessionEvent registers a segment id seen in an event.
+func (r *Runtime) observeManagedSessionEvent(s *runtimeSession, sessionID string) {
 	if sessionID == "" {
 		return
 	}
 	if s.state.ObserveSessionID(sessionID) {
-		s.runtime.approvalEvents.Register(sessionID, s.state.Events())
+		r.approvalEvents.Register(sessionID, s.state.Events())
 	}
 }
 
-// adopt records a completed turn's active segment through the kernel helper.
-func (s *runtimeSession) adopt(sessionID string, rebind bool) {
+// adoptManagedSession records a completed turn's active segment.
+func (r *Runtime) adoptManagedSession(s *runtimeSession, sessionID string, rebind bool) {
 	kernel.AdoptSession(context.Background(), kernel.AdoptSpec{
 		State: s.state, Key: s.state.Key(), ConversationID: s.state.ConversationID(), SessionID: sessionID,
-		Rebind: rebind, Observe: s.observeEventSession, IsCurrent: s.isCurrent,
+		Rebind: rebind, Observe: func(id string) { r.observeManagedSessionEvent(s, id) },
+		IsCurrent: func() bool { return r.isManagedSessionCurrent(s) },
 		BindSession: func(ctx context.Context, key, conversationID, sessionID string) error {
-			return s.runtime.store.BindSession(ctx, sqlite.Binding{
+			return r.store.BindSession(ctx, sqlite.Binding{
 				SessionKey: key, ConversationID: conversationID, ActiveSessionID: sessionID,
 				UpdatedAt: time.Now().UTC(),
 			})
 		},
-		Logger: s.runtime.logger,
+		Logger: r.logger,
 	})
 }
 
-func (s *runtimeSession) isCurrent() bool {
-	if s.runtime == nil || s.runtime.sessions == nil || s.runtime.sessions.Closed() {
+func (r *Runtime) isManagedSessionCurrent(s *runtimeSession) bool {
+	if r == nil || r.sessions == nil || r.sessions.Closed() {
 		return false
 	}
-	current, ok := s.runtime.sessions.Get(s.state.Key())
+	current, ok := r.sessions.Get(s.state.Key())
 	return ok && current == s
 }
 
@@ -1593,12 +1592,11 @@ func (s *runtimeSession) isClosed() bool {
 	return s.state.IsClosed()
 }
 
-// close stops the session and releases its resources through the kernel helper.
-func (s *runtimeSession) close(ctx context.Context) error {
+func (r *Runtime) closeManagedSession(ctx context.Context, s *runtimeSession) error {
 	stack := s.state.Stack()
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
 		State: s.state, Actor: s.state.Actor(), Events: s.state.Events(), WatchDone: s.state.WatchDoneChan(),
-		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
+		ApprovalEvents: r.approvalEvents, EventStableIDs: r.eventStableIDs,
 		Key: s.state.Key(), ConversationID: s.state.ConversationID(),
 		CloseProcesses: func(ctx context.Context, ids []string) error {
 			if stack != nil {
@@ -1607,14 +1605,12 @@ func (s *runtimeSession) close(ctx context.Context) error {
 			return nil
 		},
 		ReleaseStack: func() {
-			if stack != nil {
-				if concrete, ok := stack.(*toolruntime.Stack); ok {
-					s.runtime.releaseWorkspaceStack(concrete)
-				}
+			if concrete, ok := stack.(*toolruntime.Stack); ok {
+				r.releaseWorkspaceStack(concrete)
 			}
 			s.state.SetStack(nil)
 		},
-		Logger: s.runtime.logger,
+		Logger: r.logger,
 	})
 }
 
@@ -1892,7 +1888,7 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 		return "", model.WrapErrorf(model.CodeInvalidInput, "app.runtime.model", err,
 			"model %q", modelSpec)
 	}
-	runner, err := managed.newRunner(modelSpec)
+	runner, err := r.newManagedSessionRunner(managed, modelSpec)
 	if err != nil {
 		return "", err
 	}
@@ -2017,7 +2013,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	if stack := managed.state.Stack(); stack != nil {
 		stack.SetToolSet(snapshot.Set)
 	}
-	runner, err := managed.newRunner(managed.currentModel())
+	runner, err := r.newManagedSessionRunner(managed, managed.currentModel())
 	if err != nil {
 		return err
 	}
@@ -2738,7 +2734,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 		r.sessions.DeleteIfEqual(key, managed)
 		managed.beginClose()
 		closeCtx, cancel := context.WithTimeout(context.Background(), sessionDeleteCloseTimeout)
-		closeErr := managed.close(closeCtx)
+		closeErr := r.closeManagedSession(closeCtx, managed)
 		cancel()
 		if closeErr != nil {
 			managed.state.Unlock()
@@ -3147,7 +3143,7 @@ func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
 		return nil
 	}
 	managed.beginClose()
-	return managed.close(ctx)
+	return r.closeManagedSession(ctx, managed)
 }
 
 func (r *Runtime) closeConversationActors(ctx context.Context, conversationID string) {
@@ -3161,7 +3157,7 @@ func (r *Runtime) closeConversationActors(ctx context.Context, conversationID st
 		}
 	}
 	for _, managed := range closing {
-		_ = managed.close(ctx)
+		_ = r.closeManagedSession(ctx, managed)
 	}
 }
 
