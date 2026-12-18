@@ -852,62 +852,20 @@ func (r *Runtime) stampStableEventID(event *model.Event) {
 	event.StableSessionID = id
 }
 
-// OpenSession implements localapi.Runtime. It creates or reopens key with the
-// requested workspace and returns the resulting status. A session's workspace
-// is fixed once its conversation exists; reopening with a different workspace
-// returns a conflict instead of silently moving the session.
+// OpenSession implements localapi.Runtime through the kernel read/open plan.
 func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (localapi.SessionStatus, error) {
-	key = strings.TrimSpace(key)
-	if err := session.ValidateKey(key); err != nil {
+	if _, err := r.core.OpenSessionRead(ctx, kernel.OpenSessionReadSpec{
+		Key: key, RequestedWorkspace: workspace,
+		ResolveWorkspace: r.workspaces.Resolve,
+		SameWorkspace:    agentops.SameWorkspace,
+		OpenManaged: func(ctx context.Context, key, resolved string) (*runtimeSession, error) {
+			return r.openManagedSessionFor(ctx, key, resolved)
+		},
+		CloseManaged: r.closeManagedSession,
+		EnforceCap:   r.enforceSessionCapExcept,
+	}); err != nil {
 		return localapi.SessionStatus{}, err
 	}
-	// An empty request means "use the workspace saved with the session". Only
-	// an explicit request is resolved and compared; resolving empty to the
-	// default here would conflict with persisted non-default workspaces.
-	requested := strings.TrimSpace(workspace)
-	resolved := ""
-	if requested != "" {
-		var err error
-		resolved, err = r.workspaces.Resolve(requested)
-		if err != nil {
-			return localapi.SessionStatus{}, err
-		}
-	}
-
-	r.createMu.Lock()
-	if r.sessionDeleting(key) {
-		r.createMu.Unlock()
-		return localapi.SessionStatus{}, kernel.SessionDeletingError()
-	}
-	if managed := r.lookupSession(key); managed != nil {
-		if resolved != "" && !agentops.SameWorkspace(managed.Workspace(), resolved) {
-			r.createMu.Unlock()
-			return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
-				"app.runtime.workspace", "the session is already bound to a different workspace")
-		}
-		r.createMu.Unlock()
-		return r.SessionStatus(ctx, key)
-	}
-	if r.sessionCache().Closed() {
-		r.createMu.Unlock()
-		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
-			"app.runtime.open_session", "runtime is shutting down")
-	}
-
-	managed, err := r.openManagedSessionFor(ctx, key, resolved)
-	if err != nil {
-		r.createMu.Unlock()
-		return localapi.SessionStatus{}, err
-	}
-	if r.sessionCache().Closed() {
-		r.createMu.Unlock()
-		_ = r.closeManagedSession(context.Background(), managed)
-		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
-			"app.runtime.open_session", "runtime is shutting down")
-	}
-	r.sessionCache().Put(key, managed)
-	r.createMu.Unlock()
-	r.enforceSessionCapExcept(key)
 	return r.SessionStatus(ctx, key)
 }
 
@@ -957,83 +915,45 @@ func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	return interrupted, nil
 }
 
-// NewSession implements localapi.Runtime. Any running turn for the key is
-// canceled and the key is rebound to a fresh conversation.
+// NewSession implements localapi.Runtime through the kernel new-session plan.
 func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
-	key = strings.TrimSpace(key)
-	if err := session.ValidateKey(key); err != nil {
-		return "", err
-	}
-
-	r.createMu.Lock()
-	defer r.createMu.Unlock()
-
-	if r.sessionCache().Closed() {
-		return "", model.NewError(model.CodeConflict, "app.runtime.new_session", "runtime is shutting down")
-	}
-	if r.sessionCache().IsDeleting(key) {
-		return "", kernel.SessionDeletingError()
-	}
-	old, _ := r.sessionCache().Delete(key)
-	if _, err := r.store.CancelQueuedSessionMessages(ctx, key, "session_new"); err != nil {
-		r.logger.Warn("cancel queued messages for /new failed",
-			observability.Component("app.runtime"),
-			observability.Err(err))
-	}
-	if old != nil {
-		old.BeginClose()
-		if r.subagents != nil {
-			r.subagents.CancelParent(old.ConversationID())
-		}
-	}
-
-	// A new conversation stays in the workspace the key was already using.
-	// Without this, `/new` (and ACP session/new on an existing key) would
-	// silently move the session back to the default directory.
-	workspace := r.defaultWorkspace
-	if old != nil {
-		workspace = old.Workspace()
-	} else if binding, bindingErr := r.store.Binding(ctx, key); bindingErr == nil {
-		resolved, resolveErr := r.workspaceForConversation(ctx, binding.ConversationID)
-		if resolveErr != nil {
-			return "", resolveErr
-		}
-		workspace = resolved
-	} else if !model.IsCode(bindingErr, model.CodeNotFound) {
-		return "", bindingErr
-	}
-
-	now := time.Now().UTC()
-	conversationID, sessionID, err := r.createConversation(ctx, r.config().Model.Default, now, "", workspace)
-	if err != nil {
-		return "", err
-	}
-	if err := r.store.BindSession(ctx, sqlite.Binding{
-		SessionKey:      key,
-		ConversationID:  conversationID,
-		ActiveSessionID: sessionID,
-		UpdatedAt:       now,
-	}); err != nil {
-		return "", err
-	}
-	managed, err := r.newRuntimeSession(ctx, key, conversationID, sessionID, r.config().Model.Default, workspace)
-	if err != nil {
-		return "", err
-	}
-	r.sessionCache().Put(key, managed)
-
-	if old != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
-		defer cancel()
-		if err := r.closeManagedSession(closeCtx, old); err != nil {
-			r.logger.Warn("close previous session",
-				observability.Component("app.runtime"),
-				observability.SessionID(old.CurrentSessionID()),
-				observability.Err(err))
-		}
-	}
-	r.enforceSessionCapExcept(key)
-	return sessionID, nil
+	return r.core.NewSessionRead(ctx, kernel.NewSessionReadSpec{
+		Key: key,
+		CancelQueued: func(ctx context.Context, key string) error {
+			_, err := r.store.CancelQueuedSessionMessages(ctx, key, "session_new")
+			return err
+		},
+		OnCancelQueuedError: func(err error) {
+			r.logger.Warn("cancel queued messages for /new failed",
+				observability.Component("app.runtime"), observability.Err(err))
+		},
+		CancelSubagents: func(conversationID string) {
+			if r.subagents != nil {
+				r.subagents.CancelParent(conversationID)
+			}
+		},
+		WorkspaceFor: r.workspaceForConversation,
+		BindingFor: func(ctx context.Context, key string) (kernel.Binding, error) {
+			binding, err := r.store.Binding(ctx, key)
+			if err != nil {
+				return kernel.Binding{}, err
+			}
+			return toKernelBinding(binding), nil
+		},
+		DefaultWorkspace: r.defaultWorkspace,
+		CreateConversation: func(ctx context.Context, modelSpec, parent, workspace string) (string, string, error) {
+			return r.createConversation(ctx, modelSpec, time.Now().UTC(), parent, workspace)
+		},
+		BindSession: func(ctx context.Context, binding kernel.Binding) error {
+			return r.store.BindSession(ctx, fromKernelBinding(binding))
+		},
+		NewRuntimeSession: r.newRuntimeSession,
+		CloseManaged: func(ctx context.Context, state *runtimeSession) error {
+			return r.closeManagedSession(ctx, state)
+		},
+		EnforceCap:   r.enforceSessionCapExcept,
+		DefaultModel: func() string { return r.config().Model.Default },
+	})
 }
 
 // Messages implements localapi.Runtime.
