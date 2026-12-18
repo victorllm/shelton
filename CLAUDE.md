@@ -32,7 +32,7 @@ internal/policy         唯一 PolicyEngine、事实模型、evaluator 与决策
 
 - `model` 只依赖标准库；`store` 不依赖 agent/gateway；`provider` 不依赖 tool/session。
 - `app` 是唯一 composition root；入口只做协议/认证/ID/错误/展示适配。
-- `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；依赖 allowlist 由 `scripts/check-deps.go` + `scripts/app-deps-allow.json` 强制；`internal/app` 文件与 wrapper 由 `scripts/check-migration/main.go` + `scripts/app-files-allow.json` 强制，AST 边界由 `scripts/check-ast/main.go` 强制。
+- `internal/app` 子包不得 import `internal/app`；核心子包不得 import `internal/localapi`；依赖 allowlist 由 `scripts/check-deps.go` + `scripts/app-deps-allow.json` 强制；app 顶层职责、`runtime.go` 薄 facade 行数上限及 contract service 类型归属由 `scripts/check-migration/main.go` 强制，AST 边界由 `scripts/check-ast/main.go` 强制。
 - Runtime 配置快照由 `kernel.SettingsStore` 持有，`config.Config.Clone()` 提供显式拷贝；`localapi.NewServer` 需要显式 contract 服务，旧 runtime adapter 仅位于 `internal/localapi/localapitest` 兼容测试。
 - v1.52.0 V1 已完成：ContractCommandService 实现迁入 kernel（CommandPlane ports），app 仅保留 localCommandPlane adapter；
 - kernel 已具备 SessionDeps/ports、SessionLifecycleService、SessionRuntimeState、SessionCache/supervisor、session 构造/runner/watch/actor/queue、submit/queue、events/stable ID、resume/fork/archive/delete、model state/catalog、ContractCommand/Session/Model services；app 保留 composition root、localapi/contract DTO adapters 与薄 facade（`runtime_session_adapter.go`、`runtime_model_adapter.go`、`session_deps_adapter.go`）。

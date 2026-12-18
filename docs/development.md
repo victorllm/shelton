@@ -38,7 +38,7 @@ internal/app/gatewaycp/
 internal/app/chatrt/
 internal/app/localplane/
 internal/app/agentops/
-internal/app/kernel/       # Runtime ports/settings/session lifecycle/cache/event sink（v1.51 迁移中）
+internal/app/kernel/       # Runtime ports/settings/session lifecycle/state/cache/event/contract services
 internal/config/          # config、home、profile、校验
 internal/model/           # Message/Event/Usage 等纯类型
 internal/agent/           # Runner、turn 状态机、工具循环
@@ -247,11 +247,10 @@ make deploy-smoke      # Linux
 
 ## 12. 迁移门禁
 
-- `scripts/app-files-allow.json` 列出 `internal/app` 允许的非测试 Go 文件；新增文件必须在 allowlist 登记。
-- `scripts/check-migration/main.go` 检查 app allowlist、forbidden 文件和 wrapper burn-down；
-- `scripts/check-ast/main.go` 检查 contract 文件/locapi 生产源码/core package import 边界；
-- wrapper (`*_compat.go`) 只能减少，不能新增；删除后登记到 `removed_wrappers`。
-- 主流程迁移 task 只有在旧文件、旧 wrapper、旧 allowlist 边和旧接口删除后才算完成。
+- `scripts/check-migration/main.go` 检查 `internal/app` 结构规则：禁止 `runtime_core.go` 与 `*_compat.go` 重新出现；`runtime.go` 必须保持 composition/process facade（行数上限 1600）；app 内禁止重新引入 `contractSessionService` / `contractModelService`；同时检查 ExecutionStackFactory、Policy V2 与 localapi 端口约束。
+- `scripts/check-ast/main.go` 检查 contract 文件、localapi 生产源码、core package import 边界与本地化适配器约束；
+- 新增 adapter 应放入职责明确的 adapter 文件（如 `runtime_session_adapter.go`、`runtime_model_adapter.go`、`session_deps_adapter.go`），不得把业务状态机重新放回 `runtime.go`；
+- 迁移 task 只有在旧实现、旧 wrapper、旧边界和旧接口删除后才算完成。
 
 ## 13. 文档
 
