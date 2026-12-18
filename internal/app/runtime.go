@@ -789,17 +789,7 @@ func (r *Runtime) pendingApprovalSessionIDsLocked() map[string]struct{} {
 	if r.approvals == nil {
 		return nil
 	}
-	pending := r.approvals.Pending()
-	if len(pending) == 0 {
-		return nil
-	}
-	ids := make(map[string]struct{}, len(pending))
-	for _, request := range pending {
-		if request.SessionID != "" {
-			ids[request.SessionID] = struct{}{}
-		}
-	}
-	return ids
+	return kernel.PendingApprovalSessionIDs(r.approvals.Pending())
 }
 
 // evictableLocked applies the protection rules from design.md §27.6.
@@ -807,19 +797,15 @@ func (r *Runtime) evictableLocked(managed *runtimeSession, pending map[string]st
 	if managed == nil || managed.actor == nil {
 		return false
 	}
-	if managed.actor.State() != session.StateIdle || managed.actor.Pending() != 0 {
-		return false
+	subscribers := 0
+	if managed.events != nil {
+		subscribers = managed.events.SubscriberCount()
 	}
-	if managed.events != nil && managed.events.SubscriberCount() != 0 {
-		return false
-	}
-	if managed.hasAnySessionID(pending) {
-		return false
-	}
-	if r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.conversationID) {
-		return false
-	}
-	return true
+	return kernel.SessionEvictable(
+		managed.actor.State() == session.StateIdle, managed.actor.Pending(), subscribers,
+		managed.hasAnySessionID(pending),
+		r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.conversationID),
+	)
 }
 
 // touchApprovalSession keeps the owner of a pending approval resident while a
