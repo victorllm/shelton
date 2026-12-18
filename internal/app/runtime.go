@@ -2590,23 +2590,20 @@ func (r *Runtime) recoverSessionQueue(ctx context.Context) error {
 	if r.store == nil {
 		return nil
 	}
-	interrupted, err := r.store.RecoverSessionQueue(ctx, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	if interrupted > 0 {
-		r.logger.Warn("marked dispatched queued messages interrupted",
-			observability.Component("app.runtime"),
-			slog.Int("count", interrupted))
-	}
 	retention := 30
 	if r.config() != nil && r.config().Agent.QueueRetentionDays > 0 {
 		retention = r.config().Agent.QueueRetentionDays
 	}
-	if _, err := r.store.PruneSessionQueue(ctx, time.Now().UTC().AddDate(0, 0, -retention)); err != nil {
-		return err
-	}
-	return nil
+	return kernel.RecoverSessionQueue(ctx, time.Now().UTC(), retention,
+		r.store.RecoverSessionQueue,
+		func(ctx context.Context, before time.Time) error {
+			_, err := r.store.PruneSessionQueue(ctx, before)
+			return err
+		},
+		func(count int) {
+			r.logger.Warn("marked dispatched queued messages interrupted",
+				observability.Component("app.runtime"), slog.Int("count", count))
+		})
 }
 
 func (r *Runtime) recoverTurnDeliveries(ctx context.Context) error {
