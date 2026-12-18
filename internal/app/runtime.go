@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"shelton/internal/agent"
-	agentevent "shelton/internal/agent/event"
 	"shelton/internal/app/agentops"
 	"shelton/internal/app/kernel"
 	"shelton/internal/app/localplane"
@@ -1393,74 +1392,59 @@ func (r *Runtime) createConversation(ctx context.Context, modelSpec string, now 
 // session's tools are rooted at workspace; the workspace stack is acquired for
 // the lifetime of the session and released by close.
 func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, sessionID, modelSpec, workspace string) (*runtimeSession, error) {
-	stack, err := r.acquireWorkspaceStack(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
-	events := agentevent.NewBus(agentevent.Options{Buffer: runtimeSessionBuffer})
-	toolVersion := uint64(0)
-	if snapshot := r.ToolSnapshot(stack.Workspace); snapshot != nil {
-		toolVersion = snapshot.Version
-	}
-	managed := kernel.NewSessionRuntimeState(sessionID, modelSpec)
-	managed.SetStack(stack)
-	managed.SetEvents(events)
-	managed.SetIdentity(key, conversationID)
-	managed.SetWorkspace(stack.Workspace)
-	managed.SetToolVersion(toolVersion)
-	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: func(id string) { r.observeManagedSessionEvent(managed, id) }, OnEvent: managed.ObserveTurnEvent}
-	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
-		Next:   sink,
-		Store:  r.store,
-		Logger: r.logger,
-		Turns:  r.turnCounters,
-	}, stack.Workspace, stack.Set)
-	if err != nil {
-		events.Close()
-		r.releaseWorkspaceStack(stack)
-		return nil, err
-	}
-	managed.SetRunner(runner)
-	durableQueue := newRuntimeQueueStore(r.store, key, conversationID, r.metrics)
-	queueStore := session.QueueStore(durableQueue)
-	actor, err := session.New(session.Options{
-		SessionID:        sessionID,
-		Key:              key,
-		Runner:           runner,
+	return kernel.ConstructSession(ctx, kernel.SessionConstructSpec{
+		Key: key, ConversationID: conversationID, SessionID: sessionID,
+		ModelSpec: modelSpec, Workspace: workspace,
 		QueueWhenRunning: r.config().Agent.InterruptBehavior == "queue",
-		Logger:           r.logger,
-		QueueStore:       queueStore,
+		AcquireStack: func(ctx context.Context, workspace string) (kernel.ToolStackHandle, error) {
+			return r.acquireWorkspaceStack(ctx, workspace)
+		},
+		ReleaseStack: func(stack kernel.ToolStackHandle) {
+			if concrete, ok := stack.(*toolruntime.Stack); ok {
+				r.releaseWorkspaceStack(concrete)
+			}
+		},
+		BuildRunner: r.buildRunner,
+		Stamp:       r.stampStableEventID,
+		ObserveSession: func(state *kernel.SessionRuntimeState, id string) {
+			r.observeManagedSessionEvent(state, id)
+		},
+		TurnStore: r.store, Logger: r.logger, Turns: r.turnCounters,
+		SnapshotVersion: func(workspace string) uint64 {
+			if snapshot := r.ToolSnapshot(workspace); snapshot != nil {
+				return snapshot.Version
+			}
+			return 0
+		},
+		ApprovalRegister: r.approvalEvents.Register,
+		QueueStore: func(key, conversationID string) session.QueueStore {
+			return session.QueueStore(newRuntimeQueueStore(r.store, key, conversationID, r.metrics))
+		},
+		ListQueued: func(ctx context.Context, key string) ([]session.QueuedSubmission, error) {
+			queued, err := r.store.ListQueuedSessionMessages(ctx, key, 16)
+			if err != nil {
+				return nil, err
+			}
+			restored := make([]session.QueuedSubmission, 0, len(queued))
+			for _, message := range queued {
+				restored = append(restored, session.QueuedSubmission{
+					ID: message.ID, Text: message.Text, Attachments: message.Attachments,
+				})
+			}
+			return restored, nil
+		},
+		Adopt: func(state *kernel.SessionRuntimeState, id string, rebind bool) {
+			r.adoptManagedSession(state, id, rebind)
+		},
+		NoteCurator: r.noteCuratorActivity,
+		Titles:      r.titles,
+		EmitTitle: func(state *kernel.SessionRuntimeState, event model.Event) {
+			r.emitManagedTitleEvent(state, event)
+		},
+		ScheduleCompact: func(state *kernel.SessionRuntimeState) {
+			r.scheduleBackgroundCompact(state)
+		},
 	})
-	if err != nil {
-		events.Close()
-		r.releaseWorkspaceStack(stack)
-		return nil, model.WrapError(model.CodeInternal, "app.runtime.actor", err)
-	}
-	if durableQueue != nil {
-		queued, listErr := r.store.ListQueuedSessionMessages(ctx, key, 16)
-		if listErr != nil {
-			_ = actor.Close(context.Background())
-			events.Close()
-			r.releaseWorkspaceStack(stack)
-			return nil, listErr
-		}
-		restored := make([]session.QueuedSubmission, 0, len(queued))
-		for _, message := range queued {
-			restored = append(restored, session.QueuedSubmission{
-				ID: message.ID, Text: message.Text, Attachments: message.Attachments,
-			})
-		}
-		if err := actor.RestoreQueued(restored); err != nil {
-			_ = actor.Close(context.Background())
-			events.Close()
-			r.releaseWorkspaceStack(stack)
-			return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
-		}
-	}
-	managed.SetActor(actor)
-	r.approvalEvents.Register(sessionID, events)
-	go r.watchManagedSession(managed)
-	return managed, nil
 }
 
 func (r *Runtime) stackFactory() *agentops.ExecutionStackFactory {
