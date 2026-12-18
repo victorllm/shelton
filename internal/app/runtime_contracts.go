@@ -116,7 +116,59 @@ func (r *Runtime) ReloadConfig(ctx context.Context) (localapi.ConfigReloadRespon
 
 // ContractSessionService returns the internal SessionService implementation.
 func (r *Runtime) ContractSessionService() contract.SessionService {
-	return contractSessionService{runtime: r}
+	return kernel.NewContractSessionService(kernel.ContractSessionDeps{
+		ResolveState: r.resolveSessionState,
+		ActiveState:  r.activeSessionState,
+		OpenState: func(ctx context.Context, key, workspace string) (kernel.SessionState, error) {
+			if _, err := r.OpenSession(ctx, key, workspace); err != nil {
+				return kernel.SessionState{}, err
+			}
+			return r.activeSessionState(ctx, key)
+		},
+		SubmitRaw: func(ctx context.Context, key, text string, parts []model.ContentPart,
+			queue bool, queueID string, delivery *model.TurnDelivery) (contract.Submission, error) {
+			submitted, qid, err := r.submitContent(ctx, key, text, parts, queue, queueID, delivery)
+			if err != nil {
+				return contract.Submission{}, err
+			}
+			return contract.Submission{Key: submitted.Key, ID: submitted.SessionID,
+				Queued: submitted.Queued, QueueID: qid}, nil
+		},
+		Subscribe: r.Subscribe,
+		Stop:      r.Interrupt,
+		Messages: func(ctx context.Context, identifier string, limit int) (contract.Messages, error) {
+			page, err := r.Messages(ctx, identifier, limit)
+			if err != nil {
+				return contract.Messages{}, err
+			}
+			out := contract.Messages{ID: page.SessionID, Messages: make([]contract.Message, 0, len(page.Messages))}
+			for _, item := range page.Messages {
+				out.Messages = append(out.Messages, contract.Message{ID: item.ID, Role: item.Role,
+					Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
+			}
+			return out, nil
+		},
+		MessagesRaw: r.sessionMessages,
+		Compact: func(ctx context.Context, key string) (string, error) {
+			commands, err := r.contractCommandPlane()
+			if err != nil {
+				return "", err
+			}
+			response, err := commands.Command(ctx, key, "/compact", false)
+			if err != nil {
+				return "", err
+			}
+			return response.Text, nil
+		},
+		Resume:       r.resumeSession,
+		Fork:         r.forkSession,
+		Archive:      r.archiveSession,
+		Unarchive:    r.unarchiveSession,
+		Binding:      r.sessionBinding,
+		Record:       r.sessionRecord,
+		Conversation: r.sessionConversation,
+		StableID:     r.sessionStableID,
+	})
 }
 
 // ContractCommandService returns the internal CommandService implementation.
@@ -150,235 +202,6 @@ func (r *Runtime) ContractModelService() contract.ModelService {
 	})
 }
 
-type contractSessionService struct{ runtime *Runtime }
-
-func (s contractSessionService) Resolve(ctx context.Context, identifier string) (contract.SessionRef, error) {
-	state, err := s.runtime.resolveSessionState(ctx, identifier)
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	return contractRefFromState(state), nil
-}
-
-func contractRefFromState(state sessionState) contract.SessionRef {
-	return state.ContractRef()
-}
-
-func (s contractSessionService) Open(ctx context.Context, key, workspace string) (contract.SessionRef, error) {
-	if _, err := s.runtime.OpenSession(ctx, key, workspace); err != nil {
-		return contract.SessionRef{}, err
-	}
-	state, err := s.runtime.activeSessionState(ctx, key)
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	state.Active = true
-	return contractRefFromState(state), nil
-}
-
-func (s contractSessionService) Submit(ctx context.Context, key string, input contract.SessionInput) (contract.Submission, error) {
-	parts := make([]model.ContentPart, 0, len(input.Attachments))
-	for _, ref := range input.Attachments {
-		parts = append(parts, model.ContentPart{Type: model.ContentFile, Ref: ref})
-	}
-	var delivery *model.TurnDelivery
-	if input.Delivery != nil {
-		delivery = &model.TurnDelivery{Target: model.TurnDeliveryTarget{
-			Channel: input.Delivery.Channel, Account: input.Delivery.Account,
-			Peer: input.Delivery.Peer, Thread: input.Delivery.Thread,
-			ReplyTo: input.Delivery.ReplyTo, PrincipalID: input.Delivery.PrincipalID,
-			BindingID: input.Delivery.BindingID,
-		}}
-	}
-	submitted, queueID, err := s.runtime.submitContent(ctx, key, input.Text, parts,
-		input.Queue, input.QueueID, delivery)
-	if err != nil {
-		return contract.Submission{}, err
-	}
-	return contract.Submission{Key: submitted.Key, ID: submitted.SessionID,
-		Queued: submitted.Queued, QueueID: queueID}, nil
-}
-
-func (s contractSessionService) Subscribe(ctx context.Context, key string) (contract.EventStream, error) {
-	internal, err := s.SubscribeInternal(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return kernel.NewPublicEventStream(internal), nil
-}
-
-// SubscribeInternal exposes the runtime's internal segment identity to
-// trusted delivery adapters without serializing it on public streams.
-func (s contractSessionService) SubscribeInternal(ctx context.Context, key string) (contract.InternalEventStream, error) {
-	stream, err := s.runtime.Subscribe(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return kernel.NewInternalEventStream(stream), nil
-}
-
-func (s contractSessionService) Stop(ctx context.Context, key string) (bool, error) {
-	return s.runtime.Interrupt(ctx, key)
-}
-
-func (s contractSessionService) Status(ctx context.Context, key string) (contract.SessionRef, error) {
-	state, stateErr := s.runtime.activeSessionState(ctx, key)
-	if stateErr == nil {
-		return contractRefFromState(state), nil
-	}
-	binding, bindErr := s.runtime.sessionBinding(ctx, key)
-	if bindErr != nil {
-		return contract.SessionRef{}, stateErr
-	}
-	stored, sessionErr := s.runtime.sessionRecord(ctx, binding.ActiveSessionID)
-	if sessionErr != nil {
-		return contract.SessionRef{}, stateErr
-	}
-	stableID, stableErr := s.runtime.sessionStableID(ctx, stored.ConversationID)
-	if stableErr != nil {
-		return contract.SessionRef{}, stableErr
-	}
-	ref := contract.SessionRef{ID: stableID, Key: key, Model: stored.Model,
-		Status: string(stored.Status), Source: string(stored.Source)}
-	if conversation, convErr := s.runtime.sessionConversation(ctx, stored.ConversationID); convErr == nil {
-		ref.Archived = conversation.ArchivedAt != nil
-		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
-			ref.Workspace = ws
-		}
-	}
-	return ref, nil
-}
-
-func (s contractSessionService) Messages(ctx context.Context, identifier string, limit int) (contract.Messages, error) {
-	page, err := s.runtime.Messages(ctx, identifier, limit)
-	if err != nil {
-		return contract.Messages{}, err
-	}
-	out := contract.Messages{ID: page.SessionID,
-		Messages: make([]contract.Message, 0, len(page.Messages))}
-	for _, item := range page.Messages {
-		out.Messages = append(out.Messages, contract.Message{ID: item.ID, Role: item.Role,
-			Text: item.Text, HasToolCalls: item.HasToolCalls, CreatedAt: item.CreatedAt})
-	}
-	return out, nil
-}
-
-func (s contractSessionService) MessagesForSession(ctx context.Context, sessionID string, limit int) (contract.Messages, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return contract.Messages{}, model.NewError(model.CodeInvalidInput, "app.contract.messages", "session id is empty")
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	history, err := s.runtime.sessionMessages(ctx, sessionID)
-	if err != nil {
-		return contract.Messages{}, err
-	}
-	stableID := sessionID
-	if stored, getErr := s.runtime.sessionRecord(ctx, sessionID); getErr == nil {
-		if id, stableErr := s.runtime.sessionStableID(ctx, stored.ConversationID); stableErr == nil {
-			stableID = id
-		}
-	}
-	out := contract.Messages{ID: stableID,
-		Messages: make([]contract.Message, 0, len(history))}
-	for _, message := range history {
-		if message.Role != model.RoleUser && message.Role != model.RoleAssistant {
-			continue
-		}
-		out.Messages = append(out.Messages, contract.Message{ID: message.ID, Role: string(message.Role),
-			Text: message.Text(), HasToolCalls: message.HasToolCalls(), CreatedAt: message.CreatedAt})
-	}
-	if len(out.Messages) > limit {
-		out.Messages = out.Messages[len(out.Messages)-limit:]
-	}
-	return out, nil
-}
-
-func (s contractSessionService) Compact(ctx context.Context, key string) (string, error) {
-	commands, err := s.runtime.contractCommandPlane()
-	if err != nil {
-		return "", err
-	}
-	response, err := commands.Command(ctx, key, "/compact", false)
-	if err != nil {
-		return "", err
-	}
-	return response.Text, nil
-}
-
-func (s contractSessionService) Resume(ctx context.Context, identifier string, request contract.ResumeRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.resumeSession(ctx, identifier, request)
-	key, sessionID := result.SessionKey, result.SessionID
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	return s.refForKey(ctx, key, sessionID, ""), nil
-}
-
-func (s contractSessionService) Fork(ctx context.Context, identifier string, request contract.ForkRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.forkSession(ctx, identifier, request)
-	key, sessionID := result.SessionKey, result.SessionID
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	return s.refForKey(ctx, key, sessionID, ""), nil
-}
-
-func (s contractSessionService) Archive(ctx context.Context, identifier string, request contract.ArchiveRequest) (contract.SessionRef, error) {
-	result, err := s.runtime.archiveSession(ctx, identifier, request)
-	key, sessionID := result.SessionKey, result.SessionID
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	ref := s.refForKey(ctx, key, sessionID, "")
-	ref.Archived = true
-	return ref, nil
-}
-
-func (s contractSessionService) Unarchive(ctx context.Context, identifier string) (contract.SessionRef, error) {
-	result, err := s.runtime.unarchiveSession(ctx, identifier)
-	key, sessionID := result.SessionKey, result.SessionID
-	if err != nil {
-		return contract.SessionRef{}, err
-	}
-	return s.refForKey(ctx, key, sessionID, ""), nil
-}
-
-func (s contractSessionService) refForKey(ctx context.Context, key, sessionID, conversationID string) contract.SessionRef {
-	ref := contract.SessionRef{ID: sessionID, Key: key}
-	if key != "" {
-		if binding, err := s.runtime.sessionBinding(ctx, key); err == nil {
-			if conversationID == "" {
-				conversationID = binding.ConversationID
-			}
-			if stored, err := s.runtime.sessionRecord(ctx, binding.ActiveSessionID); err == nil {
-				ref.Model = stored.Model
-				if ref.ID == "" {
-					ref.ID = stored.ID
-				}
-			}
-		}
-	}
-	if conversation, err := s.runtime.sessionConversation(ctx, conversationID); err == nil {
-		ref.Archived = conversation.ArchivedAt != nil
-		if ws := strings.TrimSpace(conversation.Metadata["workspace"]); ws != "" {
-			ref.Workspace = ws
-		}
-	}
-	if conversationID != "" {
-		if stableID, err := s.runtime.sessionStableID(ctx, conversationID); err == nil {
-			ref.ID = stableID
-		}
-	}
-	return ref
-}
-
-var _ contract.SessionService = contractSessionService{}
 var _ = errors.New
 
 func pendingViewsToContract(views []kernel.PendingApprovalView) []contract.PendingApproval {
