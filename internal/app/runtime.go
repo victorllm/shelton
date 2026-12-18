@@ -956,47 +956,20 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	})
 }
 
-// Messages implements localapi.Runtime.
+// Messages implements localapi.Runtime through the kernel history read path.
 func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi.Messages, error) {
-	managed, err := r.session(ctx, key)
+	page, err := r.core.ReadMessages(ctx, key, limit, r.session)
 	if err != nil {
 		return localapi.Messages{}, err
 	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	sessionID := managed.Actor().SessionID()
-	history, err := r.store.Messages(ctx, sessionID)
-	if err != nil {
-		return localapi.Messages{}, err
-	}
-	displayable := make([]model.Message, 0, len(history))
-	for _, message := range history {
-		if message.Role == model.RoleUser || message.Role == model.RoleAssistant {
-			displayable = append(displayable, message)
-		}
-	}
-	if len(displayable) > limit {
-		displayable = displayable[len(displayable)-limit:]
-	}
-	messages := make([]localapi.Message, 0, len(displayable))
-	for _, message := range displayable {
+	messages := make([]localapi.Message, 0, len(page.Messages))
+	for _, message := range page.Messages {
 		messages = append(messages, localapi.Message{
-			ID:           message.ID,
-			Role:         string(message.Role),
-			Text:         message.Text(),
-			HasToolCalls: message.HasToolCalls(),
-			CreatedAt:    message.CreatedAt,
+			ID: message.ID, Role: string(message.Role), Text: message.Text(),
+			HasToolCalls: message.HasToolCalls(), CreatedAt: message.CreatedAt,
 		})
 	}
-	publicID, err := r.store.StableSessionID(ctx, managed.ConversationID())
-	if err != nil {
-		return localapi.Messages{}, err
-	}
-	return localapi.Messages{Key: managed.Key(), SessionID: publicID, Messages: messages}, nil
+	return localapi.Messages{Key: page.Key, SessionID: page.SessionID, Messages: messages}, nil
 }
 
 // lookupSession returns the already-open managed session for key without
