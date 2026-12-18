@@ -147,10 +147,10 @@ approvals:
 
 func runTerminal(t *testing.T, managed *runtimeSession, command string) string {
 	t.Helper()
-	if managed == nil || managed.state.Stack() == nil || managed.state.Stack().(*toolruntime.Stack).Set == nil {
+	if managed == nil || managed.Stack() == nil || managed.Stack().(*toolruntime.Stack).Set == nil {
 		t.Fatal("session has no tool stack")
 	}
-	result, err := managed.state.Stack().(*toolruntime.Stack).Set.Execute(context.Background(), tool.Call{
+	result, err := managed.Stack().(*toolruntime.Stack).Set.Execute(context.Background(), tool.Call{
 		ID:        "call-workspace",
 		Name:      "terminal",
 		Arguments: json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)),
@@ -208,11 +208,11 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if managedA == nil || managedB == nil {
 		t.Fatal("opened sessions are not resident")
 	}
-	if managedA.state.Stack() == managedB.state.Stack() {
+	if managedA.Stack() == managedB.Stack() {
 		t.Fatal("sessions in different workspaces share a tool stack")
 	}
-	if managedA.state.Workspace() != statusA.Workspace || managedB.state.Workspace() != statusB.Workspace {
-		t.Fatalf("session workspaces = %q/%q", managedA.state.Workspace(), managedB.state.Workspace())
+	if managedA.Workspace() != statusA.Workspace || managedB.Workspace() != statusB.Workspace {
+		t.Fatalf("session workspaces = %q/%q", managedA.Workspace(), managedB.Workspace())
 	}
 	if !strings.Contains(runTerminal(t, managedA, "pwd"), resolvedA) {
 		t.Fatalf("alpha terminal did not run in %q", resolvedA)
@@ -231,14 +231,14 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 		t.Fatalf("default workspace = %q", statusDefault.Workspace)
 	}
 	managedDefault := runtime.lookupSession("cli:local:default")
-	defaultStack := managedDefault.state.Stack().(*toolruntime.Stack)
+	defaultStack := managedDefault.Stack().(*toolruntime.Stack)
 	if !defaultStack.Shared() || defaultStack.Tools != runtime.toolRuntime.Default().Tools {
 		t.Fatal("default workspace did not reuse the startup tool stack")
 	}
 
 	// The resolved workspace is persisted with the conversation (zero
 	// migration: conversations.metadata already exists).
-	conversation, err := runtime.store.GetConversation(ctx, managedA.state.ConversationID())
+	conversation, err := runtime.store.GetConversation(ctx, managedA.ConversationID())
 	if err != nil {
 		t.Fatalf("GetConversation: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestWorkspaceStackReleasedOnEviction(t *testing.T) {
 		t.Fatalf("reopen alpha: %v", err)
 	}
 	reopened := runtime.lookupSession("cli:local:alpha")
-	if reopened == nil || reopened.state.Stack() == first.state.Stack() {
+	if reopened == nil || reopened.Stack() == first.Stack() {
 		t.Fatal("reopened session did not get a fresh workspace stack")
 	}
 	if !strings.Contains(runTerminal(t, reopened, "pwd"), statusAgain.Workspace) {

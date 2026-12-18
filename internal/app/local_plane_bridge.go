@@ -44,7 +44,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if managed == nil {
 				return false, 0, false, "", nil, false
 			}
-			return managed.state.Actor().State() != session.StateIdle, managed.state.Actor().Pending(), managed.state.Actor().QueueMode(), managed.state.Actor().SessionID(), managed.knownSessionIDs(), true
+			return managed.Actor().State() != session.StateIdle, managed.Actor().Pending(), managed.Actor().QueueMode(), managed.Actor().SessionID(), managed.KnownSessionIDs(), true
 		},
 		PublicSessionID: runtime.publicSessionID,
 		Submit: func(ctx context.Context, key, text string, queue bool) (localplane.SubmitResult, error) {
@@ -98,7 +98,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			}
 			activeID := status.SessionID
 			if managed := runtime.lookupSession(key); managed != nil {
-				activeID = managed.state.Actor().SessionID()
+				activeID = managed.Actor().SessionID()
 			}
 			detail, showErr := runtime.store.ShowSession(ctx, activeID)
 			if showErr != nil {
@@ -121,14 +121,14 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			managed.state.RLock()
-			defer managed.state.RUnlock()
+			managed.RLock()
+			defer managed.RUnlock()
 			if err := runtime.checkSessionOperation("app.local_command.queue", key, managed); err != nil {
 				return "", err
 			}
 			if strings.TrimSpace(rawArgs) == "" {
-				enabled := !managed.state.Actor().QueueMode()
-				managed.state.Actor().SetQueueMode(enabled)
+				enabled := !managed.Actor().QueueMode()
+				managed.Actor().SetQueueMode(enabled)
 				if effect != nil {
 					effect.QueueMode = &enabled
 				}
@@ -141,27 +141,27 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			if err := managed.state.Actor().SubmitQueued(ctx, text); err != nil {
+			if err := managed.Actor().SubmitQueued(ctx, text); err != nil {
 				return "", err
 			}
 			if effect != nil {
 				effect.Queued = true
-				effect.SessionID = managed.state.Actor().SessionID()
+				effect.SessionID = managed.Actor().SessionID()
 			}
-			return fmt.Sprintf("queued (%d pending)", managed.state.Actor().Pending()), nil
+			return fmt.Sprintf("queued (%d pending)", managed.Actor().Pending()), nil
 		},
 		CompactCommand: func(ctx context.Context, key string, effect *localplane.Effect) (string, error) {
 			managed, err := runtime.session(ctx, key)
 			if err != nil {
 				return "", err
 			}
-			managed.state.RLock()
-			defer managed.state.RUnlock()
+			managed.RLock()
+			defer managed.RUnlock()
 			if err := runtime.checkSessionOperation("app.local_command.compact", key, managed); err != nil {
 				return "", err
 			}
-			before, _ := managed.state.Runner().ContextEstimate(ctx, managed.state.Actor().SessionID())
-			result, err := managed.state.Actor().Compact(ctx)
+			before, _ := managed.Runner().ContextEstimate(ctx, managed.Actor().SessionID())
+			result, err := managed.Actor().Compact(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -169,11 +169,11 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 				runtime.approvals.ClearSession(result.PreviousSessionID)
 			}
 			if effect != nil {
-				effect.SessionID = managed.state.Actor().SessionID()
+				effect.SessionID = managed.Actor().SessionID()
 			}
 			text, note := chatrt.CompactSummaryText(result)
 			if result.Compressed {
-				after, _ := managed.state.Runner().ContextEstimate(ctx, managed.state.Actor().SessionID())
+				after, _ := managed.Runner().ContextEstimate(ctx, managed.Actor().SessionID())
 				if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
 					text += fmt.Sprintf("\ncontext: %d -> %d tokens", before.EstimatedTokens, after.EstimatedTokens)
 				}
@@ -188,7 +188,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			return managed.currentModel(), nil
+			return managed.CurrentModel(), nil
 		},
 		SwitchModel:  runtime.SwitchModel,
 		ReloadSkills: runtime.ReloadSkills,
@@ -206,7 +206,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if managed == nil {
 				return nil, false
 			}
-			return managed.knownSessionIDs(), true
+			return managed.KnownSessionIDs(), true
 		},
 		ResolveDecision: func(id string, decision approval.Decision) error {
 			return runtime.approvals.Resolve(id, decision)

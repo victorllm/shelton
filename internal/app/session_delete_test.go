@@ -399,7 +399,7 @@ func TestRuntimeDeleteSessionSharedConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session(%q) error = %v", otherKey, err)
 	}
-	other.state.SetIdentity(other.state.Key(), status.ConversationID)
+	other.SetIdentity(other.Key(), status.ConversationID)
 
 	// stream.Close only stops the client loop; the server may observe the
 	// disconnect a moment later. Retry the short conflict window until the
@@ -524,7 +524,7 @@ func TestRuntimeDeleteSessionFailureKeepsSessionUsable(t *testing.T) {
 		t.Fatalf("Submit() after refused delete error = %v", err)
 	}
 	waitRuntimeSessionIdle(t, runtime, runtimeTestKey, 10*time.Second)
-	if managed.isClosed() {
+	if managed.IsClosed() {
 		t.Fatal("session actor was closed by a refused delete")
 	}
 }

@@ -32,7 +32,7 @@ func TestSessionBindsSnapshotAndRefreshesOnNextTurn(t *testing.T) {
 	if managed == nil {
 		t.Fatal("no managed session")
 	}
-	if managed.state.ToolVersion() == 0 {
+	if managed.ToolVersion() == 0 {
 		t.Fatalf("toolVersion = 0")
 	}
 	current := runtime.ToolSnapshot(runtime.defaultWorkspace)
@@ -44,8 +44,8 @@ func TestSessionBindsSnapshotAndRefreshesOnNextTurn(t *testing.T) {
 	if err := runtime.refreshSessionToolsForTurn(ctx, managed); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	if managed.state.ToolVersion() != next.Version {
-		t.Fatalf("toolVersion=%d want %d", managed.state.ToolVersion(), next.Version)
+	if managed.ToolVersion() != next.Version {
+		t.Fatalf("toolVersion=%d want %d", managed.ToolVersion(), next.Version)
 	}
 	if runtime.sessionToolsStale(managed) {
 		t.Fatal("toolsStale remains set")
