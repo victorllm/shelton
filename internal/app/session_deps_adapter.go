@@ -390,7 +390,7 @@ func (r *Runtime) closeManagedSession(ctx context.Context, s *runtimeSession) er
 	stack := s.Stack()
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
 		State: s, Actor: s.Actor(), Events: s.Events(), WatchDone: s.WatchDoneChan(),
-		ApprovalEvents: r.approvalEvents, EventStableIDs: r.eventStableIDs,
+		ApprovalEvents: r.approvalEvents, EventStableIDs: r.core.EventStableIDs(),
 		Key: s.Key(), ConversationID: s.ConversationID(),
 		CloseProcesses: func(ctx context.Context, ids []string) error {
 			if stack != nil {

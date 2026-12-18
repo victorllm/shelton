@@ -22,6 +22,7 @@ type Runtime struct {
 	sessions          *SessionCache[*SessionRuntimeState]
 	sessionSupervisor *SessionCacheSupervisor[*SessionRuntimeState]
 	sessionCreateMu   sync.Mutex
+	eventStableIDs    *BoundedIDCache
 }
 
 // NewRuntime constructs the kernel runtime core from explicit ports.
@@ -30,7 +31,7 @@ func NewRuntime(deps RuntimeDeps) *Runtime {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Runtime{settings: deps.Settings, paths: deps.Paths, logger: logger, store: deps.Store}
+	return &Runtime{settings: deps.Settings, paths: deps.Paths, logger: logger, store: deps.Store, eventStableIDs: NewBoundedIDCache(4096)}
 }
 
 func (r *Runtime) Settings() *Settings {
@@ -174,4 +175,34 @@ func (r *Runtime) ResolveOrCreateSession(ctx context.Context, key string,
 	}
 	cache.Put(key, managed)
 	return managed, nil
+}
+
+func (r *Runtime) EventStableIDs() *BoundedIDCache {
+	if r == nil {
+		return nil
+	}
+	return r.eventStableIDs
+}
+
+// StampStableEventID resolves and memoizes the stable session identity for an
+// internal event before it is published.
+func (r *Runtime) StampStableEventID(event *model.Event,
+	resolve func(ctx context.Context, sessionID, conversationID string) (string, error),
+) {
+	if r == nil || event == nil || (event.SessionID == "" && event.ConversationID == "") || event.StableSessionID != "" {
+		return
+	}
+	key := event.SessionID + "\x00" + event.ConversationID
+	if value, ok := r.eventStableIDs.Get(key); ok {
+		event.StableSessionID = value
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	id, err := resolve(ctx, event.SessionID, event.ConversationID)
+	if err != nil || id == "" {
+		return
+	}
+	r.eventStableIDs.Set(key, id)
+	event.StableSessionID = id
 }

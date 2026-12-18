@@ -67,7 +67,6 @@ type Runtime struct {
 	logger           *slog.Logger
 	store            *sqlite.Store
 	sessionResolver  *kernel.SessionResolver
-	eventStableIDs   *kernel.BoundedIDCache
 	router           *provider.Router
 	// attachments stores user-provided images and text files behind opaque
 	// att_<sha256> references; messages never contain binary payloads.
@@ -426,7 +425,6 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		curatorWake:        make(chan struct{}, 1),
 		curatorDone:        make(chan struct{}),
 	}
-	runtime.eventStableIDs = kernel.NewBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
 	runtime.core = kernel.NewRuntime(kernel.RuntimeDeps{
@@ -834,22 +832,10 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 }
 
 func (r *Runtime) stampStableEventID(event *model.Event) {
-	if r == nil || event == nil || (event.SessionID == "" && event.ConversationID == "") || event.StableSessionID != "" {
+	if r == nil || r.core == nil {
 		return
 	}
-	key := event.SessionID + "\x00" + event.ConversationID
-	if value, ok := r.eventStableIDs.Get(key); ok {
-		event.StableSessionID = value
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	id, err := r.sessionStableEventID(ctx, event.SessionID, event.ConversationID)
-	if err != nil || id == "" {
-		return
-	}
-	r.eventStableIDs.Set(key, id)
-	event.StableSessionID = id
+	r.core.StampStableEventID(event, r.sessionStableEventID)
 }
 
 // OpenSession implements localapi.Runtime through the kernel read/open plan.
