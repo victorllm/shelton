@@ -1943,28 +1943,18 @@ func (r *Runtime) checkSessionOperation(op, key string, managed *runtimeSession)
 // a dry run. It does not install the deleting marker, so a concurrent turn can
 // start after the check; the preview is advisory either way.
 func (r *Runtime) checkSessionDeleteable(ctx context.Context, key string) error {
-	if err := ctx.Err(); err != nil {
-		return model.WrapError(model.CodeCanceled, "app.runtime.delete_session", err)
-	}
-	managed := r.lookupSession(key)
-	if managed == nil {
-		return nil
-	}
-	managed.RLock()
-	defer managed.RUnlock()
-	if managed.IsClosed() {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session is closing; retry")
-	}
-	if err := r.sessionDeletePreconditions(managed); err != nil {
-		return err
-	}
-	if other := r.otherSessionForConversation(managed.ConversationID(), managed); other != "" {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the conversation is also open under session key "+other+
-				"; disconnect it or use offline delete")
-	}
-	return nil
+	return r.core.CheckSessionDeleteable(ctx, kernel.SessionDeleteCheckSpec{
+		Key: key,
+		Pending: func() []approval.Request {
+			if r.approvals == nil {
+				return nil
+			}
+			return r.approvals.Pending()
+		},
+		UnfinishedSubagent: func(conversationID string) bool {
+			return r.subagents != nil && r.subagents.HasUnfinishedForParent(conversationID)
+		},
+	})
 }
 
 // beginSessionDelete installs the deleting marker, tears down an idle actor
@@ -2054,54 +2044,19 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 // otherSessionForConversation reports another resident key bound to the same
 // conversation. Caller holds createMu.
 func (r *Runtime) otherSessionForConversation(conversationID string, exclude *runtimeSession) string {
-	if conversationID == "" {
-		return ""
-	}
-	for _, entry := range r.sessionCache().Entries() {
-		managed := entry.Value
-		if managed == nil || managed == exclude {
-			continue
-		}
-		if managed.ConversationID() == conversationID {
-			return entry.Key
-		}
-	}
-	return ""
+	return r.core.OtherSessionForConversation(conversationID, exclude)
 }
 
 // sessionDeletePreconditions requires an idle actor with no queued message,
 // live subscriber, pending approval or unfinished subagent batch. Caller holds
 // the lifecycle write lock or read lock.
 func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
-	if managed == nil || managed.Actor() == nil {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session runtime is unavailable")
+	var pending []approval.Request
+	if r.approvals != nil {
+		pending = r.approvals.Pending()
 	}
-	if managed.IsClosed() {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session is closing; retry")
-	}
-	if managed.Actor().State() != session.StateIdle {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session has a running turn")
-	}
-	if managed.Actor().Pending() > 0 {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session has queued messages")
-	}
-	if managed.Events() != nil && managed.Events().SubscriberCount() > 0 {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: an event stream is still connected")
-	}
-	if r.approvals != nil && len(managed.PendingApprovalViews(r.approvals.Pending())) > 0 {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session has a pending approval")
-	}
-	if r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.ConversationID()) {
-		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the session has unfinished subagent work")
-	}
-	return nil
+	return kernel.SessionDeletePreconditions(managed, func() []approval.Request { return pending },
+		r.subagents != nil && managed != nil && r.subagents.HasUnfinishedForParent(managed.ConversationID()))
 }
 
 // finishSessionDelete releases the actor lifecycle lock (when one was removed
@@ -2117,15 +2072,13 @@ func (r *Runtime) finishSessionDelete(key string, managed *runtimeSession) {
 }
 
 func (r *Runtime) runtimeClearDeleting(key string) {
-	if r.sessionCache() != nil {
-		r.sessionCache().ClearDeleting(key)
-	}
+	r.core.ClearSessionDeleting(key)
 }
 
 // sessionDeleting reports whether a delete has installed the marker for key.
 func (r *Runtime) sessionDeleting(key string) bool {
 	key = strings.TrimSpace(key)
-	return r.sessionCache() != nil && r.sessionCache().IsDeleting(key)
+	return r.core.SessionDeleting(key)
 }
 
 const sessionDeleteOnlineTimeout = 5 * time.Minute
