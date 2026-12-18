@@ -1,6 +1,6 @@
 # Shelton 文档
 
-> 当前版本：v1.54.0（2026-12-18，schema v16）。
+> 当前版本：v1.55.0（2026-12-18，schema v16）。
 > 最新发布：PolicyEngine 唯一决策点、ApprovalService 拆分、资源绑定纵深防御与统一策略审计。
 > 版本历史见 [CHANGELOG.md](../CHANGELOG.md)；历史资料见
 > [docs/archive/README.md](./archive/README.md)。
@@ -83,6 +83,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [release-notes-v1.55.0.md](./release-notes-v1.55.0.md) | v1.55.0 半迁移增量与执行计划落地 |
 | [release-notes-v1.54.0.md](./release-notes-v1.54.0.md) | v1.54.0 ContractCommandService 垂直迁移与 V2/V3 基础收口 |
 | [release-notes-v1.51.0.md](./release-notes-v1.51.0.md) | v1.51.0 P0-2 kernel 端口、查询与适配器增量收口 |
 | [release-notes-v1.50.0.md](./release-notes-v1.50.0.md) | v1.50.0 P0-2 kernel 端口与基础迁移收口 |
