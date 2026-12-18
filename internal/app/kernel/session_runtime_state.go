@@ -36,6 +36,7 @@ type SessionRuntimeState struct {
 	events               *agentevent.Bus
 	runner               *agent.Runner
 	actor                *session.Actor
+	lifecycle            sync.RWMutex
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -373,4 +374,25 @@ func (s *SessionRuntimeState) SetActor(actor *session.Actor) {
 	s.mu.Lock()
 	s.actor = actor
 	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) RLock() {
+	if s != nil {
+		s.lifecycle.RLock()
+	}
+}
+func (s *SessionRuntimeState) RUnlock() {
+	if s != nil {
+		s.lifecycle.RUnlock()
+	}
+}
+func (s *SessionRuntimeState) Lock() {
+	if s != nil {
+		s.lifecycle.Lock()
+	}
+}
+func (s *SessionRuntimeState) Unlock() {
+	if s != nil {
+		s.lifecycle.Unlock()
+	}
 }

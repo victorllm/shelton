@@ -121,8 +121,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			managed.lifecycle.RLock()
-			defer managed.lifecycle.RUnlock()
+			managed.state.RLock()
+			defer managed.state.RUnlock()
 			if err := runtime.checkSessionOperation("app.local_command.queue", key, managed); err != nil {
 				return "", err
 			}
@@ -155,8 +155,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			managed.lifecycle.RLock()
-			defer managed.lifecycle.RUnlock()
+			managed.state.RLock()
+			defer managed.state.RUnlock()
 			if err := runtime.checkSessionOperation("app.local_command.compact", key, managed); err != nil {
 				return "", err
 			}

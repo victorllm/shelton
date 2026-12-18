@@ -652,12 +652,6 @@ type runtimeSession struct {
 	state   *kernel.SessionRuntimeState
 	// stack is the matching tool stack and is released on close.
 	stack *toolruntime.Stack
-
-	// lifecycle serialises runner mutations (/model, /skills reload) against
-	// turn submissions. switching is read by Submit without blocking so a
-	// submission during a switch gets a conflict instead of queueing on the
-	// old runner.
-	lifecycle sync.RWMutex
 }
 
 const backgroundCompactionTimeout = 5 * time.Minute
@@ -967,8 +961,8 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	if managed.state.IsSwitching() {
 		return
 	}
-	managed.lifecycle.RLock()
-	defer managed.lifecycle.RUnlock()
+	managed.state.RLock()
+	defer managed.state.RUnlock()
 	if managed.isClosed() || r.lookupSession(managed.state.Key()) != managed {
 		return
 	}
@@ -1688,8 +1682,8 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 	if err := r.refreshSessionToolsForTurn(ctx, managed); err != nil {
 		return localapi.Submitted{}, "", err
 	}
-	managed.lifecycle.RLock()
-	defer managed.lifecycle.RUnlock()
+	managed.state.RLock()
+	defer managed.state.RUnlock()
 	if err := r.checkSessionOperation("app.runtime.submit", key, managed); err != nil {
 		return localapi.Submitted{}, "", err
 	}
@@ -1796,8 +1790,8 @@ func (r *Runtime) Subscribe(ctx context.Context, key string) (contract.ModelEven
 	if err != nil {
 		return nil, err
 	}
-	managed.lifecycle.RLock()
-	defer managed.lifecycle.RUnlock()
+	managed.state.RLock()
+	defer managed.state.RUnlock()
 	if err := r.checkSessionOperation("app.runtime.subscribe", key, managed); err != nil {
 		return nil, err
 	}
@@ -1877,8 +1871,8 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 	if err != nil {
 		return "", err
 	}
-	managed.lifecycle.Lock()
-	defer managed.lifecycle.Unlock()
+	managed.state.Lock()
+	defer managed.state.Unlock()
 	managed.state.SetSwitching(true)
 	defer managed.state.SetSwitching(false)
 
@@ -1931,8 +1925,8 @@ func (r *Runtime) ReloadSkills(ctx context.Context, key string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	managed.lifecycle.Lock()
-	defer managed.lifecycle.Unlock()
+	managed.state.Lock()
+	defer managed.state.Unlock()
 	managed.state.SetSwitching(true)
 	defer managed.state.SetSwitching(false)
 
@@ -2006,8 +2000,8 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	if managed == nil || !r.sessionToolsStale(managed) {
 		return nil
 	}
-	managed.lifecycle.Lock()
-	defer managed.lifecycle.Unlock()
+	managed.state.Lock()
+	defer managed.state.Unlock()
 	if managed.state.Actor().State() != "idle" || managed.state.Actor().Pending() > 0 {
 		return nil
 	}
@@ -2654,8 +2648,8 @@ func (r *Runtime) checkSessionDeleteable(ctx context.Context, key string) error 
 	if managed == nil {
 		return nil
 	}
-	managed.lifecycle.RLock()
-	defer managed.lifecycle.RUnlock()
+	managed.state.RLock()
+	defer managed.state.RUnlock()
 	if managed.isClosed() {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session is closing; retry")
@@ -2707,20 +2701,20 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 
 	conversationID := ""
 	if managed != nil {
-		managed.lifecycle.Lock()
+		managed.state.Lock()
 		current, _ := r.sessions.Get(key)
 		if current != managed {
 			// The LRU reaper removed the actor while this delete waited. The
 			// deleting marker already blocks recreation, so the store cascade can
 			// proceed without closing an actor another goroutine owns.
-			managed.lifecycle.Unlock()
+			managed.state.Unlock()
 			managed = nil
 		}
 	}
 	if managed != nil {
 		conversationID = managed.state.ConversationID()
 		if err := r.sessionDeletePreconditions(managed); err != nil {
-			managed.lifecycle.Unlock()
+			managed.state.Unlock()
 			return nil, err
 		}
 	} else {
@@ -2734,7 +2728,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 	}
 	if other := r.otherSessionForConversation(conversationID, managed); other != "" {
 		if managed != nil {
-			managed.lifecycle.Unlock()
+			managed.state.Unlock()
 		}
 		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the conversation is also open under session key "+other+
@@ -2747,7 +2741,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 		closeErr := managed.close(closeCtx)
 		cancel()
 		if closeErr != nil {
-			managed.lifecycle.Unlock()
+			managed.state.Unlock()
 			return nil, closeErr
 		}
 	}
@@ -2814,7 +2808,7 @@ func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
 // re-checks it under createMu, so no waiter can slip in between.
 func (r *Runtime) finishSessionDelete(key string, managed *runtimeSession) {
 	if managed != nil {
-		managed.lifecycle.Unlock()
+		managed.state.Unlock()
 	}
 	r.runtimeClearDeleting(key)
 	r.createMu.Unlock()
@@ -3114,8 +3108,8 @@ func (r *Runtime) checkLifecycleKeyIdle(key string) error {
 	if managed == nil {
 		return nil
 	}
-	managed.lifecycle.RLock()
-	defer managed.lifecycle.RUnlock()
+	managed.state.RLock()
+	defer managed.state.RUnlock()
 	if managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 {
 		return model.NewError(model.CodeConflict, "app.runtime.session_lifecycle",
 			"session has a running or queued turn")
