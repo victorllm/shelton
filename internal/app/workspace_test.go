@@ -236,7 +236,7 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 
 	// The resolved workspace is persisted with the conversation (zero
 	// migration: conversations.metadata already exists).
-	conversation, err := runtime.store.GetConversation(ctx, managedA.conversationID)
+	conversation, err := runtime.store.GetConversation(ctx, managedA.state.ConversationID())
 	if err != nil {
 		t.Fatalf("GetConversation: %v", err)
 	}

@@ -399,7 +399,7 @@ func TestRuntimeDeleteSessionSharedConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session(%q) error = %v", otherKey, err)
 	}
-	other.conversationID = status.ConversationID
+	other.state.SetIdentity(other.state.Key(), status.ConversationID)
 
 	// stream.Close only stops the client loop; the server may observe the
 	// disconnect a moment later. Retry the short conflict window until the

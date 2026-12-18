@@ -648,13 +648,11 @@ func (r *Runtime) Close() error {
 
 // runtimeSession owns one session key's actor, runner and event bus.
 type runtimeSession struct {
-	runtime        *Runtime
-	key            string
-	conversationID string
-	state          *kernel.SessionRuntimeState
-	runner         *agent.Runner
-	actor          *session.Actor
-	events         *agentevent.Bus
+	runtime *Runtime
+	state   *kernel.SessionRuntimeState
+	runner  *agent.Runner
+	actor   *session.Actor
+	events  *agentevent.Bus
 	// stack is the matching tool stack and is released on close.
 	stack *toolruntime.Stack
 
@@ -717,7 +715,7 @@ func (r *Runtime) sessionStats() kernel.SessionCacheStats {
 // touchLocked refreshes a resident session's LRU position.
 func (r *Runtime) touchLocked(managed *runtimeSession) {
 	if managed != nil && r.sessions != nil {
-		r.sessions.Touch(managed.key)
+		r.sessions.Touch(managed.state.Key())
 	}
 }
 
@@ -805,7 +803,7 @@ func (r *Runtime) evictableLocked(managed *runtimeSession, pending map[string]st
 	return kernel.SessionEvictable(
 		managed.actor.State() == session.StateIdle, managed.actor.Pending(), subscribers,
 		managed.hasAnySessionID(pending),
-		r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.conversationID),
+		r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.state.ConversationID()),
 	)
 }
 
@@ -962,7 +960,7 @@ func (r *Runtime) scheduleBackgroundCompact(managed *runtimeSession) {
 // It is best-effort: a new turn wins, and failures are logged but not surfaced
 // to the conversation.
 func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession) {
-	if managed.isClosed() || r.lookupSession(managed.key) != managed {
+	if managed.isClosed() || r.lookupSession(managed.state.Key()) != managed {
 		return
 	}
 	sessionID := managed.currentSessionID()
@@ -974,7 +972,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	}
 	managed.lifecycle.RLock()
 	defer managed.lifecycle.RUnlock()
-	if managed.isClosed() || r.lookupSession(managed.key) != managed {
+	if managed.isClosed() || r.lookupSession(managed.state.Key()) != managed {
 		return
 	}
 	// The actor publishes the turn outcome just before its run loop flips back
@@ -1144,7 +1142,7 @@ func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	}
 	interrupted := managed.actor.Interrupt()
 	if interrupted && r.subagents != nil {
-		r.subagents.CancelParent(managed.conversationID)
+		r.subagents.CancelParent(managed.state.ConversationID())
 	}
 	return interrupted, nil
 }
@@ -1175,7 +1173,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	if old != nil {
 		old.beginClose()
 		if r.subagents != nil {
-			r.subagents.CancelParent(old.conversationID)
+			r.subagents.CancelParent(old.state.ConversationID())
 		}
 	}
 
@@ -1264,11 +1262,11 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 			CreatedAt:    message.CreatedAt,
 		})
 	}
-	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	publicID, err := r.store.StableSessionID(ctx, managed.state.ConversationID())
 	if err != nil {
 		return localapi.Messages{}, err
 	}
-	return localapi.Messages{Key: managed.key, SessionID: publicID, Messages: messages}, nil
+	return localapi.Messages{Key: managed.state.Key(), SessionID: publicID, Messages: messages}, nil
 }
 
 // lookupSession returns the already-open managed session for key without
@@ -1420,13 +1418,12 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		toolVersion = snapshot.Version
 	}
 	managed := &runtimeSession{
-		runtime:        r,
-		key:            key,
-		conversationID: conversationID,
-		state:          kernel.NewSessionRuntimeState(sessionID, modelSpec),
-		stack:          stack,
-		events:         events,
+		runtime: r,
+		state:   kernel.NewSessionRuntimeState(sessionID, modelSpec),
+		stack:   stack,
+		events:  events,
 	}
+	managed.state.SetIdentity(key, conversationID)
 	managed.state.SetWorkspace(stack.Workspace)
 	managed.state.SetToolVersion(toolVersion)
 	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: managed.observeEventSession, OnEvent: managed.observeTurnEvent}
@@ -1530,7 +1527,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 
 func (s *runtimeSession) watch() {
 	kernel.WatchSession(kernel.WatchSpec{
-		Actor: s.actor, State: s.state, ConversationID: s.conversationID, WatchDone: s.state.WatchDoneChan(),
+		Actor: s.actor, State: s.state, ConversationID: s.state.ConversationID(), WatchDone: s.state.WatchDoneChan(),
 		Adopt: s.adopt, NoteCuratorActivity: s.runtime.noteCuratorActivity,
 		Titles: s.runtime.titles, EmitTitleEvent: s.emitTitleEvent,
 		ScheduleBackgroundCompact: func() { s.runtime.scheduleBackgroundCompact(s) },
@@ -1562,7 +1559,7 @@ func (s *runtimeSession) observeEventSession(sessionID string) {
 // adopt records a completed turn's active segment through the kernel helper.
 func (s *runtimeSession) adopt(sessionID string, rebind bool) {
 	kernel.AdoptSession(context.Background(), kernel.AdoptSpec{
-		State: s.state, Key: s.key, ConversationID: s.conversationID, SessionID: sessionID,
+		State: s.state, Key: s.state.Key(), ConversationID: s.state.ConversationID(), SessionID: sessionID,
 		Rebind: rebind, Observe: s.observeEventSession, IsCurrent: s.isCurrent,
 		BindSession: func(ctx context.Context, key, conversationID, sessionID string) error {
 			return s.runtime.store.BindSession(ctx, sqlite.Binding{
@@ -1578,7 +1575,7 @@ func (s *runtimeSession) isCurrent() bool {
 	if s.runtime == nil || s.runtime.sessions == nil || s.runtime.sessions.Closed() {
 		return false
 	}
-	current, ok := s.runtime.sessions.Get(s.key)
+	current, ok := s.runtime.sessions.Get(s.state.Key())
 	return ok && current == s
 }
 
@@ -1613,7 +1610,7 @@ func (s *runtimeSession) close(ctx context.Context) error {
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
 		State: s.state, Actor: s.actor, Events: s.events, WatchDone: s.state.WatchDoneChan(),
 		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
-		Key: s.key, ConversationID: s.conversationID,
+		Key: s.state.Key(), ConversationID: s.state.ConversationID(),
 		CloseProcesses: func(ctx context.Context, ids []string) error {
 			if stack != nil && stack.Tools != nil {
 				return stack.Tools.CloseSessionProcesses(ctx, ids)
@@ -1703,7 +1700,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 		return localapi.Submitted{}, "", model.NewError(model.CodeConflict, "app.runtime.submit",
 			"session is switching model or reloading skills; retry")
 	}
-	publicID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	publicID, err := r.store.StableSessionID(ctx, managed.state.ConversationID())
 	if err != nil {
 		return localapi.Submitted{}, "", err
 	}
@@ -1733,12 +1730,12 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 		delivery.UpdatedAt = now
 		delivery.State = model.TurnDeliveryAccepted
 		delivery.QueueMessageID = queueID
-		delivery.SessionKey = managed.key
-		delivery.ConversationID = managed.conversationID
+		delivery.SessionKey = managed.state.Key()
+		delivery.ConversationID = managed.state.ConversationID()
 		queueMessage := model.SessionQueueMessage{
-			ID: queueID, SessionKey: managed.key, ConversationID: managed.conversationID,
+			ID: queueID, SessionKey: managed.state.Key(), ConversationID: managed.state.ConversationID(),
 			Text: text, Attachments: append([]model.ContentPart(nil), attachments...),
-			Source: kernel.QueueSourceFor(managed.key), State: model.SessionQueueQueued,
+			Source: kernel.QueueSourceFor(managed.state.Key()), State: model.SessionQueueQueued,
 			Priority: 50, CreatedAt: now,
 		}
 		if err := r.store.AcceptSessionMessageWithDelivery(ctx, queueMessage, *delivery, 16); err != nil {
@@ -1767,7 +1764,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 		return localapi.Submitted{}, "", submitErr
 	}
 	return localapi.Submitted{
-		Key:       managed.key,
+		Key:       managed.state.Key(),
 		SessionID: publicID,
 		Queued:    queue,
 	}, queueID, nil
@@ -1925,7 +1922,7 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 	// replacement built from this session use the current runner.
 	managed.runner = runner
 	managed.setModel(modelSpec)
-	r.recordModelChange(sessionID, managed.conversationID, previous, modelSpec)
+	r.recordModelChange(sessionID, managed.state.ConversationID(), previous, modelSpec)
 	return modelSpec, nil
 }
 
@@ -2139,8 +2136,8 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 	if err != nil {
 		return BudgetStatus{}, err
 	}
-	status := BudgetStatus{Key: managed.key}
-	conversationID := managed.conversationID
+	status := BudgetStatus{Key: managed.state.Key()}
+	conversationID := managed.state.ConversationID()
 	activeSessionID := ""
 	activeSessionID, status.LastTurnStatus, status.LastTurnAt, status.LastTurnUsage = managed.state.BudgetSnapshot()
 	if activeSessionID == "" {
@@ -2669,7 +2666,7 @@ func (r *Runtime) checkSessionDeleteable(ctx context.Context, key string) error 
 	if err := r.sessionDeletePreconditions(managed); err != nil {
 		return err
 	}
-	if other := r.otherSessionForConversation(managed.conversationID, managed); other != "" {
+	if other := r.otherSessionForConversation(managed.state.ConversationID(), managed); other != "" {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the conversation is also open under session key "+other+
 				"; disconnect it or use offline delete")
@@ -2724,7 +2721,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 		}
 	}
 	if managed != nil {
-		conversationID = managed.conversationID
+		conversationID = managed.state.ConversationID()
 		if err := r.sessionDeletePreconditions(managed); err != nil {
 			managed.lifecycle.Unlock()
 			return nil, err
@@ -2772,7 +2769,7 @@ func (r *Runtime) otherSessionForConversation(conversationID string, exclude *ru
 		if managed == nil || managed == exclude {
 			continue
 		}
-		if managed.conversationID == conversationID {
+		if managed.state.ConversationID() == conversationID {
 			return entry.Key
 		}
 	}
@@ -2807,7 +2804,7 @@ func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session has a pending approval")
 	}
-	if r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.conversationID) {
+	if r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.state.ConversationID()) {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session has unfinished subagent work")
 	}
@@ -3139,7 +3136,7 @@ func (r *Runtime) checkConversationIdle(ctx context.Context, identifier string) 
 
 func (r *Runtime) checkConversationIdleByID(conversationID string) error {
 	for _, managed := range r.sessions.Values() {
-		if managed.conversationID != conversationID {
+		if managed.state.ConversationID() != conversationID {
 			continue
 		}
 		if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 || managed.actor.State() == session.StateClosing {
@@ -3165,7 +3162,7 @@ func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
 func (r *Runtime) closeConversationActors(ctx context.Context, conversationID string) {
 	var closing []*runtimeSession
 	for _, entry := range r.sessions.Entries() {
-		if entry.Value.conversationID == conversationID {
+		if entry.Value.state.ConversationID() == conversationID {
 			if r.sessions.DeleteIfEqual(entry.Key, entry.Value) {
 				entry.Value.beginClose()
 				closing = append(closing, entry.Value)

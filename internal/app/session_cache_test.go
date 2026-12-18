@@ -56,9 +56,9 @@ func newSessionCacheForTest(limit int, idle time.Duration, entries ...*runtimeSe
 	cache := kernel.NewSessionCache[*runtimeSession](limit, idle)
 	for _, managed := range entries {
 		at := managed.LastUsed()
-		cache.Put(managed.key, managed)
+		cache.Put(managed.state.Key(), managed)
 		if !at.IsZero() {
-			cache.SetLastUsed(managed.key, at)
+			cache.SetLastUsed(managed.state.Key(), at)
 		}
 	}
 	return cache
@@ -318,12 +318,11 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: 1})
 	managed := &runtimeSession{
-		key:            "lru:local:approval",
-		conversationID: "conv-approval",
-		actor:          actor,
-		events:         events,
-		state:          kernel.NewSessionRuntimeState(sessionID, ""),
+		actor:  actor,
+		events: events,
+		state:  kernel.NewSessionRuntimeState(sessionID, ""),
 	}
+	managed.state.SetIdentity("lru:local:approval", "conv-approval")
 	managed.state.Touch(time.Now().Add(-time.Minute))
 	runtime := &Runtime{
 		approvals: broker,
@@ -433,12 +432,11 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: 1})
 	managed := &runtimeSession{
-		key:            status.Key,
-		conversationID: conversationID,
-		actor:          actor,
-		events:         events,
-		state:          kernel.NewSessionRuntimeState(activeSegmentID, ""),
+		actor:  actor,
+		events: events,
+		state:  kernel.NewSessionRuntimeState(activeSegmentID, ""),
 	}
+	managed.state.SetIdentity(status.Key, conversationID)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

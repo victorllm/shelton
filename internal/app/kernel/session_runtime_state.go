@@ -15,6 +15,8 @@ type SessionRuntimeState struct {
 	mu sync.Mutex
 
 	modelSpec            string
+	key                  string
+	conversationID       string
 	sessionIDs           map[string]struct{}
 	current              string
 	closed               bool
@@ -283,4 +285,32 @@ func (s *SessionRuntimeState) WatchDoneChan() chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.watchDone
+}
+
+func (s *SessionRuntimeState) Key() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.key
+}
+
+func (s *SessionRuntimeState) ConversationID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conversationID
+}
+
+func (s *SessionRuntimeState) SetIdentity(key, conversationID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.key = key
+	s.conversationID = conversationID
+	s.mu.Unlock()
 }

@@ -26,7 +26,7 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		return sessionState{}, err
 	}
 	activeID := managed.actor.SessionID()
-	stableID, err := r.store.StableSessionID(ctx, managed.conversationID)
+	stableID, err := r.store.StableSessionID(ctx, managed.state.ConversationID())
 	if err != nil {
 		return sessionState{}, err
 	}
@@ -35,8 +35,8 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		return sessionState{}, err
 	}
 	return kernel.NewActiveSessionState(kernel.ActiveSessionInput{
-		StableID: stableID, Key: managed.key, ActiveSegmentID: activeID,
-		ConversationID: managed.conversationID, ParentSegmentID: stored.ParentSessionID,
+		StableID: stableID, Key: managed.state.Key(), ActiveSegmentID: activeID,
+		ConversationID: managed.state.ConversationID(), ParentSegmentID: stored.ParentSessionID,
 		Workspace: managed.state.Workspace(), Model: managed.currentModel(),
 		Status: string(stored.Status), Source: string(stored.Source),
 		State: string(managed.actor.State()), QueueMode: managed.actor.QueueMode(),
