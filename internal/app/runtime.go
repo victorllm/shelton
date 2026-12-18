@@ -1657,62 +1657,36 @@ func (s *runtimeSession) currentModel() string { return s.state.CurrentModel() }
 
 func (s *runtimeSession) setModel(modelSpec string) { s.state.SetModel(modelSpec) }
 
-// newRunner builds a replacement runner with the given model, same event
-// wiring, tools and workspace as the current one. The caller holds the
-// lifecycle write lock.
+// newRunner builds a replacement runner through kernel session behavior.
 func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
-	if s.stack == nil {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.model",
-			"session tools are no longer available")
+	var toolSet *tool.Set
+	if s.stack != nil {
+		toolSet = s.stack.Set
 	}
-	sink := &kernel.SessionEventSink{Stamp: s.runtime.stampStableEventID, Bus: s.events, Observe: s.observeEventSession, OnEvent: s.observeTurnEvent}
-	return s.runtime.buildRunner(modelSpec, &kernel.TurnStateSink{
-		Next:   sink,
-		Store:  s.runtime.store,
-		Logger: s.runtime.logger,
-		Turns:  s.runtime.turnCounters,
-	}, s.workspace, s.stack.Set)
+	return kernel.BuildSessionRunner(kernel.RunnerBuildSpec{
+		ModelSpec: modelSpec, Bus: s.events, Workspace: s.workspace, ToolSet: toolSet,
+		Stamp: s.runtime.stampStableEventID, Observe: s.observeEventSession, OnTurn: s.observeTurnEvent,
+		TurnStore: s.runtime.store, Logger: s.runtime.logger, Turns: s.runtime.turnCounters,
+		Build: s.runtime.buildRunner,
+	})
 }
 
 func (s *runtimeSession) watch() {
-	defer close(s.watchDone)
-	for outcome := range s.actor.Outcomes() {
-		if outcome.Turn.SessionID != "" {
-			s.adopt(outcome.Turn.SessionID, true)
-		}
-		if outcome.Err != nil {
-			if !model.IsCode(outcome.Err, model.CodeCanceled) {
-				s.runtime.logger.Warn("session turn failed",
-					observability.Component("app.runtime"),
-					observability.SessionID(outcome.Turn.SessionID),
-					observability.Err(outcome.Err))
-			}
-			continue
-		}
-		s.runtime.noteCuratorActivity(outcome.Turn.SessionID)
-		if s.runtime.titles != nil &&
-			outcome.Turn.Status == agent.TurnStatusCompleted &&
-			strings.TrimSpace(outcome.Turn.Message.Text()) != "" {
-			sessionID := outcome.Turn.SessionID
-			if sessionID == "" {
-				sessionID = s.currentSessionID()
-			}
-			s.runtime.titles.Schedule(s.conversationID, sessionID, outcome.Turn.TurnID, s.emitTitleEvent)
-		}
-		if outcome.Turn.Status == agent.TurnStatusCompleted {
-			s.runtime.scheduleBackgroundCompact(s)
-		}
-	}
+	kernel.WatchSession(kernel.WatchSpec{
+		Actor: s.actor, State: s.state, ConversationID: s.conversationID, WatchDone: s.watchDone,
+		Adopt: s.adopt, NoteCuratorActivity: s.runtime.noteCuratorActivity,
+		Titles: s.runtime.titles, EmitTitleEvent: s.emitTitleEvent,
+		ScheduleBackgroundCompact: func() { s.runtime.scheduleBackgroundCompact(s) },
+		Logger:                    s.runtime.logger,
+	})
 }
 
-// emitTitleEvent forwards title-generated budget events through the same
-// session bus and audit pipeline as turn events.
+// emitTitleEvent forwards title-generated budget events through the session bus and audit pipeline.
 func (s *runtimeSession) emitTitleEvent(event model.Event) {
-	sink := &agentops.AuditEventSink{
-		Next:  &kernel.SessionEventSink{Stamp: s.runtime.stampStableEventID, Bus: s.events, Observe: s.observeEventSession},
+	kernel.EmitTitleEvent(event, kernel.TitleEventSpec{
+		Bus: s.events, Stamp: s.runtime.stampStableEventID, Observe: s.observeEventSession,
 		Audit: s.runtime.audit,
-	}
-	sink.Emit(context.Background(), event)
+	})
 }
 
 // observeTurnEvent retains the latest terminal turn usage and status for /budget.
@@ -1728,32 +1702,19 @@ func (s *runtimeSession) observeEventSession(sessionID string) {
 	}
 }
 
-// adopt records a completed turn's active segment and rebinds the key when the
-// conversation moved to a compressed child.
+// adopt records a completed turn's active segment through the kernel helper.
 func (s *runtimeSession) adopt(sessionID string, rebind bool) {
-	if sessionID == "" {
-		return
-	}
-	s.observeEventSession(sessionID)
-	if !rebind {
-		return
-	}
-	if s.state.IsClosed() || !s.isCurrent() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), runtimeBindTimeout)
-	defer cancel()
-	if err := s.runtime.store.BindSession(ctx, sqlite.Binding{
-		SessionKey:      s.key,
-		ConversationID:  s.conversationID,
-		ActiveSessionID: sessionID,
-		UpdatedAt:       time.Now().UTC(),
-	}); err != nil {
-		s.runtime.logger.Warn("refresh session binding",
-			observability.Component("app.runtime"),
-			observability.SessionID(sessionID),
-			observability.Err(err))
-	}
+	kernel.AdoptSession(context.Background(), kernel.AdoptSpec{
+		State: s.state, Key: s.key, ConversationID: s.conversationID, SessionID: sessionID,
+		Rebind: rebind, Observe: s.observeEventSession, IsCurrent: s.isCurrent,
+		BindSession: func(ctx context.Context, key, conversationID, sessionID string) error {
+			return s.runtime.store.BindSession(ctx, sqlite.Binding{
+				SessionKey: key, ConversationID: conversationID, ActiveSessionID: sessionID,
+				UpdatedAt: time.Now().UTC(),
+			})
+		},
+		Logger: s.runtime.logger,
+	})
 }
 
 func (s *runtimeSession) isCurrent() bool {
@@ -1789,44 +1750,27 @@ func (s *runtimeSession) isClosed() bool {
 	return s.state.IsClosed()
 }
 
-// close stops the actor, then tears down the event bus and approval routes and
-// releases the session's workspace stack.
+// close stops the session and releases its resources through the kernel helper.
 func (s *runtimeSession) close(ctx context.Context) error {
-	s.beginClose()
-	var closeErr error
-	if s.actor != nil {
-		if err := s.actor.Close(ctx); err != nil {
-			closeErr = err
-		}
-	}
-	s.runtime.approvalEvents.Unregister(s.knownSessionIDs(), s.events)
-	if s.events != nil {
-		s.events.Close()
-	}
-	select {
-	case <-s.watchDone:
-	case <-ctx.Done():
-	}
-	if s.runtime.eventStableIDs != nil {
-		for id := range s.knownSessionIDs() {
-			s.runtime.eventStableIDs.Delete(id + "\x00" + s.conversationID)
-		}
-	}
-	if s.stack != nil && s.stack.Tools != nil {
-		ids := make([]string, 0)
-		for id := range s.knownSessionIDs() {
-			ids = append(ids, id)
-		}
-		if err := s.stack.Tools.CloseSessionProcesses(ctx, ids); err != nil {
-			s.runtime.logger.Warn("close session background processes",
-				observability.Component("app.runtime.session"),
-				observability.SessionID(s.key),
-				observability.Err(err))
-		}
-	}
-	s.runtime.releaseWorkspaceStack(s.stack)
-	s.stack = nil
-	return closeErr
+	stack := s.stack
+	return kernel.CloseSession(ctx, kernel.CloseSpec{
+		State: s.state, Actor: s.actor, Events: s.events, WatchDone: s.watchDone,
+		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
+		Key: s.key, ConversationID: s.conversationID,
+		CloseProcesses: func(ctx context.Context, ids []string) error {
+			if stack != nil && stack.Tools != nil {
+				return stack.Tools.CloseSessionProcesses(ctx, ids)
+			}
+			return nil
+		},
+		ReleaseStack: func() {
+			if stack != nil {
+				s.runtime.releaseWorkspaceStack(stack)
+			}
+			s.stack = nil
+		},
+		Logger: s.runtime.logger,
+	})
 }
 
 // Submit implements localapi.Runtime.
