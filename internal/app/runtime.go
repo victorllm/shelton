@@ -1866,64 +1866,51 @@ const sessionDeleteCloseTimeout = kernel.SessionDeleteCloseTimeout
 func (r *Runtime) DeleteSession(ctx context.Context, key string,
 	request localapi.SessionDeleteRequest,
 ) (localapi.SessionDeleteResult, error) {
-	if ctx == nil {
-		return localapi.SessionDeleteResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.delete_session", "context is nil")
-	}
-	key = strings.TrimSpace(key)
-	if err := session.ValidateKey(key); err != nil {
-		return localapi.SessionDeleteResult{}, err
-	}
-	if !request.DryRun && !request.Confirm {
-		return localapi.SessionDeleteResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.delete_session", "confirm is required to delete a session")
-	}
-	if r.sessionDeleting(key) {
-		return localapi.SessionDeleteResult{}, kernel.SessionDeletingError()
-	}
-
-	target := model.SessionDeleteTarget{Session: key}
-	if request.DryRun {
-		if err := r.checkSessionDeleteable(ctx, key); err != nil {
-			return localapi.SessionDeleteResult{}, err
-		}
-		plan, err := r.store.PreviewSessionDelete(ctx, target)
-		if err != nil {
-			return localapi.SessionDeleteResult{}, err
-		}
-		return localapi.SessionDeleteResult{DryRun: true, SessionDeletePlan: plan}, nil
-	}
-
-	// Surface store-level refusals (unknown key, non-terminal gateway rows,
-	// unfinished subagent jobs) before closing a healthy actor. The real
-	// transaction re-runs the same checks, so this is an early-out only.
-	if _, err := r.store.PreviewSessionDelete(ctx, target); err != nil {
-		return localapi.SessionDeleteResult{}, err
-	}
-
-	managed, err := r.beginSessionDelete(ctx, key)
+	dryRun, plan, err := r.core.DeleteSessionRead(ctx, kernel.DeleteSessionSpec{
+		Key: key, DryRun: request.DryRun, Confirm: request.Confirm,
+		CheckDeleteable: r.checkSessionDeleteable,
+		PreviewDelete: func(ctx context.Context, key string) (model.SessionDeletePlan, error) {
+			return r.store.PreviewSessionDelete(ctx, model.SessionDeleteTarget{Session: key})
+		},
+		DeleteConversation: func(ctx context.Context, key string) (model.SessionDeletePlan, error) {
+			return r.store.DeleteSessionConversation(ctx, model.SessionDeleteTarget{Session: key})
+		},
+		BeginSpec: kernel.BeginSessionDeleteSpec{
+			Key: key,
+			Binding: func(ctx context.Context, key string) (kernel.Binding, error) {
+				binding, err := r.store.Binding(ctx, key)
+				if err != nil {
+					return kernel.Binding{}, err
+				}
+				return toKernelBinding(binding), nil
+			},
+			Pending: func() []approval.Request {
+				if r.approvals == nil {
+					return nil
+				}
+				return r.approvals.Pending()
+			},
+			UnfinishedSubagent: func(conversationID string) bool {
+				return r.subagents != nil && r.subagents.HasUnfinishedForParent(conversationID)
+			},
+			CloseManaged: r.closeManagedSession,
+		},
+		ClearApprovals: func(sessionIDs []string) {
+			if r.approvals == nil {
+				return
+			}
+			for _, sessionID := range sessionIDs {
+				r.approvals.ClearSession(sessionID)
+			}
+		},
+		AuditDeleted: func(plan model.SessionDeletePlan) {
+			writeSessionDeletedAudit(r.config().Logging.AuditFile, plan)
+		},
+	})
 	if err != nil {
 		return localapi.SessionDeleteResult{}, err
 	}
-	finished := false
-	defer func() {
-		if !finished {
-			r.finishSessionDelete(key, managed)
-		}
-	}()
-
-	plan, err := r.store.DeleteSessionConversation(ctx, target)
-	if err != nil {
-		return localapi.SessionDeleteResult{}, err
-	}
-	for _, sessionID := range plan.SessionIDs {
-		r.approvals.ClearSession(sessionID)
-	}
-	writeSessionDeletedAudit(r.config().Logging.AuditFile, plan)
-
-	finished = true
-	r.finishSessionDelete(key, managed)
-	return localapi.SessionDeleteResult{Deleted: true, SessionDeletePlan: plan}, nil
+	return localapi.SessionDeleteResult{DryRun: dryRun, Deleted: !dryRun, SessionDeletePlan: plan}, nil
 }
 
 // checkSessionOperation rejects work on a session whose delete is in flight or
@@ -1963,82 +1950,26 @@ func (r *Runtime) checkSessionDeleteable(ctx context.Context, key string) error 
 // success the caller must call finishSessionDelete. On error every lock and the
 // marker are released here.
 func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeSession, error) {
-	if r.sessionCache().Closed() {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"runtime is shutting down")
-	}
-	if !r.sessionCache().MarkDeleting(key) {
-		return nil, kernel.SessionDeletingError()
-	}
-
-	// Serialize with an in-flight openManagedSession. Any creation that already
-	// passed its deleting check completes before this lock is acquired and is
-	// therefore visible to the precondition check below. The lock stays held
-	// until finishSessionDelete so the cascade cannot race a fresh actor for
-	// another key bound to the same conversation.
-	r.createMu.Lock()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			r.runtimeClearDeleting(key)
-			r.createMu.Unlock()
-		}
-	}()
-
-	if r.sessionCache().Closed() {
-		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"runtime is shutting down")
-	}
-	managed, _ := r.sessionCache().Get(key)
-
-	conversationID := ""
-	if managed != nil {
-		managed.Lock()
-		current, _ := r.sessionCache().Get(key)
-		if current != managed {
-			// The LRU reaper removed the actor while this delete waited. The
-			// deleting marker already blocks recreation, so the store cascade can
-			// proceed without closing an actor another goroutine owns.
-			managed.Unlock()
-			managed = nil
-		}
-	}
-	if managed != nil {
-		conversationID = managed.ConversationID()
-		if err := r.sessionDeletePreconditions(managed); err != nil {
-			managed.Unlock()
-			return nil, err
-		}
-	} else {
-		binding, err := r.store.Binding(ctx, key)
-		if err != nil && !model.IsCode(err, model.CodeNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			conversationID = binding.ConversationID
-		}
-	}
-	if other := r.otherSessionForConversation(conversationID, managed); other != "" {
-		if managed != nil {
-			managed.Unlock()
-		}
-		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
-			"delete refused: the conversation is also open under session key "+other+
-				"; disconnect it or use offline delete")
-	}
-	if managed != nil {
-		r.sessionCache().DeleteIfEqual(key, managed)
-		managed.BeginClose()
-		closeCtx, cancel := context.WithTimeout(context.Background(), sessionDeleteCloseTimeout)
-		closeErr := r.closeManagedSession(closeCtx, managed)
-		cancel()
-		if closeErr != nil {
-			managed.Unlock()
-			return nil, closeErr
-		}
-	}
-	cleanup = false
-	return managed, nil
+	return r.core.BeginSessionDelete(ctx, kernel.BeginSessionDeleteSpec{
+		Key: key,
+		Binding: func(ctx context.Context, key string) (kernel.Binding, error) {
+			binding, err := r.store.Binding(ctx, key)
+			if err != nil {
+				return kernel.Binding{}, err
+			}
+			return toKernelBinding(binding), nil
+		},
+		Pending: func() []approval.Request {
+			if r.approvals == nil {
+				return nil
+			}
+			return r.approvals.Pending()
+		},
+		UnfinishedSubagent: func(conversationID string) bool {
+			return r.subagents != nil && r.subagents.HasUnfinishedForParent(conversationID)
+		},
+		CloseManaged: r.closeManagedSession,
+	})
 }
 
 // otherSessionForConversation reports another resident key bound to the same
@@ -2064,11 +1995,7 @@ func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
 // Submit checks the marker under the lifecycle lock and session creation
 // re-checks it under createMu, so no waiter can slip in between.
 func (r *Runtime) finishSessionDelete(key string, managed *runtimeSession) {
-	if managed != nil {
-		managed.Unlock()
-	}
-	r.runtimeClearDeleting(key)
-	r.createMu.Unlock()
+	r.core.FinishSessionDelete(key, managed)
 }
 
 func (r *Runtime) runtimeClearDeleting(key string) {
