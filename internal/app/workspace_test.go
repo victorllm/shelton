@@ -210,8 +210,8 @@ func TestRuntimePerSessionWorkspace(t *testing.T) {
 	if managedA.stack == managedB.stack {
 		t.Fatal("sessions in different workspaces share a tool stack")
 	}
-	if managedA.workspace != statusA.Workspace || managedB.workspace != statusB.Workspace {
-		t.Fatalf("session workspaces = %q/%q", managedA.workspace, managedB.workspace)
+	if managedA.state.Workspace() != statusA.Workspace || managedB.state.Workspace() != statusB.Workspace {
+		t.Fatalf("session workspaces = %q/%q", managedA.state.Workspace(), managedB.state.Workspace())
 	}
 	if !strings.Contains(runTerminal(t, managedA, "pwd"), resolvedA) {
 		t.Fatalf("alpha terminal did not run in %q", resolvedA)

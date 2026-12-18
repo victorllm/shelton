@@ -37,7 +37,7 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 	return kernel.NewActiveSessionState(kernel.ActiveSessionInput{
 		StableID: stableID, Key: managed.key, ActiveSegmentID: activeID,
 		ConversationID: managed.conversationID, ParentSegmentID: stored.ParentSessionID,
-		Workspace: managed.workspace, Model: managed.currentModel(),
+		Workspace: managed.state.Workspace(), Model: managed.currentModel(),
 		Status: string(stored.Status), Source: string(stored.Source),
 		State: string(managed.actor.State()), QueueMode: managed.actor.QueueMode(),
 		Queued: managed.actor.Pending(), MessageCount: stored.MessageCount,

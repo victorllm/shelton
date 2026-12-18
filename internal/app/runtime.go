@@ -655,11 +655,8 @@ type runtimeSession struct {
 	runner         *agent.Runner
 	actor          *session.Actor
 	events         *agentevent.Bus
-	watchDone      chan struct{}
-	// workspace is the canonical directory this session's tools run in.
 	// stack is the matching tool stack and is released on close.
-	workspace string
-	stack     *toolruntime.Stack
+	stack *toolruntime.Stack
 
 	// lifecycle serialises runner mutations (/model, /skills reload) against
 	// turn submissions. switching is read by Submit without blocking so a
@@ -1075,7 +1072,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 		return localapi.SessionStatus{}, kernel.SessionDeletingError()
 	}
 	if managed := r.lookupSession(key); managed != nil {
-		if resolved != "" && !agentops.SameWorkspace(managed.workspace, resolved) {
+		if resolved != "" && !agentops.SameWorkspace(managed.state.Workspace(), resolved) {
 			r.createMu.Unlock()
 			return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
 				"app.runtime.workspace", "the session is already bound to a different workspace")
@@ -1187,7 +1184,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	// silently move the session back to the default directory.
 	workspace := r.defaultWorkspace
 	if old != nil {
-		workspace = old.workspace
+		workspace = old.state.Workspace()
 	} else if binding, bindingErr := r.store.Binding(ctx, key); bindingErr == nil {
 		resolved, resolveErr := r.workspaceForConversation(ctx, binding.ConversationID)
 		if resolveErr != nil {
@@ -1427,11 +1424,10 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 		key:            key,
 		conversationID: conversationID,
 		state:          kernel.NewSessionRuntimeState(sessionID, modelSpec),
-		workspace:      stack.Workspace,
 		stack:          stack,
 		events:         events,
-		watchDone:      make(chan struct{}),
 	}
+	managed.state.SetWorkspace(stack.Workspace)
 	managed.state.SetToolVersion(toolVersion)
 	sink := &kernel.SessionEventSink{Stamp: r.stampStableEventID, Bus: events, Observe: managed.observeEventSession, OnEvent: managed.observeTurnEvent}
 	runner, err := r.buildRunner(modelSpec, &kernel.TurnStateSink{
@@ -1525,7 +1521,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 		toolSet = s.stack.Set
 	}
 	return kernel.BuildSessionRunner(kernel.RunnerBuildSpec{
-		ModelSpec: modelSpec, Bus: s.events, Workspace: s.workspace, ToolSet: toolSet,
+		ModelSpec: modelSpec, Bus: s.events, Workspace: s.state.Workspace(), ToolSet: toolSet,
 		Stamp: s.runtime.stampStableEventID, Observe: s.observeEventSession, OnTurn: s.observeTurnEvent,
 		TurnStore: s.runtime.store, Logger: s.runtime.logger, Turns: s.runtime.turnCounters,
 		Build: s.runtime.buildRunner,
@@ -1534,7 +1530,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 
 func (s *runtimeSession) watch() {
 	kernel.WatchSession(kernel.WatchSpec{
-		Actor: s.actor, State: s.state, ConversationID: s.conversationID, WatchDone: s.watchDone,
+		Actor: s.actor, State: s.state, ConversationID: s.conversationID, WatchDone: s.state.WatchDoneChan(),
 		Adopt: s.adopt, NoteCuratorActivity: s.runtime.noteCuratorActivity,
 		Titles: s.runtime.titles, EmitTitleEvent: s.emitTitleEvent,
 		ScheduleBackgroundCompact: func() { s.runtime.scheduleBackgroundCompact(s) },
@@ -1615,7 +1611,7 @@ func (s *runtimeSession) isClosed() bool {
 func (s *runtimeSession) close(ctx context.Context) error {
 	stack := s.stack
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
-		State: s.state, Actor: s.actor, Events: s.events, WatchDone: s.watchDone,
+		State: s.state, Actor: s.actor, Events: s.events, WatchDone: s.state.WatchDoneChan(),
 		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
 		Key: s.key, ConversationID: s.conversationID,
 		CloseProcesses: func(ctx context.Context, ids []string) error {
@@ -1996,7 +1992,7 @@ func (r *Runtime) markSessionToolsStale(workspace string) {
 	}
 	sessions := make([]*runtimeSession, 0)
 	for _, managed := range r.sessions.Values() {
-		if agentops.SameWorkspace(managed.workspace, workspace) {
+		if agentops.SameWorkspace(managed.state.Workspace(), workspace) {
 			sessions = append(sessions, managed)
 		}
 	}
@@ -2024,7 +2020,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	if managed.state.IsSwitching() {
 		return nil
 	}
-	snapshot := r.ToolSnapshot(managed.workspace)
+	snapshot := r.ToolSnapshot(managed.state.Workspace())
 	if snapshot == nil || snapshot.Set == nil {
 		return nil
 	}

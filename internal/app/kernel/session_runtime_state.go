@@ -26,6 +26,8 @@ type SessionRuntimeState struct {
 	toolsStale           bool
 	backgroundCompacting atomic.Bool
 	switching            atomic.Bool
+	workspace            string
+	watchDone            chan struct{}
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -33,6 +35,7 @@ func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
 		modelSpec:  modelSpec,
 		sessionIDs: make(map[string]struct{}),
 		lastUsed:   time.Now().UTC(),
+		watchDone:  make(chan struct{}),
 	}
 	if sessionID != "" {
 		state.sessionIDs[sessionID] = struct{}{}
@@ -253,4 +256,31 @@ func (s *SessionRuntimeState) SetSwitching(value bool) {
 	if s != nil {
 		s.switching.Store(value)
 	}
+}
+
+func (s *SessionRuntimeState) Workspace() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspace
+}
+
+func (s *SessionRuntimeState) SetWorkspace(workspace string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.workspace = workspace
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) WatchDoneChan() chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.watchDone
 }
