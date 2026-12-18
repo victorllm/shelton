@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2247,99 +2246,51 @@ func resolveOnlineDeleteKey(ctx context.Context, options SessionDeleteOnlineOpti
 func (r *Runtime) resumeSession(ctx context.Context, identifier string,
 	request contract.ResumeRequest,
 ) (kernel.SessionLifecycleResult, error) {
-	if ctx == nil {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.resume_session", "context is nil")
-	}
-	key := strings.TrimSpace(request.Key)
-	if err := session.ValidateKey(key); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.resume_session", "session identifier is required")
-	}
-
-	r.createMu.Lock()
-	defer r.createMu.Unlock()
-	if err := r.checkLifecycleKeyIdle(key); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	if err := r.checkConversationIdle(ctx, identifier); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	newSessionID, _ := kernel.NewID("sess")
-	resumed, err := r.store.ResumeConversation(ctx, identifier, key, newSessionID, request.Switch, time.Now().UTC())
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	if err := r.closeKeyActor(ctx, key); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	publicID, err := r.store.StableSessionID(ctx, resumed.ConversationID)
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	return kernel.SessionLifecycleResult{
-		SessionID: publicID, SessionKey: resumed.SessionKey, Created: resumed.Created,
-		FollowedCompression: resumed.FollowedCompression,
-	}, nil
+	return r.core.ResumeSessionRead(ctx, kernel.ResumeSessionReadSpec{
+		Identifier: identifier, Request: request,
+		CheckConversationIdle: r.checkConversationIdle,
+		ResumeConversation: func(ctx context.Context, identifier, key, sessionID string, switchKey bool, now time.Time) (kernel.ResumeConversationResult, error) {
+			result, err := r.store.ResumeConversation(ctx, identifier, key, sessionID, switchKey, now)
+			if err != nil {
+				return kernel.ResumeConversationResult{}, err
+			}
+			return kernel.ResumeConversationResult{ConversationID: result.ConversationID,
+				SessionKey: result.SessionKey, Created: result.Created,
+				FollowedCompression: result.FollowedCompression}, nil
+		},
+		CloseKeyActor: r.closeKeyActor,
+		StableID:      r.store.StableSessionID,
+		Now:           func() time.Time { return time.Now().UTC() },
+		NewID:         kernel.NewID,
+	})
 }
 
-// ForkSession copies a completed conversation transcript into a new
-// independent conversation and binds a new key.
+// ForkSession copies a completed conversation transcript and binds a new key.
 func (r *Runtime) forkSession(ctx context.Context, identifier string,
 	request contract.ForkRequest,
 ) (kernel.SessionLifecycleResult, error) {
-	if ctx == nil {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.fork_session", "context is nil")
-	}
-	key := strings.TrimSpace(request.Key)
-	if err := session.ValidateKey(key); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-			"app.runtime.fork_session", "session identifier is required")
-	}
-	if _, err := r.store.Binding(ctx, key); err == nil {
-		return kernel.SessionLifecycleResult{}, model.NewError(model.CodeConflict,
-			"app.runtime.fork_session", "target session key is already bound")
-	} else if !model.IsCode(err, model.CodeNotFound) {
-		return kernel.SessionLifecycleResult{}, err
-	}
-
-	r.createMu.Lock()
-	defer r.createMu.Unlock()
-	if err := r.checkConversationIdle(ctx, identifier); err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	var boundary int64
-	if raw := strings.TrimSpace(request.BeforeMessageID); raw != "" {
-		parsed, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || parsed <= 0 {
-			return kernel.SessionLifecycleResult{}, model.NewError(model.CodeInvalidInput,
-				"app.runtime.fork_session", "before_message_id must be a positive message id")
-		}
-		boundary = parsed
-	}
-	conversationID, _ := kernel.NewID("conv")
-	sessionID, _ := kernel.NewID("sess")
-	forked, err := r.store.ForkConversation(ctx, identifier, conversationID, sessionID, key,
-		request.Title, boundary, time.Now().UTC())
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	publicID, err := r.store.StableSessionID(ctx, forked.ConversationID)
-	if err != nil {
-		return kernel.SessionLifecycleResult{}, err
-	}
-	return kernel.SessionLifecycleResult{
-		SessionID: publicID, SessionKey: forked.SessionKey, MessageCount: forked.MessageCount,
-	}, nil
+	return r.core.ForkSessionRead(ctx, kernel.ForkSessionReadSpec{
+		Identifier: identifier, Request: request,
+		Binding: func(ctx context.Context, key string) (kernel.Binding, error) {
+			binding, err := r.store.Binding(ctx, key)
+			if err != nil {
+				return kernel.Binding{}, err
+			}
+			return toKernelBinding(binding), nil
+		},
+		CheckConversationIdle: r.checkConversationIdle,
+		ForkConversation: func(ctx context.Context, identifier, conversationID, sessionID, key, title string, boundary int64, now time.Time) (kernel.ForkConversationResult, error) {
+			result, err := r.store.ForkConversation(ctx, identifier, conversationID, sessionID, key, title, boundary, now)
+			if err != nil {
+				return kernel.ForkConversationResult{}, err
+			}
+			return kernel.ForkConversationResult{ConversationID: result.ConversationID,
+				SessionKey: result.SessionKey, MessageCount: result.MessageCount}, nil
+		},
+		StableID: r.store.StableSessionID,
+		Now:      func() time.Time { return time.Now().UTC() },
+		NewID:    kernel.NewID,
+	})
 }
 
 // ArchiveSession hides a conversation without deleting history. The key is
@@ -2407,17 +2358,7 @@ func (r *Runtime) unarchiveSession(ctx context.Context, identifier string) (kern
 }
 
 func (r *Runtime) checkLifecycleKeyIdle(key string) error {
-	managed := r.lookupSession(key)
-	if managed == nil {
-		return nil
-	}
-	managed.RLock()
-	defer managed.RUnlock()
-	if managed.Actor().State() != session.StateIdle || managed.Actor().Pending() > 0 {
-		return model.NewError(model.CodeConflict, "app.runtime.session_lifecycle",
-			"session has a running or queued turn")
-	}
-	return nil
+	return r.core.CheckLifecycleKeyIdle(key)
 }
 
 func (r *Runtime) checkConversationIdle(ctx context.Context, identifier string) error {
@@ -2429,16 +2370,7 @@ func (r *Runtime) checkConversationIdle(ctx context.Context, identifier string) 
 }
 
 func (r *Runtime) checkConversationIdleByID(conversationID string) error {
-	for _, managed := range r.sessionCache().Values() {
-		if managed.ConversationID() != conversationID {
-			continue
-		}
-		if managed.Actor().State() != session.StateIdle || managed.Actor().Pending() > 0 || managed.Actor().State() == session.StateClosing {
-			return model.NewError(model.CodeConflict, "app.runtime.session_lifecycle",
-				"conversation has a running or queued turn")
-		}
-	}
-	return nil
+	return r.core.CheckConversationIdleByID(conversationID)
 }
 
 func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
