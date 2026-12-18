@@ -77,7 +77,7 @@ func waitProviderRequestsAndIdle(t *testing.T, runtime *Runtime, key string,
 	for time.Now().Before(deadline) {
 		managed := runtime.lookupSession(key)
 		if managed != nil && len(fake.captured()) >= want &&
-			managed.actor.State() == session.StateIdle && managed.actor.Pending() == 0 {
+			managed.state.Actor().State() == session.StateIdle && managed.state.Actor().Pending() == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -240,7 +240,7 @@ func TestLocalCommandPlaneUsesSharedCommandService(t *testing.T) {
 		t.Errorf("/new session = %q, want a new id (initial %q)", created.SessionID, initialID)
 	}
 	managed := runtime.lookupSession(key)
-	if managed == nil || managed.actor.SessionID() != created.SessionID {
+	if managed == nil || managed.state.Actor().SessionID() != created.SessionID {
 		t.Errorf("runtime actor session = %v, want %q", managed, created.SessionID)
 	}
 
@@ -708,7 +708,7 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 	if managed == nil {
 		t.Fatal("runtime has no managed session")
 	}
-	before := managed.actor.SessionID()
+	before := managed.state.Actor().SessionID()
 	compacted, err := plane.Command(ctx, key, "/compact", false)
 	if err != nil {
 		t.Fatalf("Command(/compact) error = %v", err)
@@ -744,7 +744,7 @@ func TestLocalCommandPlaneReadOnlyAndCompactCommands(t *testing.T) {
 		t.Errorf("/session text = %q, want stable session %q without binding fields",
 			sessionView.Text, before)
 	}
-	actorID := managed.actor.SessionID()
+	actorID := managed.state.Actor().SessionID()
 	if actorID == before {
 		t.Errorf("actor session = %q, want a new internal segment", actorID)
 	}
@@ -816,7 +816,7 @@ func TestLocalCommandPlaneModelSwitch(t *testing.T) {
 	if got := managed.currentModel(); got != "local/other-model" {
 		t.Errorf("runtime model = %q, want local/other-model", got)
 	}
-	stored, err := runtime.store.GetSession(ctx, managed.actor.SessionID())
+	stored, err := runtime.store.GetSession(ctx, managed.state.Actor().SessionID())
 	if err != nil {
 		t.Fatalf("GetSession() error = %v", err)
 	}
@@ -835,7 +835,7 @@ func TestLocalCommandPlaneModelSwitch(t *testing.T) {
 	if got := managed.currentModel(); got != "local/other-model" {
 		t.Errorf("model after rejection = %q, want local/other-model", got)
 	}
-	stored, err = runtime.store.GetSession(ctx, managed.actor.SessionID())
+	stored, err = runtime.store.GetSession(ctx, managed.state.Actor().SessionID())
 	if err != nil {
 		t.Fatalf("GetSession() after rejection error = %v", err)
 	}
@@ -1060,8 +1060,8 @@ func waitRuntimeSessionIdle(t *testing.T, runtime *Runtime, key string, timeout 
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		managed := runtime.lookupSession(key)
-		if managed != nil && managed.actor.State() == session.StateIdle &&
-			managed.actor.Pending() == 0 {
+		if managed != nil && managed.state.Actor().State() == session.StateIdle &&
+			managed.state.Actor().Pending() == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -1165,16 +1165,16 @@ func TestAttachControlPlaneCompactSkillsMemory(t *testing.T) {
 	if managed == nil {
 		t.Fatal("runtime has no managed session")
 	}
-	before := managed.actor.SessionID()
+	before := managed.state.Actor().SessionID()
 	if _, err := io.WriteString(writer, "/compact\n"); err != nil {
 		t.Fatalf("write /compact: %v", err)
 	}
 	waitForOutput(t, &out, "compacted (summarized", 30*time.Second)
 	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && managed.actor.SessionID() == before {
+	for time.Now().Before(deadline) && managed.state.Actor().SessionID() == before {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if managed.actor.SessionID() == before {
+	if managed.state.Actor().SessionID() == before {
 		t.Fatalf("session id stayed %q after /compact", before)
 	}
 	if _, err := io.WriteString(writer, "/exit\n"); err != nil {

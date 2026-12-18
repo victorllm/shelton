@@ -650,7 +650,6 @@ func (r *Runtime) Close() error {
 type runtimeSession struct {
 	runtime *Runtime
 	state   *kernel.SessionRuntimeState
-	actor   *session.Actor
 	// stack is the matching tool stack and is released on close.
 	stack *toolruntime.Stack
 
@@ -791,7 +790,7 @@ func (r *Runtime) pendingApprovalSessionIDsLocked() map[string]struct{} {
 
 // evictableLocked applies the protection rules from design.md §27.6.
 func (r *Runtime) evictableLocked(managed *runtimeSession, pending map[string]struct{}) bool {
-	if managed == nil || managed.actor == nil {
+	if managed == nil || managed.state.Actor() == nil {
 		return false
 	}
 	subscribers := 0
@@ -799,7 +798,7 @@ func (r *Runtime) evictableLocked(managed *runtimeSession, pending map[string]st
 		subscribers = managed.state.Events().SubscriberCount()
 	}
 	return kernel.SessionEvictable(
-		managed.actor.State() == session.StateIdle, managed.actor.Pending(), subscribers,
+		managed.state.Actor().State() == session.StateIdle, managed.state.Actor().Pending(), subscribers,
 		managed.hasAnySessionID(pending),
 		r.subagents != nil && r.subagents.HasUnfinishedForParent(managed.state.ConversationID()),
 	)
@@ -977,7 +976,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	// to idle. Give that hand-off a short bounded window; a new turn keeps the
 	// actor busy and wins.
 	idleDeadline := time.Now().Add(time.Second)
-	for managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+	for managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 {
 		if time.Now().After(idleDeadline) {
 			return
 		}
@@ -998,7 +997,7 @@ func (r *Runtime) backgroundCompact(ctx context.Context, managed *runtimeSession
 	if !should {
 		return
 	}
-	result, err := managed.actor.CompactWithReason(ctx, "background")
+	result, err := managed.state.Actor().CompactWithReason(ctx, "background")
 	if err != nil {
 		if !model.IsCode(err, model.CodeConflict) && !model.IsCode(err, model.CodeCanceled) {
 			r.logger.Warn("background compaction failed",
@@ -1138,7 +1137,7 @@ func (r *Runtime) Interrupt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	interrupted := managed.actor.Interrupt()
+	interrupted := managed.state.Actor().Interrupt()
 	if interrupted && r.subagents != nil {
 		r.subagents.CancelParent(managed.state.ConversationID())
 	}
@@ -1236,7 +1235,7 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 	if limit > 200 {
 		limit = 200
 	}
-	sessionID := managed.actor.SessionID()
+	sessionID := managed.state.Actor().SessionID()
 	history, err := r.store.Messages(ctx, sessionID)
 	if err != nil {
 		return localapi.Messages{}, err
@@ -1473,7 +1472,7 @@ func (r *Runtime) newRuntimeSession(ctx context.Context, key, conversationID, se
 			return nil, model.WrapError(model.CodeInternal, "app.runtime.queue", err)
 		}
 	}
-	managed.actor = actor
+	managed.state.SetActor(actor)
 	r.approvalEvents.Register(sessionID, events)
 	go managed.watch()
 	return managed, nil
@@ -1525,7 +1524,7 @@ func (s *runtimeSession) newRunner(modelSpec string) (*agent.Runner, error) {
 
 func (s *runtimeSession) watch() {
 	kernel.WatchSession(kernel.WatchSpec{
-		Actor: s.actor, State: s.state, ConversationID: s.state.ConversationID(), WatchDone: s.state.WatchDoneChan(),
+		Actor: s.state.Actor(), State: s.state, ConversationID: s.state.ConversationID(), WatchDone: s.state.WatchDoneChan(),
 		Adopt: s.adopt, NoteCuratorActivity: s.runtime.noteCuratorActivity,
 		Titles: s.runtime.titles, EmitTitleEvent: s.emitTitleEvent,
 		ScheduleBackgroundCompact: func() { s.runtime.scheduleBackgroundCompact(s) },
@@ -1606,7 +1605,7 @@ func (s *runtimeSession) isClosed() bool {
 func (s *runtimeSession) close(ctx context.Context) error {
 	stack := s.stack
 	return kernel.CloseSession(ctx, kernel.CloseSpec{
-		State: s.state, Actor: s.actor, Events: s.state.Events(), WatchDone: s.state.WatchDoneChan(),
+		State: s.state, Actor: s.state.Actor(), Events: s.state.Events(), WatchDone: s.state.WatchDoneChan(),
 		ApprovalEvents: s.runtime.approvalEvents, EventStableIDs: s.runtime.eventStableIDs,
 		Key: s.state.Key(), ConversationID: s.state.ConversationID(),
 		CloseProcesses: func(ctx context.Context, ids []string) error {
@@ -1739,7 +1738,7 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 		if err := r.store.AcceptSessionMessageWithDelivery(ctx, queueMessage, *delivery, 16); err != nil {
 			return localapi.Submitted{}, "", err
 		}
-		submitErr = managed.actor.SubmitPreparedContent(actorCtx, queueID, text, attachments)
+		submitErr = managed.state.Actor().SubmitPreparedContent(actorCtx, queueID, text, attachments)
 		if submitErr != nil {
 			failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			code := string(model.CodeOf(submitErr))
@@ -1754,9 +1753,9 @@ func (r *Runtime) submitContent(ctx context.Context, key, text string,
 			cancel()
 		}
 	} else if queue {
-		submitErr = managed.actor.SubmitQueuedContent(actorCtx, text, attachments)
+		submitErr = managed.state.Actor().SubmitQueuedContent(actorCtx, text, attachments)
 	} else {
-		submitErr = managed.actor.SubmitContent(actorCtx, text, attachments)
+		submitErr = managed.state.Actor().SubmitContent(actorCtx, text, attachments)
 	}
 	if submitErr != nil {
 		return localapi.Submitted{}, "", submitErr
@@ -1887,7 +1886,7 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 		return "", model.NewError(model.CodeConflict, "app.runtime.model",
 			"session was replaced; retry")
 	}
-	if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+	if managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 {
 		return "", model.NewError(model.CodeConflict, "app.runtime.model",
 			"cannot switch model while a turn is running or queued")
 	}
@@ -1903,11 +1902,11 @@ func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (strin
 	if err != nil {
 		return "", err
 	}
-	sessionID := managed.actor.SessionID()
+	sessionID := managed.state.Actor().SessionID()
 	if err := r.store.SetSessionModel(ctx, sessionID, modelSpec); err != nil {
 		return "", err
 	}
-	if err := managed.actor.SwapRunner(runner); err != nil {
+	if err := managed.state.Actor().SwapRunner(runner); err != nil {
 		if restoreErr := r.store.SetSessionModel(ctx, sessionID, previous); restoreErr != nil {
 			r.logger.Warn("restore session model after failed switch",
 				observability.Component("app.runtime"),
@@ -1941,11 +1940,11 @@ func (r *Runtime) ReloadSkills(ctx context.Context, key string) (string, error) 
 		return "", model.NewError(model.CodeConflict, "app.runtime.skills",
 			"session was replaced; retry")
 	}
-	if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+	if managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 {
 		return "", model.NewError(model.CodeConflict, "app.runtime.skills",
 			"cannot reload skills while a turn is running or queued")
 	}
-	sessionID := managed.actor.SessionID()
+	sessionID := managed.state.Actor().SessionID()
 	if err := managed.state.Runner().ReloadPrompt(ctx, sessionID); err != nil {
 		return "", err
 	}
@@ -2009,7 +2008,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	}
 	managed.lifecycle.Lock()
 	defer managed.lifecycle.Unlock()
-	if managed.actor.State() != "idle" || managed.actor.Pending() > 0 {
+	if managed.state.Actor().State() != "idle" || managed.state.Actor().Pending() > 0 {
 		return nil
 	}
 	if managed.state.IsSwitching() {
@@ -2028,7 +2027,7 @@ func (r *Runtime) refreshSessionToolsForTurn(ctx context.Context, managed *runti
 	if err != nil {
 		return err
 	}
-	if err := managed.actor.SwapRunner(runner); err != nil {
+	if err := managed.state.Actor().SwapRunner(runner); err != nil {
 		return err
 	}
 	managed.state.SetRunner(runner)
@@ -2139,7 +2138,7 @@ func (r *Runtime) BudgetStatus(ctx context.Context, key string) (BudgetStatus, e
 	activeSessionID := ""
 	activeSessionID, status.LastTurnStatus, status.LastTurnAt, status.LastTurnUsage = managed.state.BudgetSnapshot()
 	if activeSessionID == "" {
-		activeSessionID = managed.actor.SessionID()
+		activeSessionID = managed.state.Actor().SessionID()
 	}
 	status.SessionID, err = r.store.StableSessionID(ctx, conversationID)
 	if err != nil {
@@ -2778,7 +2777,7 @@ func (r *Runtime) otherSessionForConversation(conversationID string, exclude *ru
 // live subscriber, pending approval or unfinished subagent batch. Caller holds
 // the lifecycle write lock or read lock.
 func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
-	if managed == nil || managed.actor == nil {
+	if managed == nil || managed.state.Actor() == nil {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session runtime is unavailable")
 	}
@@ -2786,11 +2785,11 @@ func (r *Runtime) sessionDeletePreconditions(managed *runtimeSession) error {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session is closing; retry")
 	}
-	if managed.actor.State() != session.StateIdle {
+	if managed.state.Actor().State() != session.StateIdle {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session has a running turn")
 	}
-	if managed.actor.Pending() > 0 {
+	if managed.state.Actor().Pending() > 0 {
 		return model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"delete refused: the session has queued messages")
 	}
@@ -3117,7 +3116,7 @@ func (r *Runtime) checkLifecycleKeyIdle(key string) error {
 	}
 	managed.lifecycle.RLock()
 	defer managed.lifecycle.RUnlock()
-	if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 {
+	if managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 {
 		return model.NewError(model.CodeConflict, "app.runtime.session_lifecycle",
 			"session has a running or queued turn")
 	}
@@ -3137,7 +3136,7 @@ func (r *Runtime) checkConversationIdleByID(conversationID string) error {
 		if managed.state.ConversationID() != conversationID {
 			continue
 		}
-		if managed.actor.State() != session.StateIdle || managed.actor.Pending() > 0 || managed.actor.State() == session.StateClosing {
+		if managed.state.Actor().State() != session.StateIdle || managed.state.Actor().Pending() > 0 || managed.state.Actor().State() == session.StateClosing {
 			return model.NewError(model.CodeConflict, "app.runtime.session_lifecycle",
 				"conversation has a running or queued turn")
 		}

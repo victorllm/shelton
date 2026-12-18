@@ -9,6 +9,7 @@ import (
 	agentevent "shelton/internal/agent/event"
 	"shelton/internal/approval"
 	"shelton/internal/model"
+	"shelton/internal/session"
 )
 
 // SessionRuntimeState owns the concurrent per-session state previously embedded
@@ -34,6 +35,7 @@ type SessionRuntimeState struct {
 	watchDone            chan struct{}
 	events               *agentevent.Bus
 	runner               *agent.Runner
+	actor                *session.Actor
 }
 
 func NewSessionRuntimeState(sessionID, modelSpec string) *SessionRuntimeState {
@@ -352,5 +354,23 @@ func (s *SessionRuntimeState) SetRunner(runner *agent.Runner) {
 	}
 	s.mu.Lock()
 	s.runner = runner
+	s.mu.Unlock()
+}
+
+func (s *SessionRuntimeState) Actor() *session.Actor {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.actor
+}
+
+func (s *SessionRuntimeState) SetActor(actor *session.Actor) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.actor = actor
 	s.mu.Unlock()
 }

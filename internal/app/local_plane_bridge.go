@@ -44,7 +44,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if managed == nil {
 				return false, 0, false, "", nil, false
 			}
-			return managed.actor.State() != session.StateIdle, managed.actor.Pending(), managed.actor.QueueMode(), managed.actor.SessionID(), managed.knownSessionIDs(), true
+			return managed.state.Actor().State() != session.StateIdle, managed.state.Actor().Pending(), managed.state.Actor().QueueMode(), managed.state.Actor().SessionID(), managed.knownSessionIDs(), true
 		},
 		PublicSessionID: runtime.publicSessionID,
 		Submit: func(ctx context.Context, key, text string, queue bool) (localplane.SubmitResult, error) {
@@ -98,7 +98,7 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			}
 			activeID := status.SessionID
 			if managed := runtime.lookupSession(key); managed != nil {
-				activeID = managed.actor.SessionID()
+				activeID = managed.state.Actor().SessionID()
 			}
 			detail, showErr := runtime.store.ShowSession(ctx, activeID)
 			if showErr != nil {
@@ -127,8 +127,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 				return "", err
 			}
 			if strings.TrimSpace(rawArgs) == "" {
-				enabled := !managed.actor.QueueMode()
-				managed.actor.SetQueueMode(enabled)
+				enabled := !managed.state.Actor().QueueMode()
+				managed.state.Actor().SetQueueMode(enabled)
 				if effect != nil {
 					effect.QueueMode = &enabled
 				}
@@ -141,14 +141,14 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err != nil {
 				return "", err
 			}
-			if err := managed.actor.SubmitQueued(ctx, text); err != nil {
+			if err := managed.state.Actor().SubmitQueued(ctx, text); err != nil {
 				return "", err
 			}
 			if effect != nil {
 				effect.Queued = true
-				effect.SessionID = managed.actor.SessionID()
+				effect.SessionID = managed.state.Actor().SessionID()
 			}
-			return fmt.Sprintf("queued (%d pending)", managed.actor.Pending()), nil
+			return fmt.Sprintf("queued (%d pending)", managed.state.Actor().Pending()), nil
 		},
 		CompactCommand: func(ctx context.Context, key string, effect *localplane.Effect) (string, error) {
 			managed, err := runtime.session(ctx, key)
@@ -160,8 +160,8 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 			if err := runtime.checkSessionOperation("app.local_command.compact", key, managed); err != nil {
 				return "", err
 			}
-			before, _ := managed.state.Runner().ContextEstimate(ctx, managed.actor.SessionID())
-			result, err := managed.actor.Compact(ctx)
+			before, _ := managed.state.Runner().ContextEstimate(ctx, managed.state.Actor().SessionID())
+			result, err := managed.state.Actor().Compact(ctx)
 			if err != nil {
 				return "", err
 			}
@@ -169,11 +169,11 @@ func newLocalCommandPlane(runtime *Runtime) (*localCommandPlane, error) {
 				runtime.approvals.ClearSession(result.PreviousSessionID)
 			}
 			if effect != nil {
-				effect.SessionID = managed.actor.SessionID()
+				effect.SessionID = managed.state.Actor().SessionID()
 			}
 			text, note := chatrt.CompactSummaryText(result)
 			if result.Compressed {
-				after, _ := managed.state.Runner().ContextEstimate(ctx, managed.actor.SessionID())
+				after, _ := managed.state.Runner().ContextEstimate(ctx, managed.state.Actor().SessionID())
 				if before.EstimatedTokens > 0 || after.EstimatedTokens > 0 {
 					text += fmt.Sprintf("\ncontext: %d -> %d tokens", before.EstimatedTokens, after.EstimatedTokens)
 				}

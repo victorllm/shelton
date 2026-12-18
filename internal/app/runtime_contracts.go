@@ -25,7 +25,7 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 	if err != nil {
 		return sessionState{}, err
 	}
-	activeID := managed.actor.SessionID()
+	activeID := managed.state.Actor().SessionID()
 	stableID, err := r.store.StableSessionID(ctx, managed.state.ConversationID())
 	if err != nil {
 		return sessionState{}, err
@@ -39,8 +39,8 @@ func (r *Runtime) activeSessionState(ctx context.Context, key string) (sessionSt
 		ConversationID: managed.state.ConversationID(), ParentSegmentID: stored.ParentSessionID,
 		Workspace: managed.state.Workspace(), Model: managed.currentModel(),
 		Status: string(stored.Status), Source: string(stored.Source),
-		State: string(managed.actor.State()), QueueMode: managed.actor.QueueMode(),
-		Queued: managed.actor.Pending(), MessageCount: stored.MessageCount,
+		State: string(managed.state.Actor().State()), QueueMode: managed.state.Actor().QueueMode(),
+		Queued: managed.state.Actor().Pending(), MessageCount: stored.MessageCount,
 		PendingApprovals: pendingViewsToContract(managed.state.PendingApprovalViews(r.approvals.Pending())),
 	}), nil
 }

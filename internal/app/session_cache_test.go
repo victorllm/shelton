@@ -268,7 +268,7 @@ func TestRuntimeSessionCacheProtectsRunningAndQueuedSession(t *testing.T) {
 		t.Fatalf("running/queued protection stats = %+v, want active 2/evictions 0", stats)
 	}
 	managed := runtime.lookupSession(keyA)
-	if managed == nil || managed.actor.State() != session.StateRunning || managed.actor.Pending() != 1 {
+	if managed == nil || managed.state.Actor().State() != session.StateRunning || managed.state.Actor().Pending() != 1 {
 		t.Fatalf("actor state = %+v, want running with one queued message", managed)
 	}
 
@@ -280,7 +280,7 @@ func TestRuntimeSessionCacheProtectsRunningAndQueuedSession(t *testing.T) {
 	fake.release <- struct{}{}
 	waitCacheCondition(t, "the session to become idle", 10*time.Second, func() bool {
 		managed := runtime.lookupSession(keyA)
-		return managed != nil && managed.actor.State() == session.StateIdle && managed.actor.Pending() == 0
+		return managed != nil && managed.state.Actor().State() == session.StateIdle && managed.state.Actor().Pending() == 0
 	})
 	stream.Close()
 	waitCacheCondition(t, "the subscriber to detach", 5*time.Second, func() bool {
@@ -318,9 +318,9 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: 1})
 	managed := &runtimeSession{
-		actor: actor,
 		state: kernel.NewSessionRuntimeState(sessionID, ""),
 	}
+	managed.state.SetActor(actor)
 	managed.state.SetEvents(events)
 	managed.state.SetIdentity("lru:local:approval", "conv-approval")
 	managed.state.Touch(time.Now().Add(-time.Minute))
@@ -432,9 +432,9 @@ func TestRuntimeSessionCacheProtectsUnfinishedSubagentBatch(t *testing.T) {
 	}
 	events := agentevent.NewBus(agentevent.Options{Buffer: 1})
 	managed := &runtimeSession{
-		actor: actor,
 		state: kernel.NewSessionRuntimeState(activeSegmentID, ""),
 	}
+	managed.state.SetActor(actor)
 	managed.state.SetEvents(events)
 	managed.state.SetIdentity(status.Key, conversationID)
 	defer func() {
