@@ -30,3 +30,10 @@ make release-smoke
 
 - 零迁移，schema 仍 v16；无新增依赖/cgo/schema/config 键或外部协议字段。
 - 发布级行为未改变；本版本聚焦内部架构边界与可验证性。
+
+## Verification evidence (2026-12-18)
+
+- `go test -race ./internal/app/kernel ./internal/app -count=1`: PASS
+- `make docs-check`: PASS (v1.55.0)
+- `make gate`: PASS
+- `make release-smoke`: PASS (`TestReleaseSmoke`, linux/amd64 smoke run)
