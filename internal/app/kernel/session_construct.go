@@ -11,7 +11,10 @@ import (
 	"shelton/internal/tool"
 )
 
-type SessionConstructSpec struct {
+// SessionDeps is the dependency set used by kernel session construction.
+// The app composition root supplies callbacks/adapters; kernel owns the
+// session state, cache, actor, runner and watch lifecycle.
+type SessionDeps struct {
 	Key              string
 	ConversationID   string
 	SessionID        string
@@ -38,7 +41,7 @@ type SessionConstructSpec struct {
 	ScheduleCompact  func(state *SessionRuntimeState)
 }
 
-func ConstructSession(ctx context.Context, spec SessionConstructSpec) (*SessionRuntimeState, error) {
+func ConstructSession(ctx context.Context, spec SessionDeps) (*SessionRuntimeState, error) {
 	stack, err := spec.AcquireStack(ctx, spec.Workspace)
 	if err != nil {
 		return nil, err

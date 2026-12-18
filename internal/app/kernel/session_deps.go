@@ -25,10 +25,10 @@ type SessionHooks interface {
 	NoteCuratorActivity(sessionID string)
 }
 
-// SessionDeps is the dependency set for a resident runtimeSession. The app
+// SessionRuntimePorts is the dependency set for a resident runtimeSession. The app
 // composition root supplies concrete adapters; kernel session runtime never
 // holds *app.Runtime.
-type SessionDeps struct {
+type SessionRuntimePorts struct {
 	Store          RuntimeStore
 	Tools          ToolRuntime
 	Approvals      ApprovalService

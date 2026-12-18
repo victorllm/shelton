@@ -17,7 +17,8 @@ internal/app/gatewaycp   gateway discovery/事件/恢复辅助
 internal/app/chatrt      流式渲染与命令格式化
 internal/app/localplane  本地命令面策略/错误/effect
 internal/app/agentops    workspace/MCP/tools snapshot/checkpoint/env/skills
-internal/app/kernel      Runtime ports/settings/session lifecycle/cache/event sink 核心类型（v1.51 迁移中）
+internal/app/kernel      Runtime ports/settings/session lifecycle/cache/event sink 核心类型
+internal/app/session_deps_adapter.go  session cache/construction 的 app composition adapter
 internal/store/sqlite   持久化（唯一写路径）
 internal/agent           Runner/预算/工具循环
 internal/gateway        control plane + Telegram/Webhook
