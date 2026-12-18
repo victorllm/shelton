@@ -47,6 +47,14 @@ func main() {
 		if lines > 5000 {
 			failf("%s has %d lines; split it into cohesive responsibility files", path, lines)
 		}
+		if name == "runtime.go" && lines > 1600 {
+			failf("%s has %d lines; keep Runtime a thin composition/process facade and move adapters to cohesive files", path, lines)
+		}
+		for _, forbiddenType := range []string{"type contractSessionService ", "type contractModelService "} {
+			if strings.Contains(string(data), forbiddenType) {
+				failf("%s reintroduced %s; contract services are kernel-owned", path, strings.TrimSpace(forbiddenType))
+			}
+		}
 	}
 	// Runner construction is owned by one execution-stack factory.
 	err = filepath.WalkDir("internal", func(path string, entry os.DirEntry, walkErr error) error {
