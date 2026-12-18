@@ -141,11 +141,6 @@ type Runtime struct {
 	// key cannot create duplicate conversations.
 	createMu sync.Mutex
 
-	// sessions owns resident session entries, LRU order, soft capacity, idle
-	// eviction and deletion markers. It is a standalone, unit-tested component.
-	sessions          *kernel.SessionCache[*runtimeSession]
-	sessionSupervisor *kernel.SessionCacheSupervisor[*runtimeSession]
-
 	closeOnce sync.Once
 }
 
@@ -431,11 +426,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		curatorReviewDelay: options.CuratorReviewDelay,
 		curatorWake:        make(chan struct{}, 1),
 		curatorDone:        make(chan struct{}),
-		sessions: kernel.NewSessionCache[*runtimeSession](
-			kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
-			kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds)),
 	}
-	runtime.sessionSupervisor = kernel.NewSessionCacheSupervisor(runtime.sessions)
 	runtime.eventStableIDs = kernel.NewBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
@@ -443,6 +434,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 		Settings: runtime.settingsStore, Paths: res.Paths, Logger: logger,
 		Store: kernelStoreAdapter{Store: store},
 	})
+	runtime.core.InitSessionCache(kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize), kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds))
 	if err := snapshots.ConfigureMeta(ctx, store, 1, now); err != nil {
 		return nil, model.WrapError(model.CodeInternal, "app.runtime.snapshot_meta", err)
 	}
@@ -571,7 +563,7 @@ func (r *Runtime) Close() error {
 		// Stop the LRU reaper before marking the runtime closed so it cannot
 		// evict a session concurrently with shutdown.
 		r.stopSessionReaper()
-		sessions := r.sessions.Close()
+		sessions := r.sessionCache().Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
 		defer cancel()
@@ -652,15 +644,22 @@ type runtimeSession = kernel.SessionRuntimeState
 const backgroundCompactionTimeout = 5 * time.Minute
 
 // startSessionReaper runs the cache's periodic idle scan.
-func (r *Runtime) sessionCacheSupervisor() *kernel.SessionCacheSupervisor[*runtimeSession] {
-	if r.sessionSupervisor == nil && r.sessions != nil {
-		r.sessionSupervisor = kernel.NewSessionCacheSupervisor(r.sessions)
+func (r *Runtime) sessionCache() *kernel.SessionCache[*runtimeSession] {
+	if r == nil || r.core == nil {
+		return nil
 	}
-	return r.sessionSupervisor
+	return r.core.SessionCache()
+}
+
+func (r *Runtime) sessionCacheSupervisor() *kernel.SessionCacheSupervisor[*runtimeSession] {
+	if r == nil || r.core == nil {
+		return nil
+	}
+	return r.core.SessionSupervisor()
 }
 
 func (r *Runtime) startSessionReaper() {
-	if r.sessions == nil {
+	if r.sessionCache() == nil {
 		return
 	}
 	r.sessionCacheSupervisor().StartReaper(sessionReapInterval,
@@ -685,7 +684,7 @@ func (r *Runtime) stopSessionReaper() {
 
 // sessionStats returns cache counters for /healthz. It never exposes keys.
 func (r *Runtime) sessionStats() kernel.SessionCacheStats {
-	if r == nil || r.sessions == nil {
+	if r == nil || r.sessionCache() == nil {
 		return kernel.SessionCacheStats{Limit: kernel.DefaultSessionCacheSize}
 	}
 	stats, ok := r.sessionCacheSupervisor().Stats()
@@ -700,8 +699,8 @@ func (r *Runtime) sessionStats() kernel.SessionCacheStats {
 
 // touchLocked refreshes a resident session's LRU position.
 func (r *Runtime) touchLocked(managed *runtimeSession) {
-	if managed != nil && r.sessions != nil {
-		r.sessions.Touch(managed.Key())
+	if managed != nil && r.sessionCache() != nil {
+		r.sessionCache().Touch(managed.Key())
 	}
 }
 
@@ -716,7 +715,7 @@ func (r *Runtime) enforceSessionCap() {
 // use one session. That session is never evicted by its own acquire: otherwise
 // a create at capacity could close the actor before handing it to the caller.
 func (r *Runtime) enforceSessionCapExcept(key string) {
-	if r.sessions == nil || r.sessions.Closed() || r.sessions.Len() <= r.sessions.Limit() {
+	if r.sessionCache() == nil || r.sessionCache().Closed() || r.sessionCache().Len() <= r.sessionCache().Limit() {
 		return
 	}
 	r.evictSessions(time.Now().UTC(), false, key)
@@ -729,7 +728,7 @@ func (r *Runtime) evictIdleSessions(now time.Time) int {
 // evictSessions delegates candidate selection to the registry and closes the
 // selected actors outside the cache lock.
 func (r *Runtime) evictSessions(now time.Time, idleOnly bool, excludeKey string) int {
-	if r.sessions == nil {
+	if r.sessionCache() == nil {
 		return 0
 	}
 	pending := r.pendingApprovalSessionIDsLocked()
@@ -810,7 +809,7 @@ func (r *Runtime) touchApprovalSession(id string) {
 	if sessionID == "" {
 		return
 	}
-	for _, managed := range r.sessions.Values() {
+	for _, managed := range r.sessionCache().Values() {
 		if managed.HasSessionID(sessionID) {
 			r.touchLocked(managed)
 			return
@@ -1064,7 +1063,7 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 		r.createMu.Unlock()
 		return r.SessionStatus(ctx, key)
 	}
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		r.createMu.Unlock()
 		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
 			"app.runtime.open_session", "runtime is shutting down")
@@ -1075,13 +1074,13 @@ func (r *Runtime) OpenSession(ctx context.Context, key, workspace string) (local
 		r.createMu.Unlock()
 		return localapi.SessionStatus{}, err
 	}
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		r.createMu.Unlock()
 		_ = r.closeManagedSession(context.Background(), managed)
 		return localapi.SessionStatus{}, model.NewError(model.CodeConflict,
 			"app.runtime.open_session", "runtime is shutting down")
 	}
-	r.sessions.Put(key, managed)
+	r.sessionCache().Put(key, managed)
 	r.createMu.Unlock()
 	r.enforceSessionCapExcept(key)
 	return r.SessionStatus(ctx, key)
@@ -1144,13 +1143,13 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
 
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		return "", model.NewError(model.CodeConflict, "app.runtime.new_session", "runtime is shutting down")
 	}
-	if r.sessions.IsDeleting(key) {
+	if r.sessionCache().IsDeleting(key) {
 		return "", kernel.SessionDeletingError()
 	}
-	old, _ := r.sessions.Delete(key)
+	old, _ := r.sessionCache().Delete(key)
 	if _, err := r.store.CancelQueuedSessionMessages(ctx, key, "session_new"); err != nil {
 		r.logger.Warn("cancel queued messages for /new failed",
 			observability.Component("app.runtime"),
@@ -1196,7 +1195,7 @@ func (r *Runtime) NewSession(ctx context.Context, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.sessions.Put(key, managed)
+	r.sessionCache().Put(key, managed)
 
 	if old != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), runtimeShutdownTimeout)
@@ -1261,10 +1260,10 @@ func (r *Runtime) Messages(ctx context.Context, key string, limit int) (localapi
 // LRU position because command and approval gates use this path.
 func (r *Runtime) lookupSession(key string) *runtimeSession {
 	key = strings.TrimSpace(key)
-	if r.sessions == nil {
+	if r.sessionCache() == nil {
 		return nil
 	}
-	managed, _ := r.sessions.GetTouch(key)
+	managed, _ := r.sessionCache().GetTouch(key)
 	return managed
 }
 
@@ -1274,27 +1273,27 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 	if err := session.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
-	if r.sessions.IsDeleting(key) {
+	if r.sessionCache().IsDeleting(key) {
 		return nil, kernel.SessionDeletingError()
 	}
-	if managed, ok := r.sessions.GetTouch(key); ok {
+	if managed, ok := r.sessionCache().GetTouch(key); ok {
 		r.enforceSessionCapExcept(key)
 		return managed, nil
 	}
 
 	r.createMu.Lock()
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		r.createMu.Unlock()
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
-	if r.sessions.IsDeleting(key) {
+	if r.sessionCache().IsDeleting(key) {
 		r.createMu.Unlock()
 		return nil, kernel.SessionDeletingError()
 	}
-	if managed, ok := r.sessions.GetTouch(key); ok {
+	if managed, ok := r.sessionCache().GetTouch(key); ok {
 		r.createMu.Unlock()
 		r.enforceSessionCapExcept(key)
 		return managed, nil
@@ -1305,12 +1304,12 @@ func (r *Runtime) session(ctx context.Context, key string) (*runtimeSession, err
 		r.createMu.Unlock()
 		return nil, err
 	}
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		r.createMu.Unlock()
 		_ = r.closeManagedSession(context.Background(), managed)
 		return nil, model.NewError(model.CodeConflict, "app.runtime.session", "runtime is shutting down")
 	}
-	r.sessions.Put(key, managed)
+	r.sessionCache().Put(key, managed)
 	r.createMu.Unlock()
 	r.enforceSessionCapExcept(key)
 	return managed, nil
@@ -1550,10 +1549,10 @@ func (r *Runtime) adoptManagedSession(s *runtimeSession, sessionID string, rebin
 }
 
 func (r *Runtime) isManagedSessionCurrent(s *runtimeSession) bool {
-	if r == nil || r.sessions == nil || r.sessions.Closed() {
+	if r == nil || r.sessionCache() == nil || r.sessionCache().Closed() {
 		return false
 	}
-	current, ok := r.sessions.Get(s.Key())
+	current, ok := r.sessionCache().Get(s.Key())
 	return ok && current == s
 }
 
@@ -1940,7 +1939,7 @@ func (r *Runtime) markSessionToolsStale(workspace string) {
 		return
 	}
 	sessions := make([]*runtimeSession, 0)
-	for _, managed := range r.sessions.Values() {
+	for _, managed := range r.sessionCache().Values() {
 		if agentops.SameWorkspace(managed.Workspace(), workspace) {
 			sessions = append(sessions, managed)
 		}
@@ -2632,11 +2631,11 @@ func (r *Runtime) checkSessionDeleteable(ctx context.Context, key string) error 
 // success the caller must call finishSessionDelete. On error every lock and the
 // marker are released here.
 func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeSession, error) {
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"runtime is shutting down")
 	}
-	if !r.sessions.MarkDeleting(key) {
+	if !r.sessionCache().MarkDeleting(key) {
 		return nil, kernel.SessionDeletingError()
 	}
 
@@ -2654,16 +2653,16 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 		}
 	}()
 
-	if r.sessions.Closed() {
+	if r.sessionCache().Closed() {
 		return nil, model.NewError(model.CodeConflict, "app.runtime.delete_session",
 			"runtime is shutting down")
 	}
-	managed, _ := r.sessions.Get(key)
+	managed, _ := r.sessionCache().Get(key)
 
 	conversationID := ""
 	if managed != nil {
 		managed.Lock()
-		current, _ := r.sessions.Get(key)
+		current, _ := r.sessionCache().Get(key)
 		if current != managed {
 			// The LRU reaper removed the actor while this delete waited. The
 			// deleting marker already blocks recreation, so the store cascade can
@@ -2696,7 +2695,7 @@ func (r *Runtime) beginSessionDelete(ctx context.Context, key string) (*runtimeS
 				"; disconnect it or use offline delete")
 	}
 	if managed != nil {
-		r.sessions.DeleteIfEqual(key, managed)
+		r.sessionCache().DeleteIfEqual(key, managed)
 		managed.BeginClose()
 		closeCtx, cancel := context.WithTimeout(context.Background(), sessionDeleteCloseTimeout)
 		closeErr := r.closeManagedSession(closeCtx, managed)
@@ -2716,7 +2715,7 @@ func (r *Runtime) otherSessionForConversation(conversationID string, exclude *ru
 	if conversationID == "" {
 		return ""
 	}
-	for _, entry := range r.sessions.Entries() {
+	for _, entry := range r.sessionCache().Entries() {
 		managed := entry.Value
 		if managed == nil || managed == exclude {
 			continue
@@ -2776,15 +2775,15 @@ func (r *Runtime) finishSessionDelete(key string, managed *runtimeSession) {
 }
 
 func (r *Runtime) runtimeClearDeleting(key string) {
-	if r.sessions != nil {
-		r.sessions.ClearDeleting(key)
+	if r.sessionCache() != nil {
+		r.sessionCache().ClearDeleting(key)
 	}
 }
 
 // sessionDeleting reports whether a delete has installed the marker for key.
 func (r *Runtime) sessionDeleting(key string) bool {
 	key = strings.TrimSpace(key)
-	return r.sessions != nil && r.sessions.IsDeleting(key)
+	return r.sessionCache() != nil && r.sessionCache().IsDeleting(key)
 }
 
 const sessionDeleteOnlineTimeout = 5 * time.Minute
@@ -3087,7 +3086,7 @@ func (r *Runtime) checkConversationIdle(ctx context.Context, identifier string) 
 }
 
 func (r *Runtime) checkConversationIdleByID(conversationID string) error {
-	for _, managed := range r.sessions.Values() {
+	for _, managed := range r.sessionCache().Values() {
 		if managed.ConversationID() != conversationID {
 			continue
 		}
@@ -3104,7 +3103,7 @@ func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
 	if managed == nil {
 		return nil
 	}
-	if _, ok := r.sessions.Delete(key); !ok {
+	if _, ok := r.sessionCache().Delete(key); !ok {
 		return nil
 	}
 	managed.BeginClose()
@@ -3113,9 +3112,9 @@ func (r *Runtime) closeKeyActor(ctx context.Context, key string) error {
 
 func (r *Runtime) closeConversationActors(ctx context.Context, conversationID string) {
 	var closing []*runtimeSession
-	for _, entry := range r.sessions.Entries() {
+	for _, entry := range r.sessionCache().Entries() {
 		if entry.Value.ConversationID() == conversationID {
-			if r.sessions.DeleteIfEqual(entry.Key, entry.Value) {
+			if r.sessionCache().DeleteIfEqual(entry.Key, entry.Value) {
 				entry.Value.BeginClose()
 				closing = append(closing, entry.Value)
 			}

@@ -259,7 +259,7 @@ func TestRuntimeDeleteSessionRejectsLiveWork(t *testing.T) {
 	}
 
 	// The in-flight marker rejects concurrent work with a dedicated code.
-	runtime.sessions.MarkDeleting(runtimeTestKey)
+	runtime.sessionCache().MarkDeleting(runtimeTestKey)
 	_, err = runtime.DeleteSession(ctx, runtimeTestKey, localapi.SessionDeleteRequest{Confirm: true})
 	requireErrorCode(t, err, model.CodeSessionDeleting)
 	_, err = runtime.Submit(ctx, runtimeTestKey, "while deleting", false)
@@ -267,7 +267,7 @@ func TestRuntimeDeleteSessionRejectsLiveWork(t *testing.T) {
 	if _, err := runtime.NewSession(ctx, runtimeTestKey); !model.IsCode(err, model.CodeSessionDeleting) {
 		t.Fatalf("NewSession() during delete error = %v", err)
 	}
-	runtime.sessions.ClearDeleting(runtimeTestKey)
+	runtime.sessionCache().ClearDeleting(runtimeTestKey)
 
 	// With every precondition cleared the delete commits and removes the
 	// terminal gateway row from the plan as well.

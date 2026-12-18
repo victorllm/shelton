@@ -65,7 +65,7 @@ func newSessionCacheForTest(limit int, idle time.Duration, entries ...*runtimeSe
 }
 
 func sessionSubscriberCount(runtime *Runtime, key string) int {
-	managed, _ := runtime.sessions.Get(key)
+	managed, _ := runtime.sessionCache().Get(key)
 	if managed == nil || managed.Events() == nil {
 		return 0
 	}
@@ -74,7 +74,7 @@ func sessionSubscriberCount(runtime *Runtime, key string) int {
 
 func setSessionLastUsed(t *testing.T, runtime *Runtime, key string, at time.Time) {
 	t.Helper()
-	if !runtime.sessions.SetLastUsed(key, at) {
+	if !runtime.sessionCache().SetLastUsed(key, at) {
 		t.Fatalf("session %q is not resident", key)
 	}
 }
@@ -322,9 +322,11 @@ func TestRuntimeSessionCacheProtectsPendingApproval(t *testing.T) {
 	managed.SetEvents(events)
 	managed.SetIdentity("lru:local:approval", "conv-approval")
 	managed.Touch(time.Now().Add(-time.Minute))
+	core := kernel.NewRuntime(kernel.RuntimeDeps{})
+	core.SetSessionCache(newSessionCacheForTest(1, time.Minute, managed))
 	runtime := &Runtime{
 		approvals: broker,
-		sessions:  newSessionCacheForTest(1, time.Minute, managed),
+		core:      core,
 	}
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)

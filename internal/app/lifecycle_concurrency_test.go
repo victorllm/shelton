@@ -39,7 +39,7 @@ func TestSessionRegistryConcurrentEvictionAndClose(t *testing.T) {
 	if err := runtime.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if runtime.sessions.Len() != 0 {
-		t.Fatalf("sessions after close = %d", runtime.sessions.Len())
+	if runtime.sessionCache().Len() != 0 {
+		t.Fatalf("sessions after close = %d", runtime.sessionCache().Len())
 	}
 }

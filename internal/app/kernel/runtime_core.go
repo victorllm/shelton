@@ -2,7 +2,7 @@ package kernel
 
 import (
 	"log/slog"
-
+	"sync"
 	"time"
 
 	"shelton/internal/config"
@@ -15,6 +15,10 @@ type Runtime struct {
 	paths    config.Paths
 	logger   *slog.Logger
 	store    RuntimeStore
+
+	sessionsMu        sync.Mutex
+	sessions          *SessionCache[*SessionRuntimeState]
+	sessionSupervisor *SessionCacheSupervisor[*SessionRuntimeState]
 }
 
 // NewRuntime constructs the kernel runtime core from explicit ports.
@@ -71,3 +75,46 @@ const SessionDeleteCloseTimeout = 30 * time.Second
 
 // SessionReapInterval is how often the idle session cache reaper scans.
 const SessionReapInterval = time.Minute
+
+// InitSessionCache creates the kernel-owned resident session cache.
+func (r *Runtime) InitSessionCache(limit int, idleTimeout time.Duration) {
+	if r == nil {
+		return
+	}
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	r.sessions = NewSessionCache[*SessionRuntimeState](limit, idleTimeout)
+	r.sessionSupervisor = NewSessionCacheSupervisor(r.sessions)
+}
+
+// SetSessionCache installs an explicit cache (used by tests/composition).
+func (r *Runtime) SetSessionCache(cache *SessionCache[*SessionRuntimeState]) {
+	if r == nil {
+		return
+	}
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	r.sessions = cache
+	r.sessionSupervisor = NewSessionCacheSupervisor(cache)
+}
+
+func (r *Runtime) SessionCache() *SessionCache[*SessionRuntimeState] {
+	if r == nil {
+		return nil
+	}
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	return r.sessions
+}
+
+func (r *Runtime) SessionSupervisor() *SessionCacheSupervisor[*SessionRuntimeState] {
+	if r == nil {
+		return nil
+	}
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	if r.sessions != nil && r.sessionSupervisor == nil {
+		r.sessionSupervisor = NewSessionCacheSupervisor(r.sessions)
+	}
+	return r.sessionSupervisor
+}
