@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.55.0（2026-12-18，tag v1.55.0）。schema v16（迁移 0009–0016）。
+当前版本基线：v1.56.0（2026-12-18，tag v1.56.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -275,6 +275,11 @@
 - 新功能/优化按文档化 task 顺序执行，一个 task 一次提交。
 - 兼容逻辑放边界；核心只保留 canonical 模型。
 - 审计/诊断/metrics/release 结果必须真实可复现。
+
+## v1.56.0 发布：G1–G10 kernel 垂直迁移收口
+
+- [x] v1.56.0-01 发布文档版本同步（README/docs/PLAN/CLAUDE/ARCH/CHANGELOG）
+- [x] v1.56.0-02 G1–G10 验证证据与发布构建
 
 ## v1.55.0 Kernel 垂直迁移与 G1–G10 收口
 

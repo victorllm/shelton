@@ -17,26 +17,40 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
-## [1.55.0] - 2026-12-18
+## [1.56.0] - 2026-12-18
 
-v1.55.0 kernel 垂直迁移与 G1–G10 收口。
+v1.56.0 G1–G10 kernel 垂直迁移与收口。
 
 ### Added
 
-- v1.55.0 G1–G10 执行计划与 32 个任务契约增量提交；
 - kernel-owned session runtime state/cache/构造/runner/watch/actor/queue；
-- kernel-owned read lifecycle、submit/queue/attachments、events/stable ID、resume/fork/archive/delete、model state/catalog、ContractSession/Model/Command services；
-- app facade 拆分为 runtime_session_adapter.go / runtime_model_adapter.go / session_deps_adapter.go；
-- check-migration runtime.go facade 行数与 contract service 类型守卫。
+- kernel-owned read lifecycle、submit/queue/attachments、interrupt/subscribe、stable event ID；
+- kernel-owned resume/fork/archive/unarchive、delete session；
+- kernel-owned model state/catalog/switch 与 ContractSession/Model/Command services；
+- app `runtime_session_adapter.go` / `runtime_model_adapter.go` / `session_deps_adapter.go` 与结构门禁；
+- 文档同步与 G10 race/gate/release-smoke 验证证据。
 
 ### Changed
 
-- app session/model/contract 主实现删除或收薄为 composition adapter；
-- 文档同步记录 G1–G10 与 CP-G10 验证证据。
+- app `runtime.go` 收薄为 composition/process/Runtime facade，旧 contract service 实现与 session/model 业务实现删除或收薄；
+- 保留 v1.55.0 历史发布说明与 32 个任务增量提交。
 
 ### Limits
 
-- 零迁移，schema 仍 v16；无新增依赖/cgo/config 键/外部协议变化。
+- 零迁移，schema 仍 v16；无新增依赖/cgo/schema/config 键或外部协议字段。
+- 发布级行为未改变；本版本聚焦内部架构边界与可验证性。
+
+## [1.55.0] - 2026-12-18
+
+v1.55.0 半迁移增量与执行计划落地。
+
+### Added
+
+- v1.55.0 G1–G10 执行计划与 32 个任务契约增量提交。
+
+### Limits
+
+- CP-G1 未完全通过，V2–V10 主状态机仍在 `internal/app`；零迁移，schema 仍 v16。
 
 ## [1.54.0] - 2026-12-18
 

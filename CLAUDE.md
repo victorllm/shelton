@@ -4,7 +4,7 @@
 
 Shelton 是本地优先、自托管、单二进制的 personal agent（Go，CGO_ENABLED=0）：
 模块化单体，单 profile 单 Runtime，SQLite WAL/FTS5，Markdown 记忆/技能。
-当前版本：v1.55.0；schema v16。G1–G10 垂直迁移已完成（CP-G1…CP-G10 通过），session/runtime 核心状态机由 kernel 持有，app 为 composition root 与薄 adapter/facade。
+当前版本：v1.56.0；schema v16。G1–G10 垂直迁移已完成（CP-G1…CP-G10 通过），session/runtime 核心状态机由 kernel 持有，app 为 composition root 与薄 adapter/facade。
 
 核心结构：
 ```text

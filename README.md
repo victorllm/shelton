@@ -10,10 +10,10 @@ Shelton 是一个用 Go 实现的**本地优先、自托管、单二进制 perso
   本地 OpenAI-compatible 服务也可用。
 - 默认安全：审批、硬黑名单、路径守卫、gateway 默认拒绝、密钥只进 `.env`。
 
-当前状态：**v1.55.0 已发布**（2026-12-18；schema v16）。G1–G10 垂直迁移已完成，CP-G1…CP-G10 通过；session/runtime 核心状态机与 contract services 由 kernel 持有，app 保留 composition root 与薄 facade/adapters。
+当前状态：**v1.56.0 已发布**（2026-12-18；schema v16）。G1–G10 垂直迁移已完成，CP-G1…CP-G10 通过；session/runtime 核心状态机与 contract services 由 kernel 持有，app 保留 composition root 与薄 facade/adapters。
 
 完整版本历史与升级说明见 [CHANGELOG.md](./CHANGELOG.md)、
-[docs/release-notes-v1.55.0.md](./docs/release-notes-v1.55.0.md) 与
+[docs/release-notes-v1.56.0.md](./docs/release-notes-v1.56.0.md) 与
 [docs/archive/README.md](./docs/archive/README.md)。
 
 ## 能做什么
@@ -384,7 +384,7 @@ Telegram/webhook 私聊支持同一内容型命令集，群聊拒绝 `/skills`�
 | [docs/doc-governance.md](./docs/doc-governance.md) | 文档治理基线、事实来源与检查规则 |
 | [CHANGELOG.md](./CHANGELOG.md) | 版本变更时间线 |
 | [PLAN.md](./PLAN.md) | 当前任务与基线 |
-| [docs/release-notes-v1.55.0.md](./docs/release-notes-v1.55.0.md) | 最新版本发布说明 |
+| [docs/release-notes-v1.56.0.md](./docs/release-notes-v1.56.0.md) | 最新版本发布说明 |
 | [docs/README.md](./docs/README.md) | 完整文档索引 |
 | [docs/archive/README.md](./docs/archive/README.md) | 历史版本、计划、报告与设计归档 |
 | [SECURITY.md](./SECURITY.md) | 漏洞报告与安全策略 |
