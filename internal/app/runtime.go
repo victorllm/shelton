@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1644,46 +1643,23 @@ func (r *Runtime) ModelCatalog(ctx context.Context) (localapi.ModelCatalogRespon
 	if r == nil || r.config() == nil || r.router == nil {
 		return localapi.ModelCatalogResponse{}, model.NewError(model.CodeInternal, "app.model_catalog", "runtime is not configured")
 	}
-	specs := make(map[string]bool)
-	add := func(spec string) {
-		if spec = strings.TrimSpace(spec); spec != "" {
-			specs[spec] = true
-		}
-	}
-	defaultSpec := strings.TrimSpace(r.config().Model.Default)
-	add(defaultSpec)
-	for _, spec := range r.config().Model.Fallbacks {
-		add(spec)
-	}
-	for spec := range r.config().Model.Metadata {
-		add(spec)
-	}
-	for spec := range r.config().Model.Pricing {
-		add(spec)
-	}
-	for _, aux := range r.config().Auxiliary {
-		add(aux.Model)
-		for _, spec := range aux.Fallbacks {
-			add(spec)
-		}
-	}
-	items := make([]localapi.ModelInfo, 0, len(specs))
-	for spec := range specs {
-		items = append(items, r.modelInfoForSpec(spec))
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].ID == defaultSpec {
-			return true
-		}
-		if items[j].ID == defaultSpec {
-			return false
-		}
-		if items[i].Provider != items[j].Provider {
-			return items[i].Provider < items[j].Provider
-		}
-		return items[i].ID < items[j].ID
+	view := kernel.BuildModelCatalog(r.config(), func(spec string) kernel.ModelInfo {
+		info := r.modelInfoForSpec(spec)
+		return kernel.ModelInfo{ID: info.ID, Provider: info.Provider, Model: info.Model,
+			DisplayName: info.DisplayName, ContextWindow: info.ContextWindow, MaxOutputTokens: info.MaxOutputTokens,
+			SupportsTools: info.SupportsTools, SupportsVision: info.SupportsVision,
+			SupportsReasoning: info.SupportsReasoning, SupportsStreaming: info.SupportsStreaming,
+			Priced: info.Priced, Available: info.Available}
 	})
-	return localapi.ModelCatalogResponse{Default: defaultSpec, Models: items}, nil
+	items := make([]localapi.ModelInfo, 0, len(view.Models))
+	for _, info := range view.Models {
+		items = append(items, localapi.ModelInfo{ID: info.ID, Provider: info.Provider, Model: info.Model,
+			DisplayName: info.DisplayName, ContextWindow: info.ContextWindow, MaxOutputTokens: info.MaxOutputTokens,
+			SupportsTools: info.SupportsTools, SupportsVision: info.SupportsVision,
+			SupportsReasoning: info.SupportsReasoning, SupportsStreaming: info.SupportsStreaming,
+			Priced: info.Priced, Available: info.Available})
+	}
+	return localapi.ModelCatalogResponse{Default: view.Default, Models: items}, nil
 }
 
 func (r *Runtime) modelInfoForSpec(spec string) localapi.ModelInfo {
@@ -1714,62 +1690,61 @@ func (r *Runtime) modelInfoForSpec(spec string) localapi.ModelInfo {
 
 // SessionModelState implements localapi.SessionModelStateRuntime.
 func (r *Runtime) SessionModelState(ctx context.Context, key string) (localapi.SessionModelResponse, error) {
-	if r == nil || r.store == nil {
-		return localapi.SessionModelResponse{}, model.NewError(model.CodeInternal, "app.model_state", "runtime is not configured")
+	view, err := kernel.ReadSessionModelState(ctx, kernel.ModelStateSpec{
+		Key: key,
+		Status: func(ctx context.Context, key string) (kernel.SessionStatusSnapshot, error) {
+			status, err := r.SessionStatus(ctx, key)
+			if err != nil {
+				return kernel.SessionStatusSnapshot{}, err
+			}
+			return kernel.SessionStatusSnapshot{SessionID: status.SessionID, Model: status.Model,
+				State: status.State, Queued: status.Queued}, nil
+		},
+		ActiveSegment: func(ctx context.Context, key string) (string, error) {
+			segment, err := r.store.ActiveSegment(ctx, key)
+			if err != nil {
+				return "", err
+			}
+			return segment.ID, nil
+		},
+		Binding: func(ctx context.Context, key string) (kernel.Binding, error) {
+			binding, err := r.store.Binding(ctx, key)
+			if err != nil {
+				return kernel.Binding{}, err
+			}
+			return toKernelBinding(binding), nil
+		},
+		GetSession:      r.store.GetSession,
+		StableID:        r.store.StableSessionID,
+		GetConversation: r.store.GetConversation,
+		DefaultModel:    func() string { return r.config().Model.Default },
+		Info: func(spec string) kernel.ModelInfo {
+			info := r.modelInfoForSpec(spec)
+			return kernel.ModelInfo{ID: info.ID, Provider: info.Provider, Model: info.Model,
+				DisplayName: info.DisplayName, ContextWindow: info.ContextWindow, MaxOutputTokens: info.MaxOutputTokens,
+				SupportsTools: info.SupportsTools, SupportsVision: info.SupportsVision,
+				SupportsReasoning: info.SupportsReasoning, SupportsStreaming: info.SupportsStreaming,
+				Priced: info.Priced, Available: info.Available}
+		},
+		LatestUsage: r.store.LatestUsage,
+	})
+	if err != nil {
+		return localapi.SessionModelResponse{}, err
 	}
-	status, statusErr := r.SessionStatus(ctx, key)
-	response := localapi.SessionModelResponse{Source: "session"}
-	activeSessionID := ""
-	if statusErr == nil {
-		response.SessionID = status.SessionID
-		activeSessionID = status.SessionID
-		if segment, segErr := r.store.ActiveSegment(ctx, key); segErr == nil {
-			activeSessionID = segment.ID
-		}
-		response.Model = status.Model
-		response.Busy = status.State != "idle" || status.Queued > 0
-	} else {
-		binding, bindErr := r.store.Binding(ctx, key)
-		if bindErr != nil {
-			return localapi.SessionModelResponse{}, statusErr
-		}
-		session, sessionErr := r.store.GetSession(ctx, binding.ActiveSessionID)
-		if sessionErr != nil {
-			return localapi.SessionModelResponse{}, statusErr
-		}
-		publicID, stableErr := r.store.StableSessionID(ctx, binding.ConversationID)
-		if stableErr != nil {
-			return localapi.SessionModelResponse{}, statusErr
-		}
-		response.SessionID = publicID
-		activeSessionID = session.ID
-		response.Model = session.Model
-		if conversation, convErr := r.store.GetConversation(ctx, binding.ConversationID); convErr == nil {
-			response.Archived = conversation.ArchivedAt != nil
-		}
+	response := localapi.SessionModelResponse{Model: view.Model, SessionID: view.SessionID,
+		Provider: view.Provider, Source: view.Source, Busy: view.Busy, Archived: view.Archived}
+	if view.ModelInfo != nil {
+		info := view.ModelInfo
+		response.ModelInfo = &localapi.ModelInfo{ID: info.ID, Provider: info.Provider, Model: info.Model,
+			DisplayName: info.DisplayName, ContextWindow: info.ContextWindow, MaxOutputTokens: info.MaxOutputTokens,
+			SupportsTools: info.SupportsTools, SupportsVision: info.SupportsVision,
+			SupportsReasoning: info.SupportsReasoning, SupportsStreaming: info.SupportsStreaming,
+			Priced: info.Priced, Available: info.Available}
 	}
-	if strings.TrimSpace(response.Model) == "" && r.config() != nil {
-		response.Model = strings.TrimSpace(r.config().Model.Default)
-		response.Source = "default"
-	}
-	info := r.modelInfoForSpec(response.Model)
-	response.Provider = info.Provider
-	response.ModelInfo = &info
-	if activeSessionID == "" {
-		activeSessionID = response.SessionID
-	}
-	if record, err := r.store.LatestUsage(ctx, activeSessionID); err == nil {
-		actual := strings.TrimSpace(record.Model)
-		if record.Provider != "" && actual != "" {
-			actual = record.Provider + "/" + actual
-		}
-		response.LastTurn = &localapi.SessionModelLastTurn{
-			RequestedModel: response.Model,
-			ActualProvider: record.Provider,
-			ActualModel:    actual,
-			FallbackUsed:   actual != "" && !sameModelSpec(info, record.Provider, record.Model),
-			CompletedAt:    record.CreatedAt.UTC().Format(time.RFC3339),
-		}
+	if view.LastTurn != nil {
+		response.LastTurn = &localapi.SessionModelLastTurn{RequestedModel: view.LastTurn.RequestedModel,
+			ActualProvider: view.LastTurn.ActualProvider, ActualModel: view.LastTurn.ActualModel,
+			FallbackUsed: view.LastTurn.FallbackUsed, CompletedAt: view.LastTurn.CompletedAt}
 	}
 	return response, nil
 }
