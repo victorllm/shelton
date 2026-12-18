@@ -1165,58 +1165,23 @@ func (r *Runtime) SessionStatus(ctx context.Context, key string) (localapi.Sessi
 // it. Submissions during the switch are rejected (see Submit); the lifecycle
 // write lock serialises against compact, queue and skills reload.
 func (r *Runtime) SwitchModel(ctx context.Context, key, modelSpec string) (string, error) {
-	modelSpec = strings.TrimSpace(modelSpec)
-	if modelSpec == "" {
-		return "", model.NewError(model.CodeInvalidInput, "app.runtime.model", "model is empty")
-	}
-	managed, err := r.session(ctx, key)
-	if err != nil {
-		return "", err
-	}
-	managed.Lock()
-	defer managed.Unlock()
-	managed.SetSwitching(true)
-	defer managed.SetSwitching(false)
-
-	if r.lookupSession(key) != managed {
-		return "", model.NewError(model.CodeConflict, "app.runtime.model",
-			"session was replaced; retry")
-	}
-	if managed.Actor().State() != session.StateIdle || managed.Actor().Pending() > 0 {
-		return "", model.NewError(model.CodeConflict, "app.runtime.model",
-			"cannot switch model while a turn is running or queued")
-	}
-	previous := managed.CurrentModel()
-	if modelSpec == previous {
-		return previous, nil
-	}
-	if _, err := r.router.Resolve(modelSpec); err != nil {
-		return "", model.WrapErrorf(model.CodeInvalidInput, "app.runtime.model", err,
-			"model %q", modelSpec)
-	}
-	runner, err := r.newManagedSessionRunner(managed, modelSpec)
-	if err != nil {
-		return "", err
-	}
-	sessionID := managed.Actor().SessionID()
-	if err := r.store.SetSessionModel(ctx, sessionID, modelSpec); err != nil {
-		return "", err
-	}
-	if err := managed.Actor().SwapRunner(runner); err != nil {
-		if restoreErr := r.store.SetSessionModel(ctx, sessionID, previous); restoreErr != nil {
-			r.logger.Warn("restore session model after failed switch",
-				observability.Component("app.runtime"),
-				observability.SessionID(sessionID),
-				observability.Err(restoreErr))
-		}
-		return "", err
-	}
-	// Keep the non-actor reference in sync so ReloadSkills and the next
-	// replacement built from this session use the current runner.
-	managed.SetRunner(runner)
-	managed.SetModel(modelSpec)
-	r.recordModelChange(sessionID, managed.ConversationID(), previous, modelSpec)
-	return modelSpec, nil
+	return kernel.SwitchModel(ctx, kernel.SwitchModelSpec{
+		Key: key, ModelSpec: modelSpec, Slog: r.logger,
+		ResolveSession: r.session,
+		LookupSession:  r.lookupSession,
+		ResolveModel: func(spec string) error {
+			if _, err := r.router.Resolve(spec); err != nil {
+				return model.WrapErrorf(model.CodeInvalidInput, "app.runtime.model", err, "model %q", spec)
+			}
+			return nil
+		},
+		NewRunner:       r.newManagedSessionRunner,
+		SetSessionModel: r.store.SetSessionModel,
+		SwapRunner: func(state *runtimeSession, runner *agent.Runner) error {
+			return state.Actor().SwapRunner(runner)
+		},
+		RecordModelChange: r.recordModelChange,
+	})
 }
 
 // ReloadSkills rebuilds and persists the frozen prompt snapshot for the
