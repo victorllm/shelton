@@ -1,6 +1,6 @@
 # PLAN
 
-当前版本基线：v1.51.0（2026-12-17，tag v1.51.0）。schema v16（迁移 0009–0016）。
+当前版本基线：v1.54.0（2026-12-18，tag v1.54.0）。schema v16（迁移 0009–0016）。
 历史完整计划与进度：`docs/archive/plans/PLAN-v1.20.md`。
 
 ## v1.21.0 文档与 gate 归档
@@ -253,6 +253,15 @@
 - [~] v1.51.0-13 app facade/bridge 收薄
 - [x] v1.51.0-14 port adapters/tests/gates
 - [x] v1.51.0-15 docs/final verification/release preparation
+
+## v1.54.0 ContractCommandService 与 V2/V3 基础收口
+
+计划：`docs/v1.52.0-plan.md`、`docs/v1.53.0-plan.md`、`docs/v1.54.0-plan.md`。
+
+- [x] V1 v1.52.0 ContractCommandService 垂直迁移
+- [~] V2 v1.53.0 SessionRuntimeState 部分迁移
+- [~] V3 v1.54.0 Read Lifecycle 基础测试/端口收口
+- [x] 文档与最终验证
 
 ## 门禁
 

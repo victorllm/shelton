@@ -17,6 +17,27 @@
 - Dashboard 改为 Chat-first：默认 `#/chat`，桌面分组侧边栏，移动端抽屉与底部导航，
   侧边栏显示最近会话及连接/版本状态。
 
+## [1.54.0] - 2026-12-18
+
+v1.54.0 ContractCommandService 垂直迁移与 V2/V3 基础收口。
+
+### Added
+
+- kernel CommandPlane ports 与 ContractCommandService；
+- kernel SessionRuntimeState 与 V2/V3 基础测试；
+- app command_plane_adapter。
+
+### Changed
+
+- app ContractCommandService 切换到 kernel 实现并删除旧服务；
+- runtimeSession 状态迁移到 kernel SessionRuntimeState；
+- SessionReapInterval 收口到 kernel。
+
+### Limits
+
+- V2 runtimeSession runner/watch/close、session 构造、cache/reaper 所有权未完成；
+- V3 Read Lifecycle 主实现仍依赖 app；零迁移，schema 仍 v16。
+
 ## [1.51.0] - 2026-12-17
 
 v1.51.0 P0-2 kernel 助手、端口测试与文档状态同步。
