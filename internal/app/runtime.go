@@ -143,8 +143,8 @@ type Runtime struct {
 
 	// sessions owns resident session entries, LRU order, soft capacity, idle
 	// eviction and deletion markers. It is a standalone, unit-tested component.
-	sessions   *kernel.SessionCache[*runtimeSession]
-	reaperStop func()
+	sessions          *kernel.SessionCache[*runtimeSession]
+	sessionSupervisor *kernel.SessionCacheSupervisor[*runtimeSession]
 
 	closeOnce sync.Once
 }
@@ -435,6 +435,7 @@ func OpenRuntime(ctx context.Context, options kernel.Options) (*Runtime, error) 
 			kernel.EffectiveSessionCacheSize(cfg.Server.SessionCacheSize),
 			kernel.EffectiveSessionIdleTimeout(cfg.Server.SessionIdleTimeoutSeconds)),
 	}
+	runtime.sessionSupervisor = kernel.NewSessionCacheSupervisor(runtime.sessions)
 	runtime.eventStableIDs = kernel.NewBoundedIDCache(4096)
 	now := time.Now().UTC()
 	runtime.settingsStore = kernel.NewSettingsStore(kernel.NewSettings(cfg, res.Env, 1, now, now))
@@ -674,11 +675,18 @@ type runtimeSession struct {
 const backgroundCompactionTimeout = 5 * time.Minute
 
 // startSessionReaper runs the cache's periodic idle scan.
+func (r *Runtime) sessionCacheSupervisor() *kernel.SessionCacheSupervisor[*runtimeSession] {
+	if r.sessionSupervisor == nil && r.sessions != nil {
+		r.sessionSupervisor = kernel.NewSessionCacheSupervisor(r.sessions)
+	}
+	return r.sessionSupervisor
+}
+
 func (r *Runtime) startSessionReaper() {
 	if r.sessions == nil {
 		return
 	}
-	r.reaperStop = r.sessions.StartReaper(sessionReapInterval,
+	r.sessionCacheSupervisor().StartReaper(sessionReapInterval,
 		func(managed *runtimeSession) bool {
 			return r.evictableLocked(managed, r.pendingApprovalSessionIDsLocked())
 		},
@@ -695,10 +703,7 @@ func (r *Runtime) startSessionReaper() {
 }
 
 func (r *Runtime) stopSessionReaper() {
-	if r.reaperStop != nil {
-		r.reaperStop()
-		r.reaperStop = nil
-	}
+	r.sessionCacheSupervisor().StopReaper()
 }
 
 // sessionStats returns cache counters for /healthz. It never exposes keys.
@@ -706,7 +711,10 @@ func (r *Runtime) sessionStats() kernel.SessionCacheStats {
 	if r == nil || r.sessions == nil {
 		return kernel.SessionCacheStats{Limit: kernel.DefaultSessionCacheSize}
 	}
-	stats := r.sessions.Stats()
+	stats, ok := r.sessionCacheSupervisor().Stats()
+	if !ok {
+		return kernel.SessionCacheStats{Limit: kernel.DefaultSessionCacheSize}
+	}
 	return kernel.SessionCacheStats{
 		Active: stats.Active, Limit: stats.Limit,
 		Evictions: stats.Evictions, OverCap: stats.OverCap,
@@ -748,7 +756,7 @@ func (r *Runtime) evictSessions(now time.Time, idleOnly bool, excludeKey string)
 		return 0
 	}
 	pending := r.pendingApprovalSessionIDsLocked()
-	closing, _, warn := r.sessions.Evict(now, idleOnly, excludeKey,
+	closing, _, warn := r.sessionCacheSupervisor().Evict(now, idleOnly, excludeKey,
 		func(managed *runtimeSession) bool { return r.evictableLocked(managed, pending) })
 	for _, managed := range closing {
 		managed.beginClose()
